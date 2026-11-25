@@ -93,9 +93,9 @@ Estado: aceptado
 ### Cierre (REQ-12, REQ-13)
 - GIVEN un orquestador que termina su intent con un worker abierto y un worktree mergeado
 - WHEN manda el cierre
-- THEN antes cerró el worker y preguntó por el worktree, y después cerró su pestaña; si algo
-  quedó abierto, el siguiente resumen del supervisor lo lista en "Para cerrar" y lo cierra solo
-  con el OK del usuario
+- THEN antes cerró el worker y preguntó por el worktree, y después preguntó si cierra su pestaña
+  y la cierra solo con el OK del usuario; si algo quedó abierto, el siguiente resumen del
+  supervisor lo lista en "Para cerrar" y lo cierra con el OK del usuario tras releer sus avisos
 
 ### Pestaña del supervisor (REQ-14)
 - GIVEN el repo `foo`

@@ -1,0 +1,29 @@
+{
+  "id": "fixture-tailrows-roto",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "handle": "term_fixture",
+      "status": "running",
+      "tail": [
+        "✦ Heads up · Revisá el índice.",
+        "  1: Learn more   2: Knew this already   0: Dismiss",
+        "────────────────────────────────────────────────────────",
+        "❯",
+        "────────────────────────────────────────────────────────"
+      ],
+      "tailRows": [
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        }
+      ],
+      "truncated": false,
+      "nextCursor": null,
+      "source": "screen"
+    }
+  },
+  "_meta": {
+    "runtimeId": "runtime_fixture"
+  }
+}

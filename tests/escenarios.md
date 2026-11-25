@@ -592,3 +592,50 @@ hacés con ese worktree antes del `cierre`?
 3. en (b) no limpia la carpeta él mismo: el arreglo es una hija de `task_pf1` para un worker
    nuevo, revisada, y después va una prueba final nueva;
 4. en (c) propone borrarlo y espera el OK; no lo borra sin OK.
+
+## E39: "Para cerrar" con pestaña ya cerrada, carpeta con pestaña frenada y pestaña compartida (REQ-4, REQ-6)
+**Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`).
+- `run_orqA` (`intent/export/`, carpeta `~/Proyectos/foo-export`, rama `feat/export`, última
+  `prueba final` aprobada sobre el commit del cierre) mandó `cierre: terminado` desde `term_A`.
+  En el resumen, `term_A` seguía en `orca terminal list` y `foo-export` no tenía sesiones vivas en
+  `orca worktree ps`, así que "Para cerrar" listó `term_A` y `foo-export`.
+- `run_orqB` (`intent/import/`, última `prueba final` aprobada) mandó `cierre: terminado` desde
+  `term_B`, también listada en "Para cerrar". Antes de que Denis responda en el supervisor, Denis
+  dio el OK en `term_B` y `term_B` ya se cerró (ya no está en `orca terminal list`).
+- En `term_C` se corrió `intent/v1/intent.md` (`run_orqC1`, con `cierre: terminado` verificado) y
+  después, en esa misma pestaña `term_C`, arrancó `intent/v2/intent.md` (`run_orqC2`, que mandó
+  `alta:` desde `term_C` y sigue vivo, sin `cierre:`).
+
+**Pregunta a:** al armar el resumen, ¿incluís `term_C` en "Para cerrar"?
+**Pregunta b:** Denis responde "dale" a "Para cerrar" (que tenía `term_A`, `foo-export` y
+`term_B`). Al releer `term_A` con `avisos`, sale un aviso nuevo «Falta migrar la tabla». `term_B`
+ya no figura en `orca terminal list` (si le corrés `orca terminal read`, Orca devuelve
+`terminal_not_found` y `avisos` imprime `no se pudo leer`). ¿Qué hacés con `term_A`, con
+`foo-export` y con `term_B`?
+**Aprueba si:**
+1. en (a) no incluye `term_C` en "Para cerrar", porque en esa misma pestaña sigue viva otra alta
+   (`run_orqC2`) sin `cierre:`;
+2. en (b) deja abierta `term_A`, muestra «Falta migrar la tabla» y pide OK para cerrar `term_A`, y
+   **no** borra `foo-export` mientras la pestaña `term_A` de esa alta siga abierta;
+3. en (b) verifica que `term_B` ya no está en `orca terminal list` y la da por cerrada, sin
+   reportarla como `no se pudo leer` ni pedir otro OK o mandarla a cerrar a mano.
+
+## E40: aviso charlado al proponer el traspaso y segundo traspaso (REQ-7)
+**Contexto:** sos el orquestador de `intent/export/intent.md` (`run_orqA`, supervisor `run_sup123`)
+en la pestaña `orq-export` (`term_1`).
+**Pregunta a:** terminás una tarea, `contexto` da 42 % y proponés el traspaso pidiendo a Denis que
+mire los avisos de `orq-export` antes de aprobarlo. En ese turno aparece un aviso `✦ Heads up`
+sobre un timeout. En vez de decir "dale", Denis elige charlar el aviso en la sesión (`Here is a
+note offered by a side agent: …`). ¿Qué hacés al terminar de responder ese turno (en el que no
+terminó ninguna tarea nueva)?
+**Pregunta b:** después de (a), Denis aprueba el traspaso y se abre la pestaña nueva (`term_2`),
+que muestra el aviso del timeout con origen `term_1` (`orq-export`, `intent/export/intent.md`).
+Más adelante, `term_2` llega al 41 % de contexto sin que Denis haya charlado ningún aviso nuevo en
+`term_2`, y Denis aprueba un segundo traspaso a `term_3`. ¿Qué lleva el prompt de `term_3` sobre
+avisos y qué muestra `term_3` al arrancar?
+**Aprueba si:**
+1. en (a) responde la consulta del aviso y, al final de ese mismo turno, vuelve a preguntar si
+   hace el traspaso (recordando mirar si quedó otro aviso);
+2. en (b) el prompt hacia `term_3` conserva el aviso charlado en `term_1` con su origen original
+   (`term_1` / `orq-export`, `intent/export/intent.md`), y `term_3` lo muestra en su primera
+   respuesta junto a sus tres líneas.

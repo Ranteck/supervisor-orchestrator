@@ -9,6 +9,7 @@ import sys
 HEADER = "✦ Heads up · "
 FOOTER = "  1: Learn more   2: Knew this already   0: Dismiss"
 SEPARATOR = re.compile("─+")
+TOP_SEPARATOR = re.compile(r"─+(?: [^\n─]+ ─+)?")
 
 
 def screen_tail(screen):
@@ -26,14 +27,14 @@ def screen_tail(screen):
 
     metadata = terminal["tailRows"]
     if not isinstance(metadata, list) or len(metadata) != len(tail):
-        return []
+        return None
     rows = []
     for row, info in zip(tail, metadata):
         if not isinstance(info, dict) or type(info.get("wrapped")) is not bool:
-            return []
+            return None
         if info["wrapped"]:
             if not rows:
-                return []
+                return None
             rows[-1] += row
         else:
             rows.append(row)
@@ -42,17 +43,22 @@ def screen_tail(screen):
 
 def active_notice(rows):
     prompt = next(
-        (i for i in range(len(rows) - 1, -1, -1)
-         if rows[i] == "❯" or rows[i].startswith("❯ ")),
+        (i for i in range(len(rows) - 1, -1, -1) if rows[i].startswith("❯")),
         -1,
     )
     if (
         prompt < 3
         or prompt + 1 >= len(rows)
         or rows[prompt] != "❯"
-        or not SEPARATOR.fullmatch(rows[prompt - 1])
+        or not TOP_SEPARATOR.fullmatch(rows[prompt - 1])
         or not SEPARATOR.fullmatch(rows[prompt + 1])
         or rows[prompt - 2] != FOOTER
+        or any(
+            not row.startswith("  ")
+            or TOP_SEPARATOR.fullmatch(row.strip(" "))
+            or row.lstrip(" ").startswith("❯")
+            for row in rows[prompt + 2:]
+        )
     ):
         return ""
 
@@ -63,7 +69,12 @@ def active_notice(rows):
             if all(part and part.isprintable() for part in parts):
                 return " ".join(reversed(parts))
             return ""
-        if not row.startswith(" "):
+        if (
+            not row.startswith("  ")
+            or row.startswith("   ")
+            or row == FOOTER
+            or TOP_SEPARATOR.fullmatch(row.strip(" "))
+        ):
             return ""
         parts.append(row.strip(" "))
     return ""

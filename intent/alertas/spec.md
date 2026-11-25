@@ -54,7 +54,7 @@ del mod "You should know" bajo el prompt.
 
 ## Concerns
 - Enmienda REQ-3 raíz (REQ-5 no manda `pregunta:`: una respuesta por Orca abriría un turno que
-  borra el aviso, y "Para cerrar" cubre al que no responde), REQ-8, REQ-12 y REQ-13.
+  borra el aviso, y "Para cerrar" cubre al que no responde), REQ-8, REQ-10, REQ-12 y REQ-13.
 - Límite aceptado: un turno nuevo borra el aviso (cuatro casos, 2026-11-25); se pierde el que se
   borra o aparece después de leer. Sin probar si se borra con el tiempo.
 - Riesgos aceptados: cambio de formato del mod (dejaría de verse sin error), texto del aviso

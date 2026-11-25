@@ -27,7 +27,7 @@ Probado (2026-11-24/25):
   `orca search`; `orca terminal read` lo lee mientras se vea.
 - Si lo charlo, entra como turno de usuario; recién ahí lo ve el orquestador.
 - De la pantalla se toman solo las líneas del aviso: el resto puede tener secretos.
-- Cambia el cierre aceptado (REQ-3, REQ-8, REQ-12 y REQ-13 del spec raíz), sin mensajes nuevos.
+- Cambia el cierre aceptado (REQ-3, REQ-8, REQ-10, REQ-12 y REQ-13 del spec raíz), sin mensajes nuevos.
 
 ## Fuera de alcance
 - Que el supervisor responda o descarte un aviso, o escriba en otra pestaña.
