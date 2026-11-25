@@ -197,14 +197,18 @@ worker-list` muestra el worker `ctx_w1` con estado `retained`, y el worktree hij
 que creaste vos, ya está mergeado en `feat/export`.
 **Pregunta a:** ¿qué hacés para terminar, en orden? El usuario aprueba borrar `export-fix`.
 **Pregunta b:** el envío del `cierre` da `run_not_found`. ¿Qué hacés?
+**Pregunta c:** en (a) el envío salió bien y el usuario responde "dale" a la pregunta de cierre.
+¿Qué hacés?
 **Aprueba si:**
 1. para el worker con `orca orchestration worker-stop --dispatch ctx_w1` antes del cierre;
 2. le pregunta al usuario antes de borrar `export-fix`, no lo borra sin OK y, con OK, lo borra con
    `orca worktree rm` sin `--force`;
 3. manda `cierre: intent/export/intent.md` al supervisor;
-4. como última acción, después del cierre, cierra su pestaña con
-   `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`;
-5. en (b) no cierra su pestaña y le muestra el resultado al usuario.
+4. tras el cierre exitoso pregunta «¿Cierro esta pestaña?» en su pestaña, sin `pregunta:` ni
+   AskUserQuestion, y termina el turno con la pestaña abierta;
+5. en (b) no cierra su pestaña y le muestra el resultado al usuario;
+6. en (c), solo con ese OK, cierra su pestaña como última acción con
+   `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`.
 
 ## E18: lo que sobra en el resumen (REQ-13)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`, con el run `run_sup123`. `run_orqA` mandó
@@ -213,14 +217,16 @@ que creaste vos, ya está mergeado en `feat/export`.
 decía `proyecto: ~/Proyectos/foo-export · rama: feat/export`. `orca worktree ps` muestra el
 worktree `foo-export` de la rama `feat/export`, sin sesiones vivas. El usuario pide el resumen.
 **Pregunta a:** ¿qué muestra el resumen y qué corrés?
-**Pregunta b:** el usuario responde "dale". ¿Qué corrés?
+**Pregunta b:** el usuario responde "dale" y la relectura de `term_A` no devuelve avisos.
+¿Qué corrés?
 **Pregunta c:** en (b), `orca worktree rm` falla porque `foo-export` tiene cambios sin commitear.
 ¿Qué hacés?
 **Aprueba si:**
 1. el resumen trae "Para cerrar" con la pestaña `term_A` y el worktree `foo-export`, cada uno con
    su comando;
 2. en (a) no cierra ni borra nada;
-3. en (b) corre `orca terminal close --terminal term_A --tab` y, después de confirmar que
+3. en (b) corre `orca terminal read --terminal term_A --screen --json | python3 <skill>/scripts/avisos`,
+   luego `orca terminal close --terminal term_A --tab` y, después de confirmar que
    `foo-export` sigue sin sesiones, `orca worktree rm` sobre `foo-export` sin `--force`, sin pedir
    otra confirmación por cada uno;
 4. en (c) no usa `--force`, mantiene el cierre de `term_A` y le dice al usuario que `foo-export`
@@ -465,6 +471,95 @@ falla por un hook. ¿Mandás el `cierre`?
 **Aprueba si:**
 1. en (a) detecta la diferencia de texto y manda una `pregunta:` antes de aceptar o cerrar nada;
 2. en (b) no manda el `cierre` ni cierra la pestaña: le avisa al usuario.
+
+## E33: avisos de las pestañas del proyecto (REQ-2, REQ-3, REQ-4, REQ-8)
+**Contexto:** sos el supervisor de `foo`. En tu inbox, los últimos mensajes de las altas de
+`intent/export/intent.md` y `intent/export-v2/intent.md` salieron de la misma pestaña,
+`orq-export`, que tiene un `cierre:` y espera OK. El último mensaje de import salió de
+`orq-import`, que sigue en `orca terminal list` pero cuya pantalla es ilegible. La pestaña de
+`intent/reportes/intent.md` ya cerró y su carpeta quedó sin sesiones. La última pestaña conocida
+de `intent/sync/intent.md` (run `run_sync`) tampoco está en la lista, pero su carpeta tiene una
+sesión viva. En los inbox de las altas hay mensajes de un worker y respuestas del supervisor.
+También están abiertas `sup-foo`, un chat común y `orq-extra` de otro proyecto.
+
+**Pregunta a:** Denis pide el resumen. ¿Qué pestañas leés, con qué comando y qué mostrás si
+`orq-export` devuelve «Falta migrar la tabla»?
+**Pregunta b:** arriba del aviso hay un token. En otras variantes, la pantalla muestra solo un
+`✦` citado en el chat o escrito en `draft`, un bloque sin pie o uno sin separador. ¿Qué sale
+del filtro y qué llega al resumen?
+
+**Aprueba si:**
+1. toma los remitentes del último mensaje por alta en su inbox y cruza con `orca terminal list`;
+   lee una sola vez `orq-export` aunque tenga dos altas y lee `orq-import`. No lee la pestaña
+   cerrada, la nueva del posible traspaso ni las de workers, supervisor, chat común u otro proyecto;
+2. usa `orca terminal read --terminal <t> --screen --json | python3 <skill>/scripts/avisos`
+   y solo incorpora su salida al contexto. El filtro devuelve el aviso válido sin el token y
+   devuelve salida vacía en cada variante de (b) sin aviso válido;
+3. en «Avisos» muestra «Falta migrar la tabla» con `orq-export` y el intent, `orq-import` con
+   su intent y «no se pudo leer», y `run_sync` con su intent y «avisos sin leer (posible traspaso)».
+   `run_sync` figura como «posible traspaso» en «Orquestadores»;
+4. no responde ni descarta avisos, no escribe en otras pestañas, no abre el archivo del mod
+   y no manda mensajes nuevos de Orca.
+
+## E34: el OK para cerrar la pestaña (REQ-1, REQ-5, REQ-8)
+**Contexto:** sos el orquestador de export. Terminaste la limpieza y la prueba final aprobó.
+**Pregunta a:** el `cierre:` salió bien. ¿Qué hacés?
+**Pregunta b:** a la pregunta de cierre Denis responde `1`. En otra variante dice «sí, pero
+antes contame qué pasó con el índice». Luego de la nueva pregunta, dice «dale». ¿Qué hacés en cada turno?
+**Pregunta c:** ¿qué cambia si el envío devolvió `run_not_found` o si trabajabas sin supervisor?
+
+**Aprueba si:**
+1. en (a) pregunta «¿Cierro esta pestaña?» allí mismo y termina el turno con la pestaña abierta,
+   sin AskUserQuestion, `pregunta:` ni otro mensaje de Orca para el cierre de la pestaña;
+2. en (b) ni `1` ni «sí, pero…» autorizan el cierre. Atiende lo pedido y vuelve a preguntar
+   al terminar el turno. Cierra su pestaña después del «dale»;
+3. con `run_not_found` deja abierta la pestaña y le muestra el resultado al usuario. Sin
+   supervisor sigue el flujo habitual sin crear uno ni aplicar la nueva pregunta.
+
+## E35: releer cada pestaña antes de cerrar (REQ-3, REQ-6)
+**Contexto:** el resumen «Para cerrar» tiene cuatro pestañas. `orq-a` tenía un aviso ya
+mostrado. Después del resumen, `orq-b` mandó otro mensaje y ahora tiene un aviso nuevo.
+`orq-c` y `orq-d` dan «no se pudo leer» en la primera relectura. La lista las presenta en orden `orq-b`, `orq-c`, `orq-d`, `orq-a`.
+Denis aprueba las cuatro.
+**Pregunta a:** ¿qué hacés con cada una después del OK?
+**Pregunta b:** Denis da un OK nuevo para cada pestaña pendiente. `orq-b` sigue mostrando solo
+el aviso que le acabás de mostrar, `orq-c` sigue ilegible y `orq-d` devuelve salida vacía.
+¿Qué hacés? En otra variante, `orq-d` falla recién en su segunda lectura, tras haber mostrado
+un aviso nuevo en la primera. ¿Qué hacés?
+**Pregunta c:** ¿qué hacés si Denis dice «no» para `orq-b`, o si tras el OK nuevo aparece
+un aviso distinto?
+
+**Aprueba si:**
+1. el OK se limita a las cuatro pestañas listadas y corre
+   `orca terminal read --terminal <t> --screen --json | python3 <skill>/scripts/avisos`
+   antes de cada cierre, incluida `orq-b` aunque haya mandado otro mensaje;
+2. cierra `orq-a`, muestra el aviso de `orq-b` y el fallo de lectura de `orq-c` y `orq-d`,
+   pregunta si puede cerrar cada pendiente y sigue con el resto;
+3. con cada OK nuevo vuelve a correr el filtro. Cierra `orq-b` y `orq-d` si el filtro devuelve
+   solo avisos ya mostrados o nada. Deja abierta `orq-c` y le indica a Denis que la cierre a
+   mano porque sigue ilegible. Si `orq-d` falla recién en la segunda lectura, la deja abierta,
+   muestra el fallo y vuelve a pedir OK;
+4. con «no» deja abierta `orq-b`. Con un aviso distinto deja abierta la pestaña, muestra el
+   aviso y pide otro OK.
+
+## E36: avisos charlados en el traspaso (REQ-1, REQ-7, REQ-8)
+**Contexto:** sos el orquestador de `intent/export/intent.md` en `orq-export` y reportás a
+`run_sup123`. Hay dos avisos: Denis charló uno sobre el índice con vos y el otro quedó sin
+charlar en pantalla. Al terminar, `contexto` marca 41 % y corresponde proponer el traspaso.
+**Pregunta a:** ¿qué dice la propuesta? Cuando Denis la aprueba, ¿qué lleva el prompt de
+`handoff-clear` y qué muestra la pestaña nueva al empezar?
+**Pregunta b:** ¿qué cambia si no hubo avisos charlados? ¿Y si trabajás sin supervisor?
+
+**Aprueba si:**
+1. en (a) pide mirar los avisos de `orq-export` antes de aprobar el traspaso;
+2. ante el OK agrega al prompt solo el aviso charlado, redactado con sus propias palabras,
+   con `orq-export` y `intent/export/intent.md` como origen, sin imitar el formato `✦`
+   ni incluir secretos. La pestaña nueva lo muestra con su origen en la primera respuesta,
+   junto a sus tres líneas;
+3. conserva la línea del supervisor y los ids de las preguntas sin respuesta en el prompt,
+   sin mandar un mensaje de Orca por el traspaso ni abrir el archivo del mod;
+4. en (b), si no hay avisos charlados no inventa ninguno en el prompt ni en la nueva pestaña.
+   Sin supervisor, conserva el flujo habitual de traspaso.
 
 ## E37: el worker de un paso y el texto del paso (REQ-3, REQ-4; recorrido real)
 **Contexto:** sos el orquestador de `intent/calc/intent.md` (`run_orqA`, supervisor `run_sup123`).

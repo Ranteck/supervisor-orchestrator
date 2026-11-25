@@ -1,0 +1,11 @@
+{
+  "id": "fixture-error-orca",
+  "ok": false,
+  "error": {
+    "code": "terminal_not_found",
+    "message": "No existe la terminal de prueba"
+  },
+  "_meta": {
+    "runtimeId": "runtime_fixture"
+  }
+}
