@@ -119,16 +119,23 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si no hay, trabajá 
    `decisión`. Si en tu pestaña el usuario respondió otra cosa, no apliques ninguna y preguntale
    cuál vale.
 5. **Traspaso:** con `handoff-clear`; el prompt lleva "Supervisor: run `<id>`; cargá
-   `supervisar`" y los ids de las preguntas sin respuesta. Al supervisor no le avisás.
+   `supervisar`", los ids de las preguntas sin respuesta y, si el usuario charló avisos con vos,
+   solo esos (en texto propio, sin `✦` ni secretos, con tu pestaña e intent de origen), y la
+   pestaña nueva los muestra con su origen en su primera respuesta, junto a sus tres líneas; si no
+   hubo, nada. Al supervisor no le avisás.
 6. **Al terminar o abandonar el intent**, antes del `cierre`: pará con
    `orca orchestration worker-stop --dispatch <id>` cada worker que
    `orca orchestration worker-list --run <tu run>` muestre sin `released`, y proponé borrar los
    worktrees que creaste, los de las pruebas finales incluidos, y ya están mergeados en tu rama,
    con una `pregunta:` antes del `cierre`; borralos solo con OK, con
    `orca worktree rm --worktree <selector>` sin `--force`. Si el `cierre` sale sin
-   `run_not_found`, como última acción cerrá tu pestaña con
-   `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`, y si no podés, decíselo al
-   usuario; si dio `run_not_found`, no la cierres: mostrale el resultado al usuario.
+   `run_not_found`, preguntá solo en tu pestaña "¿Cierro esta pestaña?", sin `pregunta:`, y
+   terminá el turno. Es OK un sí sin condiciones ("sí", "dale", "cerrala"); no lo son `1`, `2`,
+   `0`, charlar un aviso, un sí con condiciones ni un sí mezclado con otro pedido. Si no es OK,
+   hacé lo pedido y volvé a preguntar al terminar ese turno; solo con un OK, como última acción
+   cerrá tu pestaña con `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`, y si no
+   podés, decíselo al usuario. Si dio `run_not_found`, no la cierres: mostrale el resultado al
+   usuario.
    El `cierre` `terminado` va solo si la última prueba final aprobó (paso 8) y su registro ya
    está commiteado, y lleva el commit probado de su `body`, no el del registro; `abandonado` no
    la pide.
@@ -174,6 +181,7 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si no hay, trabajá 
 
 Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré
 `python3 ~/.claude/skills/handoff-clear/scripts/contexto`. Con 30 % (supervisor) o 40 %
-(orquestador) o más, proponé el traspaso con `handoff-clear`. El supervisor pasa su run como la
-orquestación en curso (el prompt lleva `run-use --id <tu run>`) y dice "Sos el supervisor; cargá
-`supervisar`" en vez de la línea "Supervisor: run".
+(orquestador) o más, proponé el traspaso con `handoff-clear`; si sos un orquestador con
+supervisor, pedile al usuario que mire los avisos de tu pestaña antes de aprobarlo. El supervisor
+pasa su run como la orquestación en curso (el prompt lleva `run-use --id <tu run>`) y dice "Sos el
+supervisor; cargá `supervisar`" en vez de la línea "Supervisor: run".
