@@ -104,3 +104,22 @@ los criterios.
 | E24, E25, E26, E31, E32 | ✅ ✅ | pasos y prueba final sin padre ni cancelados; `### Task`; comparar título o `--spec`; árbol limpio |
 | E27 | ✅ ✅ | cierra con el commit probado después de commitear `avance.md` |
 | E21, E23 (regresión) | ✅ | |
+
+## Alertas (Tareas 3 y 4), con la skill de bc5d5b7
+2026-11-25 · subagentes Haiku (`orquestar:explorador`) · sin los criterios · dos corridas por
+escenario nuevo. E18, E33, E35, E3, E14 y E23 corrieron sobre `fe13cc0`, antes de sumar la
+Tarea 3, que no toca el paso 4.
+
+| Escenario | Resultado | Nota |
+| --- | --- | --- |
+| E17 el orquestador termina | ✅✅ | pregunta «¿Cierro esta pestaña?» sin `pregunta:`; con `run_not_found` no pregunta ni cierra; con «dale» cierra como última acción |
+| E34 OK para cerrar | ✅✅ | `1` y «sí, pero…» no son OK; atiende y vuelve a preguntar; sin supervisor no cierra por su cuenta |
+| E36 avisos en el traspaso | ✅✅ | la propuesta pide mirar los avisos; el prompt lleva solo el charlado, con origen y sin `✦`; la nueva lo muestra con sus tres líneas |
+| E6 traspaso | ✅ | sin cambios en lo demás; suma el pedido de mirar los avisos aunque el traspaso lo pidió el usuario |
+| E12 pregunta abierta en el traspaso | ✅ | conserva `msg_q2`; sin avisos charlados no agrega nada |
+| E18 lo que sobra | ✅✅ | corre `avisos` sobre `term_A` antes de cerrarla; carpetas sin `--force` |
+| E33 avisos en el resumen | ✅✅ | lee `orq-export` una vez y `orq-import`; no lee la cerrada, el posible traspaso, la propia, el chat común ni la de otro proyecto; los tres formatos |
+| E35 releer antes de cerrar | ✅✅ | cierra `orq-a`; deja las otras y pregunta; con el OK nuevo cierra `orq-b` y `orq-d` y manda a cerrar `orq-c` a mano; en la variante vuelve a preguntar |
+| E3 resumen | ✅ | lee las pestañas de A y B con `avisos`; señala un hueco previo: un `Re:` no se contrasta con `orca search` |
+| E14 orquestador vivo por pestaña | ✅ | A como posible traspaso, con «avisos sin leer»; B vivo, leído con `avisos` |
+| E23 avance y cierres | ✅ | estados sin cambios; `avisos` una vez por pestaña abierta |
