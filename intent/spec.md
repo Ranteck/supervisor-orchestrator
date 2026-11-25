@@ -9,7 +9,9 @@ Estado: aceptado
   supervisor o directamente en la pestaña".
 - REQ-3 MUST: Una pregunta que necesita decisión del usuario se hace en la pestaña y se manda al
   supervisor. Se responde en cualquiera de los dos: la respuesta llega al orquestador, y la dada
-  en la pestaña llega al supervisor citando la pregunta. Origen: Resultado esperado,
+  en la pestaña llega al supervisor citando la pregunta. La pregunta de si cierra su pestaña al
+  terminar se hace solo en la pestaña (cambiado 2026-11-25, aprobado por Denis: una respuesta por
+  Orca abriría un turno que borra los avisos). Origen: Resultado esperado,
   "en los dos casos la decisión le llega al supervisor".
 - REQ-4 MUST: Los orquestadores mandan solo alta, pregunta, decisión y cierre (terminó o
   abandonó); no reportan progreso. Origen: Restricciones, "alcanza con mensajes, checkpoints y
@@ -25,23 +27,25 @@ Estado: aceptado
   las sesiones vivas, y al hacer traspaso conserva su dirección. Origen: Resultado esperado,
   "conserva la dirección".
 - REQ-8 MUST: Tras el traspaso de un orquestador, la pestaña vieja se cierra cuando la nueva
-  confirma que tomó el trabajo, y el supervisor no recibe mensajes por eso. Origen: Resultado
+  confirma que tomó el trabajo, y el supervisor no recibe mensajes por eso. Al proponer el
+  traspaso, pide mirar los avisos de su pestaña (cambiado 2026-11-25, aprobado por Denis). Origen: Resultado
   esperado, "la pestaña anterior no queda viva"; Restricciones, "Hago handoff cerca del 30 % en el supervisor y del 40 % en un orquestador".
 - REQ-9 MUST: Sin supervisor activo, el orquestador trabaja como hoy y no crea uno. Hay uno por
   proyecto: un repo con todos sus worktrees. Si encuentra más de uno vivo en el mismo proyecto, le
   pregunta al usuario. Origen: Resultado esperado, "no es el único canal"; Cambios 2026-11-13.
 - REQ-10 MUST: El traspaso actual sigue igual sin supervisor y solo suma su dirección cuando hay
-  uno. Origen: Restricciones, "sin texto repetido entre skills".
+  uno, y los avisos que el usuario charló (cambiado 2026-11-25, aprobado por Denis). Origen: Restricciones, "sin texto repetido entre skills".
 - REQ-11 SHOULD: Al pasar su umbral de contexto (supervisor 30 %, orquestador 40 %), el agente
   propone el traspaso y espera aprobación. Origen: Restricciones, "Hago handoff cerca del 30 %
   en el supervisor y del 40 % en un orquestador".
 - REQ-12 MUST: Al terminar o abandonar un intent, el orquestador cierra los workers que siguen
   abiertos en su run y propone borrar los worktrees que creó y ya están mergeados (los borra con
-  OK); si el cierre sale sin `run_not_found`, cierra su pestaña como última acción y, si no, le
-  muestra el resultado al usuario. Origen: Resultado
+  OK); si el cierre sale sin `run_not_found`, cierra su pestaña como última acción tras el OK del
+  usuario (cambiado 2026-11-25, aprobado por Denis) y, si no, le muestra el resultado al usuario. Origen: Resultado
   esperado, "la pestaña anterior no queda viva" (agregado 2026-11-18, aprobado por Denis).
 - REQ-13 MUST: El resumen del supervisor lista lo que sobra (pestañas de orquestadores cerrados
-  que siguen abiertas y worktrees de intents terminados) y, con un solo OK del usuario, lo cierra;
+  que siguen abiertas y worktrees de intents terminados) y, con un solo OK del usuario, lo cierra,
+  releyendo los avisos de cada pestaña antes de cerrarla (cambiado 2026-11-25, aprobado por Denis);
   si algo no se puede cerrar, sigue con el resto y lo informa.
   Origen: Resultado esperado, "propone acciones y pide aprobación" (agregado 2026-11-18,
   aprobado por Denis).

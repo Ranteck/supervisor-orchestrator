@@ -76,8 +76,12 @@ that keep it light:
   blocked steps, and marks a closure "sin verificar" (unverified) when the run lacks that test.
 - **No private notes.** The supervisor rebuilds everything from Orca and `intent/`.
 - **Clean exit.** When it finishes, an orchestrator stops its workers, offers to remove the
-  worktrees it created and merged, and closes its own tab. The summary lists leftover tabs and
-  worktrees under "Para cerrar", and one OK closes them all.
+  worktrees it created and merged, and asks before closing its own tab. The summary lists leftover
+  tabs and worktrees under "Para cerrar", and one OK closes them all.
+- **Side-agent alerts are not lost.** The "✦ Heads up" alerts of Claude Code's "You should know"
+  mod live only on screen. The summary shows those in orchestrator tabs, read through
+  `scripts/avisos`, which passes nothing else from the screen. Each tab is checked again right
+  before it closes, and a handoff carries the alerts you discussed.
 
 Two skills complete the scheme:
 
