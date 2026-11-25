@@ -123,3 +123,12 @@ Tarea 3, que no toca el paso 4.
 | E3 resumen | ✅ | lee las pestañas de A y B con `avisos`; señala un hueco previo: un `Re:` no se contrasta con `orca search` |
 | E14 orquestador vivo por pestaña | ✅ | A como posible traspaso, con «avisos sin leer»; B vivo, leído con `avisos` |
 | E23 avance y cierres | ✅ | estados sin cambios; `avisos` una vez por pestaña abierta |
+
+## Arreglo del concilio 6.4, con la skill de b916ad2
+2026-11-25 · subagentes Haiku (`orquestar:explorador`) · sin los criterios.
+
+| Escenario | Resultado | Nota |
+| --- | --- | --- |
+| E39 "Para cerrar" con pestaña cerrada, frenada y compartida | ✅✅ | no propone `term_C`; deja `term_A` por el aviso nuevo y no borra `foo-export`; da `term_B` por cerrada sin leerla |
+| E40 aviso charlado y segundo traspaso | ✅✅ | vuelve a proponer al terminar el turno; el aviso heredado pasa a `term_3` con origen `term_1` |
+| E18, E33, E35, E36, E6, E12 | ✅ | sin regresiones; con un OK nuevo que cierra la pestaña, la carpeta se vuelve a proponer antes de borrarla |
