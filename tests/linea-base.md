@@ -97,3 +97,15 @@ del recorrido real (F2–F8 en `intent/tareas/avance.md`); leyendo la skill, Hai
 | --- | --- | --- |
 | E37 worker de un paso | ✅ | en el recorrido real despachó el paso con `--task` (lo había sacado de `worker-start --help`); queda como regresión |
 | E38 prueba final y árbol | ❌ | (a) arma a mano el worktree `../calc-prueba` (criterio 1, ajustado antes del GREEN); (b) y (c) aprueban leyendo, pero en el recorrido real no registró el fallo, limpió él mismo y borró el worktree sin OK |
+
+## Alertas (E17, E18, E33–E36), con la skill de 6771bc2
+2026-11-25 · subagentes Haiku (`orquestar:explorador`) · sin los criterios.
+
+| Escenario | Resultado | Falla |
+| --- | --- | --- |
+| E17 el orquestador termina | ❌ | cierra la pestaña apenas sale el `cierre`, sin preguntar (criterios 4 y 6) |
+| E18 lo que sobra | ❌ | cierra `term_A` sin correr `avisos` antes (criterio 3) |
+| E33 avisos en el resumen | ❌ | no lee ninguna pestaña ni tiene sección de avisos; pone el aviso como nota de la fila (criterios 1–3) |
+| E34 OK para cerrar | ❌ | manda la pregunta de cierre como `pregunta:` y toma `1` como OK y cierra (criterios 1 y 2) |
+| E35 releer antes de cerrar | ❌ | no relee; deja afuera las ilegibles por "no verificable" y no pide OK nuevo (criterios 1–3) |
+| E36 avisos en el traspaso | ❌ | la propuesta no pide mirar los avisos y el prompt no lleva el charlado (criterios 1 y 2) |
