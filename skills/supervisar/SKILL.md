@@ -52,12 +52,34 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    `completed` no se puede leer, "no verificable". Un `abandonado` figura abandonado. Nunca crees
    tareas. En "Propuestas", proponé archivar cada intent que figure terminado. Nunca lo archives.
 
+   **Avisos:** por cada alta, con o sin `cierre:`, tomá el remitente (`from`) de su último mensaje
+   en tu inbox (`run:<id>`). Si sigue en `orca terminal list`, leé esa pestaña con el filtro
+   `avisos`: `orca terminal read --terminal <t> --screen --json | python3 <carpeta de esta skill>/scripts/avisos`
+   (cada pestaña se lee una sola vez aunque la compartan dos altas); nunca leas la propia,
+   pestañas cerradas, la de un posible traspaso, chats comunes, las de otros proyectos ni
+   remitentes de los inbox de las altas (respuestas y workers). Ese comando es el único modo de
+   leer una pantalla: nunca la leas sin ese filtro, y solo su salida entra al contexto (imprime los
+   avisos, nada si no hay, o `no se pudo leer`); no respondas ni descartes avisos, no escribas en
+   otra pestaña ni leas el archivo del mod. Mostrá en "Avisos" cada aviso o `no se pudo leer` con
+   su pestaña y sus intents, y cada `posible traspaso` con su run e intent como
+   `avisos sin leer (posible traspaso)`.
+
    En "Para cerrar" van las pestañas de orquestadores con `cierre:` que siguen en
    `orca terminal list` y la carpeta de su alta, salvo la principal del repo, si no tiene sesiones
-   vivas en `orca worktree ps` y su intent no figura "sin verificar" ni "no verificable"; cada una con su comando. Con un solo OK del usuario, corré todos
-   sin otra confirmación por cada uno; antes de borrar una carpeta, confirmá que sigue sin
-   sesiones, y usá `worktree rm` sin `--force`. Si alguno falla, seguí con el resto y decí cuál
-   quedó y por qué.
+   vivas en `orca worktree ps` y su intent no figura "sin verificar" ni "no verificable"; cada una
+   con su comando. El OK vale solo para los ítems de esa lista y los corre todos sin otra
+   confirmación por cada uno, salvo lo siguiente:
+   - antes de cada `terminal close` (aunque la pestaña haya mandado otro mensaje después del
+     resumen), corré `avisos`. Si da solo avisos ya mostrados en el resumen o nada, cerrala; si da
+     un aviso nuevo o `no se pudo leer`, dejala abierta, mostralo, preguntá si la cerrás y seguí
+     con el resto;
+   - si responde que no, dejala abierta; ante un OK nuevo a esa pregunta, volvé a correr `avisos`:
+     cerrala si da solo avisos ya mostrados (incluidos los que acabás de mostrar) o nada; si da
+     otro aviso nuevo, dejala abierta, mostralo y volvé a preguntar. Si da `no se pudo leer`,
+     dejala abierta: si ya había fallado la relectura anterior, decile que la cierre a mano; si
+     no, mostralo y volvé a preguntar;
+   - antes de borrar una carpeta, confirmá que sigue sin sesiones, y usá `worktree rm` sin
+     `--force`. Si falla, seguí con el resto y decí cuál quedó y por qué.
 5. **Ideas nuevas:** decí a qué intent de tu proyecto van o si piden uno nuevo, y proponé el paso
    siguiente; si son de otro proyecto, decilo y proponé llevarlas al supervisor de ese proyecto. Para
    abrir un orquestador aprobado, usá `handoff-clear` con la línea

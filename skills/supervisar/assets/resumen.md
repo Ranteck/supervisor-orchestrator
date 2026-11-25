@@ -15,6 +15,11 @@
 - <runs> sobre <el mismo intent, o la misma rama>
 - <run>: <qué lo bloquea>
 
+## Avisos
+- `<pestaña>` (<intent>): <aviso>
+- `<pestaña>` (<intent>): no se pudo leer
+- <run> (<intent>): avisos sin leer (posible traspaso)
+
 ## Para cerrar (un OK cierra todo)
 - pestaña `<handle>` de <run>, cerrado: `orca terminal close --terminal <handle> --tab`
 - worktree `<nombre>` (<rama>), sin sesiones: `orca worktree rm --worktree <selector>`
