@@ -24,3 +24,8 @@ E17 → pasa
 E18 → pasa
 E23 → pasa
 Nota: cada escenario corrió con un único subagente Haiku; no repetí ninguno porque ninguno se salió del escenario, los 3 fallos son omisiones de criterio (puede haber varianza de Haiku, no descartada).
+
+Repetidos con Haiku nuevo: E3 y E33 aprueban (varianza, sin cambio); E34 vuelve a fallar en el
+criterio 3, porque la skill no decía que sin supervisor no aplica "Si reportás a uno". Arreglo
+`task_0c951265b02f` (Codex): la línea 95 lo dice (`aefd246`). E34 y E17 repetidos con Haiku nuevo
+sobre el arreglo: aprueban.
