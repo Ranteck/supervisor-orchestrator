@@ -92,7 +92,7 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 ## Si reportás a uno
 
 Hay supervisor si el prompt trae "Supervisor: run `<id>`" o si existe el archivo `run` de tu
-repo; si difieren, vale el archivo, y tu memoria no cuenta. Si no hay, trabajá como siempre y no crees uno.
+repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin supervisor, salteá toda esta sección (incluida la pregunta de cierre del paso 6), trabajá como siempre y no crees uno.
 
 1. **Tu run:** si `orca orchestration run-current` da `none` o un run cuyo `objective` es otro
    intent, `orca orchestration run-create --objective "<intent>"`. Es tu único run: los workers y concilios
