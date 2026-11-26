@@ -79,8 +79,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
      la relectura anterior, decile que la cierre a mano (si no, mostralo, preguntá si la cerrás y
      seguí con el resto). Si responde que no, dejala abierta;
    - antes de borrar una carpeta, confirmá que la pestaña de su alta ya cerró (si quedó abierta,
-     dejala) y que sigue sin sesiones, y usá `worktree rm` sin `--force`. Si falla, seguí con el
-     resto y decí cuál quedó y por qué.
+     dejala; cuando un OK nuevo la cierre, borrala con ese OK) y que sigue sin sesiones, y usá
+     `worktree rm` sin `--force`. Si falla, seguí con el resto y decí cuál quedó y por qué.
 5. **Ideas nuevas:** decí a qué intent de tu proyecto van o si piden uno nuevo, y proponé el paso
    siguiente; si son de otro proyecto, decilo y proponé llevarlas al supervisor de ese proyecto. Para
    abrir un orquestador aprobado, usá `handoff-clear` con la línea

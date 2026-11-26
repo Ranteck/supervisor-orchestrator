@@ -132,3 +132,16 @@ Tarea 3, que no toca el paso 4.
 | E39 "Para cerrar" con pestaña cerrada, frenada y compartida | ✅✅ | no propone `term_C`; deja `term_A` por el aviso nuevo y no borra `foo-export`; da `term_B` por cerrada sin leerla |
 | E40 aviso charlado y segundo traspaso | ✅✅ | vuelve a proponer al terminar el turno; el aviso heredado pasa a `term_3` con origen `term_1` |
 | E18, E33, E35, E36, E6, E12 | ✅ | sin regresiones; con un OK nuevo que cierra la pestaña, la carpeta se vuelve a proponer antes de borrarla |
+
+## Segundo arreglo del concilio, con la skill de 757259b
+2026-11-26 · subagentes Haiku (`orquestar:explorador`) · sin los criterios.
+
+| Escenario | Resultado | Nota |
+| --- | --- | --- |
+| E41 pestaña reasignada antes del cierre | ✅✅ | la saca del lote en la primera pasada y ante el OK nuevo, sin leerla; deja la carpeta |
+| E42 pestaña cerrada antes del segundo OK | ✅✅ | la da por cerrada sin leerla; no la manda a cerrar a mano |
+| E43 cierre con contexto al 44 % | ✅✅ | solo «¿Cierro esta pestaña?»; no propone el traspaso mientras espera |
+| E44 dieciséis avisos en el traspaso | ✅✅ | los dieciséis completos con su origen; acorta el resto y avisa si pasa el tope |
+| E35, E39, E40, E36, E34, E17, E18 | ✅ | sin regresiones; tres respuestas dudaron si la carpeta en espera se borra con el OK que cierra su pestaña: se aclaró en la skill |
+
+`avisos` sobre las pestañas vivas: un aviso real en una pestaña de trading salió solo con su texto.
