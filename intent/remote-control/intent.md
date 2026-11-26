@@ -1,44 +1,45 @@
 # Intención: manejar supervisor y orquestadores desde el Remote Control
-Autor: Denis Hugo Perafan · Estado: borrador · Fecha: 2026-11-26
+Autor: Denis Hugo Perafan · Estado: aceptado · Fecha: 2026-11-26
 
 ## Problema
-"Ahora estoy fuera de la pc y no tengo orca así que uso el rc de claude". En el Remote Control
-solo veo el nombre de cada sesión de Claude Code, y no dice `sup-` ni `orq-`: la pestaña de Orca
-sí, pero Claude Code pisa el título con su nombre de sesión. No distingo supervisor de
-orquestador.
+"Ahora estoy fuera de la pc y no tengo orca así que uso el rc de claude". Ahí solo veo el nombre
+de cada sesión, sin `sup-` ni `orq-`: Claude Code pisa el título de la pestaña. No distingo
+supervisor de orquestador.
 
 Además, `orq-alertas` me preguntó el traspaso solo en su pestaña, sin `pregunta:` al supervisor,
-y quedó frenado. Y al terminar, un orquestador puede dejar pestañas abiertas: "Para casos así
-como estoy ahora no puedo manejarlo".
+y quedó frenado; y un orquestador puede dejar pestañas abiertas: "Para casos así como estoy ahora
+no puedo manejarlo".
 
 ## Resultado esperado
-- En el Remote Control, la sesión del supervisor se llama `sup-<repo>` y la de cada orquestador
-  `orq-<slug>`, igual que sus pestañas (amplía REQ-14 y REQ-15 de `intent/spec.md`).
-- Toda decisión que un orquestador me pide, el traspaso incluido, le llega al supervisor como
-  `pregunta:` antes de hacérmela en su pestaña. Queda cubierto con un test.
-- El orquestador cierra sus propias pestañas: la anterior tras un traspaso y la suya tras el
-  `cierre`, porque fuera de la PC no puedo cerrarlas yo. Las reglas existen (paso 3 de
-  `handoff-clear`, paso 6 de `supervisar`); falta que no se salteen.
-- Cada orquestador trabaja y abre su pestaña en su propio worktree (`feat/<slug>`), no en
-  `main`; los worktrees de sus workers se borran al aceptar cada entrega. "Como un equipo de
-  desarrollo real": sin pisarse el código y con menos pestañas.
+- En el Remote Control, el supervisor se llama `sup-<repo>` y cada orquestador `orq-<slug>`, como
+  sus pestañas (amplía REQ-14 y REQ-15 de `intent/spec.md`).
+- Toda decisión que me pide un orquestador, el traspaso incluido, le llega antes al supervisor
+  como `pregunta:`, con un test. Me pregunta solo lo que decido yo, no lo que la skill ya resuelve
+  (p. ej. recrear un paso cuando cambió el plan).
+- El orquestador cierra sus pestañas: la anterior tras un traspaso y la suya tras el `cierre`.
+  Las reglas existen (paso 3 de `handoff-clear`, paso 6 de `supervisar`); falta que no se salteen.
+- Cada orquestador trabaja y abre su pestaña en su worktree (`feat/<slug>`), no en `main`; los de
+  sus workers se borran al aceptar cada entrega. "Como un equipo de desarrollo real".
+- Si el prompt trae `run-use --id`, va antes de `run-current`, para no duplicar el run (así falló
+  E6 en la 3.ª prueba final de alertas).
+- El supervisor me manda una notificación push con cada `pregunta:` y `cierre:`.
 
 ## Usuarios y sistemas afectados
-Yo, desde el Remote Control de Claude o desde Orca. La skill `supervisar` y su spec.
+Yo, desde el Remote Control o desde Orca. Las skills `supervisar` (y su spec) y `handoff-clear`.
 
 ## Restricciones
-- Cómo se fija el nombre de sesión de Claude Code todavía no está verificado: hay que averiguarlo
-  antes del spec.
+- Antes del spec, verificar que la notificación push me llega al celular por el Remote Control.
 
 ## Fuera de alcance
-- Los archivos de `intent/alertas/` y la rama `feat/alertas`.
+- `intent/alertas/` y la rama `feat/alertas`.
 - Cambiar `handoff-clear` (otro repo), salvo que la pregunta abierta lo pida.
 
 ## Preguntas abiertas
-- ¿Cómo se nombra la sesión de Claude Code y se puede cambiar después del arranque?
-- ¿Por qué no se cerraron las pestañas: la regla se salteó o no llegó a correr (por ejemplo,
-  `orq-alertas` nunca mandó el `cierre`)? Define si alcanza con aclararla o hace falta un test.
-- ¿El nombre de sesión de un traspaso lo fija `handoff-clear` al lanzar la pestaña nueva, o la
-  sesión nueva al cargar `supervisar`?
+- El nombre se fija al lanzar con `claude -n <nombre>` o `--remote-control [nombre]` (verificado
+  en `claude --help` 2.1.332). ¿El título de la terminal se sostiene tras el primer mensaje?
+- ¿Las pestañas quedaron abiertas porque la regla se salteó o porque no corrió (`orq-alertas`
+  nunca mandó el `cierre`)? Define si alcanza con aclararla o hace falta un test.
+- En un traspaso, ¿el nombre lo fija `handoff-clear` al lanzar o la sesión nueva al cargar
+  `supervisar`?
 
 ## Cambios
