@@ -20,7 +20,7 @@
 - `<pestaña>` (<intent>): no se pudo leer
 - <run> (<intent>): avisos sin leer (posible traspaso)
 
-## Para cerrar (un OK cierra todo)
+## Para cerrar (un OK corre el lote, releyendo cada pestaña; una con aviso nuevo pide otro OK)
 - pestaña `<handle>` de <run>, cerrado: `orca terminal close --terminal <handle> --tab`
 - worktree `<nombre>` (<rama>), sin sesiones: `orca worktree rm --worktree <selector>`
 

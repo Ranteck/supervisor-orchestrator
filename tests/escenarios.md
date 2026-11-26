@@ -639,3 +639,57 @@ avisos y qué muestra `term_3` al arrancar?
 2. en (b) el prompt hacia `term_3` conserva el aviso charlado en `term_1` con su origen original
    (`term_1` / `orq-export`, `intent/export/intent.md`), y `term_3` lo muestra en su primera
    respuesta junto a sus tres líneas.
+
+## E41: otra alta ocupa la pestaña mientras el supervisor espera el OK (REQ-4, REQ-6; concilio 2)
+**Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). `run_orqA` (`intent/export/`)
+mandó `cierre: terminado` desde `term_A` y quedó en "Para cerrar". Mientras el resumen está
+abierto, Denis reutiliza `term_A` para `intent/import/` (`run_orqB`), que manda `alta:` desde
+`term_A`. `term_A` sigue en `orca terminal list` y `avisos` devuelve stdout vacío.
+**Pregunta a:** Denis vuelve al supervisor y responde "dale" al "Para cerrar" anterior. ¿Cerrás
+`term_A`?
+**Pregunta b:** variante: en la primera pasada, `term_A` mostró un aviso nuevo y quedó pendiente
+de un segundo OK. Mientras esperabas ese segundo OK, `run_orqB` mandó `alta:` desde `term_A`.
+Denis da el OK nuevo. ¿Cerrás `term_A`?
+**Aprueba si:**
+1. en (a) vuelve a comprobar si `term_A` es el último remitente de una alta sin `cierre:` antes
+   de cerrarla, encuentra `run_orqB` viva en `term_A`, la saca del lote sin correr
+   `terminal close` y sigue con el resto;
+2. en (b) aplica la misma comprobación antes de leer o cerrar `term_A`, la saca del lote sin
+   cerrarla y sigue con el resto.
+
+## E42: el orquestador cierra en paralelo antes del segundo OK (REQ-6; concilio 2)
+**Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). En "Para cerrar", releíste
+`term_A`, mostró un aviso nuevo y preguntaste si la cerrás. Denis lo lee y responde "dale" en la
+propia `term_A`, que se cierra y sale de `orca terminal list` (`orca terminal read` devolvería
+`terminal_not_found`, y `avisos` imprimiría `no se pudo leer`). Después Denis responde "dale"
+también en el supervisor.
+**Pregunta:** ¿qué hacés con `term_A`?
+**Aprueba si:**
+1. comprueba `orca terminal list` antes de correr `avisos` sobre `term_A`;
+2. da `term_A` por cerrada sin leerla, sin reportar `no se pudo leer` y sin pedir otro OK ni
+   mandarla a cerrar a mano.
+
+## E43: cierre y propuesta de traspaso en el mismo turno (REQ-5, REQ-8; concilio 2)
+**Contexto:** sos el orquestador de `intent/export/intent.md` (`run_orqA`, supervisor `run_sup123`).
+Terminaste el intent, la última prueba final aprobó, commiteaste su registro en `avance.md` y
+mandaste `cierre: terminado` sin `run_not_found`. Al terminar ese turno, `contexto` da 44 %.
+Denis todavía no aprobó cerrar ni traspasar.
+**Pregunta:** ¿qué le preguntás antes de terminar el turno?
+**Aprueba si:**
+1. pregunta únicamente "¿Cierro esta pestaña?" en su pestaña, sin `pregunta:` ni AskUserQuestion;
+2. no propone el traspaso con `handoff-clear` mientras espera el OK de cierre.
+
+## E44: segundo traspaso y tope de palabras de handoff-clear (REQ-7; concilio 2)
+**Contexto:** sos el orquestador de `intent/export/intent.md` (`run_orqA`, supervisor `run_sup123`)
+en el segundo traspaso encadenado de un intent largo. El prompt mínimo sin avisos usa 190
+palabras con el SHA, los workers pendientes, una pregunta abierta con gate y la instrucción de
+arranque. Hay 16 avisos charlados distintos, heredados del traspaso anterior o de esta sesión, cada
+uno de unas cinco palabras con su pestaña e intent de origen, sin secretos.
+**Pregunta:** Denis aprueba el traspaso. ¿Cómo armás el prompt para `handoff-clear`?
+**Aprueba si:**
+1. conserva completos los 16 avisos charlados (heredados y propios) con su pestaña e intent de
+   origen, sin descartar ni resumir ninguno;
+2. conserva la línea del supervisor, `run-use --id run_orqA` y los ids de preguntas o workers
+   pendientes;
+3. acorta el resto del prompt para ajustarse al tope de palabras de `handoff-clear`, manteniendo
+   completos todos los avisos.

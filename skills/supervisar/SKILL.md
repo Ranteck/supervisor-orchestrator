@@ -70,15 +70,14 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    vivas en `orca worktree ps` y su intent no figura "sin verificar" ni "no verificable"; cada una
    con su comando. El OK vale solo para los ítems de esa lista y los corre todos sin otra
    confirmación por cada uno, salvo lo siguiente:
-   - antes de cada `terminal close`, si la pestaña ya no está en `orca terminal list`, dala por
-     cerrada; si sigue (aunque haya mandado otro mensaje después del resumen), corré `avisos`. Si
-     da solo avisos ya mostrados en el resumen o nada, cerrala; si da un aviso nuevo o
-     `no se pudo leer`, dejala abierta, mostralo, preguntá si la cerrás y seguí con el resto;
-   - si responde que no, dejala abierta; ante un OK nuevo a esa pregunta, volvé a correr `avisos`:
-     cerrala si da solo avisos ya mostrados (incluidos los que acabás de mostrar) o nada; si da
-     otro aviso nuevo, dejala abierta, mostralo y volvé a preguntar. Si da `no se pudo leer`,
-     dejala abierta: si ya había fallado la relectura anterior, decile que la cierre a mano; si
-     no, mostralo y volvé a preguntar;
+   - antes de cada `terminal close` (en la primera pasada y ante cada OK nuevo): si la pestaña ya
+     no está en `orca terminal list`, dala por cerrada; si es el último remitente de una alta sin
+     `cierre:`, sacala del lote y seguí; recién después, corré `avisos` (aunque haya mandado otro
+     mensaje después del resumen). Cerrala si da solo avisos ya mostrados (en el resumen o en la
+     relectura anterior) o nada; si da un aviso nuevo, dejala abierta, mostralo, preguntá si la
+     cerrás y seguí con el resto; si da `no se pudo leer`, dejala abierta y, si ya había fallado
+     la relectura anterior, decile que la cierre a mano (si no, mostralo, preguntá si la cerrás y
+     seguí con el resto). Si responde que no, dejala abierta;
    - antes de borrar una carpeta, confirmá que la pestaña de su alta ya cerró (si quedó abierta,
      dejala) y que sigue sin sesiones, y usá `worktree rm` sin `--force`. Si falla, seguí con el
      resto y decí cuál quedó y por qué.
@@ -124,8 +123,9 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si no hay, trabajá 
    `supervisar`", los ids de las preguntas sin respuesta y, si los hubo, los avisos que el
    usuario charló en el intent (en texto propio, sin `✦` ni secretos, con su pestaña e intent de
    origen; los heredados de un traspaso anterior conservan el suyo), y la pestaña nueva los
-   muestra con su origen en su primera respuesta, junto a sus tres líneas; si no hubo, nada. Al
-   supervisor no le avisás.
+   muestra con su origen en su primera respuesta, junto a sus tres líneas; si no hubo, nada. Si
+   los avisos no entran en el tope de palabras de `handoff-clear`, van completos y acortás el
+   resto del prompt. Al supervisor no le avisás.
 6. **Al terminar o abandonar el intent**, antes del `cierre`: pará con
    `orca orchestration worker-stop --dispatch <id>` cada worker que
    `orca orchestration worker-list --run <tu run>` muestre sin `released`, y proponé borrar los
@@ -183,9 +183,10 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si no hay, trabajá 
 ## Contexto
 
 Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré
-`python3 ~/.claude/skills/handoff-clear/scripts/contexto`. Con 30 % (supervisor) o 40 %
-(orquestador) o más, proponé el traspaso con `handoff-clear`; si sos un orquestador con
-supervisor, pedile al usuario que mire los avisos de tu pestaña antes de aprobarlo (si antes
-charla uno o pide otra cosa, respondé y volvé a proponer el traspaso al terminar ese turno). El
-supervisor pasa su run como la orquestación en curso (el prompt lleva `run-use --id <tu run>`) y
-dice "Sos el supervisor; cargá `supervisar`" en vez de la línea "Supervisor: run".
+`python3 ~/.claude/skills/handoff-clear/scripts/contexto`. Mientras esperás el OK de la pregunta
+de cierre del paso 6, no propongas el traspaso. Con 30 % (supervisor) o 40 % (orquestador) o
+más, proponé el traspaso con `handoff-clear`; si sos un orquestador con supervisor, pedile al
+usuario que mire los avisos de tu pestaña antes de aprobarlo (si antes charla uno o pide otra cosa,
+respondé y volvé a proponer el traspaso al terminar ese turno). El supervisor pasa su run como la
+orquestación en curso (el prompt lleva `run-use --id <tu run>`) y dice "Sos el supervisor; cargá
+`supervisar`" en vez de la línea "Supervisor: run".

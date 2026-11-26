@@ -17,6 +17,7 @@ class AvisosTest(unittest.TestCase):
             "tres-continuaciones": "Revisá estos puntos: Punto 1. Punto 2. Punto 3.\n",
             "prompt-minimo": "Revisá el índice.\n",
             "separador-con-titulo": "Revisá el índice.\n",
+            "real-forma-con-titulo": "Revisá el índice antes de publicar.\n",
             "token-arriba": "Revisá el índice.\n",
             "chat": "",
             "draft": "",
@@ -34,6 +35,10 @@ class AvisosTest(unittest.TestCase):
             "mas-de-tres-continuaciones": "",
             "encabezado-vacio": "",
             "no-imprimible": "",
+            "fake-frame-width": "",
+            # Límite conocido sin señal externa de Orca: copia exacta de un marco válido
+            # con barra de estado sintética, que Claude Code no produce debajo del prompt activo.
+            "fake-frame-status": "FILA_AJENA_0\n",
             "angosta": "Revisá el índice de clientes.\n",
             "stream": UNREADABLE,
             "screen-unavailable": UNREADABLE,

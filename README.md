@@ -77,11 +77,14 @@ that keep it light:
 - **No private notes.** The supervisor rebuilds everything from Orca and `intent/`.
 - **Clean exit.** When it finishes, an orchestrator stops its workers, offers to remove the
   worktrees it created and merged, and asks before closing its own tab. The summary lists leftover
-  tabs and worktrees under "Para cerrar", and one OK closes them all.
-- **Side-agent alerts are not lost.** The "✦ Heads up" alerts of Claude Code's "You should know"
-  mod live only on screen. The summary shows those in orchestrator tabs, read through
-  `scripts/avisos`, which passes nothing else from the screen. Each tab is checked again right
-  before it closes, and a handoff carries the alerts you discussed.
+  tabs and worktrees under "Para cerrar"; one OK runs the batch after rechecking each tab, and any
+  tab with a new or unreadable alert stays open and asks for another OK.
+- **Side-agent alerts are surfaced across summary, close and handoff.** The "✦ Heads up" alerts of
+  Claude Code's "You should know" mod live only on screen and are cleared by any new turn. The
+  summary shows those visible in orchestrator tabs, read through `scripts/avisos`, which passes
+  nothing else from the screen. Each tab is rechecked right before it closes (asking for another
+  OK if a new alert appeared), and a handoff reminds you to check them and carries the alerts you
+  discussed.
 
 Two skills complete the scheme:
 
