@@ -1,79 +1,90 @@
 # Spec: remote-control (desde intent/remote-control/intent.md 2026-11-26)
 Estado: borrador
 
-Todos los orígenes son puntos de "Resultado esperado" del intent.
+Los orígenes son puntos de "Resultado esperado" del intent. "Con supervisor" es como lo define la
+skill: el prompt trae "Supervisor: run" o existe el archivo `run` del repo.
 
 ## Requisitos
-- REQ-1 MUST: Toda sesión que abre un traspaso o un supervisor arranca con nombre: `sup-<repo>`
-  el supervisor y, si su prompt trae supervisor, `orq-<slug>` el orquestador (amplía REQ-14 y
-  REQ-15 de `intent/spec.md`). Origen: "el supervisor se llama `sup-<repo>`".
-- REQ-2 SHOULD: Un supervisor u orquestador que no viene de un traspaso le da al usuario, en su
-  primera respuesta, la línea `/rename <nombre>`. Origen: el mismo.
-- REQ-3 MUST: Toda decisión que el orquestador le pide al usuario, el traspaso y su perfil
-  incluidos, sale como `pregunta:` al supervisor antes de hacerse en su pestaña. Origen: "Toda
-  decisión […] le llega antes al supervisor".
-- REQ-4 MUST: El orquestador no pregunta lo que la skill resuelve: si los pasos del run no
-  coinciden con el `plan.md` aceptado, cancela los que sobran o cambiaron y crea los nuevos.
-  Origen: "no lo que la skill ya resuelve".
-- REQ-5 MUST: El orquestador cierra la pestaña anterior tras un traspaso y la suya tras el
-  `cierre`, con un test para cada cierre. Origen: "falta que no se salteen".
-- REQ-6 MUST: Con supervisor, el orquestador trabaja y abre su pestaña en `feat/<slug>`, creado
-  desde `main`; si arranca en el worktree principal, pregunta el traspaso ahí. Al aceptar una
-  entrega mergeada, borra el worktree de ese worker sin `--force` e informa si falla. Origen:
-  "en su worktree (`feat/<slug>`), no en `main`".
-- REQ-7 MUST: Si el prompt trae `run-use --id <run>`, el orquestador lo corre antes de
-  `run-current` y no crea otro run. Origen: "para no duplicar el run".
-- REQ-8 MUST: Por cada `pregunta:` o `cierre:` que recibe, el supervisor manda una push de una
-  línea con el orquestador y la pregunta o el resultado. Origen: "una notificación push".
+- REQ-1 MUST: Con supervisor, la sesión que abre un traspaso o el supervisor arranca con nombre
+  `sup-<repo>` u `orq-<slug>` (`orq-<repo>` el intent raíz), y el Remote Control la muestra así
+  desde el arranque. La pestaña de Orca sigue con REQ-14 y REQ-15 raíz. Origen: "el supervisor
+  se llama `sup-<repo>`".
+- REQ-2 SHOULD: Un supervisor, o un orquestador con supervisor, cuyo prompt no trae `run-use --id`
+  ni "Supervisor: run" le da al usuario, en su primera respuesta, `/rename <nombre>`. Origen: el
+  mismo.
+- REQ-3 MUST: Con supervisor, toda decisión que el orquestador pide, el traspaso y su perfil
+  incluidos, sale antes como `pregunta:`, y el traspaso espera la respuesta. Única excepción: si
+  cierra su pestaña tras el `cierre` (REQ-5 de `intent/alertas/spec.md`). Si el envío da
+  `run_not_found`, pregunta solo en su pestaña. Origen: "Toda decisión […] le llega antes".
+- REQ-4 MUST: Con supervisor y `plan.md` aceptado, si los pasos del run no coinciden con el plan,
+  el orquestador crea los que faltan y cancela los que sobran o cambiaron sin preguntar; si uno a
+  cancelar tiene un worker vivo o un gate abierto, manda antes `pregunta:`. Origen: "no lo que la
+  skill ya resuelve".
+- REQ-5 MUST: Las reglas de cierre de pestañas (REQ-8 y REQ-12 raíz, REQ-5 de alertas) se cumplen
+  de punta a punta. Origen: "falta que no se salteen".
+- REQ-6 MUST: Con supervisor, el orquestador trabaja en `feat/<slug>`, creado desde la rama
+  principal o reusado si existe. El supervisor abre ahí la pestaña de un orquestador aprobado. Si
+  el orquestador arranca en el worktree principal, pregunta el traspaso a `feat/<slug>`: con un
+  sí, la sesión nueva manda un alta nuevo y el supervisor usa el alta más reciente de cada run;
+  con un no, sigue donde está. Al aceptar una entrega ya integrada en su rama, borra el worktree
+  de ese worker sin `--force` y, si falla, lo dice en su pestaña; los demás, pruebas finales
+  incluidas, siguen REQ-12 raíz. Origen: "en su worktree (`feat/<slug>`), no en `main`".
+- REQ-7 MUST: Si su prompt trae `run-use --id <run>`, el orquestador lo corre antes de
+  `run-current` y no crea otro run; si falla, se lo dice al usuario y no da la toma por hecha.
+  Origen: "para no duplicar el run".
+- REQ-8 MUST: Por cada `pregunta:` o `cierre:` que recibe, el supervisor intenta una push de una
+  línea con `orq-<slug>` y la pregunta o el resultado; lo demás sigue como hoy. Origen: "una
+  notificación push".
 
 ## Capacidades y escenarios
 ### Nombre (REQ-1, REQ-2)
-- GIVEN el repo `foo` con supervisor y un orquestador de `intent/export/intent.md`
-- WHEN hace su traspaso
-- THEN la pestaña nueva arranca con `-n orq-export` y el Remote Control la muestra así
-- GIVEN un supervisor lanzado a mano
-- THEN su primera respuesta trae `/rename sup-foo`
+- GIVEN el repo `foo` con supervisor y el intent `intent/export/intent.md`, WHEN el orquestador
+  hace su traspaso o el supervisor lo abre, THEN el Remote Control muestra `orq-export`; tras el
+  traspaso del supervisor, `sup-foo`.
+- GIVEN un supervisor lanzado a mano, THEN da `/rename sup-foo`; sin supervisor, un orquestador
+  no nombra la sesión ni sugiere `/rename`.
 
-### Traspaso como pregunta (REQ-3)
-- GIVEN un orquestador con supervisor al 40 % de contexto
-- WHEN propone el traspaso
-- THEN manda `pregunta:` al supervisor y después pregunta en su pestaña
+### Preguntas (REQ-3)
+- GIVEN un orquestador con supervisor al 40 %, WHEN propone el traspaso, THEN manda `pregunta:`,
+  pregunta en su pestaña y no lanza nada hasta la respuesta, venga del supervisor o de la pestaña.
+- GIVEN un rechazo, THEN sigue en su pestaña; GIVEN `run_not_found`, THEN pregunta solo ahí.
 
 ### Plan cambiado (REQ-4)
-- GIVEN un `plan.md` aceptado con una tarea que no está en los pasos del run
-- WHEN el orquestador retoma
-- THEN crea el paso sin `pregunta:`
+- GIVEN un `plan.md` aceptado con una tarea nueva, otra cambiada y otra quitada, WHEN el
+  orquestador retoma, THEN crea y cancela los pasos sin `pregunta:`; GIVEN un paso a cancelar con
+  un worker vivo, THEN manda `pregunta:` antes.
 
 ### Cierre de pestañas (REQ-5)
-- GIVEN un traspaso cuya pestaña nueva retomó el run
-- THEN la vieja se cierra cuando `run-current` da `none`
-- GIVEN un `cierre` enviado sin `run_not_found`
-- THEN la pestaña del orquestador se cierra como última acción
+- GIVEN un traspaso cuya pestaña nueva retomó el run, THEN la vieja se cierra cuando
+  `run-current` da `none`.
+- GIVEN un `cierre` sin `run_not_found` y el OK en la pestaña, THEN la pestaña se cierra; con
+  `run_not_found`, queda abierta y muestra el resultado.
 
 ### Worktree propio (REQ-6)
-- GIVEN un orquestador con supervisor que arranca en `main`
-- THEN pregunta el traspaso a `feat/<slug>`
-- GIVEN una entrega aceptada y mergeada
-- THEN el worktree del worker ya no existe
+- GIVEN un orquestador con supervisor en `main`, WHEN da el alta, THEN pregunta el traspaso a
+  `feat/<slug>`; con un sí, el resumen del supervisor lo muestra en `feat/<slug>`.
+- GIVEN una entrega aceptada e integrada, THEN su worktree ya no existe; si `worktree rm` falla,
+  la pestaña lo dice.
 
 ### Run del prompt (REQ-7)
-- GIVEN un prompt con `run-use --id run_x` y `run-current` en `none`
-- THEN el orquestador usa `run_x` y no corre `run-create`
+- GIVEN un prompt con `run-use --id run_x` y `run-current` en `none`, THEN usa `run_x` sin
+  `run-create`; si `run_x` no existe, avisa y no crea otro.
 
 ### Push (REQ-8)
-- GIVEN un supervisor con Remote Control
-- WHEN recibe `pregunta: ¿Aceptás el plan?` de `orq-export`
-- THEN llega al celular una push con `orq-export` y la pregunta
+- GIVEN un supervisor con Remote Control y el usuario fuera de la terminal, WHEN recibe
+  `pregunta: ¿Aceptás el plan?` o `cierre:` de `orq-export`, THEN llega una push con
+  `orq-export` y la pregunta o el resultado.
 
 ## Concerns
-- Verificado el 2026-11-26: la push llega al celular. No sale si el usuario está activo en la
-  terminal ni sin Remote Control.
-- Sin verificar, se prueba en el plan: que `-n` nombre la sesión del Remote Control (si no,
-  `--remote-control <nombre>`), que el nombre sobreviva al primer mensaje y que el modelo no
-  pueda renombrarse.
-- REQ-1 nombra antes del alta: con `run_not_found`, la sesión queda `orq-<slug>` igual.
+- Verificado el 2026-11-26: la push llega al celular (no sale si el usuario está en la terminal);
+  REQ-1 depende de `remoteControlAtStartup: true`, presente en los dos perfiles.
+- Sin verificar, se prueba en el plan desde el celular: que `-n` nombre la sesión del Remote
+  Control (si no, `--remote-control <nombre>`) y que el nombre dure tras el primer turno. La
+  sesión no puede leer su nombre: REQ-2 sobra si el usuario ya lanzó con `-n` (riesgo aceptado).
 - REQ-1 cambia el paso 3 de `handoff-clear` (otro repo), como permite el intent.
-- REQ-6 borra worktrees sin un OK por cada uno, como pide el intent.
-- `orq-alertas` nunca mandó el `cierre`: frenó en la pregunta del traspaso, así que la regla no
-  corrió. REQ-3 ataca la causa y REQ-5 la vigila.
-- Al implementar, REQ-14 y REQ-15 de `intent/spec.md` se enmiendan con OK.
+- Enmienda REQ-8, REQ-12, REQ-14 y REQ-15 raíz y el paso 7 de la skill.
+- El plan parte de `main` con alertas mergeado, porque alertas cambia el cierre en la skill.
+- La push avisa y no decide: no es "que el supervisor actúe solo".
+- Riesgos aceptados: un `run-use` fallido frena al orquestador hasta que el usuario decida; una
+  ráfaga de preguntas da una push por cada una.
+- `orq-alertas` nunca mandó el `cierre`: frenó en la pregunta del traspaso. REQ-3 ataca la causa.
