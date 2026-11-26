@@ -119,13 +119,15 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
 4. La respuesta del supervisor te llega como mensaje y te despierta: aplicala, sin mandar
    `decisión`. Si en tu pestaña el usuario respondió otra cosa, no apliques ninguna y preguntale
    cuál vale.
-5. **Traspaso:** con `handoff-clear`; el prompt lleva "Supervisor: run `<id>`; cargá
-   `supervisar`", los ids de las preguntas sin respuesta y, si los hubo, los avisos que el
-   usuario charló en el intent (en texto propio, sin `✦` ni secretos, con su pestaña e intent de
-   origen; los heredados de un traspaso anterior conservan el suyo), y la pestaña nueva los
-   muestra con su origen en su primera respuesta, junto a sus tres líneas; si no hubo, nada. Si
-   los avisos no entran en el tope de palabras de `handoff-clear`, van completos y acortás el
-   resto del prompt. Al supervisor no le avisás.
+5. **Traspaso:** con `handoff-clear`; en todo traspaso (aunque lo pida el usuario), proponelo y
+   pedile al usuario que mire los avisos de tu pestaña antes de aprobarlo (si antes charla uno o
+   pide otra cosa, respondé y volvé a proponer el traspaso al terminar ese turno). El prompt lleva
+   "Supervisor: run `<id>`; cargá `supervisar`", los ids de las preguntas sin respuesta y, si los
+   hubo, los avisos que el usuario charló en el intent (en texto propio, sin `✦` ni secretos, con
+   su pestaña e intent de origen; los heredados de un traspaso anterior conservan el suyo), y la
+   pestaña nueva los muestra con su origen en su primera respuesta, junto a sus tres líneas; si no
+   hubo, nada. Si los avisos no entran en el tope de palabras de `handoff-clear`, van completos y
+   acortás el resto del prompt. Al supervisor no le avisás.
 6. **Al terminar o abandonar el intent**, antes del `cierre`: pará con
    `orca orchestration worker-stop --dispatch <id>` cada worker que
    `orca orchestration worker-list --run <tu run>` muestre sin `released`, y proponé borrar los
@@ -185,8 +187,6 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
 Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré
 `python3 ~/.claude/skills/handoff-clear/scripts/contexto`. Mientras esperás el OK de la pregunta
 de cierre del paso 6, no propongas el traspaso. Con 30 % (supervisor) o 40 % (orquestador) o
-más, proponé el traspaso con `handoff-clear`; si sos un orquestador con supervisor, pedile al
-usuario que mire los avisos de tu pestaña antes de aprobarlo (si antes charla uno o pide otra cosa,
-respondé y volvé a proponer el traspaso al terminar ese turno). El supervisor pasa su run como la
-orquestación en curso (el prompt lleva `run-use --id <tu run>`) y dice "Sos el supervisor; cargá
-`supervisar`" en vez de la línea "Supervisor: run".
+más, proponé el traspaso con `handoff-clear`. El supervisor pasa su run como la orquestación en
+curso (el prompt lleva `run-use --id <tu run>`) y dice "Sos el supervisor; cargá `supervisar`" en
+vez de la línea "Supervisor: run".
