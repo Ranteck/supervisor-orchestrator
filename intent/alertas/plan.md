@@ -124,11 +124,13 @@ symlink en cuatro perfiles y pushear a `main` la publica.
 2026-11-26: el chequeo de archivos pasa de `d30be49..HEAD` a `e6c8962..HEAD`, porque al rebasar
 `feat/alertas` sobre `main` ese rango sumó los commits de cierre de `intent/tareas`. Aprobado por Denis.
 2026-11-26: se suman a la prueba final E39–E44, los escenarios de los dos concilios. Aprobado por Denis.
+2026-11-26: el chequeo de archivos pasa a `35105bc..HEAD`, porque `feat/alertas` se rebasa sobre
+`main` antes de la prueba final para que el commit probado sea el que llega a `main`. Aprobado por Denis.
 - [ ] Un worker nuevo, sobre un árbol limpio en el último commit de `feat/alertas`, corre:
   `python3 -m unittest tests/test_avisos.py`; E33–E36, E39–E44, E3, E6, E12, E14, E17, E18 y
   E23;
   `avisos` sobre todas las pestañas vivas (solo avisos o nada); y
-  `git diff --name-only e6c8962..HEAD`, que solo puede listar `skills/supervisar/`, `tests/`,
+  `git diff --name-only 35105bc..HEAD`, que solo puede listar `skills/supervisar/`, `tests/`,
   `README.md`, `intent/spec.md` e `intent/alertas/`.
 - [ ] Recorrido real en un repo de juguete descartable, como `tests/e2e-orca.md`: supervisor y
   orquestador Haiku; resumen, pregunta de cierre respondida con `1` y después con "dale", "Para
