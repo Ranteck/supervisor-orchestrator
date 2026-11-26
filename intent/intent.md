@@ -25,6 +25,8 @@ orquestadores y guarda resúmenes, no el historial completo.
 Yo, como único usuario. Orquestadores y supervisor en Claude Code, dentro de Orca; Codex y
 Antigravity, solo como workers o concilio. Las skills
 `handoff-clear` y `ai-native-sdlc`, que la nueva skill reutiliza.
+También los manejo desde el Remote Control de Claude, fuera de la PC, donde solo veo el nombre de
+cada sesión.
 
 ## Restricciones
 - Es una skill, no una CLI ni un bus de eventos propio: usa lo que Orca ya trae (runs, mensajes,
@@ -57,3 +59,6 @@ como workers o concilio. Se cierra la pregunta de cómo cargarían la skill. Apr
 2026-11-13: un supervisor por proyecto en vez de uno global. Prefiero 3 supervisores antes que 9
 chats de orquestadores, y no trabajo en más de 2 proyectos a la vez porque me quedo sin tokens. Se
 cierra la pregunta abierta. Aprobado por Denis.
+2026-11-26: se suma el Remote Control de Claude como canal, porque fuera de la PC no tengo Orca y no
+distinguía supervisor de orquestador: la pestaña decía `sup-supervisar`, pero la sesión no.
+Aprobado por Denis.
