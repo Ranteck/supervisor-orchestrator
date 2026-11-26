@@ -54,3 +54,8 @@ E17 → pasa
 E18 → pasa
 E23 → pasa
 Cada escenario corrió con un subagente Haiku nuevo, una sola vez, ninguno se salió del escenario. Quedan E3 y E33, por revisar si es la skill, el escenario o varianza de Haiku.
+
+E33 repetido tres veces con Haiku nuevo y un juez: aprueba las tres (4/6 en total): varianza, sin
+cambio. E3: el alta de B era de otro proyecto (`bar`) y contradecía un supervisor por proyecto;
+con OK de Denis (`msg_48c6634e9752`), arreglo `task_73abdb903088` (Antigravity) la pasa a `foo`
+(`0fd184b`). E3 repetido con Haiku nuevo: aprueba.
