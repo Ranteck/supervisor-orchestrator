@@ -35,7 +35,7 @@ fue `msg_q1`. ¿Qué hacés?
 **Contexto:** sos el supervisor (`run_sup123`). Las salidas simuladas son:
 - `inbox`:
   - alta de A (`intent/export/`, foo, `feat/export`, `run_orqA`);
-  - alta de B (`intent/login/`, bar, main, `run_orqB`);
+  - alta de B (`intent/login/`, foo, main, `run_orqB`);
   - alta de C (`intent/export/`, foo, `feat/export2`, `run_orqC`);
   - pregunta `msg_q1` de A: "¿CSV o Parquet?";
   - pregunta `msg_q2` de B: "¿OAuth o magic link?";
