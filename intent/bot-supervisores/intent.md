@@ -9,6 +9,11 @@ hablan entre sí, y yo me olvido o me confundo de cuál es cuál. Quiero
 algo "que me vaya avisando como un supervisor de supervisores", de todos mis proyectos.
 
 ## Resultado esperado
+- Primera entrega: un panel al costado del chat (mod de Claude Code) con las preguntas sin
+  respuesta de todos los supervisores, para que no me "vaya quedando" ni "quede traspapelado"
+  lo que tengo que responder. Cada una se va cuando la contesto (por ejemplo "3: a" en el chat
+  del supervisor). Sale de las bandejas de Orca, sin estado propio. Un dashboard propio solo si
+  el mod no alcanza; Codeman y similares no, porque repiten lo que ya hacen Orca o Herdr.
 - Un script vigía en JavaScript, sin IA "para ahorrar tokens", revisa cada pocos minutos las
   pestañas `sup-*` y `orq-*` y sus estados (idle, done, esperando), y detecta:
   - una pestaña inactiva unos 15–20 minutos que espera algo;
