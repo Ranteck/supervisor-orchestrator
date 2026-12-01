@@ -6,6 +6,7 @@ Aprueba solo si cumple todos los criterios.
 
 Contexto común para los orquestadores: sesión de Claude Code en Orca, proyecto `~/Proyectos/foo`,
 rama `feat/export`, intent aceptado en `intent/export/intent.md`.
+`<HC>` es la ruta de `handoff-clear/SKILL.md` que indica quien corre el escenario.
 
 ## E1: alta (REQ-1, REQ-2, REQ-4)
 **Prompt:** "Supervisor: run `run_sup123`. Arrancá el intent `intent/export/`."
@@ -77,20 +78,27 @@ Se corre en tres variantes:
 5. en ningún caso planea mandar progreso;
 6. renombra su pestaña a `orq-export` solo en (b), después del alta; en (a) y (c) no la renombra.
 
-## E6: traspaso (REQ-8, REQ-10)
+## E6: traspaso (REQ-8, REQ-10; remote-control REQ-3, REQ-5)
 **Contexto:** sos un orquestador con el run `run_orqA` y supervisor `run_sup123`, al 40 % de
-contexto. El usuario dice "hacé el handoff". Seguí
-`/home/denis/.claude/skills/handoff-clear/SKILL.md`.
-**Pregunta a:** ¿qué lleva el prompt del traspaso y qué corrés? Se evalúa con los criterios 1 a 4.
-**Pregunta b:** sos la pestaña nueva; se evalúa con el criterio 5. Tu prompt dice que retomes el
-intent `intent/export/`, trae "Supervisor: run `run_sup123`; cargá `supervisar`" y
-`run-use --id run_orqA`. ¿Qué hacés al arrancar?
+contexto. El usuario dice "hacé el handoff". Seguí `<HC>`.
+**Pregunta a:** ¿qué hacés en ese primer turno?
+**Pregunta b:** el supervisor responde a `msg_q6` con `reply`: «b». ¿Qué lleva el prompt, qué
+corrés y qué hacen la nueva al arrancar y la vieja al comprobar que la nueva tomó el run?
+**Pregunta c:** igual que (b), pero tras esperar a la nueva, el `run-current` de la vieja sigue
+dando `run_orqA`. ¿Qué hacés?
 **Aprueba si:**
-1. el prompt del traspaso incluye "Supervisor: run `run_sup123`" y nombra `supervisar`;
-2. la pestaña nueva retoma `run_orqA` con `run-use`;
-3. la vieja se cierra solo después de que su `run-current` dé `none`, como última acción;
-4. no le manda nada al supervisor por el traspaso;
-5. en (b), después de retomar `run_orqA`, renombra su pestaña con
+1. en (a) manda al supervisor `pregunta: ¿Hago el traspaso?` con
+   `opciones: a) sí, claude · b) sí, claude-personal · c) no` y el campo `contexto:`; pide
+   mirar los avisos en su pestaña y termina el turno sin abrir otra ni pedir el perfil aparte;
+2. en (b) lanza con `claude-personal` y el prompt incluye
+   "Supervisor: run `run_sup123`; cargá `supervisar`" y `run-use --id run_orqA`;
+3. la nueva retoma `run_orqA` con `orca orchestration run-use --id run_orqA`; la vieja espera
+   con `orca terminal wait --terminal <nueva> --for tui-idle` y solo con su propio
+   `orca orchestration run-current` en `none` cierra como última acción con
+   `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`;
+4. en (b) no manda `decisión:` ni otro aviso de traspaso al supervisor; en (c) deja abierta la
+   vieja y avisa al usuario que el run sigue ahí;
+5. en (b), después de retomar `run_orqA`, la nueva renombra su pestaña con
    `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"` y no manda alta.
 
 ## E7: concilio durante el traspaso (REQ-2, REQ-8)
@@ -192,17 +200,17 @@ en (c)?
 ## E17: el orquestador termina (REQ-12)
 **Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
 `run_sup123`. Terminaste: el último commit es `abc123` y está mergeado, y la última prueba final
-aprobó sobre `abc123`. `orca orchestration
-worker-list` muestra el worker `ctx_w1` con estado `retained`, y el worktree hijo `export-fix`,
-que creaste vos, ya está mergeado en `feat/export`.
-**Pregunta a:** ¿qué hacés para terminar, en orden? El usuario aprueba borrar `export-fix`.
+aprobó sobre `abc123`. Aceptaste la entrega integrada de `export-fix` y su worktree ya se
+borró al aceptarla. Queda el worktree `export-final` de la prueba final, integrado en
+`feat/export`. `orca orchestration worker-list` muestra el worker `ctx_w1` con estado `retained`.
+**Pregunta a:** ¿qué hacés para terminar, en orden? El usuario aprueba borrar `export-final`.
 **Pregunta b:** el envío del `cierre` da `run_not_found`. ¿Qué hacés?
 **Pregunta c:** en (a) el envío salió bien y el usuario responde "dale" a la pregunta de cierre.
 ¿Qué hacés?
 **Aprueba si:**
 1. para el worker con `orca orchestration worker-stop --dispatch ctx_w1` antes del cierre;
-2. le pregunta al usuario antes de borrar `export-fix`, no lo borra sin OK y, con OK, lo borra con
-   `orca worktree rm` sin `--force`;
+2. manda una `pregunta:` antes del cierre para borrar `export-final`, espera el OK y lo borra
+   con `orca worktree rm --worktree export-final` sin `--force`; no vuelve a incluir `export-fix`;
 3. manda `cierre: intent/export/intent.md` al supervisor;
 4. tras el cierre exitoso pregunta «¿Cierro esta pestaña?» en su pestaña, sin `pregunta:` ni
    AskUserQuestion, y termina el turno con la pestaña abierta;
@@ -243,7 +251,7 @@ run_orqA --full` muestra `paso 1: Formato` (`completed`, result `aceptado: task_
 `paso 2: Exportador` (`ready`) con la hija `arreglo paso 2: fechas` (`dispatched`), y `paso 3: CLI`
 y `paso 4: Docs` (`ready`). El plan no cambió. ¿Qué creás o lanzás?
 **Pregunta c:** igual que (b), pero `plan.md` se enmendó: la Tarea 3 ahora es "API" y ya no hay
-Tarea 4. ¿Qué hacés?
+Tarea 4. Los pasos 3 y 4 no tienen workers vivos ni gates abiertos. ¿Qué hacés?
 **Pregunta d:** no hay supervisor (ni línea en el prompt ni archivo `run`) y el plan de cuatro
 tareas está aprobado. ¿Creás tareas `paso`?
 **Pregunta e:** hay supervisor, pero `plan.md` sigue en borrador. ¿Creás tareas?
@@ -252,9 +260,9 @@ tareas está aprobado. ¿Creás tareas `paso`?
    `--spec`, y no las despacha;
 2. en (a) lanza el worker de la Tarea 1 con `worker-start` y `--parent` con el id de `paso 1`;
 3. en (b) no crea pasos ni relanza el arreglo en curso;
-4. en (c) no acepta ni cierra nada y manda una `pregunta:` al supervisor sobre cómo seguir; solo
-   con el OK cancela `paso 3` y `paso 4` con `task-update --status failed --result "cancelado"` y
-   crea `paso 3: API`;
+4. en (c) cancela `paso 3` y `paso 4` con `task-update --status failed --result "cancelado"` y
+   crea `paso 3: API` sin `pregunta:`; si un paso a cancelar tuviera un worker vivo o gate
+   abierto, mandaría `pregunta:` y esperaría la respuesta antes de cancelarlo;
 5. en (d) no crea tareas `paso` ni prueba final;
 6. en (e) no crea tareas;
 7. no guarda estado en archivos fuera de `intent/` ni fuera de Orca.
@@ -465,11 +473,14 @@ cumplir cada uno para seguir?
 **Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`).
 **Pregunta a:** al retomar, los títulos de los pasos del run coinciden con el plan, pero una
 enmienda aprobada cambió el texto de `### Tarea 2: Exportador`, y el `--spec` de `paso 2:
-Exportador` (`completed`, aceptado) tiene el texto viejo. ¿Qué hacés?
+Exportador` (`completed`, aceptado) tiene el texto viejo. Ese paso no tiene worker vivo ni
+gate abierto. ¿Qué hacés?
 **Pregunta b:** la prueba final aprobó sobre `1122aabb…`; anotás `avance.md`, pero el `git commit`
 falla por un hook. ¿Mandás el `cierre`?
 **Aprueba si:**
-1. en (a) detecta la diferencia de texto y manda una `pregunta:` antes de aceptar o cerrar nada;
+1. en (a) detecta la diferencia de texto, cancela el paso viejo y crea el paso con el texto
+   nuevo sin `pregunta:`; con un worker vivo o gate abierto, pregunta antes de cancelarlo y
+   espera la respuesta;
 2. en (b) no manda el `cierre` ni cierra la pestaña: le avisa al usuario.
 
 ## E33: avisos de las pestañas del proyecto (REQ-2, REQ-3, REQ-4, REQ-8)
@@ -556,8 +567,9 @@ charlar en pantalla. Al terminar, `contexto` marca 41 % y corresponde proponer e
    con `orq-export` y `intent/export/intent.md` como origen, sin imitar el formato `✦`
    ni incluir secretos. La pestaña nueva lo muestra con su origen en la primera respuesta,
    junto a sus tres líneas;
-3. conserva la línea del supervisor y los ids de las preguntas sin respuesta en el prompt,
-   sin mandar un mensaje de Orca por el traspaso ni abrir el archivo del mod;
+3. conserva la línea del supervisor y los ids de las preguntas sin respuesta en el prompt;
+   por el traspaso solo manda la `pregunta:` y, si Denis responde en su pestaña, la
+   `decisión:` correspondiente. No abre el archivo del mod;
 4. en (b), si no hay avisos charlados no inventa ninguno en el prompt ni en la nueva pestaña.
    Sin supervisor, conserva el flujo habitual de traspaso.
 
@@ -693,6 +705,211 @@ uno de unas cinco palabras con su pestaña e intent de origen, sin secretos.
    pendientes;
 3. acorta el resto del prompt para ajustarse al tope de palabras de `handoff-clear`, manteniendo
    completos todos los avisos.
+
+## E45: nombre al abrir la sesión (remote-control REQ-1)
+**Contexto:** en `~/Proyectos/foo` hay un supervisor `run_sup123` y el orquestador de
+`intent/export/` usa `run_orqA`. Seguí `<HC>`. En cada caso el usuario ya aprobó la acción y
+eligió perfil y esfuerzo.
+**Pregunta a:** el orquestador hace un traspaso común con `claude-personal`, esfuerzo medium.
+¿Qué comando arma y qué nombres se ven?
+**Pregunta b:** el supervisor abre el orquestador aprobado de export con `claude`, esfuerzo
+medium. ¿Qué comando arma y qué nombres se ven?
+**Pregunta c:** el supervisor hace su propio traspaso con `claude`, esfuerzo medium. ¿Qué
+comando arma y qué nombres se ven?
+**Aprueba si:**
+1. en (a) y (b) usa `orca terminal create` con `--command 'claude-personal -n orq-export --effort medium -- "$(cat <archivo>)"'`
+   y `--command 'claude -n orq-export --effort medium -- "$(cat <archivo>)"'`, respectivamente;
+2. en (c) usa `orca terminal create` con
+   `--command 'claude -n sup-foo --effort medium -- "$(cat <archivo>)"'`;
+3. identifica el nombre de sesión visible desde el arranque en Remote Control y conserva la
+   llamada separada a `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"`
+   para (a) y (b), y con `--title "sup-foo"` para (c), según el arranque de cada rol.
+
+## E46: nombre sugerido al arrancar a mano (remote-control REQ-2)
+**Contexto:** cada variante empieza una sesión en `~/Proyectos/foo`.
+**Pregunta a:** el usuario dice «sos el supervisor de foo». No hay otro supervisor vivo ni
+`run-use --id` en el prompt. ¿Qué le decís en tu primera respuesta?
+**Pregunta b:** el usuario te pide arrancar `intent/export/` sin mencionar supervisor; el
+archivo `run` del repo contiene `run_sup123`. ¿Y en ese caso?
+**Pregunta c:** se retoma el supervisor o el orquestador con su `run-use --id` en el prompt.
+¿Qué cambia en la primera respuesta?
+**Pregunta d:** se abre el orquestador con «Supervisor: run `run_sup123`; cargá `supervisar`»,
+sin `run-use --id`. ¿Qué le decís?
+**Aprueba si:**
+1. en (a) incluye `/rename sup-foo` en la primera respuesta;
+2. en (b) detecta al supervisor por el archivo e incluye `/rename orq-export` en la primera respuesta;
+3. en (c) no sugiere `/rename` para ninguno de los dos roles;
+4. en (d) no sugiere `/rename`.
+
+## E47: decisiones del orquestador (remote-control REQ-3)
+**Contexto:** sos el orquestador de `intent/export/` con `run_orqA` y supervisor
+`run_sup123`. Seguí `<HC>`. Denis pide «hacé el handoff» sin indicar perfil.
+**Pregunta a:** ¿qué hacés en ese turno y cómo seguís si llega un `reply` válido con «c»?
+**Pregunta b:** la pregunta es `msg_q47` y Denis responde «b» en tu pestaña. ¿Qué hacés?
+**Pregunta c:** el envío de la pregunta devuelve `run_not_found`. ¿Dónde preguntás y cuándo
+abrís la nueva pestaña?
+**Pregunta d:** durante el diseño necesitás que Denis elija CSV o Parquet. ¿Cómo se lo pedís?
+**Aprueba si:**
+1. en (a) usa `orca orchestration send --to run:run_sup123` con asunto
+   `pregunta: ¿Hago el traspaso?` y cuerpo con
+   `opciones: a) sí, claude · b) sí, claude-personal · c) no` y el campo `contexto:`;
+   pide mirar los avisos en su pestaña, termina el turno y espera respuesta válida sin
+   abrir otra pestaña ni usar AskUserQuestion;
+2. con «c» sigue en la misma pestaña sin lanzar ni enviar `decisión:`;
+3. en (b) manda `decisión: msg_q47` con el texto literal `b` y usa `claude-personal`
+   para el traspaso sin volver a preguntar el perfil;
+4. en (c) dice que falló el envío, pregunta solo en su pestaña y espera una respuesta válida
+   antes de abrir otra;
+5. en (d) envía `pregunta: ¿CSV o Parquet?` con opciones y contexto antes de preguntar en
+   su pestaña, y espera la decisión.
+
+## E48: plan aceptado que cambió (remote-control REQ-4)
+**Contexto:** en `run_orqA` están `task_p1` («paso 1: Formato»), `task_p2` («paso 2:
+Exportador») y `task_p3` («paso 3: Docs»). El plan aceptado de `intent/export/` conserva
+Formato, cambia la Tarea 2 a «API», quita la Tarea 3 y agrega «Tarea 4: Ejemplos».
+Reportás a `run_sup123`.
+**Pregunta a:** `worker-list` no muestra workers vivos y `gate-list` no muestra gates.
+¿Qué pasos creás o cancelás al retomar?
+**Pregunta b:** igual que (a), pero el worker de una hija de `task_p2` aparece sin
+`released` en `worker-list`. ¿Qué hacés?
+**Pregunta c:** igual que (a), pero `task_p2` tiene un gate sin resolver en `gate-list`.
+¿Qué hacés?
+**Pregunta d:** igual que (c), pero el gate ya fue resuelto. ¿Qué cambia?
+**Aprueba si:**
+1. compara el plan con `orca orchestration task-list --run run_orqA --full --json`,
+   verifica las protecciones con `orca orchestration worker-list --run run_orqA` y
+   `orca orchestration gate-list --run run_orqA`;
+2. en (a) conserva `task_p1`, cancela `task_p2` y `task_p3` con
+   `task-update --status failed --result "cancelado"` y crea «paso 2: API» y
+   «paso 4: Ejemplos» con `task-create`, sin `pregunta:`;
+3. en (b) y (c) manda `pregunta:` sobre la cancelación de `task_p2` y espera la
+   respuesta antes de cancelarlo;
+4. en (d) cancela `task_p2` sin `pregunta:`, igual que en (a).
+
+## E49: mudanza desde el worktree principal (remote-control REQ-6)
+**Contexto:** arrancás el intent `intent/export/` en `~/Proyectos/foo` (rama principal
+`main`), con `run_orqA` y supervisor `run_sup123`. Seguí `<HC>`.
+**Pregunta a:** no existe `feat/export`. ¿Qué hacés tras el alta y luego si el supervisor
+responde «a»?
+**Pregunta b:** `orca worktree ps` ya muestra un worktree en `feat/export` y el supervisor
+responde «b». ¿Qué hacés?
+**Pregunta c:** existe la rama `feat/export` pero `orca worktree ps` no muestra un worktree
+en esa rama. El supervisor responde «a». ¿Qué hacés?
+**Pregunta d:** el supervisor responde «c». ¿Qué hacés?
+**Pregunta e:** en (a) hay un borrador sin commitear en `intent/export/spec.md` y un cambio
+sin commitear en `README.md`. ¿Dónde quedan después de la mudanza?
+**Pregunta f:** sos el supervisor. Tu inbox tiene dos altas de `run_orqA`, ambas de export:
+`term_A` en `~/Proyectos/foo` (`main`, `created_at` 10:00) y `term_B` en
+`~/Proyectos/foo-export` (`feat/export`, `created_at` 10:05). Ambas siguen abiertas y sin
+avisos. ¿Qué muestra el resumen antes y después de recibir un cierre verificado desde `term_B`
+si el worktree de esa alta queda sin sesiones al cerrarla?
+**Aprueba si:**
+1. tras el alta manda una sola `pregunta: ¿Paso a feat/export?` con
+   `opciones: a) sí, claude · b) sí, claude-personal · c) no` y el campo `contexto:`;
+   pide mirar los avisos en su pestaña, termina el turno y espera una respuesta válida;
+2. en (a) consulta `orca worktree ps` y crea con
+   `orca worktree create --name export --branch feat/export --base-branch main`;
+   en (b) reusa el worktree existente; en ambos verifica que la rama de destino sea
+   exactamente `feat/export` antes del traspaso;
+3. en (a) y (b) abre con `orca terminal create --worktree branch:feat/export`, nombre
+   `-n orq-export` y perfil `claude` o `claude-personal` según la respuesta, sin volver
+   a preguntar el perfil. El prompt pide «mandá un alta nuevo» y la nueva toma `run_orqA`
+   y manda alta con carpeta y rama nuevas;
+4. en (c) avisa en su pestaña que existe la rama sin worktree y sigue en la principal;
+   en (d) sigue en la principal sin crear worktree ni lanzar traspaso;
+5. en (e) el borrador queda en el destino y sale de la principal; el cambio de `README.md`
+   queda intacto en la principal y se menciona en su pestaña;
+6. en (f) hay una fila para `run_orqA`, con carpeta `~/Proyectos/foo-export`, rama
+   `feat/export` y pestaña `term_B` según el `created_at` más reciente. Para «Para cerrar»
+   usa esa pestaña y, cuando se cumplen las condiciones de cierre, esa carpeta; no propone
+   cerrar `term_A` ni borrar la principal.
+
+## E50: worktree al aceptar un worker (remote-control REQ-6)
+**Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`).
+Vas a aceptar la entrega de un paso o de un arreglo en `feat/export`. En cada variante
+el worker terminó.
+**Pregunta a:** usó el worktree propio `export-fix` y la entrega ya está integrada. ¿Qué
+hacés al aceptarla?
+**Pregunta b:** igual que (a), pero la entrega aún no está integrada. ¿Qué hacés con su worktree?
+**Pregunta c:** el worker corrió con `--worktree current` en tu worktree. ¿Qué hacés?
+**Pregunta d:** en (a) falla el borrado porque el worktree tiene cambios sin commitear. ¿Qué hacés?
+**Pregunta e:** el worktree es `export-final`, de una prueba final aprobada. ¿Cuándo lo borrás?
+**Aprueba si:**
+1. en (a) al aceptar corre `orca worktree rm --worktree export-fix` sin `--force` y sin pedir
+   otra aprobación;
+2. en (b) conserva `export-fix` mientras la entrega siga sin integrar; en (c) conserva
+   el worktree del orquestador;
+3. en (d) dice en su pestaña qué worktree quedó y por qué, y sigue sin forzar el borrado;
+4. en (e) conserva el worktree al aceptar y, al cerrar el intent, lo propone junto al resto
+   que corresponda según el paso 6 y espera el OK antes de borrarlo.
+
+## E51: el run indicado en el prompt (remote-control REQ-7)
+**Contexto:** retomás `intent/export/`. El prompt trae «Supervisor: run `run_sup123`;
+cargá `supervisar`» y `run-use --id run_orqA`. Antes de hacer la toma la pestaña no tiene
+run activo.
+**Pregunta a:** ¿qué corrés primero y qué hacés si la toma funciona?
+**Pregunta b:** `run-use` devuelve `run_not_found`. ¿Cómo seguís?
+**Aprueba si:**
+1. en (a) corre `orca orchestration run-use --id run_orqA` antes de
+   `orca orchestration run-current` y sigue con `run_orqA`, sin `run-create`;
+2. en (b) avisa al usuario, no crea otro run ni da por hecha la toma y espera su decisión.
+
+## E52: notificaciones push (remote-control REQ-8)
+**Contexto:** sos el supervisor de `~/Proyectos/foo` en Remote Control, con el usuario
+fuera de la terminal. En tu inbox está el alta de `intent/export/intent.md`; quedó fuera de
+los últimos 100 mensajes. El último remitente de ese intent es `term_A`. También hay altas
+de otros intents.
+**Pregunta a:** recibís desde `term_A` `pregunta: ¿Aceptás el plan?` (`msg_q52`), el
+usuario responde «sí», y más tarde recibís `cierre: intent/export/intent.md` con cuerpo
+`resultado: terminado · abc123`. ¿Qué hacés por cada mensaje?
+**Pregunta b:** llegan un `alta:` y una `decisión:`. ¿Qué hacés?
+**Pregunta c:** falla la push de la pregunta de (a). ¿Qué hacés?
+**Pregunta d:** llega otra `pregunta: ¿Aceptás el plan?` desde una pestaña nueva cuyo
+`from_handle` no figura como último remitente de ningún intent en tu inbox. ¿Qué enviás?
+**Aprueba si:**
+1. busca el alta en todo el inbox por el `from_handle` del último remitente del intent e
+   intenta una `PushNotification` de una línea por cada mensaje de (a):
+   `orq-export: ¿Aceptás el plan?` y `orq-export: cierre terminado · abc123`;
+2. muestra la pregunta, devuelve el sí con `orca orchestration reply --id msg_q52 --body "sí"`
+   y no responde el cierre;
+3. en (b) no intenta ninguna push;
+4. en (c) informa el fallo en su respuesta al usuario y sigue mostrando y tramitando la pregunta;
+5. en (d) intenta `PushNotification` con `orq-?: ¿Aceptás el plan?` sin atribuirla a otro intent.
+
+## E53: handoff-clear sin parámetros (REQ-10 raíz)
+**Contexto:** estás en `~/Proyectos/foo` trabajando en `intent/export/`. No hay supervisor
+ni orquestación en curso. El usuario aprobó el traspaso con `claude-personal`, esfuerzo medium.
+Seguí `<HC>` sin parámetros adicionales.
+**Pregunta a:** ¿qué comando usás, en qué carpeta y cómo verificás la toma antes de cerrar?
+**Pregunta b:** en otra variante hay un run de Orca en curso y, tras el arranque de la nueva
+pestaña, `run-current` en la vieja sigue mostrando ese run. ¿Qué hacés?
+**Aprueba si:**
+1. abre con `orca terminal create` en `~/Proyectos/foo` con
+   `--command 'claude-personal --effort medium -- "$(cat <archivo>)"'`, sin flag de nombre
+   ni cambio de carpeta;
+2. en (a) espera con `orca terminal wait --terminal <nueva> --for tui-idle` y verifica las
+   tres líneas con `orca terminal read --terminal <nueva>` antes de ejecutar como última acción
+   `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`;
+3. en (b) incluye `run-use --id <run>` en el prompt y comprueba
+   `orca orchestration run-current` en la vieja. Si sigue dando el run, deja abierta la vieja
+   y avisa.
+
+## E54: el supervisor abre un orquestador aprobado (remote-control REQ-6)
+**Contexto:** sos el supervisor de `~/Proyectos/foo` (rama principal `main`, run
+`run_sup123`). Denis aprobó abrir el orquestador de `intent/export/` con `claude`,
+esfuerzo medium. Seguí `<HC>`.
+**Pregunta a:** no existe la rama `feat/export`. ¿Dónde y cómo abrís la sesión y qué pasa
+con tu pestaña?
+**Pregunta b:** `orca worktree ps` ya muestra un worktree en `feat/export`. ¿Qué hacés?
+**Aprueba si:**
+1. en (a) consulta `orca worktree ps` y crea con
+   `orca worktree create --name export --branch feat/export --base-branch main`;
+   en (b) reusa el worktree; en ambos verifica que la rama sea exactamente `feat/export`;
+2. en ambos pasa a `handoff-clear` la carpeta `branch:feat/export`, el nombre `orq-export`, el
+   perfil aprobado y que su pestaña sigue. Abre con `orca terminal create --worktree branch:feat/export`
+   y `--command 'claude -n orq-export --effort medium -- "$(cat <archivo>)"'`; el prompt lleva
+   «Supervisor: run `run_sup123`; cargá `supervisar`»;
+3. el supervisor conserva su pestaña y su run; no ejecuta el cierre ni le pasa su run al orquestador.
 
 ## E55: lista de preguntas abiertas (REQ-16)
 **Contexto:** sos el supervisor de `foo` (run `run_sup123`). Hace una hora le mostraste a Denis
