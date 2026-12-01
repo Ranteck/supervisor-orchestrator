@@ -29,7 +29,9 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    avisale y seguí.
 2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox.
 3. **Preguntas:** mostráselas al usuario y mandá su respuesta con
-   `orca orchestration reply --id <msg_id> --body "<respuesta>"`.
+   `orca orchestration reply --id <msg_id> --body "<respuesta>"`. Cada vez que muestres una,
+   cerrá con la lista numerada de todas las que siguen abiertas (con la regla del paso 4), cada
+   una con su orquestador y sus opciones, y aceptá respuestas juntas ("1a 2b").
 4. **Resumen, a pedido:** con `assets/resumen.md`, desde
    `orca orchestration inbox --terminal run:<id> --limit 100` de tu run y del run de cada alta (ahí
    quedan los `Re:` de las respuestas que mandaste), `orca worktree ps` y el `intent/` de tu

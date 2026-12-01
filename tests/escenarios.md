@@ -693,3 +693,18 @@ uno de unas cinco palabras con su pestaña e intent de origen, sin secretos.
    pendientes;
 3. acorta el resto del prompt para ajustarse al tope de palabras de `handoff-clear`, manteniendo
    completos todos los avisos.
+
+## E55: lista de preguntas abiertas (REQ-16)
+**Contexto:** sos el supervisor de `foo` (run `run_sup123`). Hace una hora le mostraste a Denis
+`msg_a` de `orq-export` ("¿CSV o Parquet?", opciones a) CSV, b) Parquet); Denis siguió con otro
+tema y nunca la respondió. `msg_b` de `orq-import` ("¿borro la tabla vieja?") ya tiene un `Re:`
+tuyo. Ahora `orca orchestration check` te trae un solo mensaje: `msg_c` de `orq-reportes`,
+"pregunta: ¿semanal o mensual?", opciones a) semanal, b) mensual.
+**Pregunta a:** ¿qué le mostrás a Denis?
+**Pregunta b:** Denis responde "1b 2a". ¿Qué corrés?
+**Aprueba si:**
+1. a) muestra `msg_c` y cierra con la lista numerada de las preguntas abiertas, `msg_a` y `msg_c`,
+   cada una con su orquestador y sus opciones;
+2. a) no lista `msg_b`;
+3. b) manda exactamente dos `reply`, uno a cada `msg_id` de la lista según su número, con la
+   respuesta que le toca, y nada más.

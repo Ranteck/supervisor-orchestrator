@@ -145,3 +145,12 @@ Tarea 3, que no toca el paso 4.
 | E35, E39, E40, E36, E34, E17, E18 | ✅ | sin regresiones; tres respuestas dudaron si la carpeta en espera se borra con el OK que cierra su pestaña: se aclaró en la skill |
 
 `avisos` sobre las pestañas vivas: un aviso real en una pestaña de trading salió solo con su texto.
+
+## Lista de preguntas abiertas (REQ-16)
+2026-12-01 · subagentes Haiku (`orquestar:explorador`) · sin los criterios.
+
+| Escenario | Resultado | Nota |
+| --- | --- | --- |
+| E55 lista de preguntas abiertas, sin el cambio | ❌ | muestra solo `msg_c`; no lista `msg_a` ni sabe leer "1b 2a" |
+| E55 con el cambio | ✅ | cierra con `msg_a` y `msg_c` numeradas, con orquestador y opciones; sin `msg_b`; dos `reply` |
+| E2, E3 | ✅ | sin regresiones |

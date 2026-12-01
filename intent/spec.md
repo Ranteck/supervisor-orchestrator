@@ -57,6 +57,10 @@ Estado: aceptado
   raíz) después de que su alta salga sin `run_not_found`, o al retomar su run en un traspaso. Sin
   supervisor no la renombra. Origen: Problema, "Por cada intent o idea termino con 4 o 5 chats
   tipo orquestador" (agregado 2026-11-24, aprobado por Denis).
+- REQ-16 SHOULD: Cada vez que el supervisor muestra una pregunta, cierra con la lista numerada de
+  todas las abiertas, con su orquestador y sus opciones, y acepta respuestas juntas ("1a 2b").
+  Origen: Resultado esperado, "centraliza las preguntas que necesitan una decisión mía"
+  (agregado 2026-12-01, aprobado por Denis).
 
 ## Capacidades y escenarios
 ### Alta y traspaso (REQ-1, REQ-2, REQ-8)
@@ -106,6 +110,11 @@ Estado: aceptado
 - GIVEN un supervisor activo y el intent `intent/export/intent.md`
 - WHEN el orquestador manda su alta y sale sin `run_not_found`, o retoma su run en un traspaso
 - THEN su pestaña de Orca se llama `orq-export`
+
+### Preguntas abiertas (REQ-16)
+- GIVEN una pregunta mostrada y sin responder
+- WHEN llega otra pregunta
+- THEN el supervisor muestra la nueva y cierra con las dos numeradas; "1a 2b" responde las dos
 
 ## Concerns
 - Sin probar: que la pestaña nueva tome la dirección de un orquestador vivo sin forzar; se
