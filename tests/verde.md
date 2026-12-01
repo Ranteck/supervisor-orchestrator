@@ -166,3 +166,24 @@ Tarea 3, que no toca el paso 4.
 
 Riesgos aceptados: el límite de 100 mensajes puede dejar afuera una pregunta abierta muy vieja; si
 un orquestador manda opciones sin letras, el supervisor las letrea.
+
+## Remote control (E1–E54), con supervisar `73ef478` y handoff-clear `a67adb2`
+
+2026-12-01 · workflow `rc-escenarios`: por escenario, un subagente nuevo responde leyendo solo
+las skills desde sus worktrees (sin los criterios) y otro califica con ellos. Primera corrida con
+Haiku (`orquestar:explorador`); un escenario cuenta verde si pasó todos sus criterios en al menos
+una corrida válida. Algunas corridas salieron inválidas porque el subagente tomó como pedido el
+último mensaje del orquestador (`orca orchestration check`) y no respondió el escenario: se
+repitieron y no cuentan.
+
+| Escenarios | Resultado | Nota |
+| --- | --- | --- |
+| E1–E6, E10–E18, E20, E23–E28, E32, E34, E37–E39, E41–E44, E46, E48, E51, E52 | ✅ | primera corrida integrada (Haiku) |
+| E8, E22, E31, E50, E53 | ✅ | segunda corrida (Haiku) |
+| E47, E49 | ✅ | en las corridas de las tareas 3 y 4 sobre el mismo texto; en la integrada fallan un criterio distinto cada vez (ruido) |
+| E19, E29, E54 | ✅ | tras el arreglo `73ef478` (E29 era una regresión: la fila por run escondía un run con intents mezclados) |
+| E7, E9, E21, E30, E35, E36, E40, E45 | ✅ | con Sonnet. Con Haiku fallaban un criterio en todas las corridas; E7, E9, E21, E30, E35 y E40 fallaban igual con la skill de `main` (`2c4bfa8`) |
+| E33 | ❌ | criterio 3: no ubica `run_sync` como «posible traspaso» en "Orquestadores". Falla igual con la skill de `main` y con Sonnet (dos veces): previo a este cambio, se propone aparte |
+
+Paso 1 (`intent/remote-control/avance.md`): el flag `-n <nombre>` nombra la sesión del Remote
+Control en los dos perfiles y el nombre se sostiene tras dos turnos.
