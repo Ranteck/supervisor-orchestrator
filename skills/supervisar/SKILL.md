@@ -29,15 +29,17 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    Remote Control.
 2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox. Por cada `cierre:`, intentá
    la push del paso 3; `alta:` y `decisión:` no llevan push.
-3. **Preguntas:** por cada `pregunta:` (y cada `cierre:` del paso 2), intentá `PushNotification`
-   de una línea: `orq-<slug>: <pregunta>` o `orq-<slug>: cierre <resultado>` (cuerpo del
-   `cierre:` sin `resultado: `; ej. `orq-export: cierre terminado · abc123`). Sacá `<slug>`
+3. **Preguntas:** por cada `pregunta:` (y cada `cierre:` del paso 2), si `PushNotification` es
+   diferida y no está disponible, cargala con `ToolSearch` (`select:PushNotification`). Intentá
+   `PushNotification` de una línea: `orq-<slug>: <pregunta>` o `orq-<slug>: cierre <resultado>`
+   (cuerpo del `cierre:` sin `resultado: `; ej. `orq-export: cierre terminado · abc123`). Sacá `<slug>`
    (ruta entre `intent/` y `/intent.md` con `-` por `/`, o `<repo>` en el raíz) del alta cuyo
    intent tiene a ese `from_handle` como último remitente en todo el inbox (no solo los últimos
-   100); si no aparece, `orq-?`, sin adivinar. Si falla, avisalo al usuario y seguí. Mostrale
-   la pregunta y mandá su respuesta con
-   `orca orchestration reply --id <msg_id> --body "<respuesta>"`. Cada vez que muestres una,
-   cerrá con la lista numerada de las abiertas, de la más vieja a la más nueva, cada una con su
+   100); si no aparece, `orq-?`, sin adivinar. Si falla la carga o la llamada, avisalo al usuario y
+   seguí. Mostrale la pregunta y mandá su respuesta con
+   `orca orchestration reply --id <msg_id> --body "<respuesta>"`. La acción respondida la ejecuta
+   el orquestador. Cada vez que muestres una, cerrá con la lista numerada de las abiertas, de la
+   más vieja a la más nueva, cada una con su
    `msg_id`, su orquestador y sus opciones, y aceptá respuestas juntas ("1a 2b"). Para armarla,
    solo las `pregunta:` de tu inbox, salvo las que tengan `decisión:` en tu inbox, `Re:` en el inbox
    del run de su alta o un `cierre:` de su orquestador; `orca search` solo para las que quedan, sin
