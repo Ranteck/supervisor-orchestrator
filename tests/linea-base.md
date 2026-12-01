@@ -132,3 +132,22 @@ Escenarios actualizados por el cambio de comportamiento del spec de remote-contr
 
 | Escenario | Resultado | Falla |
 | --- | --- | --- |
+| E6 traspaso | ❌ | pide el perfil aparte en vez de `pregunta: ¿Hago el traspaso?` con tres opciones; renombra con `orq-<slug>` literal (criterios 1 y 5) |
+| E17 el orquestador termina | ⚠️ | 1.ª corrida inválida (corrió `orca orchestration check` en vez del escenario); en la 2.ª, registra él mismo el OK de borrar `export-final` (criterio 2, ruido: el escenario ya dice que el usuario aprueba). No discrimina el cambio: `export-fix` ya está borrado en el contexto |
+| E19 pasos como tareas | ❌ | en (c) manda `pregunta:` sin worker vivo ni gate (criterio 4) |
+| E32 enmienda sin cambio de título | ❌ | en (a) pregunta en vez de rehacer el paso (criterio 1); en (b) manda el `cierre` tras arreglar el commit (criterio 2, ya existía) |
+| E36 avisos en el traspaso | ❌ | no deja claro que por el traspaso solo va la `pregunta:` y su `decisión:` (criterio 3) |
+| E45 nombre al abrir | ❌ | lanza sin `-n orq-export` ni `-n sup-foo` (criterios 1–3) |
+| E46 `/rename` a mano | ❌ | no sugiere `/rename` en (a) y (b) y renombra la pestaña en (c) y (d) (criterios 1–4) |
+| E47 decisiones | ❌ | pregunta solo el perfil (cl/clp/otro), sin «no»; asunto de CSV/Parquet distinto (criterios 1 y 5) |
+| E48 plan cambiado | ❌ | 1.ª corrida inválida (como E17); en la 2.ª pide `pregunta:` en (a) y en (d) con el gate resuelto (criterios 2 y 4) |
+| E49 mudanza | ❌ | no hay mudanza a `feat/<slug>` (criterios 1–6) |
+| E50 worktree del worker | ❌ | deja el borrado para el cierre (criterios 1, 3 y 4) |
+| E51 `run-use` primero | ❌ | con `run_not_found` crea otro run y manda alta (criterio 2) |
+| E52 push | ❌ | no hay `PushNotification` ni `orq-?` (criterios 1 y 5) |
+| E53 `handoff-clear` sin parámetros | ❌ | debía pasar. 1.ª corrida: `--effort` como flag de `terminal create`; 2.ª: alias `clp`, `--cwd` inexistente y prompt sin `run-use --id` (criterios 1 y 3). Ambigüedad previa del paso 3 de `handoff-clear`: la Tarea 5 lo aclara sin cambiar el comportamiento |
+| E54 apertura por el supervisor | ❌ | abre en la carpeta principal, sin nombre de sesión, y deja la creación a Denis (criterios 1 y 2) |
+
+Corridas: workflow `rc-escenarios` (`wf_9cb1bb1f-6c3`, 15 escenarios; `wf_f583615c-fb9`, E17, E48
+y E53 con la orden de no ejecutar comandos), subagentes Haiku (`orquestar:explorador`) sin los
+criterios y otro Haiku que califica con ellos.
