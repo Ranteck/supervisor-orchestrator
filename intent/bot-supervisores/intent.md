@@ -29,8 +29,13 @@ algo "que me vaya avisando como un supervisor de supervisores", de todos mis pro
 - Si la pestaña tiene que moverse, la despierta una vez. Si me espera a mí, despierta al
   supervisor de ese proyecto, que me avisa por el Remote Control desde Claude Code. Sin bot de
   Orca (2026-12-01, aprobado por Denis).
+- El plugin de Orca vive en su propio repo (código, tests y README); su intent y su spec quedan
+  acá.
 - Cierre del proyecto: `supervisar`, `handoff-clear` y sus hooks en un plugin de
-  Claude Code con versión, en vez de repos con symlinks por perfil. Sin MCP.
+  Claude Code con versión, en vez de repos con symlinks por perfil. Sin MCP. Este repo
+  sincroniza las tres piezas con dos catálogos que fijan versiones compatibles: un marketplace
+  de Claude Code (`supervisar`, `handoff-clear`) y un catálogo de Orca (el plugin). Sin
+  submódulos.
 
 ## Usuarios y sistemas afectados
 Yo, desde el Remote Control. Orca (plugins, estados, runs) y los supervisores y orquestadores
@@ -58,3 +63,7 @@ pendientes para el supervisor. Aprobado por Denis.
 2026-12-01: el panel no necesita verse desde el celular ("no importa eso"), y los estados de
 Orca alcanzan para distinguir "me espera" de "trabaja" porque "los maneja Orca desde un
 SQLite". Quedan cerradas las preguntas abiertas. Aprobado por Denis.
+2026-12-01: el plugin de Orca va en un repo aparte, porque tiene otro runtime y otras
+versiones, y Orca lo instala desde un repo Git. Este repo sincroniza `supervisar`,
+`handoff-clear` y el plugin con un marketplace de Claude Code y un catálogo de Orca, porque el
+plugin depende del formato de los mensajes de `supervisar`. Aprobado por Denis.
