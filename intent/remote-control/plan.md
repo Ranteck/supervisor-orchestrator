@@ -1,5 +1,5 @@
 # Plan: remote-control (desde spec.md 2026-12-01 e intent.md 2026-11-26)
-Estado: borrador
+Estado: aceptado
 
 > **Para agentes:** SUB-SKILL REQUERIDA: superpowers:executing-plans (método Native). Los pasos
 > usan checkboxes (`- [ ]`).
