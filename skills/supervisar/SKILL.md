@@ -131,7 +131,7 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    | Cuándo | `--subject` | `--body` |
    | --- | --- | --- |
    | al arrancar, o al retomar sin traspaso, aunque tu memoria diga que otra sesión ya lo dio de alta | `alta: <ruta del intent>` | `proyecto: <ruta> · rama: <rama> · run: <tu run>` |
-   | cada decisión que le pedís al usuario, una por mensaje, antes de hacérsela en tu pestaña | `pregunta: <la pregunta, en una línea>` | `opciones: <a, b, …> · contexto: <archivo donde se decide>` |
+   | cada decisión que le pedís al usuario (todo pedido de OK o confirmación, incluso en las tres líneas de arranque), una por mensaje, antes de preguntar en tu pestaña. Si no hace falta una decisión, no preguntes | `pregunta: <la pregunta, en una línea>` | `opciones: <a, b, …> · contexto: <archivo donde se decide>` |
    | apenas el usuario responde en tu pestaña, una por pregunta | `decisión: <id del mensaje de la pregunta>` | `<respuesta del usuario, textual>` |
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 
