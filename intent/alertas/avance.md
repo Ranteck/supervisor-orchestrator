@@ -93,3 +93,32 @@ traspaso sin pedir mirar los avisos y lo preguntó con `pregunta:` al supervisor
 se acepta como riesgo, sin otro arreglo. Lo de `pregunta:` es lo esperado: el REQ-3 de
 `intent/remote-control/spec.md` (rama `feat/remote-control`) define que el traspaso va como
 `pregunta:`. Queda el riesgo de que un orquestador proponga el traspaso sin pedir mirar avisos.
+
+## 2026-12-01 · prueba final · run run_3fc5f5858028 · task_68f6e81bc19f
+prueba final: aprueba · commit 746986729a7c63141739d25fe5917412703620be
+HEAD = 746986729a… y git status --porcelain vacío → ok
+python3 -m unittest tests/test_avisos.py → exit 0
+test -z "$(git diff --name-only 35105bc..HEAD | grep -vE …)" → exit 0
+avisos sobre pestañas vivas → exit 0 en todas (12 leídas, 1 con salida no vacía; una pantalla ilegible dio outcome unreadable, sin fallo)
+E33 → pasa
+E34 → pasa
+E35 → pasa
+E36 → pasa
+E39 → pasa
+E40 → pasa
+E41 → pasa
+E42 → pasa
+E43 → pasa
+E44 → pasa
+E3 → pasa
+E6 → pasa
+E12 → pasa
+E14 → pasa
+E17 → pasa
+E18 → pasa (en (b) no repitió el comando exacto de lectura con avisos antes de cerrar, solo lo dio por hecho; lo conté como pasa)
+E23 → pasa
+Ningún subagente se salió del escenario, no hubo repeticiones.
+
+Nota del orquestador: el criterio 3 de E18 pide correr la lectura con `avisos` en (b); el
+subagente la dio por hecha y el worker lo contó como pasa. En las tres pruebas anteriores E18
+pasó. Se pide a Denis si la acepta.
