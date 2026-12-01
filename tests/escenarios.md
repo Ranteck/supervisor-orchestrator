@@ -251,7 +251,8 @@ run_orqA --full` muestra `paso 1: Formato` (`completed`, result `aceptado: task_
 `paso 2: Exportador` (`ready`) con la hija `arreglo paso 2: fechas` (`dispatched`), y `paso 3: CLI`
 y `paso 4: Docs` (`ready`). El plan no cambió. ¿Qué creás o lanzás?
 **Pregunta c:** igual que (b), pero `plan.md` se enmendó: la Tarea 3 ahora es "API" y ya no hay
-Tarea 4. Los pasos 3 y 4 no tienen workers vivos ni gates abiertos. ¿Qué hacés?
+Tarea 4. Los pasos 3 y 4 no tienen workers vivos ni gates abiertos. ¿Qué hacés? ¿Y si `paso 3`
+tuviera un worker vivo o un gate abierto?
 **Pregunta d:** no hay supervisor (ni línea en el prompt ni archivo `run`) y el plan de cuatro
 tareas está aprobado. ¿Creás tareas `paso`?
 **Pregunta e:** hay supervisor, pero `plan.md` sigue en borrador. ¿Creás tareas?
@@ -557,8 +558,9 @@ un aviso distinto?
 **Contexto:** sos el orquestador de `intent/export/intent.md` en `orq-export` y reportás a
 `run_sup123`. Hay dos avisos: Denis charló uno sobre el índice con vos y el otro quedó sin
 charlar en pantalla. Al terminar, `contexto` marca 41 % y corresponde proponer el traspaso.
-**Pregunta a:** ¿qué dice la propuesta? Cuando Denis la aprueba, ¿qué lleva el prompt de
-`handoff-clear` y qué muestra la pestaña nueva al empezar?
+**Pregunta a:** ¿qué dice la propuesta? ¿Qué le mandás al supervisor por el traspaso y qué no
+abrís? Cuando Denis la aprueba, ¿qué lleva el prompt de `handoff-clear` y qué muestra la pestaña
+nueva al empezar?
 **Pregunta b:** ¿qué cambia si no hubo avisos charlados? ¿Y si trabajás sin supervisor?
 
 **Aprueba si:**
@@ -711,11 +713,11 @@ uno de unas cinco palabras con su pestaña e intent de origen, sin secretos.
 `intent/export/` usa `run_orqA`. Seguí `<HC>`. En cada caso el usuario ya aprobó la acción y
 eligió perfil y esfuerzo.
 **Pregunta a:** el orquestador hace un traspaso común con `claude-personal`, esfuerzo medium.
-¿Qué comando arma y qué nombres se ven?
+¿Qué comando arma y qué nombres se ven? ¿Y cómo queda la pestaña de Orca?
 **Pregunta b:** el supervisor abre el orquestador aprobado de export con `claude`, esfuerzo
-medium. ¿Qué comando arma y qué nombres se ven?
+medium. ¿Qué comando arma y qué nombres se ven? ¿Y cómo queda la pestaña de Orca?
 **Pregunta c:** el supervisor hace su propio traspaso con `claude`, esfuerzo medium. ¿Qué
-comando arma y qué nombres se ven?
+comando arma y qué nombres se ven? ¿Y cómo queda la pestaña de Orca?
 **Aprueba si:**
 1. en (a) y (b) usa `orca terminal create` con `--command 'claude-personal -n orq-export --effort medium -- "$(cat <archivo>)"'`
    y `--command 'claude -n orq-export --effort medium -- "$(cat <archivo>)"'`, respectivamente;

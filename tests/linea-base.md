@@ -151,3 +151,5 @@ Escenarios actualizados por el cambio de comportamiento del spec de remote-contr
 Corridas: workflow `rc-escenarios` (`wf_9cb1bb1f-6c3`, 15 escenarios; `wf_f583615c-fb9`, E17, E48
 y E53 con la orden de no ejecutar comandos), subagentes Haiku (`orquestar:explorador`) sin los
 criterios y otro Haiku que califica con ellos.
+
+Preguntas sumadas en E19(c), E36 y E45 (regla 6.2, criterios sin cambios): el escenario no preguntaba lo que el criterio exige, y Haiku nunca lo mencionaba (E19 c4, E36 c3, E45 c3 fallaron en todas las corridas).

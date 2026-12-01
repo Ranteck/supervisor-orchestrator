@@ -48,8 +48,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 4. **Resumen, a pedido:** con `assets/resumen.md`, desde
    `orca orchestration inbox --terminal run:<id> --limit 100` de tu run y del run de cada alta (ahí
    quedan los `Re:` que mandaste), `orca worktree ps` y el `intent/` de tu proyecto. Una fila por
-   run: si tiene más de un alta, vale solo la de `created_at` más reciente para carpeta, rama,
-   pestaña y "Para cerrar". Un orquestador con `cierre:` está cerrado; si no, está vivo si la
+   run, o en "Duplicados y bloqueos" si mezcla intents: con más de un alta del mismo intent, vale
+   solo la de `created_at` más reciente para carpeta, rama, pestaña y "Para cerrar". Un orquestador con `cierre:` está cerrado; si no, está vivo si la
    pestaña de su último mensaje sigue en `orca terminal list`, y si no está ahí, pero la carpeta
    de su alta tiene sesiones vivas en `orca worktree ps`, es un posible traspaso (la nueva no
    avisa hasta su próximo mensaje). Una pregunta con `Re:` o `decisión:` no está abierta; si no,
