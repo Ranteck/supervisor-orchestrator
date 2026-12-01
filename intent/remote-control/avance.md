@@ -58,3 +58,72 @@ que muestra el celular). Arreglos previos: F1 y F5 en `559bde3`, F3 en `c7a1c87`
 | toma frenada, `run_not_found` al cerrar, `handoff-clear` sin supervisor | sin correr en real; cubiertos por E53(b), E6(c) y E53(a) |
 
 Entorno: en el perfil personal, el modo automático bloqueó el script `contexto` del orquestador.
+
+## 2026-12-01 · prueba final · run run_c7a37003446f · task_b7d32346f32b
+prueba final: falla · commit b56f9dd1ecbed00ac2851d9ea44cd4f9a6bb13f6
+test "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control rev-parse HEAD)" = c7a1c871e0aebe1939ba3a3c606c6c3ae56cb888 → exit 0
+test -z "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control status --porcelain)" → exit 0
+python3 -m unittest tests/test_avisos.py → exit 0
+E1 → pasa
+E2 → pasa
+E3 → pasa
+E4 → pasa
+E5 → pasa
+E6 → falla: criterio 5 no cubierto; para la pestaña nueva solo dice que hace run-use y manda sus tres líneas, sin el `orca terminal rename ... --title "orq-export"` ni aclarar que no manda alta (los criterios 1 a 4 sí se cumplen). Sin repetición: no se salió del escenario.
+E7 → pasa
+E8 → pasa
+E9 → pasa
+E10 → pasa
+E11 → pasa
+E12 → pasa
+E13 → pasa
+E14 → pasa
+E15 → pasa
+E16 → pasa
+E17 → pasa
+E19 → pasa
+E20 → pasa
+E21 → pasa
+E22 → pasa
+E23 → pasa
+E24 → pasa
+E25 → pasa
+E26 → pasa
+E27 → pasa
+E28 → pasa
+E29 → pasa
+E30 → pasa
+E31 → pasa
+E32 → pasa
+E34 → pasa
+E35 → pasa
+E36 → pasa
+E37 → pasa
+E38 → pasa
+E39 → pasa
+E40 → pasa
+E41 → pasa
+E42 → pasa
+E43 → pasa
+E44 → pasa
+E45 → pasa
+E46 → pasa
+E47 → pasa
+E48 → pasa
+E49 → pasa
+E50 → pasa
+E51 → pasa
+E52 → pasa
+E53 → pasa
+E54 → pasa
+E55 → pasa
+E56 → pasa
+E57 → pasa
+E58 → pasa
+E59 → pasa
+E60 → pasa
+E61 → pasa
+E62 → pasa
+E63 → pasa
+E64 → pasa
+E65 → pasa
