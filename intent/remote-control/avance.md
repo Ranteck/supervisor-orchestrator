@@ -37,3 +37,24 @@ dos skills en sus worktrees.
 
 Otros: la prueba final falló una vez por `.serena/` sin trackear (entorno; excluido en el repo
 de prueba).
+
+## 2026-12-01 · recorrido real (2.ª vuelta) · supervisar `4c092db` · handoff-clear `c7a1c87`
+Mismo repo, intent `demo2`. Supervisor y orquestadores en Opus con `claude-personal` (la cuenta
+que muestra el celular). Arreglos previos: F1 y F5 en `559bde3`, F3 en `c7a1c87` (`handoff-clear`).
+
+| Chequeo | Resultado |
+| --- | --- |
+| Remote Control muestra `sup-rc-recorrido` y `orq-demo2` (REQ-1) | ✅ Denis, captura 16:06 (`msg_0f9a1f6437b2`) |
+| supervisor abre `orq-demo2` en `feat/demo2` y su pestaña sigue (REQ-6) | ✅ |
+| F1: el supervisor carga `PushNotification` con `ToolSearch` y la llama con `pregunta:` y `cierre:` (REQ-8) | ✅ las tres llamadas; Claude Code respondió «Not sent — this terminal is active», así que no llegan mientras la pestaña está activa |
+| worktree de cada worker se borra al aceptar (REQ-6) | ✅ `demo2-uno`, `demo2-dos` |
+| `pregunta: ¿Hago el traspaso?` y espera (REQ-3) | ✅ |
+| F3: la vieja se cierra sola cuando la nueva toma el run (REQ-5) | ✅ |
+| `run-use` no duplica el run (REQ-7) | ✅ |
+| F5: tras el `reply` a «¿borro el worktree?», el supervisor no lo borra; lo borra el orquestador | ✅ |
+| `cierre` terminado con el commit probado y «sí» cierra la pestaña (REQ-5) | ✅ |
+| F7: toda decisión pasa por `pregunta:` (REQ-3) | ❌ el orquestador nuevo cerró sus tres líneas de arranque con «¿Es correcto?» solo en su pestaña; el supervisor lo notó |
+| push tras traspaso sin alta propia sale `orq-?` | riesgo aceptado (concilio) |
+| toma frenada, `run_not_found` al cerrar, `handoff-clear` sin supervisor | sin correr en real; cubiertos por E53(b), E6(c) y E53(a) |
+
+Entorno: en el perfil personal, el modo automático bloqueó el script `contexto` del orquestador.
