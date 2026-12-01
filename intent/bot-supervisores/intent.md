@@ -48,9 +48,16 @@ de cada proyecto.
 - Por ahora, solo este borrador; no se abre orquestador.
 
 ## Fuera de alcance
-- Un bot de Orca: el plugin y los supervisores cubren lo mismo sin gastar tokens por cada
-  despertar; se suma solo si el plugin se queda corto.
+- Un bot de Orca en el uso diario: el plugin y los supervisores cubren lo mismo sin gastar
+  tokens por cada despertar.
 - Hermes para esta pieza; queda para el gestor de cartera de trading.
+
+## En revisión
+- Supervisor de supervisores para cuando no estoy en la computadora y quiero seguir haciendo
+  cosas, después del plugin. Formas en evaluación: un bot de Orca; un solo chat global de
+  supervisores; o ir a uno en particular y "decirle que lance un supervisor en el proyecto tal".
+  Falta ver cómo le hablo desde el celular, cuántos tokens gasta y cómo reenvía mis respuestas
+  al supervisor de cada proyecto.
 
 ## Cambios
 2026-12-01: plugin solo, sin bot de Orca: el bot gasta tokens por cada despertar y el aviso al
@@ -67,3 +74,5 @@ SQLite". Quedan cerradas las preguntas abiertas. Aprobado por Denis.
 versiones, y Orca lo instala desde un repo Git. Este repo sincroniza `supervisar`,
 `handoff-clear` y el plugin con un marketplace de Claude Code y un catálogo de Orca, porque el
 plugin depende del formato de los mensajes de `supervisar`. Aprobado por Denis.
+2026-12-01: se suma "En revisión" el supervisor de supervisores para cuando no estoy en la
+computadora (bot de Orca, chat global o un supervisor que lance otros). Aprobado por Denis.
