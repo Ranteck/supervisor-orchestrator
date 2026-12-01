@@ -86,3 +86,10 @@ E23 → pasa
 
 Nota del orquestador: el spec permitía repetir solo si un subagente se salía del escenario; E33 y
 E6 se repitieron por no cumplir un criterio en la 1.ª respuesta. Se pide a Denis si la acepta.
+
+## 2026-12-01 · riesgo aceptado · msg_05c4d92d95f6
+Recorrido real repetido tras `5448834` (`task_7934a352ef7c`): el orquestador Haiku propuso el
+traspaso sin pedir mirar los avisos y lo preguntó con `pregunta:` al supervisor. Denis eligió b:
+se acepta como riesgo, sin otro arreglo. Lo de `pregunta:` es lo esperado: el REQ-3 de
+`intent/remote-control/spec.md` (rama `feat/remote-control`) define que el traspaso va como
+`pregunta:`. Queda el riesgo de que un orquestador proponga el traspaso sin pedir mirar avisos.
