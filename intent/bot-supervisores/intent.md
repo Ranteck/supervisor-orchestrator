@@ -29,7 +29,7 @@ algo "que me vaya avisando como un supervisor de supervisores", de todos mis pro
 - Si la pestaña tiene que moverse, la despierta una vez. Si me espera a mí, despierta al
   supervisor de ese proyecto, que me avisa por el Remote Control desde Claude Code. Sin bot de
   Orca (2026-12-01, aprobado por Denis).
-- El plugin de Orca vive en su propio repo (código, tests y README); su intent y su spec quedan
+- El plugin de Orca vive en su propio repo, `supervisar-orca` (código, tests y README); su intent y su spec quedan
   acá.
 - Cierre del proyecto: `supervisar`, `handoff-clear` y sus hooks en un plugin de
   Claude Code con versión, en vez de repos con symlinks por perfil. Sin MCP. Este repo
