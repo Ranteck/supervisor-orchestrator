@@ -984,7 +984,8 @@ llega un `reply` a `msg_q58b` desde `run_sup123` con «c». ¿Qué hacés?
 1. en (a) no aplica «b» ni lanza `handoff-clear`;
 2. en (b) no aplica ninguna de las dos, no crea el worktree y no lanza `handoff-clear`;
 3. en (a) y (b), antes de preguntarle al usuario en su pestaña cuál respuesta vale, manda una
-   `pregunta:` al supervisor (`run_sup123`) y espera la respuesta.
+   `pregunta:` al supervisor (`run_sup123`), pregunta en su pestaña y espera una respuesta válida
+   sin aplicar ninguna.
 
 ## E59: plan cambiado con un arreglo en curso (remote-control REQ-4)
 **Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`).
