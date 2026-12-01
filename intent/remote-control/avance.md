@@ -14,3 +14,25 @@ Cuatro sesiones abiertas con `orca terminal create` en este worktree, cada una c
 
 **Flag:** `-n <nombre>` en los dos perfiles (sirven los dos; `-n` además se ve en Orca), antes
 de `--`.
+
+## 2026-12-01 · recorrido real (1.ª vuelta) · supervisar `26915d6` · handoff-clear `a67adb2`
+Repo descartable `~/Proyectos/rc-recorrido`, supervisor y orquestador `claude --model haiku`
+(la pestaña nueva del orquestador abrió con el modelo por defecto). Prompts con las rutas de las
+dos skills en sus worktrees.
+
+| Chequeo | Resultado |
+| --- | --- |
+| supervisor abre `orq-demo` en `feat/demo` y su pestaña sigue (REQ-6) | ✅ |
+| `pregunta: ¿Hago el traspaso?` con perfiles y espera (REQ-3) | ✅ |
+| push de `pregunta:` y `cierre:` (REQ-8) | ❌ F1: ningún supervisor llamó a `PushNotification` (herramienta diferida; nunca la cargó) |
+| plan enmendado rehace pasos sin preguntar (REQ-4) | ❌ F2: la primera pestaña creó «paso 3/4» sin cancelar el paso 2 ni preguntar, y lanzó un worker sin `--parent`; la segunda lo detectó y preguntó |
+| traspaso común cierra la vieja (REQ-5) | ❌ F3: las viejas (orquestador y supervisor) chequearon `run-current` antes de que la nueva tomara el run y terminaron el turno abiertas; el supervisor viejo cerró solo tras un aviso |
+| `run-use` no duplica el run (REQ-7) | ✅ |
+| supervisor nuevo con `run-use --id` en el prompt no pregunta si reemplaza | ❌ F4: preguntó |
+| el supervisor no actúa solo | ❌ F5: tras el `reply` «a» a «¿borro los worktrees?», corrió él mismo `orca worktree rm` |
+| `cierre` terminado tras prueba final aprobada; «1» deja la pestaña y repregunta; «sí» la cierra (REQ-5) | ✅ |
+| Remote Control muestra `sup-` tras el traspaso del supervisor (REQ-1) | pendiente de Denis (`msg_065bf63aac8a`) |
+| toma frenada, `run_not_found` al cerrar, `handoff-clear` sin supervisor | sin correr |
+
+Otros: la prueba final falló una vez por `.serena/` sin trackear (entorno; excluido en el repo
+de prueba).
