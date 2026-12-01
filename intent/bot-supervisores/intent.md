@@ -47,11 +47,6 @@ de cada proyecto.
   despertar; se suma solo si el plugin se queda corto.
 - Hermes para esta pieza; queda para el gestor de cartera de trading.
 
-## Preguntas abiertas
-- ¿El panel se ve desde el celular o el Remote Control? Si no, lo cubre la push de
-  `remote-control`.
-- ¿Son confiables idle/done/esperando para distinguir "me espera" de "trabaja"?
-
 ## Cambios
 2026-12-01: plugin solo, sin bot de Orca: el bot gasta tokens por cada despertar y el aviso al
 celular ya lo da el supervisor por el Remote Control. El panel también sirve de lista de
@@ -60,3 +55,6 @@ pendientes para el supervisor. Aprobado por Denis.
 `terminal.create` (`orca orchestration inbox --limit 100 --json`), `terminal.read` y
 `terminal.close`, en ~2 s, con los 20 mensajes y el JSON completo. Pide `workspace:read`,
 `terminal:send` y `terminal:read` (Orca >=1.4.248). Se cierra la pregunta abierta.
+2026-12-01: el panel no necesita verse desde el celular ("no importa eso"), y los estados de
+Orca alcanzan para distinguir "me espera" de "trabaja" porque "los maneja Orca desde un
+SQLite". Quedan cerradas las preguntas abiertas. Aprobado por Denis.
