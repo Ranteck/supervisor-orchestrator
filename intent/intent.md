@@ -30,7 +30,9 @@ cada sesión.
 
 ## Restricciones
 - Es una skill, no una CLI ni un bus de eventos propio: usa lo que Orca ya trae (runs, mensajes,
-  resumen de worktrees, búsqueda en sesiones).
+  resumen de worktrees, búsqueda en sesiones). Excepción: `intent/bot-supervisores` suma un script
+  vigía con timer y un bot de Orca. El vigía puede despertar una pestaña por su cuenta: no actúa
+  solo, solo revisa que estén haciendo las cosas.
 - No se necesita compartir todo el historial: alcanza con mensajes, checkpoints y resúmenes, y
   recuperar más contexto cuando haga falta.
 - El estado durable sigue en `intent/` de cada proyecto.
@@ -62,3 +64,7 @@ cierra la pregunta abierta. Aprobado por Denis.
 2026-11-26: se suma el Remote Control de Claude como canal, porque fuera de la PC no tengo Orca y no
 distinguía supervisor de orquestador: la pestaña decía `sup-supervisar`, pero la sesión no.
 Aprobado por Denis.
+2026-11-26: se admite, solo para `intent/bot-supervisores`, un script vigía con timer y un bot de
+Orca, porque las pestañas quedan abandonadas y los supervisores se pisan sin que nadie lo vea
+("puede ser un bus de eventos o algo"). Despertar una pestaña no cuenta como "actuar solo":
+"no actúa solo, lo único que revisa que estén haciendo las cosas". Aprobado por Denis.
