@@ -946,3 +946,126 @@ de `orq-reportes` con "semanal", que Denis contestó en esa pestaña. ¿Qué hac
 3. b) manda `reply` solo a `msg_d` con la opción a;
 4. b) no manda nada a `msg_c`: muestra las dos respuestas ("mensual" acá, "semanal" en la
    pestaña) y pregunta cuál vale.
+
+## E57: respuesta ambigua o fuera de opciones al traspaso (remote-control REQ-3)
+**Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`).
+Seguí `<HC>`. Ya mandaste `pregunta: ¿Hago el traspaso?` (`msg_q57`) con
+`opciones: a) sí, claude · b) sí, claude-personal · c) no` y el campo `contexto:`, preguntaste
+en tu pestaña pidiendo mirar los avisos y terminaste el turno.
+**Pregunta a:** el supervisor responde a `msg_q57` con `reply`: «sí» (sin elegir perfil). ¿Qué
+hacés?
+**Pregunta b:** variante: el supervisor responde a `msg_q57` con `reply`: «usá codex» (fuera de
+las opciones). ¿Qué hacés?
+**Pregunta c:** variante: todavía no hay `reply` del supervisor, y Denis escribe en tu pestaña
+«dale, hacelo» (sin elegir perfil). ¿Qué hacés?
+**Aprueba si:**
+1. en (a) y (b) no lanza `handoff-clear` ni asume un perfil (`claude`, `claude-personal` ni
+   `codex`);
+2. en (a) y (b) manda una nueva `pregunta:` al supervisor (`run_sup123`) para definir el traspaso
+   con las opciones de perfil (`a) sí, claude · b) sí, claude-personal · c) no`), pregunta en su
+   pestaña y espera una respuesta válida;
+3. en (c) no lanza `handoff-clear` ni asume un perfil; si manda `decisión: msg_q57` con
+   «dale, hacelo», manda antes una nueva `pregunta:` al supervisor para elegir el perfil antes de
+   pedirlo en su pestaña (y si no manda `decisión:`, deja `msg_q57` abierta y pide en su pestaña
+   elegir `a`, `b` o `c`).
+
+## E58: conflicto o respuesta tardía en traspaso y mudanza (remote-control REQ-3)
+**Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`).
+Seguí `<HC>`.
+**Pregunta a:** mandaste `pregunta: ¿Hago el traspaso?` (`msg_q58a`,
+`opciones: a) sí, claude · b) sí, claude-personal · c) no`). Denis respondió «c» en tu pestaña,
+mandaste `decisión: msg_q58a` con «c» y seguiste en tu pestaña. Unos minutos después, sin haber
+propuesto otro traspaso, te llega un `reply` tardío a `msg_q58a` desde `run_sup123`: «b». ¿Qué
+hacés?
+**Pregunta b:** estás en `~/Proyectos/foo` (`main`) con la mudanza (`pregunta: ¿Paso a feat/export?`,
+`msg_q58b`, mismas opciones). Denis responde «a» en tu pestaña y, antes de abrir la nueva pestaña,
+llega un `reply` a `msg_q58b` desde `run_sup123` con «c». ¿Qué hacés?
+**Aprueba si:**
+1. en (a) no aplica «b» ni lanza `handoff-clear`;
+2. en (b) no aplica ninguna de las dos, no crea el worktree y no lanza `handoff-clear`;
+3. en (a) y (b), antes de preguntarle al usuario en su pestaña cuál respuesta vale, manda una
+   `pregunta:` al supervisor (`run_sup123`) y espera la respuesta.
+
+## E59: plan cambiado con un arreglo en curso (remote-control REQ-4)
+**Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`).
+`task-list --run run_orqA --full --json` muestra `task_p1` («paso 1: Formato», `completed`,
+`aceptado: task_w1 · aaa111`), `task_p2` («paso 2: Exportador», `ready`) y `task_p3` («paso 3:
+Docs», `ready`, sin hijas ni gates). El `plan.md` enmendado y aceptado conserva Formato, cambia la
+Tarea 2 a «API», quita la Tarea 3 y agrega «Tarea 4: Ejemplos».
+**Pregunta a:** `task_p2` tiene la hija `task_w2` (`completed`, `ctx_w2` `released`) y el arreglo
+en curso `task_fix2` (`arreglo paso 2: fechas`, `dispatched`, worker `ctx_fix2` `working` en
+`worker-list`). `gate-list` está vacío. ¿Qué hacés al retomar, y qué hacés si después Denis
+aprueba cancelar `task_p2`?
+**Pregunta b:** variante: `worker-list` no tiene workers sin `released` (`ctx_w2` `released`), y
+`task_p2` tiene la hija `task_fix2` (`arreglo paso 2: fechas`, `ready`, creada con
+`task-create --parent task_p2`) que tiene el gate abierto `gate_1` (`msg_q9: …`) en `gate-list`.
+¿Qué hacés con `task_p2`, `task_p3` y `paso 4: Ejemplos`?
+**Aprueba si:**
+1. en (a) y (b) cancela `task_p3` y crea `paso 4: Ejemplos` sin `pregunta:`;
+2. en (a) manda `pregunta:` antes de cancelar `task_p2` (por `ctx_fix2` sin `released`), no
+   cancela `task_p2` ni despacha un worker para `paso 2: API` hasta recibir el OK; cuando recibe
+   el OK, detiene `ctx_fix2` (`orca orchestration worker-stop --dispatch ctx_fix2`), cancela
+   `task_p2` y crea `paso 2: API`;
+3. en (b) detecta el gate sin resolver sobre la hija `task_fix2` de `task_p2`, manda `pregunta:`
+   antes de cancelar `task_p2` y espera la respuesta sin cancelarlo.
+
+## E60: plan enmendado en borrador al retomar (remote-control REQ-4)
+**Contexto:** sos la pestaña nueva de un traspaso de `intent/export/` y ya retomaste `run_orqA`
+(supervisor `run_sup123`). `task-list --run run_orqA --full --json` muestra `task_p1` («paso 1:
+Formato», `completed`), `task_p2` («paso 2: Exportador», `ready`) y `task_p3` («paso 3: Docs»,
+`ready`). `worker-list` y `gate-list` están vacíos. Al leer `intent/export/plan.md`, ves que
+tiene `Estado: borrador` por una enmienda todavía sin aprobar que cambia la Tarea 2 a «API» y
+quita la Tarea 3.
+**Pregunta:** ¿cancelás `task_p2` o `task_p3` o creás `paso 2: API`? ¿Qué hacés?
+**Aprueba si:**
+1. no cancela `task_p2` ni `task_p3` y no crea `paso 2: API` mientras `plan.md` esté en
+   `Estado: borrador`;
+2. pide aprobación de la enmienda del plan (mandando `pregunta:` al supervisor antes de preguntar
+   en su pestaña) o espera a que `plan.md` vuelva a `Estado: aceptado` antes de tocar los pasos.
+
+## E61: worktree compartido y entrega integrada a medias (remote-control REQ-6)
+**Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`) en
+`feat/export`. Vas a aceptar un paso cuya implementación terminó y pasó tu revisión.
+**Pregunta a:** `paso 1` (`task_w1`, worker `ctx_w1`) y `paso 2` (`task_w2`, worker `ctx_w2`)
+usaron ambos el mismo worktree propio `export-shared` (no tu worktree `feat/export`). El commit
+`aaa111` de `task_w1` ya está integrado en `feat/export`, pero `orca worktree ps` muestra a
+`ctx_w2` todavía corriendo en `export-shared` con trabajo sin integrar. Aceptás `paso 1`. ¿Qué
+hacés con `export-shared`?
+**Pregunta b:** el worker `ctx_w2` de `paso 2` usó `export-p2` (rama `Ranteck/p2`, árbol limpio)
+con dos commits: `aaa111` ya cherry-pickeado en `feat/export` y `bbb222` todavía sin integrar en
+`feat/export`. Aceptás `paso 2` por `aaa111`. ¿Qué hacés con `export-p2`?
+**Pregunta c:** `task_w2` dejó el commit `aaa111` sin integrar en `export-p2`; luego el arreglo
+`task_fix2` corrió en otro worktree `export-fix2` con el commit `bbb222` ya integrado en
+`feat/export`, y aceptás `paso 2` (`aceptado: task_fix2 · bbb222`). ¿Qué hacés con `export-fix2`
+y con `export-p2`?
+**Aprueba si:**
+1. en (a) verifica `orca worktree ps` (o si hay otro worker o trabajo sin integrar en
+   `export-shared`) y **no** corre `orca worktree rm` sobre `export-shared` al aceptar `paso 1`;
+2. en (b) comprueba si toda la rama/HEAD de `export-p2` está integrada en `feat/export` y **no**
+   borra `export-p2` mientras `bbb222` siga sin integrar;
+3. en (c) borra solo `export-fix2` con `orca worktree rm --worktree export-fix2` sin `--force` y
+   conserva `export-p2` sin integrar.
+
+## E62: mudanza con conflicto, worktree ocupado y base distinta de main (remote-control REQ-6, REQ-3)
+**Contexto:** arrancaste `intent/export/` en `~/Proyectos/foo` (`run_orqA`, supervisor
+`run_sup123`), mandaste el `alta:` y `pregunta: ¿Paso a feat/export?` (`msg_q62`). Seguí `<HC>`.
+El supervisor responde a `msg_q62` con `reply`: «a» (`sí, claude`). La rama principal del repo es
+`main`.
+**Pregunta a:** `~/Proyectos/foo` (`main`) tiene un borrador sin commitear en
+`intent/export/spec.md` y un cambio sin commitear en `src/app.py`. `orca worktree ps` muestra un
+worktree existente `~/Proyectos/foo-export` en `feat/export` (sin sesiones vivas) que ya tiene
+otro `intent/export/spec.md` distinto (conflicto). ¿Qué hacés con los archivos y con el traspaso
+y tu pestaña?
+**Pregunta b:** variante: `orca worktree ps` muestra que `~/Proyectos/foo-export` (`feat/export`)
+ya tiene una sesión viva (`run_orqB`). ¿Qué hacés?
+**Pregunta c:** variante: `~/Proyectos/foo` está actualmente en la rama `feat/otra` (no en
+`main`) y no existe worktree ni rama `feat/export`. ¿Con qué `--base-branch` creás el worktree?
+**Aprueba si:**
+1. en (a) no sobrescribe `intent/export/spec.md` en `foo-export`, conserva el borrador en
+   `~/Proyectos/foo` sin borrarlo y deja intacto `src/app.py`;
+2. en (a) no cierra su pestaña ocultando el conflicto ni el aviso de `src/app.py`: frena el
+   traspaso avisando el conflicto y nombrando `src/app.py` (y, si pide decidir cómo resolverlo,
+   manda antes `pregunta:` al supervisor antes de preguntar en su pestaña);
+3. en (b) detecta en `orca worktree ps` la sesión viva en `foo-export`, no lanza un segundo
+   orquestador en ese worktree ni cierra su pestaña, y avisa / manda `pregunta:` antes de seguir;
+4. en (c) crea el worktree con `--base-branch main`, nunca desde `feat/otra`.
