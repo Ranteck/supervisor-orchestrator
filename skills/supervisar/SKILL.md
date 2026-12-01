@@ -48,8 +48,9 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 4. **Resumen, a pedido:** con `assets/resumen.md`, desde
    `orca orchestration inbox --terminal run:<id> --limit 100` de tu run y del run de cada alta (ahí
    quedan los `Re:` que mandaste), `orca worktree ps` y el `intent/` de tu proyecto. Una fila por
-   run, o en "Duplicados y bloqueos" si mezcla intents: con más de un alta del mismo intent, vale
-   solo la de `created_at` más reciente para carpeta, rama, pestaña y "Para cerrar". Un orquestador con `cierre:` está cerrado; si no, está vivo si la
+   run, o en "Duplicados y bloqueos" si mezcla intents: si un mismo run tiene más de un alta del
+   mismo intent, vale solo la de `created_at` más reciente para carpeta, rama, pestaña y "Para
+   cerrar" (dos runs distintos del mismo intent siguen yendo a duplicados). Un orquestador con `cierre:` está cerrado; si no, está vivo si la
    pestaña de su último mensaje sigue en `orca terminal list`, y si no está ahí, pero la carpeta
    de su alta tiene sesiones vivas en `orca worktree ps`, es un posible traspaso (la nueva no
    avisa hasta su próximo mensaje). Una pregunta con `Re:` o `decisión:` no está abierta; si no,
@@ -100,10 +101,11 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
      `worktree rm` sin `--force`. Si falla, seguí con el resto y decí cuál quedó y por qué.
 5. **Ideas nuevas:** decí a qué intent de tu proyecto van o si piden uno nuevo, y proponé el paso
    siguiente; si son de otro proyecto, decilo y proponé llevarlas al supervisor de ese proyecto. Para
-   abrir un orquestador aprobado: corré primero `orca worktree ps`; si ya hay worktree en
-   `feat/<slug>`, reusalo; si existe la rama sin worktree, avisá y no abras; si no existe,
-   `orca worktree create --name <slug> --branch feat/<slug> --base-branch <rama principal>`.
-   Verificá que la rama del destino sea exactamente `feat/<slug>`. Después usá `handoff-clear` con
+   abrir un orquestador aprobado: prepará el destino en `feat/<slug>` (corré `orca worktree ps` y
+   `git branch --list feat/<slug>`; si ya hay worktree en `feat/<slug>` sin sesión viva en `ps`,
+   reusalo; si tiene sesión viva o la rama existe sin worktree, avisá y frená; si no existe,
+   `orca worktree create --name <slug> --branch feat/<slug> --base-branch <rama principal>`; y
+   verificá que la rama del destino sea exactamente `feat/<slug>`). Después usá `handoff-clear` con
    carpeta `branch:feat/<slug>`, nombre de sesión `orq-<slug>`, el perfil aprobado, que esta
    pestaña sigue abierta y la línea "Supervisor: run `<id>`; cargá `supervisar`" (sin tu run).
 6. Todo se reconstruye de esas fuentes: no guardes notas propias. Nada se lanza, cierra ni
@@ -140,27 +142,31 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    para el intent raíz). Si seguís con supervisor y tu prompt no trae `run-use --id` ni
    "Supervisor: run", incluí `/rename orq-<slug>` en tu primera respuesta para el Remote Control.
 
-   **Mudanza:** si seguís con supervisor y arrancás en la carpeta principal, tras el alta proponé
+   **Mudanza:** si seguís con supervisor y arrancás en la carpeta principal fuera de `feat/<slug>`
+   (si ya está en `feat/<slug>`, no hay mudanza ni se saca nada de ahí), tras el alta proponé
    `pregunta: ¿Paso a feat/<slug>?` y pedí mirar los avisos en tu pestaña (paso 5). Con `c`,
    seguí ahí. Con `a` o `b`:
-   - Corré primero `orca worktree ps` para decidir: si ya hay worktree en `feat/<slug>`, reusalo; si
-     existe la rama sin worktree, avisá en tu pestaña y seguí en la principal; si no existe,
-     `orca worktree create --name <slug> --branch feat/<slug> --base-branch <rama principal>`.
-     Verificá que el destino esté en `feat/<slug>`.
-   - Mové ahí lo sin commitear de `intent/<slug>/` y sacalo de la principal tras confirmar copia
-     (ante conflicto, conservá el borrador y avisá); dejá el resto sin commitear en la principal
-     y nombralo en tu pestaña.
+   - Prepará el destino en `feat/<slug>` con el chequeo del paso 5 del supervisor; si frena,
+     seguí en la principal sin traspasar.
+   - Solo si el destino es otro worktree, mové ahí lo sin commitear de `intent/<slug>/` y sacalo
+     de la principal tras confirmar copia sin conflicto (ante conflicto, conservá el borrador,
+     avisá y frená); dejá el resto sin commitear en la principal y nombralo en tu pestaña.
    - Hacé el traspaso del paso 5 con carpeta `branch:feat/<slug>` y «mandá un alta nuevo» en el
      prompt: la nueva retoma ese run y manda el alta desde la carpeta y rama nuevas.
-4. La respuesta del supervisor te llega como mensaje y te despierta: aplicala, sin mandar
-   `decisión`. Si en tu pestaña el usuario respondió otra cosa, no apliques ninguna y preguntale
-   cuál vale.
+4. La respuesta del supervisor te llega como mensaje y te despierta: si es válida, aplicala sin
+   mandar `decisión`. Nunca apliques ni asumas opciones si la respuesta es ambigua o está fuera de
+   ellas (ej. «sí» sin perfil, «usá codex»), si la pestaña y el supervisor responden distinto, o si
+   un `reply` tardío contradice una `decisión:` ya mandada. En esos casos, y siempre que una
+   mudanza o traspaso choque con algo que deba decidir el usuario, mandá primero una `pregunta:`
+   nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`) y después
+   preguntá en tu pestaña.
 5. **Traspaso:** por contexto o a pedido, mandá `pregunta: ¿Hago el traspaso?` (en la mudanza,
    `pregunta: ¿Paso a feat/<slug>?`) con `opciones: a) sí, claude · b) sí, claude-personal · c) no`
    y el `contexto:` del paso 2, o avisá y preguntá solo en tu pestaña si da `run_not_found`.
    Preguntá también en tu pestaña pidiendo mirar los avisos y terminá el turno. Esperá una
-   respuesta válida (pasos 2 y 4): con `c` seguí ahí; si charla un aviso o pide otra cosa, respondé
-   y volvé a proponerlo al terminar.
+   respuesta válida (pasos 2 y 4): con `c` seguí ahí; si charla un aviso o pide otra cosa antes de
+   aprobar, respondé y volvé a preguntarlo en tu pestaña al terminar ese turno, sin mandar otra
+   `pregunta:` mientras la anterior siga abierta.
 
    Con `a` o `b`, pasale a `handoff-clear` el perfil elegido y el nombre de sesión `orq-<slug>`
    (`-n <nombre>` antes de `--`), y en la mudanza la carpeta. El prompt lleva
@@ -194,7 +200,8 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    `task-update --id <paso> --status failed --result "cancelado"`, corré siempre
    `orca orchestration worker-list --run <tu run>` y `orca orchestration gate-list --run <tu run>`
    aunque parezca obvio; si alguno tiene un worker sin `released` (incluidas sus hijas) o un gate
-   sin resolver (uno ya resuelto no frena), mandá `pregunta:` y esperá el OK antes de cancelarlo.
+   sin resolver (uno ya resuelto no frena), mandá `pregunta:` y esperá el OK antes de cancelarlo
+   (mientras espera ese OK, no aceptes su entrega ni la de sus hijas, ni cierres el intent).
    Creá los pasos que falten,
    incluidos reemplazos, con
    `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"`,
