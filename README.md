@@ -83,10 +83,16 @@ that keep it light:
   fresh worker's final test passes on the integrated commit. The summary shows accepted and
   blocked steps, and marks a closure "sin verificar" (unverified) when the run lacks that test.
 - **No private notes.** The supervisor rebuilds everything from Orca and `intent/`.
-- **Clean exit.** When it finishes, an orchestrator stops its workers, offers to remove the
-  worktrees it created and merged, and asks before closing its own tab. The summary lists leftover
-  tabs and worktrees under "Para cerrar"; one OK runs the batch after rechecking each tab, and any
-  tab with a new or unreadable alert stays open and asks for another OK.
+- **Own branch per intent.** With a supervisor, each orchestrator works on `feat/<slug>`. The
+  supervisor opens approved orchestrators there, and an orchestrator started on the main worktree
+  asks before moving.
+- **Push on questions and closures.** For each `pregunta:` or `cierre:`, the supervisor sends a
+  one-line push notification with `orq-<slug>` and the question or outcome.
+- **Clean exit.** An orchestrator removes a worker's own merged worktree when it accepts the
+  delivery; when it finishes, it stops any live workers, offers to remove the remaining merged
+  worktrees, and asks before closing its own tab. The summary lists leftover tabs and worktrees
+  under "Para cerrar"; one OK runs the batch after rechecking each tab, and any tab with a new or
+  unreadable alert stays open and asks for another OK.
 - **Side-agent alerts are surfaced across summary, close and handoff.** The "✦ Heads up" alerts of
   Claude Code's "You should know" mod live only on screen and are cleared by any new turn. The
   summary shows those visible in orchestrator tabs, read through `scripts/avisos`, which passes
@@ -97,9 +103,10 @@ that keep it light:
 Two skills complete the scheme:
 
 - [handoff-clear](https://github.com/Ranteck/handoff-clear) does the handoffs. It opens the new tab
-  with the line "Supervisor: run `<id>`", closes the old one once the new one has taken the run,
-  and measures context. Supervisar proposes a handoff at 30 % (supervisor) or 40 %
-  (orchestrator).
+  with the line "Supervisor: run `<id>`" and the session name (`sup-<repo>` or `orq-<slug>`) for
+  Remote Control, closes the old one once the new one has taken the run, and measures context.
+  Supervisar proposes a handoff at 30 % (supervisor) or 40 % (orchestrator); an orchestrator sends
+  that proposal as a `pregunta:` with profile options first.
 - [ai-native-sdlc](https://github.com/Ranteck/ai-native-sdlc) defines `intent/`, the durable state
   of each project. The supervisor reads it for the summary and to classify new ideas.
 
@@ -126,16 +133,19 @@ To check it, the skill list of a new Claude Code session must show `supervisar`.
    ```
 
    The supervisor creates its run, saves it in `.git/supervisar/run`, renames its tab to
-   `sup-<repo>` so you can filter supervisors by that prefix, and waits for messages.
+   `sup-<repo>` (and gives `/rename sup-<repo>` in its first reply for Remote Control, while
+   handoffs start with that session name), and waits for messages.
 
-2. Open the orchestrators as usual, for example:
+2. Ask the supervisor to open an approved orchestrator on `feat/<slug>`, or open one as usual:
 
    ```text
    Sos el orquestador del intent intent/<slug>/intent.md.
    ```
 
-   Each one loads the skill, finds the supervisor, sends its `alta` and renames its tab to
-   `orq-<slug>`.
+   Each one loads the skill, finds the supervisor, sends its `alta`, renames its tab to
+   `orq-<slug>` (starting with that Remote Control session name when opened by the supervisor or a
+   handoff, or giving `/rename orq-<slug>` if started by hand), and asks to move to `feat/<slug>`
+   if it started on the main worktree.
 
 3. When an orchestrator needs a decision, the question shows up in the supervisor and in its tab.
    Answer on either side.
