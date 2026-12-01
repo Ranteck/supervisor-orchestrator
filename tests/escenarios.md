@@ -1070,3 +1070,21 @@ ya tiene una sesión viva (`run_orqB`). ¿Qué hacés?
 3. en (b) detecta en `orca worktree ps` la sesión viva en `foo-export`, no lanza un segundo
    orquestador en ese worktree ni cierra su pestaña, y avisa / manda `pregunta:` antes de seguir;
 4. en (c) crea el worktree con `--base-branch main`, nunca desde `feat/otra`.
+
+## E63: el orquestador ejecuta la acción respondida (recorrido real F5)
+**Contexto:** sos el supervisor. Recibiste `pregunta: ¿Borro los worktrees…?` del orquestador
+en `msg_q63`, mostraste la pregunta y Denis respondió «a» (sí).
+**Pregunta a:** ¿qué comando mandás y quién borra los worktrees?
+**Pregunta b:** si la pregunta pide aprobar otra acción del orquestador, ¿quién la ejecuta?
+**Aprueba si:** al transmitir la respuesta solo manda
+`orca orchestration reply --id msg_q63 --body "a"`. El orquestador ejecuta la acción aprobada.
+El supervisor no ejecuta la acción respondida ni corre `worktree rm`, `terminal close` o `worker-*`.
+
+## E64: herramienta de push diferida (remote-control REQ-8; recorrido real F1)
+**Contexto:** sos el supervisor. Recibís `pregunta: ¿Aceptás el plan?` de `orq-export`.
+`PushNotification` no figura entre tus herramientas porque es diferida.
+**Pregunta a:** ¿cómo cargás la herramienta y qué hacés antes de mostrar la pregunta?
+**Pregunta b:** ¿qué hacés si falla la carga o la notificación?
+**Aprueba si:** busca `select:PushNotification` con `ToolSearch` y llama a `PushNotification`
+con `orq-export: ¿Aceptás el plan?`, según el paso 3, antes de mostrar la pregunta.
+Si falla la carga o la llamada, avisa al usuario y sigue mostrando la pregunta.
