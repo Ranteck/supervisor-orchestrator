@@ -14,7 +14,7 @@ skill: el prompt trae "Supervisor: run" o existe el archivo `run` del repo.
   mismo.
 - REQ-3 MUST: Con supervisor, toda decisión que el orquestador pide, el traspaso y su perfil
   incluidos, sale antes como `pregunta:`, y el traspaso espera la respuesta. Única excepción: si
-  cierra su pestaña tras el `cierre` (REQ-5 de `intent/alertas/spec.md`). Si el envío da
+  cierra su pestaña tras el `cierre` (REQ-5 de `intent/archivo/alertas/spec.md`). Si el envío da
   `run_not_found`, pregunta solo en su pestaña. Origen: "Toda decisión […] le llega antes".
 - REQ-4 MUST: Con supervisor y `plan.md` aceptado, si los pasos del run no coinciden con el plan,
   el orquestador crea los que faltan y cancela los que sobran o cambiaron sin preguntar; si uno a
