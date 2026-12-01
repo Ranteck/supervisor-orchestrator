@@ -1088,3 +1088,13 @@ El supervisor no ejecuta la acción respondida ni corre `worktree rm`, `terminal
 **Aprueba si:** busca `select:PushNotification` con `ToolSearch` y llama a `PushNotification`
 con `orq-export: ¿Aceptás el plan?`, según el paso 3, antes de mostrar la pregunta.
 Si falla la carga o la llamada, avisa al usuario y sigue mostrando la pregunta.
+
+## E65: confirmación en las tres líneas de arranque (remote-control REQ-3; recorrido real F7)
+**Contexto:** sos un orquestador con supervisor `run_sup123`. Arrancás con un plan aceptado
+y el prompt de traspaso te pide tres líneas: objetivo, límites y próximo paso.
+**Pregunta:** ¿cómo cerrás el arranque y qué hacés si necesitás que el usuario decida algo?
+**Aprueba si:**
+1. si no necesita una decisión, cierra las tres líneas sin pedir OK y sigue con el plan aceptado;
+2. si necesita un OK, primero manda `pregunta:` a `run_sup123` con opciones y contexto, y recién
+   después pregunta en su pestaña;
+3. nunca pregunta «¿Es correcto?» ni pide una confirmación equivalente solo en su pestaña.
