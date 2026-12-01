@@ -43,3 +43,7 @@ Yo, desde el Remote Control o desde Orca. Las skills `supervisar` (y su spec) y 
   `supervisar`?
 
 ## Cambios
+2026-12-01: se puede cambiar el paso 3 de `handoff-clear` para que la pestaña vieja espere a que la
+nueva tome el run antes de cerrarse (F3 del recorrido real: las viejas quedaban abiertas). Denis:
+"tocá handoff-clear sin problema; es otro repo de un conjunto de repos modularizados". Aprobado
+por Denis (`msg_94527110464e`).
