@@ -128,9 +128,10 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    "Supervisor: run", incluí `/rename orq-<slug>` en tu primera respuesta para el Remote Control.
 
    **Mudanza:** si seguís con supervisor y arrancás en la carpeta principal, tras el alta proponé
-   `pregunta: ¿Paso a feat/<slug>?` como en el paso 5. Con `c`, seguí ahí. Con `a` o `b`:
-   - Reusá el worktree de `feat/<slug>` en `orca worktree ps`; si existe la rama sin worktree,
-     avisá en tu pestaña y seguí en la principal; si no existe,
+   `pregunta: ¿Paso a feat/<slug>?` y pedí mirar los avisos en tu pestaña (paso 5). Con `c`,
+   seguí ahí. Con `a` o `b`:
+   - Corré primero `orca worktree ps` para decidir: si ya hay worktree en `feat/<slug>`, reusalo; si
+     existe la rama sin worktree, avisá en tu pestaña y seguí en la principal; si no existe,
      `orca worktree create --name <slug> --branch feat/<slug> --base-branch <rama principal>`.
      Verificá que el destino esté en `feat/<slug>`.
    - Mové ahí lo sin commitear de `intent/<slug>/` y sacalo de la principal tras confirmar copia
@@ -176,11 +177,12 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    `### Tarea <n>` o `### Task <n>` (si no hay, cada ítem de "Orden de trabajo") es un paso; si el
    plan no tiene ninguno, mandá una `pregunta:` antes de lanzar workers. Compará los pasos sin
    cancelar de `orca orchestration task-list --run <tu run> --full --json` con el plan, también al
-   retomar. Cancelá los que sobran o cambiaron de título o `--spec` con
-   `task-update --id <paso> --status failed --result "cancelado"`. Si uno a cancelar tiene un
-   worker sin `released` (incluidas sus hijas) en `orca orchestration worker-list --run <tu run>`
-   o un gate sin resolver en `orca orchestration gate-list --run <tu run>` (uno ya resuelto no
-   frena), mandá `pregunta:` y esperá el OK antes de cancelarlo. Creá los pasos que falten,
+   retomar. Antes de cancelar los que sobran o cambiaron de título o `--spec` con
+   `task-update --id <paso> --status failed --result "cancelado"`, corré siempre
+   `orca orchestration worker-list --run <tu run>` y `orca orchestration gate-list --run <tu run>`
+   aunque parezca obvio; si alguno tiene un worker sin `released` (incluidas sus hijas) o un gate
+   sin resolver (uno ya resuelto no frena), mandá `pregunta:` y esperá el OK antes de cancelarlo.
+   Creá los pasos que falten,
    incluidos reemplazos, con
    `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"`,
    copiando el texto del plan sin cambios. Un paso nunca se despacha: su worker va con
