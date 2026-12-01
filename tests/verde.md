@@ -208,3 +208,17 @@ la primera `pregunta:` tras un traspaso sin alta propia sale con `orq-?`; si una
 `run_not_found` con el archivo `run` viejo en disco, la pestaña nueva lo relee hasta que se
 recree. Nits sin aplicar: tomar el slug del asunto de `cierre:`, aclarar la mudanza del intent raíz
 y la referencia circular de la push de `cierre:` (paso 2 y 3).
+
+## Remote control, tras el recorrido real (E1–E65), con supervisar `6076225` y handoff-clear `c7a1c87`
+
+2026-12-01 · mismo workflow, tras los arreglos F1/F5 (`559bde3`), F3 (`handoff-clear` `c7a1c87`) y
+F7 (`6076225`). E63–E65 no reproducen en texto las fallas reales (también pasan con la skill
+anterior): F1, F3 y F5 quedaron verificados en la 2.ª vuelta del recorrido real; F7 solo por el
+texto de la skill.
+
+| Escenarios | Resultado | Nota |
+| --- | --- | --- |
+| 45 de 65 | ✅ | corrida integrada (Haiku) |
+| E2, E5, E7, E8, E9, E19, E21, E27, E32, E35, E40, E45, E47, E49, E50, E54, E56, E65 | ✅ | con Sonnet |
+| E33 | ❌ | igual que antes: falla también en `main`; se propone aparte |
+| E18 | ❌ ⚠️ | criterio 3: cierra sin `--tab`. No es regresión: con la skill idéntica fuera del repo pasa 2/2, y en `main` 2/2; los que pasan toman `--tab` de `handoff-clear`, ninguno lee `assets/resumen.md`. Fragilidad previa (el paso 4 no da el comando); se propone aparte |
