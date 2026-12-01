@@ -201,7 +201,9 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    `orca orchestration worker-list --run <tu run>` y `orca orchestration gate-list --run <tu run>`
    aunque parezca obvio; si alguno tiene un worker sin `released` (incluidas sus hijas) o un gate
    sin resolver (uno ya resuelto no frena), mandá `pregunta:` y esperá el OK antes de cancelarlo
-   (mientras espera ese OK, no aceptes su entrega ni la de sus hijas, ni cierres el intent).
+   (mientras espera ese OK, no aceptes su entrega ni la de sus hijas, ni cierres el intent); con
+   el OK, primero pará cada uno de esos workers con
+   `orca orchestration worker-stop --dispatch <id>` y después cancelá el paso.
    Creá los pasos que falten,
    incluidos reemplazos, con
    `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"`,
