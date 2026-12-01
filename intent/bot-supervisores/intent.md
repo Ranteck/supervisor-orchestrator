@@ -9,25 +9,28 @@ hablan entre sí, y yo me olvido o me confundo de cuál es cuál. Quiero
 algo "que me vaya avisando como un supervisor de supervisores", de todos mis proyectos.
 
 ## Resultado esperado
-- Primera entrega: un panel al costado del chat (mod de Claude Code) con las preguntas sin
-  respuesta de todos los supervisores, para que no me "vaya quedando" ni "quede traspapelado"
-  lo que tengo que responder. Cada una se va cuando la contesto (por ejemplo "3: a" en el chat
-  del supervisor). Sale de las bandejas de Orca, sin estado propio. Un dashboard propio solo si
-  el mod no alcanza; Codeman y similares no, porque repiten lo que ya hacen Orca o Herdr.
-- Un script vigía en JavaScript, sin IA "para ahorrar tokens", revisa cada pocos minutos las
-  pestañas `sup-*` y `orq-*` y sus estados (idle, done, esperando), y detecta:
-  - una pestaña inactiva unos 15–20 minutos que espera algo;
-  - dos supervisores vivos en un repo;
-  - un orquestador huérfano (la pestaña vieja sigue viva o reporta al supervisor viejo);
-  - tras un traspaso, un supervisor que no recibe lo del anterior, o dos que responden lo mismo;
-  - supervisores de distintos proyectos que se escriben entre sí.
+- Un plugin de Orca (no un mod de Claude Code) hace dos cosas (2026-12-01, aprobado por Denis):
+  - Panel en la barra lateral de Orca con las preguntas sin respuesta de todos los
+    supervisores, para que no me "vaya quedando" ni "quede traspapelado" lo que tengo que
+    responder. Cada una se va cuando la contesto (por ejemplo "3: a" en el chat del
+    supervisor). Sale de las bandejas de Orca, sin estado propio: la bandeja es mejor que leer
+    la pantalla. Codeman y similares no, porque repiten lo que ya hacen Orca o Herdr.
+  - Vigía sin IA, "para ahorrar tokens", en el worker del plugin: escucha
+    `agent.status.changed` (working, blocked, waiting, done, desde cuándo) en vez de un timer,
+    y detecta:
+    - una pestaña inactiva unos 15–20 minutos que espera algo;
+    - dos supervisores vivos en un repo;
+    - un orquestador huérfano (la pestaña vieja sigue viva o reporta al supervisor viejo);
+    - tras un traspaso, un supervisor que no recibe lo del anterior, o dos que responden lo
+      mismo;
+    - supervisores de distintos proyectos que se escriben entre sí.
 - Si la pestaña tiene que moverse, la despierta una vez. Si me espera a mí, genera un evento:
   "como si estuviese escuchando un evento, solo que el evento lo genero yo mismo".
 - El evento despierta un bot de Orca con Claude Code, que junta el contexto y me avisa por el
   Remote Control.
 - Los supervisores le reportan al bot (`bot:<nombre>`) y solo le hablan a él, no entre sí; el
   bot les puede preguntar y la respuesta le vuelve a su buzón.
-- Cierre del proyecto: `supervisar`, `handoff-clear`, el script y sus hooks en un plugin de
+- Cierre del proyecto: `supervisar`, `handoff-clear` y sus hooks en un plugin de
   Claude Code con versión, en vez de repos con symlinks por perfil. Sin MCP.
 
 ## Usuarios y sistemas afectados
@@ -45,6 +48,11 @@ supervisores y orquestadores de cada proyecto.
 - Hermes para esta pieza; queda para el gestor de cartera de trading.
 
 ## Preguntas abiertas
+- La API del worker de un plugin de Orca (1.4.284) no lee la bandeja de orquestación: ¿corre
+  el CLI `orca orchestration inbox --json` (proceso propio o una terminal oculta que lee con
+  `terminal.read`), o hay que caer a leer la pantalla? Probar antes del spec.
+- ¿El panel se ve desde el celular o el Remote Control? Si no, lo cubre la push de
+  `remote-control`.
 - ¿Anda el webhook de las automations de un bot en esta instalación de Orca?
 - ¿El bot puede tener Remote Control o mandarme la push? Si no, plan B: una pestaña `sup-global`
   con Remote Control, que necesita traspasos.

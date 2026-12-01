@@ -4,6 +4,10 @@ A Claude Code skill to manage, from a single session (the **supervisor**), the o
 working in parallel on one project. It runs on [Orca](https://onorca.dev). The skill text and its
 prompts are in Spanish.
 
+Orca is a desktop app that runs coding agents in git worktrees and exposes their orchestration
+(runs, messages, inbox, workers) through a CLI; the skill is only instructions that tell Claude
+which `orca` commands to run.
+
 - [What it does](#what-it-does)
 - [How it works](#how-it-works)
 - [Installation](#installation)
@@ -32,6 +36,10 @@ reaches the other side.
 There are three levels. **Workers** (Codex, Antigravity or other agents) implement and review.
 Each **orchestrator** owns an intent and splits the work among its workers. The **supervisor**
 coordinates the orchestrators of one project, which is a repo with all its worktrees.
+
+The supervisor and the orchestrators are always Claude Code (tested with Opus in real use and
+Haiku in the scenario tests). Workers and reviews were tested with Codex and Antigravity; other
+CLIs (Cline, etc.) were not tested.
 
 ```mermaid
 flowchart TB
