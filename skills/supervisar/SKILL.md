@@ -16,19 +16,25 @@ repo no hay supervisor.
 
 Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 
-1. **Al arrancar:** si tu prompt no trae `run-use --id` (no venís de un traspaso) y el archivo
-   `terminal` nombra otra pestaña que sigue en `orca terminal list`, hay
-   otro supervisor vivo: preguntale al usuario si lo reemplazás y, si dice que no, frená. Después,
-   si el archivo `run` existe, `orca orchestration run-use --id <id>`. Si no existe, o `run-use`
-   da `run_not_found`, `orca orchestration run-create --objective "supervisor"` y guardá el id en
-   ese archivo. Por último, guardá tu `$ORCA_TERMINAL_HANDLE` en el archivo `terminal`. Si no
-   podés guardar un archivo, avisale al usuario con el id del run y no sigas como supervisor. Con
-   eso guardado, renombrá tu pestaña a `sup-<repo>`, con `<repo>` el nombre de la carpeta que
-   contiene el `--git-common-dir`, para que el usuario filtre los supervisores por ese prefijo:
-   `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "sup-<repo>"`. Si falla,
-   avisale y seguí.
-2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox.
-3. **Preguntas:** mostráselas al usuario y mandá su respuesta con
+1. **Al arrancar:** si tu prompt no trae `run-use --id` y el archivo `terminal` nombra otra pestaña
+   en `orca terminal list`, hay otro supervisor vivo: preguntale al usuario si lo reemplazás y, si
+   dice que no, frená. Después, si el archivo `run` existe, `orca orchestration run-use --id <id>`;
+   si no existe o da `run_not_found`, `orca orchestration run-create --objective "supervisor"` y
+   guardá el id ahí. Guardá tu `$ORCA_TERMINAL_HANDLE` en `terminal`; si no podés guardar un
+   archivo, avisale al usuario con el id del run y no sigas como supervisor. Con eso guardado,
+   renombrá tu pestaña con
+   `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "sup-<repo>"` (`<repo>`:
+   nombre de la carpeta que contiene el `--git-common-dir`; si falla, avisá y seguí) y, si tu
+   prompt no trae `run-use --id`, incluí `/rename sup-<repo>` en tu primera respuesta para el
+   Remote Control.
+2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox. Por cada `cierre:`, intentá
+   la push del paso 3 (`orq-<slug>: cierre <resultado>`); `alta:` y `decisión:` no llevan push.
+3. **Preguntas:** por cada `pregunta:` (y cada `cierre:` del paso 2), intentá `PushNotification`
+   de una línea: `orq-<slug>: <pregunta>` o `orq-<slug>: cierre <resultado>`. Sacá `<slug>`
+   (ruta entre `intent/` y `/intent.md` con `-` por `/`, o `<repo>` en el raíz) del alta cuyo
+   intent tiene a ese `from_handle` como último remitente en todo el inbox (no solo los últimos
+   100); si no aparece, `orq-?`, sin adivinar. Si falla, avisalo al usuario y seguí. Mostrale
+   la pregunta y mandá su respuesta con
    `orca orchestration reply --id <msg_id> --body "<respuesta>"`. Cada vez que muestres una,
    cerrá con la lista numerada de las abiertas, de la más vieja a la más nueva, cada una con su
    `msg_id`, su orquestador y sus opciones, y aceptá respuestas juntas ("1a 2b"). Para armarla,
@@ -40,11 +46,13 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    `reply`, verificá que siga abierta; si ya tiene otra respuesta, mostrá las dos y preguntá.
 4. **Resumen, a pedido:** con `assets/resumen.md`, desde
    `orca orchestration inbox --terminal run:<id> --limit 100` de tu run y del run de cada alta (ahí
-   quedan los `Re:` de las respuestas que mandaste), `orca worktree ps` y el `intent/` de tu
-   proyecto. Un orquestador con `cierre:` está cerrado; si no, está vivo si la pestaña de su último
-   mensaje sigue en `orca terminal list`, y si no está ahí, pero la carpeta de su alta tiene
-   sesiones vivas en `orca worktree ps`, es un posible traspaso (la pestaña nueva no avisa hasta su próximo mensaje). Una pregunta con
-   `Re:` o `decisión:` no está abierta. Si no tiene, buscala con `orca search "<texto>"`:
+   quedan los `Re:` que mandaste), `orca worktree ps` y el `intent/` de tu proyecto. Una fila por
+   run: si tiene más de un alta, vale solo la de `created_at` más reciente para carpeta, rama,
+   pestaña y "Para cerrar". Un orquestador con `cierre:` está cerrado; si no, está vivo si la
+   pestaña de su último mensaje sigue en `orca terminal list`, y si no está ahí, pero la carpeta
+   de su alta tiene sesiones vivas en `orca worktree ps`, es un posible traspaso (la nueva no
+   avisa hasta su próximo mensaje). Una pregunta con `Re:` o `decisión:` no está abierta; si no,
+   buscala con `orca search "<texto>"`:
    - si el usuario la respondió en la pestaña del orquestador, no está abierta;
    - si hay dos respuestas distintas, mostrá las dos y preguntá cuál vale.
 
@@ -91,8 +99,12 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
      `worktree rm` sin `--force`. Si falla, seguí con el resto y decí cuál quedó y por qué.
 5. **Ideas nuevas:** decí a qué intent de tu proyecto van o si piden uno nuevo, y proponé el paso
    siguiente; si son de otro proyecto, decilo y proponé llevarlas al supervisor de ese proyecto. Para
-   abrir un orquestador aprobado, usá `handoff-clear` con la línea
-   "Supervisor: run `<id>`; cargá `supervisar`".
+   abrir un orquestador aprobado: corré primero `orca worktree ps`; si ya hay worktree en
+   `feat/<slug>`, reusalo; si existe la rama sin worktree, avisá y no abras; si no existe,
+   `orca worktree create --name <slug> --branch feat/<slug> --base-branch <rama principal>`.
+   Verificá que la rama del destino sea exactamente `feat/<slug>`. Después usá `handoff-clear` con
+   carpeta `branch:feat/<slug>`, nombre de sesión `orq-<slug>`, el perfil aprobado, que esta
+   pestaña sigue abierta y la línea "Supervisor: run `<id>`; cargá `supervisar`" (sin tu run).
 6. Todo se reconstruye de esas fuentes: no guardes notas propias. Nada se lanza, cierra ni
    redirige sin aprobación del usuario; con su OK, una instrucción a un orquestador va con
    `orca orchestration send --to run:<su run> --subject "…" --body "…"`.
@@ -223,6 +235,6 @@ Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré
 `python3 ~/.claude/skills/handoff-clear/scripts/contexto`. Mientras esperás el OK de la pregunta
 de cierre del paso 6, no propongas el traspaso. Desde 40 %, el orquestador propone el traspaso
 (con supervisor, según el paso 5; sin él, con `handoff-clear`). Desde 30 %, el supervisor propone
-el traspaso con `handoff-clear`, pasa su run como la orquestación en
-curso (el prompt lleva `run-use --id <tu run>`) y dice "Sos el supervisor; cargá `supervisar`" en
-vez de la línea "Supervisor: run".
+el traspaso con `handoff-clear`, pasa nombre de sesión `sup-<repo>`, su run como la orquestación
+en curso (`run-use --id <tu run>` en el prompt) y "Sos el supervisor; cargá `supervisar`" en vez
+de la línea "Supervisor: run".
