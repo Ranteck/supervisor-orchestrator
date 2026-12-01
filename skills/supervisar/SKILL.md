@@ -28,9 +28,10 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    prompt no trae `run-use --id`, incluí `/rename sup-<repo>` en tu primera respuesta para el
    Remote Control.
 2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox. Por cada `cierre:`, intentá
-   la push del paso 3 (`orq-<slug>: cierre <resultado>`); `alta:` y `decisión:` no llevan push.
+   la push del paso 3; `alta:` y `decisión:` no llevan push.
 3. **Preguntas:** por cada `pregunta:` (y cada `cierre:` del paso 2), intentá `PushNotification`
-   de una línea: `orq-<slug>: <pregunta>` o `orq-<slug>: cierre <resultado>`. Sacá `<slug>`
+   de una línea: `orq-<slug>: <pregunta>` o `orq-<slug>: cierre <resultado>` (cuerpo del
+   `cierre:` sin `resultado: `; ej. `orq-export: cierre terminado · abc123`). Sacá `<slug>`
    (ruta entre `intent/` y `/intent.md` con `-` por `/`, o `<repo>` en el raíz) del alta cuyo
    intent tiene a ese `from_handle` como último remitente en todo el inbox (no solo los últimos
    100); si no aparece, `orq-?`, sin adivinar. Si falla, avisalo al usuario y seguí. Mostrale
