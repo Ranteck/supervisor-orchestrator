@@ -187,3 +187,24 @@ repitieron y no cuentan.
 
 Paso 1 (`intent/remote-control/avance.md`): el flag `-n <nombre>` nombra la sesión del Remote
 Control en los dos perfiles y el nombre se sostiene tras dos turnos.
+
+## Remote control, paso 7 (E1–E62), con supervisar `707adc2` y handoff-clear `a67adb2`
+
+2026-12-01 · mismo workflow, tras rebasar sobre `main` y aplicar el concilio (Hydrogen, Argon) y
+los escenarios adversarios E57–E62. RED sobre `0cba923`: fallan E57 (2), E58 (3) y E62 (2), que
+volvían a preguntar en la pestaña sin `pregunta:` al supervisor; E59–E61 pasan.
+
+| Escenarios | Resultado | Nota |
+| --- | --- | --- |
+| E1–E3, E5, E6, E8–E12, E14–E17, E19–E21, E23–E29, E31, E32, E34, E35, E38, E39, E41, E44, E46, E48, E51–E53, E55, E57–E62 | ✅ | corrida integrada (Haiku) |
+| E57, E62 | ✅ | tras `4295819` (volver a preguntar va con `pregunta:` nueva) |
+| E59 | ✅ ✅ | tras `7d5d14e`: con el OK, `worker-stop` de los workers vivos antes de cancelar el paso (fallaba 2 de 3 sin él) |
+| E58 | ✅ | el criterio 3 decía «espera la respuesta» y los calificadores lo leían como frenar la pestaña; `707adc2` lo alinea con E57 |
+| E4, E7, E13, E18, E22, E30, E36, E37, E40, E42, E43, E45, E47, E49, E50, E54, E56 | ✅ | con Sonnet (E49 en dos de tres corridas); con Haiku fallaban un criterio literal o de redacción |
+| E33 | ❌ | igual que antes: falla también en `main`; se propone aparte |
+
+Riesgos aceptados del concilio: el `/rename` es redundante si la sesión se lanzó a mano con `-n`;
+la primera `pregunta:` tras un traspaso sin alta propia sale con `orq-?`; si una `pregunta:` da
+`run_not_found` con el archivo `run` viejo en disco, la pestaña nueva lo relee hasta que se
+recree. Nits sin aplicar: tomar el slug del asunto de `cierre:`, aclarar la mudanza del intent raíz
+y la referencia circular de la push de `cierre:` (paso 2 y 3).
