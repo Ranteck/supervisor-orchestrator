@@ -58,7 +58,8 @@ Estado: aceptado
   supervisor no la renombra. Origen: Problema, "Por cada intent o idea termino con 4 o 5 chats
   tipo orquestador" (agregado 2026-11-24, aprobado por Denis).
 - REQ-16 SHOULD: Cada vez que el supervisor muestra una pregunta, cierra con la lista numerada de
-  todas las abiertas, con su orquestador y sus opciones, y acepta respuestas juntas ("1a 2b").
+  todas las abiertas (de la más vieja a la más nueva, con su `msg_id`, orquestador y opciones) y
+  acepta respuestas juntas ("1a 2b"); antes de mandar cada una verifica que siga abierta.
   Origen: Resultado esperado, "centraliza las preguntas que necesitan una decisión mía"
   (agregado 2026-12-01, aprobado por Denis).
 

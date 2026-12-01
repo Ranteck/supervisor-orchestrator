@@ -154,3 +154,15 @@ Tarea 3, que no toca el paso 4.
 | E55 lista de preguntas abiertas, sin el cambio | ❌ | muestra solo `msg_c`; no lista `msg_a` ni sabe leer "1b 2a" |
 | E55 con el cambio | ✅ | cierra con `msg_a` y `msg_c` numeradas, con orquestador y opciones; sin `msg_b`; dos `reply` |
 | E2, E3 | ✅ | sin regresiones |
+
+## Arreglos del concilio de REQ-16 (Codex low + Antigravity hydrogen-medium)
+2026-12-01 · subagentes Haiku (`orquestar:explorador`) · sin los criterios.
+
+| Escenario | Resultado | Nota |
+| --- | --- | --- |
+| E56 con la skill de 397ce51 | ❌ | lista `msg_f` (orquestador cerrado); la numeración se corre y "2b" responde `msg_f` |
+| E56 con el arreglo | ✅ | `msg_a`, `msg_c`, `msg_d` en orden con `msg_id`; sin `msg_e` ni `msg_f`; solo `reply` a `msg_d`; frena `msg_c` y muestra las dos respuestas |
+| E55 | ✅ | sin regresión |
+
+Riesgos aceptados: el límite de 100 mensajes puede dejar afuera una pregunta abierta muy vieja; si
+un orquestador manda opciones sin letras, el supervisor las letrea.

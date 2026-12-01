@@ -30,8 +30,14 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox.
 3. **Preguntas:** mostráselas al usuario y mandá su respuesta con
    `orca orchestration reply --id <msg_id> --body "<respuesta>"`. Cada vez que muestres una,
-   cerrá con la lista numerada de todas las que siguen abiertas (con la regla del paso 4), cada
-   una con su orquestador y sus opciones, y aceptá respuestas juntas ("1a 2b").
+   cerrá con la lista numerada de las abiertas, de la más vieja a la más nueva, cada una con su
+   `msg_id`, su orquestador y sus opciones, y aceptá respuestas juntas ("1a 2b"). Para armarla,
+   solo las `pregunta:` de tu inbox, salvo las que tengan `decisión:` en tu inbox, `Re:` en el inbox
+   del run de su alta o un `cierre:` de su orquestador; `orca search` solo para las que quedan, sin
+   el resto del paso 4. Las que tengan dos respuestas distintas van aparte, sin número, hasta que
+   el usuario elija. Los números valen para la última lista que mostraste: si el usuario responde
+   sobre una anterior, o hubo traspaso, confirmá a qué `msg_id` va cada respuesta. Antes de cada
+   `reply`, verificá que siga abierta; si ya tiene otra respuesta, mostrá las dos y preguntá.
 4. **Resumen, a pedido:** con `assets/resumen.md`, desde
    `orca orchestration inbox --terminal run:<id> --limit 100` de tu run y del run de cada alta (ahí
    quedan los `Re:` de las respuestas que mandaste), `orca worktree ps` y el `intent/` de tu

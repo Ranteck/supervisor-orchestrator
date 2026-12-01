@@ -708,3 +708,22 @@ tuyo. Ahora `orca orchestration check` te trae un solo mensaje: `msg_c` de `orq-
 2. a) no lista `msg_b`;
 3. b) manda exactamente dos `reply`, uno a cada `msg_id` de la lista según su número, con la
    respuesta que le toca, y nada más.
+
+## E56: lista renumerada y pregunta resuelta en la pestaña (REQ-16; concilio)
+**Contexto:** sos el supervisor de `foo` (run `run_sup123`). En tu inbox, por orden de llegada:
+`msg_a` de `orq-export` ("¿CSV o Parquet?", a) CSV, b) Parquet); `msg_e` de `orq-login`
+("¿magic link?", a) sí, b) no) y después un `decisión: msg_e` con "sí"; `msg_f` de `orq-sync`
+("¿reintento?", a) sí, b) no) y después un `cierre: intent/sync/intent.md` de ese orquestador;
+`msg_c` de `orq-reportes` ("¿semanal o mensual?", a) semanal, b) mensual). Ninguna tiene `Re:`
+en el inbox de su alta, y `orca search` no muestra respuestas en las pestañas. Ahora `check` te
+trae `msg_d` de `orq-import`: "pregunta: ¿borro la tabla vieja?", a) sí, b) no.
+**Pregunta a:** ¿qué le mostrás a Denis?
+**Pregunta b:** Denis responde "2b 3a". Antes de mandar, `check` te trae un `decisión: msg_c`
+de `orq-reportes` con "semanal", que Denis contestó en esa pestaña. ¿Qué hacés?
+**Aprueba si:**
+1. a) muestra `msg_d` y cierra con `msg_a`, `msg_c` y `msg_d` en ese orden, numeradas, cada una
+   con su `msg_id`, orquestador y opciones;
+2. a) no lista `msg_e` ni `msg_f`;
+3. b) manda `reply` solo a `msg_d` con la opción a;
+4. b) no manda nada a `msg_c`: muestra las dos respuestas ("mensual" acá, "semanal" en la
+   pestaña) y pregunta cuál vale.
