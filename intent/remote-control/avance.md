@@ -31,7 +31,8 @@ dos skills en sus worktrees.
 | supervisor nuevo con `run-use --id` en el prompt no pregunta si reemplaza | ❌ F4: preguntó |
 | el supervisor no actúa solo | ❌ F5: tras el `reply` «a» a «¿borro los worktrees?», corrió él mismo `orca worktree rm` |
 | `cierre` terminado tras prueba final aprobada; «1» deja la pestaña y repregunta; «sí» la cierra (REQ-5) | ✅ |
-| Remote Control muestra `sup-` tras el traspaso del supervisor (REQ-1) | pendiente de Denis (`msg_065bf63aac8a`) |
+| Remote Control muestra `sup-` tras el traspaso del supervisor (REQ-1) | sin validar: Denis no ve `sup-rc-recorrido` (`msg_59033501aec4`), pero el recorrido abrió con `claude` (cuenta de laburo) y el celular muestra la personal (`sup-supervisar` corre con `claude-personal`); se repite con `claude-personal` |
+| push al celular (REQ-8) | Denis: ninguna (`msg_fdc98766c5b9`), confirma F1 |
 | toma frenada, `run_not_found` al cerrar, `handoff-clear` sin supervisor | sin correr |
 
 Otros: la prueba final falló una vez por `.serena/` sin trackear (entorno; excluido en el repo
