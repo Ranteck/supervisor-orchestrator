@@ -201,8 +201,8 @@ worktree `feat/remote-control`.
   las dos skills en los worktrees. Denis confirma con `pregunta:` lo que ve en el celular. Pasa
   si:
   - el supervisor abre `orq-<slug>` en `feat/<slug>` y su pestaña sigue (REQ-6);
-  - el Remote Control muestra `orq-` al abrir y tras el traspaso del orquestador, y `sup-` tras
-    el del supervisor (REQ-1);
+  - el Remote Control muestra `sup-` tras el traspaso del supervisor (REQ-1; Denis solo mira
+    `sup-` desde el celular, `orq-` lo cubre E45, `msg_f1acf1bb0c56`);
   - la `pregunta:` de traspaso llega como push y espera (REQ-3, REQ-8);
   - un traspaso común cierra la vieja; uno con la toma frenada a propósito (la nueva sin
     `run-use`) no la cierra (REQ-5);
