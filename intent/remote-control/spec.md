@@ -1,5 +1,5 @@
 # Spec: remote-control (desde intent/remote-control/intent.md 2026-11-26)
-Estado: borrador
+Estado: aceptado
 
 Los orígenes son puntos de "Resultado esperado" del intent. "Con supervisor" es como lo define la
 skill: el prompt trae "Supervisor: run" o existe el archivo `run` del repo.
