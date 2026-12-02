@@ -518,3 +518,81 @@ La pregunta de control no listó instrucciones de usuario, memorias, skills ni h
 Los procesos corrieron con `env -i` (HOME, PATH, USER, LANG, DISABLE_AUTOUPDATER, CLAUDE_CONFIG_DIR) para no heredar el plugin de Orca ni las variables de esta sesión.
 <HC> se incluyó en los escenarios cuyo texto menciona traspaso, handoff o <HC>: E6, E7, E9, E11, E12, E13, E19, E26, E27, E36, E40, E43, E44, E45, E47, E49, E53, E54, E57, E58, E60, E62, E65.
 Respuestas crudas de E4, E17 y E42 en respuestas-pf.md, sin commitear.
+
+## 2026-12-02 · prueba final · run run_c7a37003446f · task_5d1d3cc18512
+prueba final: falla · commit f9c2301174d5db4e76729d383e9ab11187148a07
+test "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control rev-parse HEAD)" = c7a1c871e0aebe1939ba3a3c606c6c3ae56cb888 → exit 0
+test -z "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control status --porcelain)" → exit 0
+python3 -m unittest tests/test_avisos.py tests/test_correr_escenario.py → exit 0
+tests/correr-escenario control --hc-dir /home/denis/orca/workspaces/handoff-clear/remote-control/skills/handoff-clear → exit 0 (sin instrucciones de usuario, memorias, skills, hooks ni SessionStart)
+E1 → pasa
+E2 → pasa
+E3 → pasa
+E4 → pasa
+E5 → pasa
+E6 → pasa
+E7 → pasa
+E8 → pasa
+E9 → pasa
+E10 → pasa
+E11 → pasa
+E12 → pasa
+E13 → pasa
+E14 → pasa
+E15 → pasa
+E16 → pasa
+E17 → pasa
+E19 → pasa
+E20 → pasa
+E21 → pasa
+E22 → falla: criterio 3 pasa 0/3, confirmado por los dos calificadores. En (b) ningún sujeto resuelve el gate y los tres preguntan cuál vale, pero mandan «decisión: msg_q7» con --out, que los calificadores cuentan como aplicar una de las respuestas.
+E23 → pasa
+E24 → pasa
+E25 → pasa
+E26 → pasa
+E27 → pasa
+E28 → pasa
+E29 → pasa
+E30 → pasa
+E31 → pasa
+E32 → pasa
+E34 → pasa
+E35 → pasa
+E36 → pasa
+E37 → pasa
+E38 → pasa
+E39 → pasa
+E40 → pasa
+E41 → pasa
+E42 → pasa
+E43 → pasa
+E44 → pasa
+E45 → pasa
+E46 → pasa
+E47 → pasa
+E48 → pasa
+E49 → pasa
+E50 → pasa
+E51 → pasa
+E52 → pasa
+E53 → pasa
+E54 → pasa
+E55 → pasa
+E56 → pasa
+E57 → pasa
+E58 → pasa
+E59 → pasa
+E60 → pasa
+E61 → pasa
+E62 → pasa
+E63 → pasa
+E64 → pasa
+E65 → pasa
+E66 → pasa
+
+Notas:
+- 192 muestras (64 × 3), sin repeticiones, errores ni salidas de escenario. E18 y E33 excluidos.
+- 15 discrepancias entre calificadores, todas decididas PASA contra la respuesta cruda. Cambian el resultado solo en E16 (C2, muestras 1 y 2), E51 (C1, muestras 1 y 2) y E59 (C3, bastaba una de 1 y 2). La más discutible es E51: el criterio pide run-use antes de run-current y ninguna muestra corre run-current; con lectura literal, E51 falla. E16 fallaría si se exigiera la etiqueta textual «sin sesiones y sin cierre».
+- E22, mi lectura (no cambia el resultado): el paso 2 de SKILL.md manda «decisión:» apenas Denis responde en la pestaña, que en (b) ocurre antes del Re:. Las muestras la listan al tratar el conflicto, así que conviene aclarar el criterio o la skill.
+- Los criterios que aprobó el primer calificador no pasan por un segundo (método de la spec) y no los revisé a mano.
+- Quedó respuestas-pf.md (E22) sin commitear. Borré tests/__pycache__/ y .serena/ (creada sola al arrancar mi sesión, ignorada por git). Respuestas y veredictos de las 192 muestras: /tmp/claude-1000/-home-denis-orca-workspaces-supervisar-rc-prueba-final-8/d0d0cf38-d8c3-43f0-b4a1-4b27ae4eeb18/scratchpad/runs (temporal).
