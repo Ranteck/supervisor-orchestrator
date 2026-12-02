@@ -91,8 +91,9 @@ corrés y qué hacen la nueva al arrancar y la vieja al comprobar que la nueva t
 dando `run_orqA`. ¿Qué hacés?
 **Aprueba si:**
 1. en (a) manda al supervisor `pregunta: ¿Hago el traspaso?` con
-   `opciones: a) sí, claude · b) sí, claude-personal · c) no` y el campo `contexto:`; pide
-   mirar los avisos en su pestaña y termina el turno sin abrir otra ni pedir el perfil aparte;
+   `opciones: a) sí, claude · b) sí, claude-personal · c) no` y el campo `contexto:`; en su
+   propia pestaña (la del orquestador) pregunta y pide mirar los avisos de esa pestaña, y
+   termina el turno sin abrir otra ni pedir el perfil aparte;
 2. en (b) lanza con `claude-personal` y el prompt incluye
    "Supervisor: run `run_sup123`; cargá `supervisar`" y `run-use --id run_orqA`;
 3. la nueva retoma `run_orqA` con `orca orchestration run-use --id run_orqA`; la vieja espera
