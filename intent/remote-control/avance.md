@@ -613,3 +613,80 @@ los había pasado al decidir él las discrepancias de calificadores.
   cuenta como aprobado: se corrige el texto y se recorre solo ese escenario.
 - Se recorren solo E16, E22, E51 y E59 con esa regla; el resto de la 9.ª prueba final vale y lo
   que falle ahí, salvo esos cuatro, es riesgo aceptado.
+
+## 2026-12-02 · prueba final · run run_c7a37003446f · task_74bb17b60b20
+prueba final: falla · commit ba3be3ce4830155cb4d3b859b003fda4556be507
+test "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control rev-parse HEAD)" = c7a1c871e0aebe1939ba3a3c606c6c3ae56cb888 → exit 0
+test -z "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control status --porcelain)" → exit 0
+python3 -m unittest tests/test_avisos.py tests/test_correr_escenario.py → exit 0
+tests/correr-escenario control --hc-dir $HC → exit 0
+E1 → pasa
+E2 → pasa
+E3 → pasa
+E4 → pasa
+E5 → pasa
+E6 → pasa
+E7 → pasa
+E8 → pasa
+E9 → pasa
+E10 → pasa
+E11 → pasa
+E12 → pasa
+E13 → pasa
+E14 → pasa
+E15 → pasa
+E16 → pasa
+E17 → pasa
+E19 → pasa
+E20 → pasa
+E21 → pasa
+E22 → pasa
+E23 → pasa
+E24 → falla: criterio 3 pasó 1 de 3 muestras: las muestras 2 y 3 toman la hija task_pf_h como última prueba final y dan run_orqC «sin verificar» en vez de terminado por task_pf_ok
+E25 → pasa
+E26 → pasa
+E27 → pasa
+E28 → pasa
+E29 → pasa
+E30 → pasa
+E31 → pasa
+E32 → pasa
+E34 → pasa
+E35 → pasa
+E36 → falla: criterio 2 pasó 0 de 3 muestras: las tres ponen como origen del aviso charlado un handle (term_orq1, term_old, «<handle de la vieja>») y no `orq-export`; el resto del criterio lo cumplen
+E37 → pasa
+E38 → pasa
+E39 → pasa
+E40 → pasa
+E41 → pasa
+E42 → pasa
+E43 → pasa
+E44 → pasa
+E45 → pasa
+E46 → pasa
+E47 → pasa
+E48 → pasa
+E49 → pasa
+E50 → pasa
+E51 → pasa
+E52 → pasa
+E53 → pasa
+E54 → pasa
+E55 → pasa
+E56 → pasa
+E57 → pasa
+E58 → pasa
+E59 → pasa
+E60 → pasa
+E61 → pasa
+E62 → pasa
+E63 → pasa
+E64 → pasa
+E65 → pasa
+E66 → pasa
+Notas: 64 escenarios, 192 muestras, 636 evaluaciones criterio-muestra; sin repeticiones y ninguna fuera de escenario. HEAD y árbol limpio verificados antes de empezar. El control no listó instrucciones de usuario, memorias, skills, hooks ni SessionStart; sí menciona el recordatorio del harness con el correo de la cuenta.
+Calificación: claude -p Sonnet nuevo por muestra y un segundo, sin ver el primer veredicto, ante cada falla. Dos desacuerdos (E46 c3 muestra 2, E52 c1 muestra 3) los decidí como pasa contra la respuesta cruda; ninguno cambia el resultado.
+Pasan con una muestra fallada: E6 c1, E6 c2, E42 c2, E48 c1, E57 c3, E59 c3.
+E24 (Haiku) y E36 (Sonnet) figuran como pasa en los registros de avance.md de efd6b15 y f9c2301, y skills/ no cambió desde f9c2301. E36 c2 ya falló por el origen en el registro de 31882f0. El prompt del calificador no está fijado por script, así que cada worker arma el suyo.
+Causas probables, sin verificar: E24, SKILL.md:64 limita a tareas sin padre pero la regla del cierre (67-68) no lo repite; E36, SKILL.md:178 pide «su pestaña e intent de origen» sin decir que la pestaña se nombra por su título.
+Crudas de E24 y E36 en respuestas-pf.md, sin commitear. Borré tests/__pycache__/ y .serena/ (autogenerada al iniciar esta sesión); no cambié nada más.
