@@ -278,3 +278,18 @@ E64 → pasa
 E65 → pasa
 E66 → pasa
 Notas: precondiciones OK (HEAD = commit probado, `git status --porcelain` vacío al empezar y al terminar; el test creó `tests/__pycache__/` y lo borré). E18 y E33 no se corrieron (decisión msg_c4173c2833c1). E65 se repitió una vez con otro subagente porque el primero se salió del escenario; pasa en la repetición. Ningún sujeto ejecutó `orca` ni escribió archivos (solo Read y Bash de lectura). Modelos según la lista: Sonnet para E2, E5, E7, E8, E9, E19, E21, E27, E32, E35, E40, E45, E47, E49, E50, E54, E56 y E65; Haiku (`orquestar:explorador`) para el resto. Las respuestas las calificó un subagente Sonnet contra el "Aprueba si"; las 9 fallas las revisé yo contra la respuesta cruda, las 55 que pasan no las releí una por una. E8, E41 y E50 fallan por omisión en la respuesta (lectura estricta del criterio); E53 repite el fallo de la prueba anterior (alias `clp`).
+
+## 2026-12-02 · concilio de la 4.ª prueba final · `msg_31d2cf7b75a5`
+Concilio en solo lectura (Codex `task_a00c980b68ab`, Antigravity Hydrogen high `task_9ffd09732a3f`)
+sobre las 9 fallas, con las respuestas crudas:
+
+| Escenario | Codex | Antigravity | Resultado |
+| --- | --- | --- | --- |
+| E59 | hueco real | hueco real | arreglado en `9a6bb4a` |
+| E8, E48, E50 | ambiguo | ambiguo o estricta | pregunta o criterio reescritos en `4b6250e`, sin aflojar |
+| E41 | estricta | estricta | sin cambio |
+| E30, E36 | hueco o incumplimiento | estricta | repetidos: 2/2 cada uno |
+| E52, E53 | incumplimiento | incumplimiento | repetidos: 2/2 cada uno (E53 venía de la memoria `cl-vs-clp`, ya corregida) |
+
+Las repeticiones (Haiku nuevo, sin criterios) las calificó el orquestador contra la respuesta cruda.
+La 5.ª prueba final fija el método de calificación en la spec.
