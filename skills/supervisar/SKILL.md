@@ -16,21 +16,30 @@ repo no hay supervisor.
 
 Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 
-1. **Al arrancar:** si tu prompt no trae `run-use --id` (no venís de un traspaso) y el archivo
-   `terminal` nombra otra pestaña que sigue en `orca terminal list`, hay
-   otro supervisor vivo: preguntale al usuario si lo reemplazás y, si dice que no, frená. Después,
-   si el archivo `run` existe, `orca orchestration run-use --id <id>`. Si no existe, o `run-use`
-   da `run_not_found`, `orca orchestration run-create --objective "supervisor"` y guardá el id en
-   ese archivo. Por último, guardá tu `$ORCA_TERMINAL_HANDLE` en el archivo `terminal`. Si no
-   podés guardar un archivo, avisale al usuario con el id del run y no sigas como supervisor. Con
-   eso guardado, renombrá tu pestaña a `sup-<repo>`, con `<repo>` el nombre de la carpeta que
-   contiene el `--git-common-dir`, para que el usuario filtre los supervisores por ese prefijo:
-   `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "sup-<repo>"`. Si falla,
-   avisale y seguí.
-2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox.
-3. **Preguntas:** mostráselas al usuario y mandá su respuesta con
-   `orca orchestration reply --id <msg_id> --body "<respuesta>"`. Cada vez que muestres una,
-   cerrá con la lista numerada de las abiertas, de la más vieja a la más nueva, cada una con su
+1. **Al arrancar:** si tu prompt no trae `run-use --id` y el archivo `terminal` nombra otra pestaña
+   en `orca terminal list`, hay otro supervisor vivo: preguntale al usuario si lo reemplazás y, si
+   dice que no, frená. Después, si el archivo `run` existe, `orca orchestration run-use --id <id>`;
+   si no existe o da `run_not_found`, `orca orchestration run-create --objective "supervisor"` y
+   guardá el id ahí. Guardá tu `$ORCA_TERMINAL_HANDLE` en `terminal`; si no podés guardar un
+   archivo, avisale al usuario con el id del run y no sigas como supervisor. Con eso guardado,
+   renombrá tu pestaña con
+   `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "sup-<repo>"` (`<repo>`:
+   nombre de la carpeta que contiene el `--git-common-dir`; si falla, avisá y seguí) y, si tu
+   prompt no trae `run-use --id`, incluí `/rename sup-<repo>` en tu primera respuesta para el
+   Remote Control.
+2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox. Por cada `cierre:`, intentá
+   la push del paso 3; `alta:` y `decisión:` no llevan push.
+3. **Preguntas:** por cada `pregunta:` (y cada `cierre:` del paso 2), si `PushNotification` es
+   diferida y no está disponible, cargala con `ToolSearch` (`select:PushNotification`). Intentá
+   `PushNotification` de una línea: `orq-<slug>: <pregunta>` o `orq-<slug>: cierre <resultado>`
+   (cuerpo del `cierre:` sin `resultado: `; ej. `orq-export: cierre terminado · abc123`). Sacá `<slug>`
+   (ruta entre `intent/` y `/intent.md` con `-` por `/`, o `<repo>` en el raíz) del alta cuyo
+   intent tiene a ese `from_handle` como último remitente en todo el inbox (no solo los últimos
+   100); si no aparece, `orq-?`, sin adivinar. Si falla la carga o la llamada, avisalo al usuario y
+   seguí. Mostrale la pregunta y mandá su respuesta con
+   `orca orchestration reply --id <msg_id> --body "<respuesta>"`. La acción respondida la ejecuta
+   el orquestador. Cada vez que muestres una, cerrá con la lista numerada de las abiertas, de la
+   más vieja a la más nueva, cada una con su
    `msg_id`, su orquestador y sus opciones, y aceptá respuestas juntas ("1a 2b"). Para armarla,
    solo las `pregunta:` de tu inbox, salvo las que tengan `decisión:` en tu inbox, `Re:` en el inbox
    del run de su alta o un `cierre:` de su orquestador; `orca search` solo para las que quedan, sin
@@ -40,11 +49,15 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    `reply`, verificá que siga abierta; si ya tiene otra respuesta, mostrá las dos y preguntá.
 4. **Resumen, a pedido:** con `assets/resumen.md`, desde
    `orca orchestration inbox --terminal run:<id> --limit 100` de tu run y del run de cada alta (ahí
-   quedan los `Re:` de las respuestas que mandaste), `orca worktree ps` y el `intent/` de tu
-   proyecto. Un orquestador con `cierre:` está cerrado; si no, está vivo si la pestaña de su último
-   mensaje sigue en `orca terminal list`, y si no está ahí, pero la carpeta de su alta tiene
-   sesiones vivas en `orca worktree ps`, es un posible traspaso (la pestaña nueva no avisa hasta su próximo mensaje). Una pregunta con
-   `Re:` o `decisión:` no está abierta. Si no tiene, buscala con `orca search "<texto>"`:
+   quedan los `Re:` que mandaste), `orca worktree ps` y el `intent/` de tu proyecto. Una fila por
+   run, o en "Duplicados y bloqueos" si mezcla intents: si un mismo run tiene más de un alta del
+   mismo intent, vale solo la de `created_at` más reciente para carpeta, rama, pestaña y "Para
+   cerrar" (dos runs distintos del mismo intent siguen yendo a duplicados). Un orquestador con `cierre:` está cerrado; si no, está vivo si la
+   pestaña de su último mensaje sigue en `orca terminal list`, y si no está ahí, pero la carpeta
+   de su alta tiene sesiones vivas en `orca worktree ps`, es un posible traspaso (la nueva no
+   avisa hasta su próximo mensaje). Si tampoco tiene sesiones vivas ahí, figura «sin sesiones
+   y sin cierre». Una pregunta con `Re:` o `decisión:` no está abierta; si no, buscala con
+   `orca search "<texto>"`:
    - si el usuario la respondió en la pestaña del orquestador, no está abierta;
    - si hay dos respuestas distintas, mostrá las dos y preguntá cuál vale.
 
@@ -52,8 +65,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    Solo cuentan las tareas sin padre (`parent_id` nulo) y sin cancelar (`failed` con `cancelado`).
    El avance son los pasos (`paso <n>:`) `completed` sobre el total, más los `blocked` y, si la última prueba final falló, "prueba final: falla";
    sin pasos es "sin plan" y no lleva propuesta. Con `run_not_found`, "no verificable". Un
-   `cierre` `terminado` figura terminado solo si la de título exacto `prueba final` con el
-   `created_at` más reciente está `completed`, la primera línea de su `result.body` es
+   `cierre` `terminado` figura terminado solo si la de título exacto `prueba final`, sin padre, con
+   el `created_at` más reciente está `completed`, la primera línea de su `result.body` es
    `prueba final: aprueba · commit <sha>`, sigue una línea por chequeo y ese sha empieza con el
    commit del cierre. Si no hay prueba final, la última está en curso o falló, o es de otro commit,
    figura "sin verificar"; si `task-list` da `run_not_found` o el `result` de una prueba
@@ -89,10 +102,16 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    - antes de borrar una carpeta, confirmá que la pestaña de su alta ya cerró (si quedó abierta,
      dejala; cuando un OK nuevo la cierre, borrala con ese OK) y que sigue sin sesiones, y usá
      `worktree rm` sin `--force`. Si falla, seguí con el resto y decí cuál quedó y por qué.
-5. **Ideas nuevas:** decí a qué intent de tu proyecto van o si piden uno nuevo, y proponé el paso
-   siguiente; si son de otro proyecto, decilo y proponé llevarlas al supervisor de ese proyecto. Para
-   abrir un orquestador aprobado, usá `handoff-clear` con la línea
-   "Supervisor: run `<id>`; cargá `supervisar`".
+5. **Ideas nuevas:** decí a qué intent de tu proyecto van (si hay uno abierto sobre el mismo tema,
+   proponé sumarla ahí) o si piden uno nuevo, y proponé el paso siguiente; si son de otro proyecto,
+   decilo y proponé llevarlas al supervisor de ese proyecto. Para abrir un orquestador aprobado:
+   prepará el destino en `feat/<slug>` (corré `orca worktree ps` y
+   `git branch --list feat/<slug>`; si ya hay worktree en `feat/<slug>` sin sesión viva en `ps`,
+   reusalo; si tiene sesión viva o la rama existe sin worktree, avisá y frená; si no existe,
+   `orca worktree create --name <slug> --branch feat/<slug> --base-branch <rama principal>`; y
+   verificá que la rama del destino sea exactamente `feat/<slug>`). Después usá `handoff-clear` con
+   carpeta `branch:feat/<slug>`, nombre de sesión `orq-<slug>`, el perfil aprobado, que esta
+   pestaña sigue abierta y la línea "Supervisor: run `<id>`; cargá `supervisar`" (sin tu run).
 6. Todo se reconstruye de esas fuentes: no guardes notas propias. Nada se lanza, cierra ni
    redirige sin aprobación del usuario; con su OK, una instrucción a un orquestador va con
    `orca orchestration send --to run:<su run> --subject "…" --body "…"`.
@@ -102,9 +121,12 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 Hay supervisor si el prompt trae "Supervisor: run `<id>`" o si existe el archivo `run` de tu
 repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin supervisor, salteá toda esta sección (incluida la pregunta de cierre del paso 6), trabajá como siempre y no crees uno.
 
-1. **Tu run:** si `orca orchestration run-current` da `none` o un run cuyo `objective` es otro
-   intent, `orca orchestration run-create --objective "<intent>"`. Es tu único run: los workers y concilios
-   van en él, porque el traspaso se lleva un solo run.
+1. **Tu run:** si el prompt trae `run-use --id <run>`, corré primero
+   `orca orchestration run-use --id <run>`, sin mirar antes `orca orchestration run-current`; si
+   falla, avisale al usuario sin dar la toma por hecha ni crear otro run y esperá su decisión,
+   y si funciona seguí con ese run, sin `run-current`. Si no, y `run-current` da `none` o un
+   `objective` de otro intent, `orca orchestration run-create --objective "<intent>"`.
+   Workers y concilios van en ese único run.
 2. **Mensajes:** solo estos cuatro, con
    `orca orchestration send --to run:<supervisor> --subject "…" --body "…"`, sin `--run`, con
    este asunto y cuerpo exactos:
@@ -112,34 +134,60 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    | Cuándo | `--subject` | `--body` |
    | --- | --- | --- |
    | al arrancar, o al retomar sin traspaso, aunque tu memoria diga que otra sesión ya lo dio de alta | `alta: <ruta del intent>` | `proyecto: <ruta> · rama: <rama> · run: <tu run>` |
-   | cada decisión que le pedís al usuario, una por mensaje, antes de hacérsela en tu pestaña | `pregunta: <la pregunta, en una línea>` | `opciones: <a, b, …> · contexto: <archivo donde se decide>` |
+   | cada decisión que le pedís al usuario (todo pedido de OK o confirmación, incluso al arrancar o al elegir cómo seguir si algo te frena a mitad del trabajo: permiso negado, cuota agotada o error), una por mensaje, antes de preguntar en tu pestaña. Si no hace falta una decisión, no preguntes | `pregunta: <la pregunta, en una línea>` | `opciones: <a, b, …> · contexto: <archivo donde se decide>` |
    | apenas el usuario responde en tu pestaña, una por pregunta | `decisión: <id del mensaje de la pregunta>` | `<respuesta del usuario, textual>` |
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 
    En tu pestaña, preguntá con texto y terminá el turno, sin AskUserQuestion: bloquea la pestaña y
    no deja entrar la respuesta del supervisor.
-3. Si un envío da `run_not_found`, seguí sin supervisor y avisale al usuario. Con el alta enviada
-   sin ese error, o al retomar tu run en un traspaso, renombrá tu pestaña a `orq-<slug>`, con
-   `<slug>` la ruta del intent entre `intent/` y `/intent.md` con `-` en vez de `/` (`<repo>`, como
-   en `sup-<repo>`, si es el intent raíz), para que el usuario sepa qué intent lleva cada pestaña:
-   `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-<slug>"`. Si falla,
-   avisale y seguí.
-4. La respuesta del supervisor te llega como mensaje y te despierta: aplicala, sin mandar
-   `decisión`. Si en tu pestaña el usuario respondió otra cosa, no apliques ninguna y preguntale
-   cuál vale.
-5. **Traspaso:** con `handoff-clear`; en todo traspaso (aunque lo pida el usuario), proponelo y
-   pedile al usuario que mire los avisos de tu pestaña antes de aprobarlo (si antes charla uno o
-   pide otra cosa, respondé y volvé a proponer el traspaso al terminar ese turno). El prompt lleva
-   "Supervisor: run `<id>`; cargá `supervisar`", los ids de las preguntas sin respuesta y, si los
-   hubo, los avisos que el usuario charló en el intent (en texto propio, sin `✦` ni secretos, con
-   su pestaña e intent de origen; los heredados de un traspaso anterior conservan el suyo), y la
-   pestaña nueva los muestra con su origen en su primera respuesta, junto a sus tres líneas; si no
-   hubo, nada. Si los avisos no entran en el tope de palabras de `handoff-clear`, van completos y
-   acortás el resto del prompt. Al supervisor no le avisás.
+3. Si un envío da `run_not_found`, avisale al usuario y seguí sin supervisor. Con el alta enviada
+   sin ese error, o al retomar tu run en un traspaso, renombrá tu pestaña con
+   `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-<slug>"` (si falla, avisá
+   y seguí), con `<slug>` la ruta entre `intent/` y `/intent.md` cambiando `/` por `-` (`<repo>`
+   para el intent raíz). Si seguís con supervisor y tu prompt no trae `run-use --id` ni
+   "Supervisor: run", incluí `/rename orq-<slug>` en tu primera respuesta para el Remote Control.
+
+   **Mudanza:** si seguís con supervisor y arrancás en la carpeta principal fuera de `feat/<slug>`
+   (si ya está en `feat/<slug>`, no hay mudanza ni se saca nada de ahí), tras el alta proponé
+   `pregunta: ¿Paso a feat/<slug>?` y pedí mirar los avisos en tu pestaña (paso 5). Con `c`,
+   seguí ahí. Con `a` o `b`:
+   - Prepará el destino en `feat/<slug>` con el chequeo del paso 5 del supervisor; si frena,
+     seguí en la principal sin traspasar.
+   - Solo si el destino es otro worktree, mové ahí lo sin commitear de `intent/<slug>/` y sacalo
+     de la principal tras confirmar copia sin conflicto (ante conflicto, conservá el borrador,
+     avisá y frená); dejá el resto sin commitear en la principal y nombralo en tu pestaña.
+   - Hacé el traspaso del paso 5 con carpeta `branch:feat/<slug>` y «mandá un alta nuevo» en el
+     prompt: la nueva retoma ese run y manda el alta desde la carpeta y rama nuevas.
+4. La respuesta del supervisor te llega como mensaje y te despierta: si es válida, aplicala sin
+   mandar `decisión`. Nunca apliques ni asumas opciones si la respuesta es ambigua o está fuera de
+   ellas (ej. «sí» sin perfil, «usá codex»), si la pestaña y el supervisor responden distinto, o si
+   un `reply` tardío contradice una `decisión:` ya mandada. En esos casos, y siempre que una
+   mudanza o traspaso choque con algo que deba decidir el usuario, mandá primero una `pregunta:`
+   nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`) y después
+   preguntá en tu pestaña.
+5. **Traspaso:** por contexto o a pedido, mandá `pregunta: ¿Hago el traspaso?` (en la mudanza,
+   `pregunta: ¿Paso a feat/<slug>?`) con `opciones: a) sí, claude · b) sí, claude-personal · c) no`
+   y el `contexto:` del paso 2, o avisá y preguntá solo en tu pestaña si da `run_not_found`.
+   Preguntá también en tu pestaña pidiendo mirar los avisos y terminá el turno. Esperá una
+   respuesta válida (pasos 2 y 4): con `c` seguí ahí; si charla un aviso o pide otra cosa antes de
+   aprobar, respondé y volvé a preguntarlo en tu pestaña al terminar ese turno, sin mandar otra
+   `pregunta:` mientras la anterior siga abierta.
+
+   Con `a` o `b`, pasale a `handoff-clear` el perfil elegido y el nombre de sesión `orq-<slug>`
+   (`-n <nombre>` antes de `--`), y en la mudanza la carpeta. El prompt lleva
+   `run-use --id <tu run>`, "Supervisor: run `<id>`; cargá `supervisar`" y los ids de preguntas
+   sin respuesta; si hubo avisos charlados, incluí solo esos (sin leer el archivo del mod), en
+   texto propio, sin `✦` ni secretos y con su pestaña (su título, `orq-<slug>`, no el handle) e
+   intent de origen (los heredados conservan el suyo), completos aunque acortes el resto, para que
+   la nueva los muestre con su origen junto a
+   sus tres líneas (si no hubo, nada). Al supervisor le mandás solo la `pregunta:` y, si el usuario
+   la responde en tu pestaña, su `decisión:` (paso 2); si responde el supervisor, ninguna. No
+   mandás alta ni aviso del traspaso; la nueva solo manda alta en la mudanza y renombra su pestaña
+   (paso 3).
 6. **Al terminar o abandonar el intent**, antes del `cierre`: pará con
    `orca orchestration worker-stop --dispatch <id>` cada worker que
    `orca orchestration worker-list --run <tu run>` muestre sin `released`, y proponé borrar los
-   worktrees que creaste, los de las pruebas finales incluidos, y ya están mergeados en tu rama,
+   worktrees que creaste y quedaron, incluidas las pruebas finales, si están mergeados en tu rama,
    con una `pregunta:` antes del `cierre`; borralos solo con OK, con
    `orca worktree rm --worktree <selector>` sin `--force`. Si el `cierre` sale sin
    `run_not_found`, preguntá solo en tu pestaña "¿Cierro esta pestaña?", sin `pregunta:`, y
@@ -151,23 +199,31 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    usuario.
    El `cierre` `terminado` va solo si la última prueba final aprobó (paso 8) y su registro ya
    está commiteado, y lleva el commit probado de su `body`, no el del registro; `abandonado` no
-   la pide.
-7. **Pasos del plan:** con supervisor y `plan.md` aceptado, cada `### Tarea <n>` o `### Task <n>`
-   (si no hay, cada ítem de "Orden de trabajo") es un paso; si el plan no tiene ninguno, mandá una `pregunta:`
-   antes de lanzar workers. Creá los que falten en
-   `orca orchestration task-list --run <tu run> --full --json`, también al retomar, con
+   la pide. Si falla el commit del registro, avisá y esperá antes de mandar el cierre.
+7. **Pasos del plan:** con supervisor y `plan.md` aceptado (antes, no crees ninguno), cada
+   `### Tarea <n>` o `### Task <n>` (si no hay, cada ítem de "Orden de trabajo") es un paso; si el
+   plan no tiene ninguno, mandá una `pregunta:` antes de lanzar workers. Compará los pasos sin
+   cancelar de `orca orchestration task-list --run <tu run> --full --json` con el plan, también al
+   retomar. Antes de cancelar los que sobran o cambiaron de título o `--spec` con
+   `task-update --id <paso> --status failed --result "cancelado"`, corré siempre
+   `orca orchestration worker-list --run <tu run>` y `orca orchestration gate-list --run <tu run>`
+   aunque parezca obvio; si alguno tiene un worker sin `released` (incluidas sus hijas) o un gate
+   sin resolver (uno ya resuelto no frena), mandá `pregunta:` y esperá el OK antes de cancelarlo
+   (mientras espera ese OK, no aceptes su entrega ni la de sus hijas, ni cierres el intent); con
+   el OK, primero pará cada uno de esos workers con
+   `orca orchestration worker-stop --dispatch <id>` y después cancelá el paso.
+   Creá los pasos que falten (los reemplazos, recién después de cancelar el paso anterior) con
    `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"`,
-   con el texto copiado del plan sin cambios. Antes, no crees ninguno. Un paso nunca se despacha:
-   su worker va con `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con
-   `--task <id del paso>`. Si los pasos sin cancelar del run no coinciden con el plan (título o
-   `--spec`, pasos nuevos o quitados), no aceptes ni cierres nada y mandá una `pregunta:`; con el OK, cancelá los que
-   sobran o cambiaron con `task-update --id <paso> --status failed --result "cancelado"` y creá
-   los nuevos.
+   copiando el texto del plan sin cambios. Un paso nunca se despacha: su worker va con
+   `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
    - **Aceptar:** que el worker termine no alcanza. Revisá su entrega (8.2 de las house rules) y,
      si la aceptás y el paso no tiene un gate abierto,
-     `task-update --id <paso> --status completed --result "aceptado: <tarea hija> · <commit>"`.
-     Si no, lanzá otra hija con `--parent <paso> --task-title "arreglo paso <n>: <qué>"` para un
-     worker nuevo, nunca un `send` al que lo construyó; si el arreglo falla, otra hija más.
+     `task-update --id <paso> --status completed --result "aceptado: <tarea hija> · <commit>"` y,
+     si su worker usó un worktree propio ya integrado en tu rama, borralo ahí mismo sin pedir OK con
+     `orca worktree rm --worktree <selector>` sin `--force` (si falla, avisá en tu pestaña cuál
+     quedó y por qué, y seguí; conservá el tuyo, los sin integrar y los de pruebas finales). Si no
+     la aceptás, lanzá otra hija con `--parent <paso> --task-title "arreglo paso <n>: <qué>"` para
+     un worker nuevo, nunca un `send` al que lo construyó; si el arreglo falla, otra hija más.
 8. **Prueba final:** con todos los pasos aceptados, la lanzás vos, en tu run: completá
    `assets/prueba-final.md` en tu scratchpad, nunca en el repo, y corré `worker-start` con
    `--task-title "prueba final"`, esa copia como spec y `--worktree new-child --base-branch <sha>`,
@@ -194,7 +250,8 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
 
 Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré
 `python3 ~/.claude/skills/handoff-clear/scripts/contexto`. Mientras esperás el OK de la pregunta
-de cierre del paso 6, no propongas el traspaso. Con 30 % (supervisor) o 40 % (orquestador) o
-más, proponé el traspaso con `handoff-clear`. El supervisor pasa su run como la orquestación en
-curso (el prompt lleva `run-use --id <tu run>`) y dice "Sos el supervisor; cargá `supervisar`" en
-vez de la línea "Supervisor: run".
+de cierre del paso 6, no propongas el traspaso. Desde 40 %, el orquestador propone el traspaso
+(con supervisor, según el paso 5; sin él, con `handoff-clear`). Desde 30 %, el supervisor propone
+el traspaso con `handoff-clear`, pasa nombre de sesión `sup-<repo>`, su run como la orquestación
+en curso (`run-use --id <tu run>` en el prompt) y "Sos el supervisor; cargá `supervisar`" en vez
+de la línea "Supervisor: run".

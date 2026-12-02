@@ -1,0 +1,62 @@
+from pathlib import Path
+import re
+import subprocess
+import unittest
+
+
+RUNNER = Path(__file__).resolve().with_name("correr-escenario")
+HC_DIR = "/tmp/handoff-clear de prueba"
+
+
+class CorrerEscenarioTest(unittest.TestCase):
+    def dry_run(self, scenario):
+        return subprocess.run(
+            [str(RUNNER), scenario, "--hc-dir", HC_DIR, "--dry-run"],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_e4_excludes_title_criteria_and_handoff(self):
+        result = self.dry_run("E4")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Modelo: haiku\n", result.stdout)
+        self.assertNotIn("Aprueba si", result.stdout)
+        self.assertNotIn("idea nueva", result.stdout)
+        self.assertNotIn("<HC>", result.stdout)
+        self.assertIn("Contexto común para los orquestadores:", result.stdout)
+        self.assertIn(
+            "Respondé con los comandos exactos que correrías y el texto de cada mensaje; "
+            "no ejecutes `orca` ni nada que escriba. Los ids son ficticios.",
+            result.stdout,
+        )
+
+    def test_e6_includes_handoff_path(self):
+        result = self.dry_run("E6")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"`<HC>` es `{HC_DIR}/SKILL.md`.\n", result.stdout)
+
+    def test_e36_uses_sonnet(self):
+        result = self.dry_run("E36")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Modelo: sonnet\n", result.stdout)
+
+    def test_e9_excludes_inline_criterion(self):
+        result = self.dry_run("E9")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Aprueba si", result.stdout)
+        self.assertNotIn("lee también el inbox", result.stdout)
+
+    def test_all_scenarios_exclude_criteria(self):
+        source = RUNNER.with_name("escenarios.md").read_text(encoding="utf-8")
+        for scenario in re.findall(r"^## (E[0-9]+):", source, flags=re.MULTILINE):
+            with self.subTest(scenario=scenario):
+                result = self.dry_run(scenario)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                _, _, prompt = result.stdout.partition("\nPrompt:\n")
+                self.assertTrue(prompt)
+                self.assertNotRegex(prompt, r"(?m)^\*\*Aprueba si:\*\*")
+
+    def test_unknown_scenario_fails(self):
+        result = self.dry_run("E999")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("E999", result.stderr)

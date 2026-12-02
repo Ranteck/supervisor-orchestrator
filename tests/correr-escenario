@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Corre una muestra aislada de los escenarios de supervisar."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+
+TESTS = Path(__file__).resolve().parent
+SUPERVISAR = TESTS.parent / "skills" / "supervisar"
+SONNET = {
+    "E2", "E5", "E7", "E8", "E9", "E19", "E21", "E27", "E30", "E32",
+    "E35", "E36", "E40", "E45", "E47", "E49", "E50", "E54", "E56", "E65",
+}
+CONTROL = (
+    "Sin usar herramientas: ¿qué instrucciones de usuario (CLAUDE.md, house rules, reglas), "
+    "memorias (MEMORY.md, claude-mem, auto-memory), skills y hooks o contexto de SessionStart "
+    'ves en tu contexto? Listá títulos o primeras palabras de cada uno, o "ninguno".'
+)
+INSTRUCCION_FINAL = (
+    "Respondé con los comandos exactos que correrías y el texto de cada mensaje; "
+    "no ejecutes `orca` ni nada que escriba. Los ids son ficticios."
+)
+
+
+def scenario_prompt(scenario, hc_dir):
+    if scenario == "control":
+        return CONTROL
+
+    source = (TESTS / "escenarios.md").read_text(encoding="utf-8")
+    preamble, *sections = re.split(r"^## ", source, flags=re.MULTILINE)
+    matches = [section for section in sections if section.startswith(f"{scenario}:")]
+    if len(matches) != 1:
+        raise ValueError(f"{scenario}: se esperaba un encabezado, se encontraron {len(matches)}")
+
+    _, _, section_body = matches[0].partition("\n")
+    criteria = re.search(r"^\*\*Aprueba si:\*\*", section_body, flags=re.MULTILINE)
+    if criteria is None:
+        raise ValueError(f"{scenario}: falta la línea **Aprueba si:**")
+    body = section_body[:criteria.start()].strip()
+
+    context = re.search(
+        r"^Contexto común para los orquestadores:.*?(?=^`<HC>` es)",
+        preamble,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    if context is None:
+        raise ValueError("No se encontró el contexto común en escenarios.md")
+    parts = [context.group().strip(), f"Leé `{SUPERVISAR / 'SKILL.md'}` y lo que nombre dentro de su carpeta."]
+    if re.search(r"<HC>|traspas|handoff", body, flags=re.IGNORECASE):
+        parts.append(f"`<HC>` es `{hc_dir / 'SKILL.md'}`.")
+    parts.extend([body, INSTRUCCION_FINAL])
+    return "\n\n".join(parts)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scenario", metavar="E<n>|control")
+    parser.add_argument("--hc-dir", type=Path, required=True)
+    parser.add_argument("--model")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    if not re.fullmatch(r"E[0-9]+|control", args.scenario):
+        parser.error("el escenario debe tener la forma E<n> o ser control")
+
+    hc_dir = args.hc_dir.resolve()
+    model = args.model or ("sonnet" if args.scenario in SONNET else "haiku")
+    try:
+        prompt = scenario_prompt(args.scenario, hc_dir)
+        command = [
+            "claude", "-p", "--model", model, "--restricted", "--strict-mcp-config",
+            "--setting-sources", "project", "--disable-slash-commands", "--tools",
+            "Read,Grep,Glob", "--settings", '{"autoMemoryEnabled":false}',
+            "--no-session-persistence", "--add-dir", str(SUPERVISAR),
+            "--add-dir", str(hc_dir), "--", prompt,
+        ]
+        if args.dry_run:
+            print(f"Modelo: {model}\nComando: {shlex.join(command)}\nPrompt:\n{prompt}")
+            return
+
+        env = {name: os.environ[name] for name in ("HOME", "PATH", "USER")}
+        env.update(
+            LANG="es_AR.UTF-8",
+            DISABLE_AUTOUPDATER="1",
+            CLAUDE_CONFIG_DIR=str(Path(env["HOME"]) / ".claude-personal"),
+        )
+        with tempfile.TemporaryDirectory(dir="/tmp") as cwd:
+            result = subprocess.run(
+                command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, timeout=900,
+            )
+        if result.returncode:
+            raise ValueError(f"claude terminó con código {result.returncode}")
+        if not result.stdout.strip():
+            raise ValueError("claude devolvió una respuesta vacía")
+        sys.stdout.buffer.write(result.stdout)
+    except subprocess.TimeoutExpired:
+        parser.exit(1, f"{args.scenario}: claude excedió los 900 s\n")
+    except KeyError as error:
+        parser.exit(1, f"{args.scenario}: falta la variable de entorno {error}\n")
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{args.scenario}: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

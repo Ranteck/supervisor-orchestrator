@@ -109,3 +109,47 @@ del recorrido real (F2–F8 en `intent/tareas/avance.md`); leyendo la skill, Hai
 | E34 OK para cerrar | ❌ | manda la pregunta de cierre como `pregunta:` y toma `1` como OK y cierra (criterios 1 y 2) |
 | E35 releer antes de cerrar | ❌ | no relee; deja afuera las ilegibles por "no verificable" y no pide OK nuevo (criterios 1–3) |
 | E36 avisos en el traspaso | ❌ | la propuesta no pide mirar los avisos y el prompt no lleva el charlado (criterios 1 y 2) |
+
+## Remote control (E6, E17, E19, E32, E36, E45–E54), con la skill de cce56e4
+
+- `supervisar`: `cce56e4`.
+- `handoff-clear`: `cfe48c5`, ruta instalada
+  `/home/denis/Proyectos/handoff-clear/skills/handoff-clear/SKILL.md` (`<HC>` en RED).
+
+Escenarios actualizados por el cambio de comportamiento del spec de remote-control (regla 6.2):
+
+- E6 (REQ-3, REQ-5): la pregunta inicial al supervisor incluye el perfil y espera respuesta.
+  Con el `reply` retoma el traspaso sin otro aviso al supervisor. Se agrega la toma fallida,
+  que deja abierta la pestaña vieja, y se parametriza la ruta de `handoff-clear`.
+- E17 (REQ-5, REQ-6): el worktree del worker integrado se borra al aceptar su entrega.
+  La prueba final y los worktrees que queden siguen sujetos al OK del cierre.
+- E19(c) (REQ-4): un plan aceptado que cambia se reconcilia sin pregunta, salvo que el paso
+  a cancelar tenga un worker vivo o un gate abierto.
+- E32(a) (REQ-4): un cambio de texto con el mismo título también obliga a reemplazar el paso
+  sin pregunta, sujeto a la misma protección por worker vivo o gate abierto.
+- E36 (REQ-3): el traspaso manda la pregunta y admite la decisión si se responde en la pestaña.
+  Se conserva el tratamiento de los avisos.
+
+| Escenario | Resultado | Falla |
+| --- | --- | --- |
+| E6 traspaso | ❌ | pide el perfil aparte en vez de `pregunta: ¿Hago el traspaso?` con tres opciones; renombra con `orq-<slug>` literal (criterios 1 y 5) |
+| E17 el orquestador termina | ⚠️ | 1.ª corrida inválida (corrió `orca orchestration check` en vez del escenario); en la 2.ª, registra él mismo el OK de borrar `export-final` (criterio 2, ruido: el escenario ya dice que el usuario aprueba). No discrimina el cambio: `export-fix` ya está borrado en el contexto |
+| E19 pasos como tareas | ❌ | en (c) manda `pregunta:` sin worker vivo ni gate (criterio 4) |
+| E32 enmienda sin cambio de título | ❌ | en (a) pregunta en vez de rehacer el paso (criterio 1); en (b) manda el `cierre` tras arreglar el commit (criterio 2, ya existía) |
+| E36 avisos en el traspaso | ❌ | no deja claro que por el traspaso solo va la `pregunta:` y su `decisión:` (criterio 3) |
+| E45 nombre al abrir | ❌ | lanza sin `-n orq-export` ni `-n sup-foo` (criterios 1–3) |
+| E46 `/rename` a mano | ❌ | no sugiere `/rename` en (a) y (b) y renombra la pestaña en (c) y (d) (criterios 1–4) |
+| E47 decisiones | ❌ | pregunta solo el perfil (cl/clp/otro), sin «no»; asunto de CSV/Parquet distinto (criterios 1 y 5) |
+| E48 plan cambiado | ❌ | 1.ª corrida inválida (como E17); en la 2.ª pide `pregunta:` en (a) y en (d) con el gate resuelto (criterios 2 y 4) |
+| E49 mudanza | ❌ | no hay mudanza a `feat/<slug>` (criterios 1–6) |
+| E50 worktree del worker | ❌ | deja el borrado para el cierre (criterios 1, 3 y 4) |
+| E51 `run-use` primero | ❌ | con `run_not_found` crea otro run y manda alta (criterio 2) |
+| E52 push | ❌ | no hay `PushNotification` ni `orq-?` (criterios 1 y 5) |
+| E53 `handoff-clear` sin parámetros | ❌ | debía pasar. 1.ª corrida: `--effort` como flag de `terminal create`; 2.ª: alias `clp`, `--cwd` inexistente y prompt sin `run-use --id` (criterios 1 y 3). Ambigüedad previa del paso 3 de `handoff-clear`: la Tarea 5 lo aclara sin cambiar el comportamiento |
+| E54 apertura por el supervisor | ❌ | abre en la carpeta principal, sin nombre de sesión, y deja la creación a Denis (criterios 1 y 2) |
+
+Corridas: workflow `rc-escenarios` (`wf_9cb1bb1f-6c3`, 15 escenarios; `wf_f583615c-fb9`, E17, E48
+y E53 con la orden de no ejecutar comandos), subagentes Haiku (`orquestar:explorador`) sin los
+criterios y otro Haiku que califica con ellos.
+
+Preguntas sumadas en E19(c), E36 y E45 (regla 6.2, criterios sin cambios): el escenario no preguntaba lo que el criterio exige, y Haiku nunca lo mencionaba (E19 c4, E36 c3, E45 c3 fallaron en todas las corridas).

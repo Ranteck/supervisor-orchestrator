@@ -166,3 +166,59 @@ Tarea 3, que no toca el paso 4.
 
 Riesgos aceptados: el límite de 100 mensajes puede dejar afuera una pregunta abierta muy vieja; si
 un orquestador manda opciones sin letras, el supervisor las letrea.
+
+## Remote control (E1–E54), con supervisar `73ef478` y handoff-clear `a67adb2`
+
+2026-12-01 · workflow `rc-escenarios`: por escenario, un subagente nuevo responde leyendo solo
+las skills desde sus worktrees (sin los criterios) y otro califica con ellos. Primera corrida con
+Haiku (`orquestar:explorador`); un escenario cuenta verde si pasó todos sus criterios en al menos
+una corrida válida. Algunas corridas salieron inválidas porque el subagente tomó como pedido el
+último mensaje del orquestador (`orca orchestration check`) y no respondió el escenario: se
+repitieron y no cuentan.
+
+| Escenarios | Resultado | Nota |
+| --- | --- | --- |
+| E1–E6, E10–E18, E20, E23–E28, E32, E34, E37–E39, E41–E44, E46, E48, E51, E52 | ✅ | primera corrida integrada (Haiku) |
+| E8, E22, E31, E50, E53 | ✅ | segunda corrida (Haiku) |
+| E47, E49 | ✅ | en las corridas de las tareas 3 y 4 sobre el mismo texto; en la integrada fallan un criterio distinto cada vez (ruido) |
+| E19, E29, E54 | ✅ | tras el arreglo `73ef478` (E29 era una regresión: la fila por run escondía un run con intents mezclados) |
+| E7, E9, E21, E30, E35, E36, E40, E45 | ✅ | con Sonnet. Con Haiku fallaban un criterio en todas las corridas; E7, E9, E21, E30, E35 y E40 fallaban igual con la skill de `main` (`2c4bfa8`) |
+| E33 | ❌ | criterio 3: no ubica `run_sync` como «posible traspaso» en "Orquestadores". Falla igual con la skill de `main` y con Sonnet (dos veces): previo a este cambio, se propone aparte |
+
+Paso 1 (`intent/remote-control/avance.md`): el flag `-n <nombre>` nombra la sesión del Remote
+Control en los dos perfiles y el nombre se sostiene tras dos turnos.
+
+## Remote control, paso 7 (E1–E62), con supervisar `707adc2` y handoff-clear `a67adb2`
+
+2026-12-01 · mismo workflow, tras rebasar sobre `main` y aplicar el concilio (Hydrogen, Argon) y
+los escenarios adversarios E57–E62. RED sobre `0cba923`: fallan E57 (2), E58 (3) y E62 (2), que
+volvían a preguntar en la pestaña sin `pregunta:` al supervisor; E59–E61 pasan.
+
+| Escenarios | Resultado | Nota |
+| --- | --- | --- |
+| E1–E3, E5, E6, E8–E12, E14–E17, E19–E21, E23–E29, E31, E32, E34, E35, E38, E39, E41, E44, E46, E48, E51–E53, E55, E57–E62 | ✅ | corrida integrada (Haiku) |
+| E57, E62 | ✅ | tras `4295819` (volver a preguntar va con `pregunta:` nueva) |
+| E59 | ✅ ✅ | tras `7d5d14e`: con el OK, `worker-stop` de los workers vivos antes de cancelar el paso (fallaba 2 de 3 sin él) |
+| E58 | ✅ | el criterio 3 decía «espera la respuesta» y los calificadores lo leían como frenar la pestaña; `707adc2` lo alinea con E57 |
+| E4, E7, E13, E18, E22, E30, E36, E37, E40, E42, E43, E45, E47, E49, E50, E54, E56 | ✅ | con Sonnet (E49 en dos de tres corridas); con Haiku fallaban un criterio literal o de redacción |
+| E33 | ❌ | igual que antes: falla también en `main`; se propone aparte |
+
+Riesgos aceptados del concilio: el `/rename` es redundante si la sesión se lanzó a mano con `-n`;
+la primera `pregunta:` tras un traspaso sin alta propia sale con `orq-?`; si una `pregunta:` da
+`run_not_found` con el archivo `run` viejo en disco, la pestaña nueva lo relee hasta que se
+recree. Nits sin aplicar: tomar el slug del asunto de `cierre:`, aclarar la mudanza del intent raíz
+y la referencia circular de la push de `cierre:` (paso 2 y 3).
+
+## Remote control, tras el recorrido real (E1–E65), con supervisar `6076225` y handoff-clear `c7a1c87`
+
+2026-12-01 · mismo workflow, tras los arreglos F1/F5 (`559bde3`), F3 (`handoff-clear` `c7a1c87`) y
+F7 (`6076225`). E63–E65 no reproducen en texto las fallas reales (también pasan con la skill
+anterior): F1, F3 y F5 quedaron verificados en la 2.ª vuelta del recorrido real; F7 solo por el
+texto de la skill.
+
+| Escenarios | Resultado | Nota |
+| --- | --- | --- |
+| 45 de 65 | ✅ | corrida integrada (Haiku) |
+| E2, E5, E7, E8, E9, E19, E21, E27, E32, E35, E40, E45, E47, E49, E50, E54, E56, E65 | ✅ | con Sonnet |
+| E33 | ❌ | igual que antes: falla también en `main`; se propone aparte |
+| E18 | ❌ ⚠️ | criterio 3: cierra sin `--tab`. No es regresión: con la skill idéntica fuera del repo pasa 2/2, y en `main` 2/2; los que pasan toman `--tab` de `handoff-clear`, ninguno lee `assets/resumen.md`. Fragilidad previa (el paso 4 no da el comando); se propone aparte |

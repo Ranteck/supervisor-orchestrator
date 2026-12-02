@@ -26,22 +26,32 @@ Estado: aceptado
 - REQ-7 MUST: El supervisor no lleva estado propio: lo reconstruye de los mensajes, `intent/` y
   las sesiones vivas, y al hacer traspaso conserva su dirección. Origen: Resultado esperado,
   "conserva la dirección".
-- REQ-8 MUST: Tras el traspaso de un orquestador, la pestaña vieja se cierra cuando la nueva
-  confirma que tomó el trabajo, y el supervisor no recibe mensajes por eso. Al proponer el
-  traspaso, pide mirar los avisos de su pestaña (cambiado 2026-11-25, aprobado por Denis). Origen: Resultado
+- REQ-8 MUST: Al proponer el traspaso de un orquestador, el traspaso y su perfil salen antes
+  como `pregunta:` al supervisor (si da `run_not_found`, pregunta solo en su pestaña) y pide
+  mirar los avisos de su pestaña (cambiado 2026-11-25, aprobado por Denis). Tras el traspaso, la
+  pestaña vieja se cierra cuando la nueva confirma que tomó el trabajo (si la toma falla, no
+  cierra y avisa), y el supervisor no recibe mensajes aparte de esa `pregunta:`, su eventual
+  `decisión:` y el `alta:` al mudarse a `feat/<slug>` (enmendado 2026-12-01 por remote-control,
+  aprobado por Denis). Origen: Resultado
   esperado, "la pestaña anterior no queda viva"; Restricciones, "Hago handoff cerca del 30 % en el supervisor y del 40 % en un orquestador".
 - REQ-9 MUST: Sin supervisor activo, el orquestador trabaja como hoy y no crea uno. Hay uno por
   proyecto: un repo con todos sus worktrees. Si encuentra más de uno vivo en el mismo proyecto, le
   pregunta al usuario. Origen: Resultado esperado, "no es el único canal"; Cambios 2026-11-13.
-- REQ-10 MUST: El traspaso actual sigue igual sin supervisor y solo suma su dirección cuando hay
-  uno, y los avisos que el usuario charló (cambiado 2026-11-25, aprobado por Denis). Origen: Restricciones, "sin texto repetido entre skills".
+- REQ-10 MUST: El traspaso actual sigue igual sin supervisor (salvo que la toma fallida no cierra
+  la vieja y avisa) y solo suma la dirección del supervisor cuando hay uno, los avisos que el
+  usuario charló (cambiado 2026-11-25, aprobado por Denis) y los parámetros genéricos que recibe
+  `handoff-clear` (nombre de sesión, carpeta, perfil y pestaña que sigue) (enmendado 2026-12-01
+  por remote-control, aprobado por Denis). Origen: Restricciones, "sin texto repetido entre skills".
 - REQ-11 SHOULD: Al pasar su umbral de contexto (supervisor 30 %, orquestador 40 %), el agente
   propone el traspaso y espera aprobación. Origen: Restricciones, "Hago handoff cerca del 30 %
   en el supervisor y del 40 % en un orquestador".
-- REQ-12 MUST: Al terminar o abandonar un intent, el orquestador cierra los workers que siguen
-  abiertos en su run y propone borrar los worktrees que creó y ya están mergeados (los borra con
-  OK); si el cierre sale sin `run_not_found`, cierra su pestaña como última acción tras el OK del
-  usuario (cambiado 2026-11-25, aprobado por Denis) y, si no, le muestra el resultado al usuario. Origen: Resultado
+- REQ-12 MUST: Al aceptar la entrega ya integrada de un worker con worktree propio, el
+  orquestador lo borra sin `--force` (si falla, avisa en su pestaña y sigue); al terminar o
+  abandonar el intent, cierra los workers que siguen abiertos en su run y propone borrar los
+  worktrees que quedaron y ya están mergeados, incluidas las pruebas finales (los borra con OK);
+  si el cierre sale sin `run_not_found`, cierra su pestaña como última acción tras el OK del
+  usuario (cambiado 2026-11-25, aprobado por Denis) y, si no, le muestra el resultado al usuario
+  (enmendado 2026-12-01 por remote-control, aprobado por Denis). Origen: Resultado
   esperado, "la pestaña anterior no queda viva" (agregado 2026-11-18, aprobado por Denis).
 - REQ-13 MUST: El resumen del supervisor lista lo que sobra (pestañas de orquestadores cerrados
   que siguen abiertas y worktrees de intents terminados) y, con un solo OK del usuario, lo cierra,
@@ -50,12 +60,18 @@ Estado: aceptado
   Origen: Resultado esperado, "propone acciones y pide aprobación" (agregado 2026-11-18,
   aprobado por Denis).
 - REQ-14 SHOULD: Al arrancar, de cero o por traspaso, el supervisor nombra su pestaña de Orca
-  `sup-<repo>`, para que el usuario filtre los supervisores por ese prefijo. Origen: Problema, "me
+  `sup-<repo>`, para que el usuario filtre los supervisores por ese prefijo; además, la sesión
+  arranca con nombre `sup-<repo>` para el Remote Control en los traspasos y, si arrancó a mano
+  (sin `run-use --id`), incluye `/rename sup-<repo>` en su primera respuesta (enmendado
+  2026-12-01 por remote-control, aprobado por Denis). Origen: Problema, "me
   termino volviendo loco saltando entre chat y chat" (agregado 2026-11-24, aprobado por Denis).
 - REQ-15 SHOULD: Con supervisor, el orquestador nombra su pestaña de Orca `orq-<slug>` (la ruta
   del intent entre `intent/` y `/intent.md`, con `-` en vez de `/`; `orq-<repo>` para el intent
-  raíz) después de que su alta salga sin `run_not_found`, o al retomar su run en un traspaso. Sin
-  supervisor no la renombra. Origen: Problema, "Por cada intent o idea termino con 4 o 5 chats
+  raíz) después de que su alta salga sin `run_not_found`, o al retomar su run en un traspaso;
+  además, la sesión abierta por el supervisor o por traspaso arranca con nombre `orq-<slug>` para
+  el Remote Control y, si arrancó a mano (sin `run-use --id` ni "Supervisor: run"), incluye
+  `/rename orq-<slug>` en su primera respuesta. Sin supervisor no la renombra ni sugiere
+  `/rename` (enmendado 2026-12-01 por remote-control, aprobado por Denis). Origen: Problema, "Por cada intent o idea termino con 4 o 5 chats
   tipo orquestador" (agregado 2026-11-24, aprobado por Denis).
 - REQ-16 SHOULD: Cada vez que el supervisor muestra una pregunta, cierra con la lista numerada de
   todas las abiertas (de la más vieja a la más nueva, con su `msg_id`, orquestador y opciones) y
