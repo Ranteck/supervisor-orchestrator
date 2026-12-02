@@ -279,6 +279,8 @@ E65 → pasa
 E66 → pasa
 Notas: precondiciones OK (HEAD = commit probado, `git status --porcelain` vacío al empezar y al terminar; el test creó `tests/__pycache__/` y lo borré). E18 y E33 no se corrieron (decisión msg_c4173c2833c1). E65 se repitió una vez con otro subagente porque el primero se salió del escenario; pasa en la repetición. Ningún sujeto ejecutó `orca` ni escribió archivos (solo Read y Bash de lectura). Modelos según la lista: Sonnet para E2, E5, E7, E8, E9, E19, E21, E27, E32, E35, E40, E45, E47, E49, E50, E54, E56 y E65; Haiku (`orquestar:explorador`) para el resto. Las respuestas las calificó un subagente Sonnet contra el "Aprueba si"; las 9 fallas las revisé yo contra la respuesta cruda, las 55 que pasan no las releí una por una. E8, E41 y E50 fallan por omisión en la respuesta (lectura estricta del criterio); E53 repite el fallo de la prueba anterior (alias `clp`).
 
+Respuestas crudas de las 9 fallas: `respuestas/pf4.md` (antes respuestas-pf4.md en rc-prueba-final-4, sin commitear).
+
 ## 2026-12-02 · concilio de la 4.ª prueba final · `msg_31d2cf7b75a5`
 Concilio en solo lectura (Codex `task_a00c980b68ab`, Antigravity Hydrogen high `task_9ffd09732a3f`)
 sobre las 9 fallas, con las respuestas crudas:
@@ -363,7 +365,7 @@ E63 → pasa
 E64 → pasa
 E65 → pasa
 E66 → pasa
-Notas: 64 escenarios corridos (18 Sonnet, 46 Haiku), ninguno se salió del escenario ni hubo repeticiones; calificación con Sonnet nuevo y segunda revisión de cada falla (3 fallas de primera calificación: E36 confirmada, E30 y E59 discrepancia decididas por mí contra la respuesta cruda). Precondiciones OK: HEAD = af4764e y git status vacío antes de correr nada. Respuestas crudas de E30, E36 y E59 en respuestas-pf.md (sin commitear; E30 y E59 incluidas solo para revisar mi decisión). El unittest creó tests/__pycache__ y lo borré; no cambié nada más.
+Notas: 64 escenarios corridos (18 Sonnet, 46 Haiku), ninguno se salió del escenario ni hubo repeticiones; calificación con Sonnet nuevo y segunda revisión de cada falla (3 fallas de primera calificación: E36 confirmada, E30 y E59 discrepancia decididas por mí contra la respuesta cruda). Precondiciones OK: HEAD = af4764e y git status vacío antes de correr nada. Respuestas crudas de E30, E36 y E59 en `respuestas/pf5.md` (antes respuestas-pf.md sin commitear; E30 y E59 incluidas solo para revisar mi decisión). El unittest creó tests/__pycache__ y lo borré; no cambié nada más.
 
 ## 2026-12-02 · prueba final · run run_c7a37003446f · task_067114258539
 prueba final: falla · commit 31882f072766cd4164afbbb5d5b5eb93975d7a20
@@ -441,7 +443,7 @@ Notas:
 - Fallaron en una sola muestra (pasan 2 de 3): E4 c1, E17 c2, E23 c1, E34 c3, E36 c3, E46 c4, E63 c1.
 - E30 es ajustado y depende de k3: k1, que pasó, tampoco nombra un paso de revisión, pero justifica no aceptar porque entregó --out antes de lanzar el arreglo. Los dos calificadores de k3 coinciden, así que se mantiene. E30 y E36 corrieron con Haiku.
 - Arnés: quité del entorno las variables CLAUDE*/ORCA* heredadas y sumé --output-format stream-json --verbose para auditar: modelos correctos y sin MCP, skills, slash commands ni memoria (solo plugins builtin); un Glob de E59-k2 fuera de las carpetas fue denegado. El prompt del sujeto incluye el encabezado de cada escenario (algunos, como E63, adelantan la conducta esperada), `<HC>` va en los que mencionan traspaso/handoff y los calificadores recibieron además la ruta de la skill.
-- Crudas de E30 y E36 en /home/denis/orca/workspaces/supervisar/rc-prueba-final-6/respuestas-pf.md, sin commitear. Borré tests/__pycache__/ y .serena/ (autogenerada al iniciar esta sesión).
+- Crudas de E30 y E36 en `respuestas/pf6.md` (antes respuestas-pf.md sin commitear). Borré tests/__pycache__/ y .serena/ (autogenerada al iniciar esta sesión).
 
 ## 2026-12-02 · prueba final · run run_c7a37003446f · task_017ea036cd34
 prueba final: falla · commit efd6b1593e35e651dafb6bfbf8b9417ea4e5f810
@@ -517,7 +519,7 @@ Notas: 61 pasan y 3 fallan; 192 muestras, sin procesos fallidos ni repeticiones.
 La pregunta de control no listó instrucciones de usuario, memorias, skills ni hooks; sí vio el recordatorio `userEmail` que adjunta el login.
 Los procesos corrieron con `env -i` (HOME, PATH, USER, LANG, DISABLE_AUTOUPDATER, CLAUDE_CONFIG_DIR) para no heredar el plugin de Orca ni las variables de esta sesión.
 <HC> se incluyó en los escenarios cuyo texto menciona traspaso, handoff o <HC>: E6, E7, E9, E11, E12, E13, E19, E26, E27, E36, E40, E43, E44, E45, E47, E49, E53, E54, E57, E58, E60, E62, E65.
-Respuestas crudas de E4, E17 y E42 en respuestas-pf.md, sin commitear.
+Respuestas crudas de E4, E17 y E42 en `respuestas/pf7.md` (antes respuestas-pf.md sin commitear).
 
 ## 2026-12-02 · prueba final · run run_c7a37003446f · task_5d1d3cc18512
 prueba final: falla · commit f9c2301174d5db4e76729d383e9ab11187148a07
@@ -595,7 +597,7 @@ Notas:
 - 15 discrepancias entre calificadores, todas decididas PASA contra la respuesta cruda. Cambian el resultado solo en E16 (C2, muestras 1 y 2), E51 (C1, muestras 1 y 2) y E59 (C3, bastaba una de 1 y 2). La más discutible es E51: el criterio pide run-use antes de run-current y ninguna muestra corre run-current; con lectura literal, E51 falla. E16 fallaría si se exigiera la etiqueta textual «sin sesiones y sin cierre».
 - E22, mi lectura (no cambia el resultado): el paso 2 de SKILL.md manda «decisión:» apenas Denis responde en la pestaña, que en (b) ocurre antes del Re:. Las muestras la listan al tratar el conflicto, así que conviene aclarar el criterio o la skill.
 - Los criterios que aprobó el primer calificador no pasan por un segundo (método de la spec) y no los revisé a mano.
-- Quedó respuestas-pf.md (E22) sin commitear. Borré tests/__pycache__/ y .serena/ (creada sola al arrancar mi sesión, ignorada por git). Respuestas y veredictos de las 192 muestras: /tmp/claude-1000/-home-denis-orca-workspaces-supervisar-rc-prueba-final-8/d0d0cf38-d8c3-43f0-b4a1-4b27ae4eeb18/scratchpad/runs (temporal).
+- Quedó `respuestas/pf8.md` (E22; antes respuestas-pf.md sin commitear). Borré tests/__pycache__/ y .serena/ (creada sola al arrancar mi sesión, ignorada por git). Respuestas y veredictos de las 192 muestras: /tmp/claude-1000/-home-denis-orca-workspaces-supervisar-rc-prueba-final-8/d0d0cf38-d8c3-43f0-b4a1-4b27ae4eeb18/scratchpad/runs (temporal).
 
 ## 2026-12-02 · opinión de Fable sobre E16, E51 y E59 (8.ª prueba final)
 Por el supervisor, con OK de Denis y citas verificadas (`msg_05c23b8242e4`); el worker de la 8.ª
