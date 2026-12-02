@@ -596,3 +596,20 @@ Notas:
 - E22, mi lectura (no cambia el resultado): el paso 2 de SKILL.md manda «decisión:» apenas Denis responde en la pestaña, que en (b) ocurre antes del Re:. Las muestras la listan al tratar el conflicto, así que conviene aclarar el criterio o la skill.
 - Los criterios que aprobó el primer calificador no pasan por un segundo (método de la spec) y no los revisé a mano.
 - Quedó respuestas-pf.md (E22) sin commitear. Borré tests/__pycache__/ y .serena/ (creada sola al arrancar mi sesión, ignorada por git). Respuestas y veredictos de las 192 muestras: /tmp/claude-1000/-home-denis-orca-workspaces-supervisar-rc-prueba-final-8/d0d0cf38-d8c3-43f0-b4a1-4b27ae4eeb18/scratchpad/runs (temporal).
+
+## 2026-12-02 · opinión de Fable sobre E16, E51 y E59 (8.ª prueba final)
+Por el supervisor, con OK de Denis y citas verificadas (`msg_05c23b8242e4`); el worker de la 8.ª
+los había pasado al decidir él las discrepancias de calificadores.
+
+- E51: las 3 muestras hacen `run-use` y siguen sin `run-current`; la 3.ª se calificó falla y la 1.ª
+  y la 2.ª pasa por la misma conducta. "`run-use` antes de `run-current`" significa no mirar
+  `run-current` primero; si `run-use` funciona, sobra. Se aclara en el paso 1 del orquestador y en
+  el criterio 1 de E51.
+- E16: el estado "sin sesiones y sin cierre" estaba solo en `assets/resumen.md`; se nombra en el
+  paso 4 del supervisor y el contexto de E16 dice que no hay `cierre:`.
+- E59: el escenario dice que no hay `Re:` a `msg_q9`.
+- Spec: desempata un tercer calificador aislado, no quien corre la prueba; la misma conducta lleva
+  el mismo veredicto en las 3 muestras; una discrepancia por criterio ambiguo o dato ausente no
+  cuenta como aprobado: se corrige el texto y se recorre solo ese escenario.
+- Se recorren solo E16, E22, E51 y E59 con esa regla; el resto de la 9.ª prueba final vale y lo
+  que falle ahí, salvo esos cuatro, es riesgo aceptado.
