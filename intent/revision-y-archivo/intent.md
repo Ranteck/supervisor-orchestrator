@@ -20,6 +20,8 @@ skill dice "Nunca lo archives".
   (traspasos), `claude-orquestador` (`orquestar`), `ai-native-sdlc` y, más adelante, el plugin
   `supervisar-orca`.
 - E33 y E18, que ya fallaban en `main`, se arreglan aparte de `remote-control`.
+- Los pasos 5, 6 y 7 del orquestador pasan a viñetas, una regla por línea, con cada regla donde
+  se usa (consulta a Fable del 2026-12-02: los pasos-párrafo hacen que se pierdan reglas).
 
 ## Usuarios y sistemas afectados
 Yo; los orquestadores y supervisores con `supervisar`; `assets/prueba-final.md`.
