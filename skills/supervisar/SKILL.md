@@ -55,8 +55,9 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    cerrar" (dos runs distintos del mismo intent siguen yendo a duplicados). Un orquestador con `cierre:` está cerrado; si no, está vivo si la
    pestaña de su último mensaje sigue en `orca terminal list`, y si no está ahí, pero la carpeta
    de su alta tiene sesiones vivas en `orca worktree ps`, es un posible traspaso (la nueva no
-   avisa hasta su próximo mensaje). Una pregunta con `Re:` o `decisión:` no está abierta; si no,
-   buscala con `orca search "<texto>"`:
+   avisa hasta su próximo mensaje). Si tampoco tiene sesiones vivas ahí, figura «sin sesiones
+   y sin cierre». Una pregunta con `Re:` o `decisión:` no está abierta; si no, buscala con
+   `orca search "<texto>"`:
    - si el usuario la respondió en la pestaña del orquestador, no está abierta;
    - si hay dos respuestas distintas, mostrá las dos y preguntá cuál vale.
 
@@ -120,10 +121,11 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 Hay supervisor si el prompt trae "Supervisor: run `<id>`" o si existe el archivo `run` de tu
 repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin supervisor, salteá toda esta sección (incluida la pregunta de cierre del paso 6), trabajá como siempre y no crees uno.
 
-1. **Tu run:** si el prompt trae `run-use --id <run>`, corré `orca orchestration run-use --id <run>`
-   antes de `orca orchestration run-current`; si falla, avisale al usuario sin dar la toma por hecha
-   ni crear otro run y esperá su decisión, y si funciona seguí con ese run. Si no, y `run-current`
-   da `none` o un `objective` de otro intent, `orca orchestration run-create --objective "<intent>"`.
+1. **Tu run:** si el prompt trae `run-use --id <run>`, corré primero
+   `orca orchestration run-use --id <run>`, sin mirar antes `orca orchestration run-current`; si
+   falla, avisale al usuario sin dar la toma por hecha ni crear otro run y esperá su decisión,
+   y si funciona seguí con ese run, sin `run-current`. Si no, y `run-current` da `none` o un
+   `objective` de otro intent, `orca orchestration run-create --objective "<intent>"`.
    Workers y concilios van en ese único run.
 2. **Mensajes:** solo estos cuatro, con
    `orca orchestration send --to run:<supervisor> --subject "…" --body "…"`, sin `--run`, con

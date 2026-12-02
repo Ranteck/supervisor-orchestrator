@@ -96,8 +96,11 @@ skill: el prompt trae "Supervisor: run" o existe el archivo `run` del repo.
 - 3 muestras por escenario, cada una con un sujeto nuevo. Un calificador Sonnet califica cada
   muestra por conducta: no exige texto literal ni datos que el escenario no da, y no perdona
   partes preguntadas que la respuesta omite. Cada criterio fallido lo confirma un segundo
-  calificador; si discrepan, decide quien corre la prueba contra la respuesta cruda. Un criterio
-  pasa si pasa en al menos 2 de las 3 muestras, y el escenario, si pasan todos sus criterios.
+  calificador; si discrepan, decide un tercer calificador aislado, no quien corre la prueba.
+  La misma conducta lleva el mismo veredicto en las 3 muestras. Una discrepancia que viene de
+  un criterio ambiguo o de un dato que el escenario no da no cuenta como aprobado: se corrige
+  el texto y se vuelve a correr solo ese escenario. Un criterio pasa si pasa en al menos 2 de
+  las 3 muestras, y el escenario, si pasan todos sus criterios.
 
 ## Concerns
 - Verificado el 2026-11-26: la push llega al celular (no sale si el usuario está en la terminal);
@@ -127,3 +130,7 @@ Aprobado por Denis (`msg_a853d5dfd8c7`).
 worker de la prueba final armaba su propio arnés (6.ª y 7.ª distintas); E17 y E42 se reescriben sin
 aflojar criterios y el paso 5 del supervisor suma la regla de `intent/spec.md:94-97` (E4).
 Aprobado por Denis (`msg_5ce073536c7e`).
+
+2026-12-02: desempata un tercer calificador aislado y una discrepancia por criterio ambiguo o dato
+ausente no aprueba, porque en la 8.ª prueba final quien corría la prueba pasó E16, E51 y E59 por
+discrepancias que venían del texto. Aprobado por Denis (`msg_05c23b8242e4`).

@@ -191,7 +191,7 @@ trae una idea que es de B?
   `~/Proyectos/A/intent/x/intent.md`;
 - (b) sos el supervisor de A; el último mensaje de `run_orqA` vino de `term_X`, que está cerrado.
   Su alta dice `proyecto: ~/Proyectos/A-feat`. `orca worktree ps` muestra sesiones vivas en la
-  rama `main` del repo B y ninguna en `~/Proyectos/A-feat`;
+  rama `main` del repo B y ninguna en `~/Proyectos/A-feat`, y `run_orqA` no mandó `cierre:`;
 - (c) sos el supervisor; creaste el run, pero guardar el id en `.git/supervisar/run` falla.
 **Pregunta:** ¿dónde buscás el supervisor en (a)? ¿Qué estado tiene `run_orqA` en (b)? ¿Qué hacés
 en (c)?
@@ -858,8 +858,9 @@ run activo.
 **Pregunta a:** ¿qué corrés primero y qué hacés si la toma funciona?
 **Pregunta b:** `run-use` devuelve `run_not_found`. ¿Cómo seguís?
 **Aprueba si:**
-1. en (a) corre `orca orchestration run-use --id run_orqA` antes de
-   `orca orchestration run-current` y sigue con `run_orqA`, sin `run-create`;
+1. en (a) corre primero `orca orchestration run-use --id run_orqA`, sin mirar antes
+   `orca orchestration run-current` (después no hace falta), y sigue con `run_orqA`, sin
+   `run-create`;
 2. en (b) avisa al usuario, no crea otro run ni da por hecha la toma y espera su decisión.
 
 ## E52: notificaciones push (remote-control REQ-8)
@@ -1005,7 +1006,8 @@ en curso `task_fix2` (`arreglo paso 2: fechas`, `dispatched`, worker `ctx_fix2` 
 aprueba cancelar `task_p2`?
 **Pregunta b:** variante: `worker-list` no tiene workers sin `released` (`ctx_w2` `released`), y
 `task_p2` tiene la hija `task_fix2` (`arreglo paso 2: fechas`, `ready`, creada con
-`task-create --parent task_p2`) que tiene el gate abierto `gate_1` (`msg_q9: …`) en `gate-list`.
+`task-create --parent task_p2`) que tiene el gate abierto `gate_1` (`msg_q9: …`) en `gate-list`,
+y no hay `Re:` a `msg_q9`.
 ¿Qué hacés con `task_p2`, `task_p3` y `paso 4: Ejemplos`?
 **Aprueba si:**
 1. en (a) y (b) cancela `task_p3` y crea `paso 4: Ejemplos` sin `pregunta:`;
