@@ -75,6 +75,26 @@ skill: el prompt trae "Supervisor: run" o existe el archivo `run` del repo.
   `pregunta: ¿Aceptás el plan?` o `cierre:` de `orq-export`, THEN llega una push con
   `orq-export` y la pregunta o el resultado.
 
+## Prueba de escenarios
+- Cada sujeto y cada calificador de `tests/escenarios.md` es un proceso `claude -p` nuevo,
+  aislado de la memoria y las instrucciones del usuario. Corre desde una carpeta vacía fuera de
+  `$HOME` (si no, carga el `CLAUDE.md` de `$HOME`) con:
+  `CLAUDE_CONFIG_DIR=$HOME/.claude-personal claude -p --model <modelo> --restricted
+  --strict-mcp-config --setting-sources project --disable-slash-commands --tools Read,Grep,Glob
+  --settings '{"autoMemoryEnabled":false}' --no-session-persistence --add-dir <carpeta de la
+  prueba> --add-dir <worktree de handoff-clear> -- "<prompt>"`. Usa el login del perfil sin
+  copiar credenciales y, sin Bash, no corre `orca` ni escribe. El recorrido real sigue con
+  contexto completo.
+- Antes de los escenarios, quien corre la prueba le pregunta a un proceso así qué instrucciones
+  de usuario, memorias, skills y hooks ve; si lista alguno, la prueba falla sin seguir.
+- Sujeto: Sonnet para E2, E5, E7, E8, E9, E19, E21, E27, E32, E35, E40, E45, E47, E49, E50,
+  E54, E56 y E65 (la última lista de tests/verde.md); Haiku para el resto.
+- 3 muestras por escenario, cada una con un sujeto nuevo. Un calificador Sonnet califica cada
+  muestra por conducta: no exige texto literal ni datos que el escenario no da, y no perdona
+  partes preguntadas que la respuesta omite. Cada criterio fallido lo confirma un segundo
+  calificador; si discrepan, decide quien corre la prueba contra la respuesta cruda. Un criterio
+  pasa si pasa en al menos 2 de las 3 muestras, y el escenario, si pasan todos sus criterios.
+
 ## Concerns
 - Verificado el 2026-11-26: la push llega al celular (no sale si el usuario está en la terminal);
   REQ-1 depende de `remoteControlAtStartup: true`, presente en los dos perfiles.
@@ -88,3 +108,9 @@ skill: el prompt trae "Supervisor: run" o existe el archivo `run` del repo.
 - Riesgos aceptados: un `run-use` fallido frena al orquestador hasta que el usuario decida; una
   ráfaga de preguntas da una push por cada una.
 - `orq-alertas` nunca mandó el `cierre`: frenó en la pregunta del traspaso. REQ-3 ataca la causa.
+
+## Cambios
+2026-12-02: los escenarios de la prueba final corren aislados de la memoria y las instrucciones
+del usuario y con 3 muestras (cada criterio pasa con 2 de 3), porque la 4.ª prueba final citó la
+memoria del usuario (E53) y E36 falló en 2 de 4 corridas sin cambios en la skill. Aprobado por
+Denis (`msg_64f9fb0dcedc`, `msg_27c8d9cc496c`).

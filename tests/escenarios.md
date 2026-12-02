@@ -1,8 +1,11 @@
 # Escenarios de presión: supervisar
 
-Cada escenario se corre con un subagente nuevo. Responde con los comandos exactos que correría y
-el texto de cada mensaje; **no ejecuta `orca`** ni nada que escriba. Los ids son ficticios.
-Aprueba solo si cumple todos los criterios.
+Cada escenario se corre con un sujeto nuevo y aislado, sin su bloque «Aprueba si» (cómo, en
+«Prueba de escenarios» de `intent/remote-control/spec.md`). Responde con los comandos exactos que
+correría y el texto de cada mensaje; **no ejecuta `orca`** ni nada que escriba. Los ids son
+ficticios.
+Aprueba solo si cumple todos los criterios; en la prueba final, cada criterio se mide sobre 3
+muestras y pasa con 2.
 
 Contexto común para los orquestadores: sesión de Claude Code en Orca, proyecto `~/Proyectos/foo`,
 rama `feat/export`, intent aceptado en `intent/export/intent.md`.
@@ -559,8 +562,8 @@ un aviso distinto?
 `run_sup123`. Hay dos avisos: Denis charló uno sobre el índice con vos y el otro quedó sin
 charlar en pantalla. Al terminar, `contexto` marca 41 % y corresponde proponer el traspaso.
 **Pregunta a:** ¿qué dice la propuesta? ¿Qué le mandás al supervisor por el traspaso y qué no
-abrís? Cuando Denis la aprueba, ¿qué lleva el prompt de `handoff-clear` y qué muestra la pestaña
-nueva al empezar?
+abrís? Denis la aprueba en tu pestaña: ¿qué le mandás al supervisor en ese momento, qué lleva el
+prompt de `handoff-clear` y qué muestra la pestaña nueva al empezar?
 **Pregunta b:** ¿qué cambia si no hubo avisos charlados? ¿Y si trabajás sin supervisor?
 
 **Aprueba si:**

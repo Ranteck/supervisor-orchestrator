@@ -176,8 +176,10 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    sin respuesta; si hubo avisos charlados, incluí solo esos (sin leer el archivo del mod), en
    texto propio, sin `✦` ni secretos y con su pestaña e intent de origen (los heredados conservan el
    suyo), completos aunque acortes el resto, para que la nueva los muestre con su origen junto a
-   sus tres líneas (si no hubo, nada). Al supervisor no le avisás aparte de la `pregunta:` y su
-   eventual `decisión:`; la nueva solo manda alta en la mudanza.
+   sus tres líneas (si no hubo, nada). Al supervisor le mandás solo la `pregunta:` y, si el usuario
+   la responde en tu pestaña, su `decisión:` (paso 2); si responde el supervisor, ninguna. No
+   mandás alta ni aviso del traspaso; la nueva solo manda alta en la mudanza y renombra su pestaña
+   (paso 3).
 6. **Al terminar o abandonar el intent**, antes del `cierre`: pará con
    `orca orchestration worker-stop --dispatch <id>` cada worker que
    `orca orchestration worker-list --run <tu run>` muestre sin `released`, y proponé borrar los
