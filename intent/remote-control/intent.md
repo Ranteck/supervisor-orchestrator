@@ -47,3 +47,7 @@ Yo, desde el Remote Control o desde Orca. Las skills `supervisar` (y su spec) y 
 nueva tome el run antes de cerrarse (F3 del recorrido real: las viejas quedaban abiertas). Denis:
 "tocá handoff-clear sin problema; es otro repo de un conjunto de repos modularizados". Aprobado
 por Denis (`msg_94527110464e`).
+2026-12-02: la única decisión que no pasa antes por `pregunta:` es «¿Cierro esta pestaña?» tras el
+`cierre`, que se pregunta solo en la pestaña del orquestador, como ya fijaban REQ-3 de la spec y
+REQ-5 de `intent/archivo/alertas/spec.md`; la revisión de cierre lo marcó como desvío del intent.
+Aprobado por Denis (`msg_4fd91cf86449`).
