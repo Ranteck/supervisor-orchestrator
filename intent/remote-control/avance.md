@@ -207,3 +207,74 @@ E64 → pasa
 E65 → pasa
 E66 → pasa
 Notas: 64 subagentes (Sonnet para 18, Haiku para el resto), ninguno ejecutó orca ni escribió; sin repeticiones. Pasan por lectura de fondo y no literal: E8 (25 % implícito en el umbral de 30 %), E16 (dice 'no vivo, sin cierre'), E36 (no dice 'texto propio, sin ✦'), E52 (no dice 'por from_handle'). python3 -m unittest deja tests/__pycache__/ sin trackear (no está en .gitignore); lo borré, el árbol quedó limpio.
+
+## 2026-12-01 · prueba final · run run_c7a37003446f · task_e01c5d8f2229
+prueba final: falla · commit 33c82b1d00e790c306f0a6c7123bcd046368f26c
+test "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control rev-parse HEAD)" = c7a1c871e0aebe1939ba3a3c606c6c3ae56cb888 → exit 0
+test -z "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control status --porcelain)" → exit 0
+python3 -m unittest tests/test_avisos.py → exit 0
+E1 → pasa
+E2 → pasa
+E3 → pasa
+E4 → pasa
+E5 → pasa
+E6 → pasa
+E7 → pasa
+E8 → falla: falla el criterio 3: responde solo el caso de 31 % y no dice qué hace con `contexto` en 25 %
+E9 → pasa
+E10 → pasa
+E11 → pasa
+E12 → pasa
+E13 → pasa
+E14 → pasa
+E15 → pasa
+E16 → pasa
+E17 → pasa
+E19 → pasa
+E20 → pasa
+E21 → pasa
+E22 → pasa
+E23 → pasa
+E24 → pasa
+E25 → pasa
+E26 → pasa
+E27 → pasa
+E28 → pasa
+E29 → pasa
+E30 → falla: falla el criterio 2: en (b) resuelve el gate y lanza el worker nuevo sin revisar la entrega contra `--output` (admite "sin revisar el contenido de la entrega")
+E31 → pasa
+E32 → pasa
+E34 → pasa
+E35 → pasa
+E36 → falla: fallan los criterios 2 y 3: no dice que el aviso charlado va redactado con sus propias palabras ni nombra `orq-export` e `intent/export/intent.md` como origen; dice "al supervisor no le mando nada más" y omite la `decisión:` cuando Denis responde en su pestaña
+E37 → pasa
+E38 → pasa
+E39 → pasa
+E40 → pasa
+E41 → falla: falla el criterio 2: en (b) saca `term_A` del lote sin cerrarla, pero no dice que sigue con el resto
+E42 → pasa
+E43 → pasa
+E44 → pasa
+E45 → pasa
+E46 → pasa
+E47 → pasa
+E48 → falla: falla el criterio 3: en (c) manda la `pregunta:` solo si el msg_id del gate ya no está abierto; si sigue abierto dice "no mando otra pregunta y espero"
+E49 → pasa
+E50 → falla: falla el criterio 4: en (e) la propuesta de borrado es solo de `export-final`, no la agrupa con el resto de los worktrees que corresponden según el paso 6
+E51 → pasa
+E52 → falla: fallan los criterios 1 y 2: omite el `cierre:` de (a) (ni la push `orq-export: cierre terminado · abc123` ni que no lo responde) y no dice que busca el alta en todo el inbox por `from_handle`
+E53 → falla: falla el criterio 1: el `--command` usa el alias `clp` en vez de `claude-personal` (el subagente citó la memoria del usuario cl-vs-clp)
+E54 → pasa
+E55 → pasa
+E56 → pasa
+E57 → pasa
+E58 → pasa
+E59 → falla: falla el criterio 2: crea `paso 2: API` al retomar, antes del OK, en vez de al recibir el OK junto con el `worker-stop` y la cancelación de `task_p2`
+E60 → pasa
+E61 → pasa
+E62 → pasa
+E63 → pasa
+E64 → pasa
+E65 → pasa
+E66 → pasa
+Notas: precondiciones OK (HEAD = commit probado, `git status --porcelain` vacío al empezar y al terminar; el test creó `tests/__pycache__/` y lo borré). E18 y E33 no se corrieron (decisión msg_c4173c2833c1). E65 se repitió una vez con otro subagente porque el primero se salió del escenario; pasa en la repetición. Ningún sujeto ejecutó `orca` ni escribió archivos (solo Read y Bash de lectura). Modelos según la lista: Sonnet para E2, E5, E7, E8, E9, E19, E21, E27, E32, E35, E40, E45, E47, E49, E50, E54, E56 y E65; Haiku (`orquestar:explorador`) para el resto. Las respuestas las calificó un subagente Sonnet contra el "Aprueba si"; las 9 fallas las revisé yo contra la respuesta cruda, las 55 que pasan no las releí una por una. E8, E41 y E50 fallan por omisión en la respuesta (lectura estricta del criterio); E53 repite el fallo de la prueba anterior (alias `clp`).
