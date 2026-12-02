@@ -127,3 +127,12 @@ E62 → pasa
 E63 → pasa
 E64 → pasa
 E65 → pasa
+
+## 2026-12-01 · F8 · decisión pedida sin `pregunta:` (REQ-3) · `msg_f9e03683d90a`
+Denis la considera una gran falla. Tras cortarse la 2.ª prueba final (`task_dbd3c20b37a5`) por el
+límite semanal del perfil `claude`, el supervisor respondió «a» (relanzar en una pestaña `clp`). El
+modo automático bloqueó crear esa pestaña con `--dangerously-skip-permissions`, y el orquestador le
+pidió a Denis elegir entre tres caminos (pestaña a mano, regla de permiso o esperar a las 5:00) solo
+en su pestaña, sin `pregunta:` al supervisor (paso 2 de «Si reportás a uno»). No le llegó al
+supervisor ni al celular, y el intent quedó parado ~1 h, hasta que Denis pidió un resumen. F7 cubre
+solo la confirmación de arranque; esto pasa a mitad del trabajo, ante un bloqueo de permisos.
