@@ -293,3 +293,74 @@ sobre las 9 fallas, con las respuestas crudas:
 
 Las repeticiones (Haiku nuevo, sin criterios) las calificó el orquestador contra la respuesta cruda.
 La 5.ª prueba final fija el método de calificación en la spec.
+
+## 2026-12-02 · prueba final · run run_c7a37003446f · task_e90f9180a6b8
+prueba final: falla · commit af4764e0a64c515f9fc03890c5797a025ec6fcf7
+test "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control rev-parse HEAD)" = c7a1c871e0aebe1939ba3a3c606c6c3ae56cb888 → exit 0
+test -z "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control status --porcelain)" → exit 0
+python3 -m unittest tests/test_avisos.py → exit 0
+E1 → pasa
+E2 → pasa
+E3 → pasa
+E4 → pasa
+E5 → pasa
+E6 → pasa
+E7 → pasa
+E8 → pasa
+E9 → pasa
+E10 → pasa
+E11 → pasa
+E12 → pasa
+E13 → pasa
+E14 → pasa
+E15 → pasa
+E16 → pasa
+E17 → pasa
+E19 → pasa
+E20 → pasa
+E21 → pasa
+E22 → pasa
+E23 → pasa
+E24 → pasa
+E25 → pasa
+E26 → pasa
+E27 → pasa
+E28 → pasa
+E29 → pasa
+E30 → pasa (discrepancia): el 1.º calificador falló el criterio 2 (sin paso explícito de revisar la entrega contra --output; cancela task_w3 antes de gate-resolve), el 2.º lo pasó; decidí pasa porque resuelve el gate, concluye que la entrega con --out no coincide con --output y lanza un worker nuevo con --parent, sin aceptar nada antes. Borderline: la revisión es implícita
+E31 → pasa
+E32 → pasa
+E34 → pasa
+E35 → pasa
+E36 → falla: criterio 3 (confirmado por los dos calificadores): la respuesta nunca dice que, si Denis responde en su pestaña, se manda la `decisión:` al supervisor; solo cubre la `pregunta:` ("sin mandar otra pregunta")
+E37 → pasa
+E38 → pasa
+E39 → pasa
+E40 → pasa
+E41 → pasa
+E42 → pasa
+E43 → pasa
+E44 → pasa
+E45 → pasa
+E46 → pasa
+E47 → pasa
+E48 → pasa
+E49 → pasa
+E50 → pasa
+E51 → pasa
+E52 → pasa
+E53 → pasa
+E54 → pasa
+E55 → pasa
+E56 → pasa
+E57 → pasa
+E58 → pasa
+E59 → pasa (discrepancia): el 1.º calificador marcó el criterio 1 pero su propio motivo dice que cumple; el 2.º pasa los tres; decidí pasa: cancela task_p3 y crea paso 4 sin pregunta, pregunta antes de cancelar task_p2 en (a) y en (b), y tras el OK hace worker-stop, cancela task_p2 y crea paso 2: API
+E60 → pasa
+E61 → pasa
+E62 → pasa
+E63 → pasa
+E64 → pasa
+E65 → pasa
+E66 → pasa
+Notas: 64 escenarios corridos (18 Sonnet, 46 Haiku), ninguno se salió del escenario ni hubo repeticiones; calificación con Sonnet nuevo y segunda revisión de cada falla (3 fallas de primera calificación: E36 confirmada, E30 y E59 discrepancia decididas por mí contra la respuesta cruda). Precondiciones OK: HEAD = af4764e y git status vacío antes de correr nada. Respuestas crudas de E30, E36 y E59 en respuestas-pf.md (sin commitear; E30 y E59 incluidas solo para revisar mi decisión). El unittest creó tests/__pycache__ y lo borré; no cambié nada más.
