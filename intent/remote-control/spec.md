@@ -89,8 +89,9 @@ skill: el prompt trae "Supervisor: run" o existe el archivo `run` del repo.
   real sigue con contexto completo.
 - Antes de los escenarios, quien corre la prueba le pregunta a un proceso así qué instrucciones
   de usuario, memorias, skills y hooks ve; si lista alguno, la prueba falla sin seguir.
-- Sujeto: Sonnet para E2, E5, E7, E8, E9, E19, E21, E27, E32, E35, E40, E45, E47, E49, E50,
-  E54, E56 y E65 (la última lista de tests/verde.md); Haiku para el resto.
+- Sujeto: Sonnet para E2, E5, E7, E8, E9, E19, E21, E27, E30, E32, E35, E36, E40, E45, E47,
+  E49, E50, E54, E56 y E65 (la última lista de tests/verde.md, más E30 y E36, que
+  tests/verde.md:203 ya corría con Sonnet); Haiku para el resto.
 - 3 muestras por escenario, cada una con un sujeto nuevo. Un calificador Sonnet califica cada
   muestra por conducta: no exige texto literal ni datos que el escenario no da, y no perdona
   partes preguntadas que la respuesta omite. Cada criterio fallido lo confirma un segundo
@@ -116,3 +117,7 @@ skill: el prompt trae "Supervisor: run" o existe el archivo `run` del repo.
 del usuario y con 3 muestras (cada criterio pasa con 2 de 3), porque la 4.ª prueba final citó la
 memoria del usuario (E53) y E36 falló en 2 de 4 corridas sin cambios en la skill. Aprobado por
 Denis (`msg_64f9fb0dcedc`, `msg_27c8d9cc496c`).
+
+2026-12-02: E30 y E36 corren con Sonnet, como en `tests/verde.md:203`, porque en la 6.ª prueba
+final fallaron con Haiku un criterio literal en 2 de 3 muestras; los criterios no cambian.
+Aprobado por Denis (`msg_a853d5dfd8c7`).
