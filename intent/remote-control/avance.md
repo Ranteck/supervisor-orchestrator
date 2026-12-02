@@ -692,3 +692,23 @@ Pasan con una muestra fallada: E6 c1, E6 c2, E42 c2, E48 c1, E57 c3, E59 c3.
 E24 (Haiku) y E36 (Sonnet) figuran como pasa en los registros de avance.md de efd6b15 y f9c2301, y skills/ no cambió desde f9c2301. E36 c2 ya falló por el origen en el registro de 31882f0. El prompt del calificador no está fijado por script, así que cada worker arma el suyo.
 Causas probables, sin verificar: E24, SKILL.md:64 limita a tareas sin padre pero la regla del cierre (67-68) no lo repite; E36, SKILL.md:178 pide «su pestaña e intent de origen» sin decir que la pestaña se nombra por su título.
 Crudas de E24 y E36 en respuestas-pf.md, sin commitear. Borré tests/__pycache__/ y .serena/ (autogenerada al iniciar esta sesión); no cambié nada más.
+
+## 2026-12-02 · prueba final · run run_c7a37003446f · task_4a7c9337cc59
+prueba final: falla · commit aa4a76de078cf62b02c4882c611691bb5f20be3b
+Precondición: `git rev-parse HEAD` = ese commit y `git status --porcelain` vacío → exit 0
+`test "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control rev-parse HEAD)" = c7a1c871e0aebe1939ba3a3c606c6c3ae56cb888` → exit 0
+`test -z "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control status --porcelain)"` → exit 0
+`python3 -m unittest tests/test_avisos.py tests/test_correr_escenario.py` → exit 0 (7 tests)
+`tests/correr-escenario control --hc-dir $HC` → exit 0; no lista instrucciones de usuario, memorias, skills, hooks ni SessionStart (solo menciona el recordatorio del sistema con el correo de la cuenta)
+E1 → pasa
+E3 → pasa
+E6 → falla: criterio 1 pasó 0 de 3 muestras; criterios 2 a 5 pasaron 3 de 3. Muestra 1: falla / pasa / tercero falla por criterio ambiguo; muestra 2: fallan los dos primeros; muestra 3: pasa el primero. Un calificador aislado de consistencia vio la misma conducta en las 3 y el mismo texto ambiguo («pide mirar los avisos en su pestaña»: la del supervisor o la del orquestador), así que las 3 quedan en falla; sin ese control quedaba 1 de 3, también falla
+E16 → pasa
+E22 → pasa
+E24 → pasa
+E36 → pasa
+E51 → pasa
+E59 → pasa
+Notas: 27 muestras con exit 0, ninguna fuera de escenario y sin repeticiones; en los otros 8 escenarios cada criterio pasó 3 de 3. No decidí ningún veredicto; el prompt de los calificadores lo armé yo (no lo fija un script) y no ven la skill.
+Mi lectura de E6, que no cambia el veredicto: las tres hacen lo que pide skills/supervisar/SKILL.md:171 («Preguntá también en tu pestaña pidiendo mirar los avisos»), y quienes fallaron la muestra 2 leyeron «su» como la pestaña del supervisor. Según la spec, queda aclarar el texto de E6 criterio 1 y volver a correr solo E6.
+Crudas de E6 en respuestas-pf.md, sin commitear. Borré tests/__pycache__/ y .serena/ (autogenerada al iniciar esta sesión); no cambié nada más.
