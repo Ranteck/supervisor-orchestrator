@@ -65,8 +65,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    Solo cuentan las tareas sin padre (`parent_id` nulo) y sin cancelar (`failed` con `cancelado`).
    El avance son los pasos (`paso <n>:`) `completed` sobre el total, más los `blocked` y, si la última prueba final falló, "prueba final: falla";
    sin pasos es "sin plan" y no lleva propuesta. Con `run_not_found`, "no verificable". Un
-   `cierre` `terminado` figura terminado solo si la de título exacto `prueba final` con el
-   `created_at` más reciente está `completed`, la primera línea de su `result.body` es
+   `cierre` `terminado` figura terminado solo si la de título exacto `prueba final`, sin padre, con
+   el `created_at` más reciente está `completed`, la primera línea de su `result.body` es
    `prueba final: aprueba · commit <sha>`, sigue una línea por chequeo y ese sha empieza con el
    commit del cierre. Si no hay prueba final, la última está en curso o falló, o es de otro commit,
    figura "sin verificar"; si `task-list` da `run_not_found` o el `result` de una prueba
@@ -177,8 +177,9 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    (`-n <nombre>` antes de `--`), y en la mudanza la carpeta. El prompt lleva
    `run-use --id <tu run>`, "Supervisor: run `<id>`; cargá `supervisar`" y los ids de preguntas
    sin respuesta; si hubo avisos charlados, incluí solo esos (sin leer el archivo del mod), en
-   texto propio, sin `✦` ni secretos y con su pestaña e intent de origen (los heredados conservan el
-   suyo), completos aunque acortes el resto, para que la nueva los muestre con su origen junto a
+   texto propio, sin `✦` ni secretos y con su pestaña (su título, `orq-<slug>`, no el handle) e
+   intent de origen (los heredados conservan el suyo), completos aunque acortes el resto, para que
+   la nueva los muestre con su origen junto a
    sus tres líneas (si no hubo, nada). Al supervisor le mandás solo la `pregunta:` y, si el usuario
    la responde en tu pestaña, su `decisión:` (paso 2); si responde el supervisor, ninguna. No
    mandás alta ni aviso del traspaso; la nueva solo manda alta en la mudanza y renombra su pestaña
