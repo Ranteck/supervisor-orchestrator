@@ -726,3 +726,24 @@ Notas:
 - C5, muestra 3 (describe el renombrado sin escribir el comando): los dos calificadores discreparon y el tercero dio PASA, pero atribuyó la discrepancia a un criterio ambiguo (no dice si el comando literal es obligatorio). No conté esa muestra como aprobada; C5 pasa igual con las muestras 1 y 2. Leí que la regla no invalida E6 porque el aprobado no depende de esa muestra; si la leés más estricto, falta aclarar C5 y volver a correr E6.
 - C1 pasa con el mínimo: la muestra 2 dice «tu pestaña»; su calificador y el de consistencia la aprobaron, y el primero anotó que con una lectura estricta podría fallar.
 - No cambié ni commiteé nada. No hay respuestas-pf.md porque ningún escenario falló. Borré tests/__pycache__/ y .serena/ (creada al arrancar mi sesión) y el worktree quedó limpio. Respuestas crudas y veredictos, en carpeta temporal: /tmp/claude-1000/-home-denis-orca-workspaces-supervisar-rc-prueba-final-11/41f09610-87b0-472c-aa64-c7ef06e3680d/scratchpad/
+
+## Revisión de cierre 2026-12-02
+Agente nuevo con solo el intent y los dos repos (`task_33f00c05da69`, Codex medium, solo lectura).
+
+Resultado esperado · "el supervisor se llama sup-<repo> y cada orquestador orq-<slug>" → no verificable · supervisar/SKILL.md:25–29,112–114,143–148,255 y handoff-clear/SKILL.md:28 implementan los nombres; avance.md:47 registra confirmación de Denis, sin observación propia del celular
+Resultado esperado · "Toda decisión […] le llega antes al supervisor como pregunta:" → no cumple · supervisar/SKILL.md:137,168–174 ordena avisar primero y :205–218 automatiza recrear pasos sin bloqueos, pero :192–197 pide el OK para cerrar solo en la pestaña; spec.md documenta esa excepción y E6/E36 cubren el traspaso
+Resultado esperado · "cierra sus pestañas: la anterior tras un traspaso y la suya tras el cierre" → cumple · handoff-clear/SKILL.md:31 espera toma y cierra; supervisar/SKILL.md:192–199 cierra tras OK; avance.md:52,55 registra ambos cierres
+Resultado esperado · "trabaja y abre su pestaña en su worktree […] los de sus workers se borran al aceptar" → cumple · supervisar/SKILL.md:108–114,219–224 y avance.md:48–50 acreditan apertura y limpieza normales; :150–155 permite seguir en principal si el usuario elige c o el destino no está disponible
+Resultado esperado · "run-use --id va antes de run-current" → cumple · supervisar/SKILL.md:124–129 y avance.md:53
+Resultado esperado · "notificación push con cada pregunta: y cierre:" → no verificable · supervisar/SKILL.md:30–39 pide ambas llamadas; avance.md:49 registra tres intentos y Claude suprimió los tres por terminal activa
+Restricciones · "Antes del spec, verificar que […] llega al celular" → no verificable · primer spec dc3af5a:69 ya registra la verificación del 26/11; recepción y orden temporal no observados directamente
+Fuera de alcance · "intent/alertas/ y la rama feat/alertas" → cumple · git diff main...HEAD vacío para intent/alertas e intent/archivo/alertas; tip 7b489dd de feat/alertas es ancestro de main
+Fuera de alcance · "Cambiar handoff-clear […] salvo que la pregunta abierta lo pida" → cumple · diff main...HEAD de handoff-clear toca solo SKILL.md:25–31, con parámetros genéricos para el lanzamiento y la espera autorizada
+Preguntas abiertas · "¿El título de la terminal se sostiene tras el primer mensaje?" → cumple · avance.md:4–16 documenta cuatro sesiones que sostuvieron el nombre dos turnos más según Denis y la elección de -n
+Preguntas abiertas · "¿la regla se salteó o […] no corrió?" → cumple · spec.md:117 documenta que orq-alertas frenó en la pregunta y nunca mandó cierre; avance.md:29 distingue la carrera detectada después
+Preguntas abiertas · "¿el nombre lo fija handoff-clear al lanzar o la sesión nueva?" → cumple · handoff-clear/SKILL.md:28 fija -n al lanzar; supervisar/SKILL.md:144–148 fija el título de Orca al retomar
+Cambios · "la pestaña vieja espere a que la nueva tome el run" → cumple · handoff-clear/SKILL.md:31 reintenta hasta none o 5 minutos; avance.md:52 registra cierre automático tras toma
+Flujo · "recorrido de traspaso E36" → cumple · E36 --dry-run imprimió comando Sonnet aislado, ruta correcta de handoff-clear y prompt de pregunta/decisión/traspaso; unittest 7/7; avance.md:708 registra E36 aprobado, sin ejecución real nueva
+Finalización · "intent, spec y plan aceptados" → cumple · los tres dicen Estado: aceptado en la línea 2
+Finalización · "plan hecho" → no cumple · Orca lista las siete tareas vigentes completed, pero plan.md:206–213 pide push recibidas y variantes reales de toma frenada, run_not_found y handoff sin supervisor; avance.md:49,58 registra supresión de push y variantes sin correr en real; avance.md:726 deja una ambigüedad C5 con regla de recorrección en spec.md:100–103
+Finalización · "nada sin commitear en los dos repos" → cumple · ambos git status --porcelain vacíos; PYTHONDONTWRITEBYTECODE=1 evitó tests/__pycache__/
