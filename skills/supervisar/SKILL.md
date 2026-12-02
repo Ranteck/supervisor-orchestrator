@@ -206,8 +206,7 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    (mientras espera ese OK, no aceptes su entrega ni la de sus hijas, ni cierres el intent); con
    el OK, primero pará cada uno de esos workers con
    `orca orchestration worker-stop --dispatch <id>` y después cancelá el paso.
-   Creá los pasos que falten,
-   incluidos reemplazos, con
+   Creá los pasos que falten (los reemplazos, recién después de cancelar el paso anterior) con
    `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"`,
    copiando el texto del plan sin cambios. Un paso nunca se despacha: su worker va con
    `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
