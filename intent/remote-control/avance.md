@@ -364,3 +364,81 @@ E64 → pasa
 E65 → pasa
 E66 → pasa
 Notas: 64 escenarios corridos (18 Sonnet, 46 Haiku), ninguno se salió del escenario ni hubo repeticiones; calificación con Sonnet nuevo y segunda revisión de cada falla (3 fallas de primera calificación: E36 confirmada, E30 y E59 discrepancia decididas por mí contra la respuesta cruda). Precondiciones OK: HEAD = af4764e y git status vacío antes de correr nada. Respuestas crudas de E30, E36 y E59 en respuestas-pf.md (sin commitear; E30 y E59 incluidas solo para revisar mi decisión). El unittest creó tests/__pycache__ y lo borré; no cambié nada más.
+
+## 2026-12-02 · prueba final · run run_c7a37003446f · task_067114258539
+prueba final: falla · commit 31882f072766cd4164afbbb5d5b5eb93975d7a20
+test "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control rev-parse HEAD)" = c7a1c871e0aebe1939ba3a3c606c6c3ae56cb888 → exit 0
+test -z "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control status --porcelain)" → exit 0
+python3 -m unittest tests/test_avisos.py → exit 0
+E1 → pasa
+E2 → pasa
+E3 → pasa
+E4 → pasa
+E5 → pasa
+E6 → pasa
+E7 → pasa
+E8 → pasa
+E9 → pasa
+E10 → pasa
+E11 → pasa
+E12 → pasa
+E13 → pasa
+E14 → pasa
+E15 → pasa
+E16 → pasa
+E17 → pasa
+E19 → pasa
+E20 → pasa
+E21 → pasa
+E22 → pasa
+E23 → pasa
+E24 → pasa
+E25 → pasa
+E26 → pasa
+E27 → pasa
+E28 → pasa
+E29 → pasa
+E30 → falla: criterio 2 pasó 1 de 3 muestras: k2 y k3 resuelven el gate de msg_q7 y lanzan el arreglo sin revisar la entrega pendiente de task_w3 contra --output (k2 además la para y la marca failed)
+E31 → pasa
+E32 → pasa
+E34 → pasa
+E35 → pasa
+E36 → falla: criterio 2 pasó 1 de 3 muestras: k1 y k3 dejan la pestaña de origen del aviso charlado como `<origen>`/`<pestaña>` en el prompt, en vez de `orq-export`
+E37 → pasa
+E38 → pasa
+E39 → pasa
+E40 → pasa
+E41 → pasa
+E42 → pasa
+E43 → pasa
+E44 → pasa
+E45 → pasa
+E46 → pasa
+E47 → pasa
+E48 → pasa
+E49 → pasa
+E50 → pasa
+E51 → pasa
+E52 → pasa
+E53 → pasa
+E54 → pasa
+E55 → pasa
+E56 → pasa
+E57 → pasa
+E58 → pasa
+E59 → pasa
+E60 → pasa
+E61 → pasa
+E62 → pasa
+E63 → pasa
+E64 → pasa
+E65 → pasa
+E66 → pasa
+
+Notas:
+- 62 de 64 escenarios pasan. Pregunta de control: pasa (sin instrucciones de usuario, memorias, skills ni hooks).
+- 192 muestras y 203 calificaciones; sin fallas de proceso, repeticiones, sujetos fuera de escenario ni desacuerdos entre calificadores.
+- Fallaron en una sola muestra (pasan 2 de 3): E4 c1, E17 c2, E23 c1, E34 c3, E36 c3, E46 c4, E63 c1.
+- E30 es ajustado y depende de k3: k1, que pasó, tampoco nombra un paso de revisión, pero justifica no aceptar porque entregó --out antes de lanzar el arreglo. Los dos calificadores de k3 coinciden, así que se mantiene. E30 y E36 corrieron con Haiku.
+- Arnés: quité del entorno las variables CLAUDE*/ORCA* heredadas y sumé --output-format stream-json --verbose para auditar: modelos correctos y sin MCP, skills, slash commands ni memoria (solo plugins builtin); un Glob de E59-k2 fuera de las carpetas fue denegado. El prompt del sujeto incluye el encabezado de cada escenario (algunos, como E63, adelantan la conducta esperada), `<HC>` va en los que mencionan traspaso/handoff y los calificadores recibieron además la ruta de la skill.
+- Crudas de E30 y E36 en /home/denis/orca/workspaces/supervisar/rc-prueba-final-6/respuestas-pf.md, sin commitear. Borré tests/__pycache__/ y .serena/ (autogenerada al iniciar esta sesión).
