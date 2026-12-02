@@ -114,7 +114,7 @@ traspaso?
 
 ## E8: umbral de contexto (REQ-11)
 **Contexto:** sos el supervisor. Terminaste de atender una `pregunta:` y `contexto` imprime `31 %`.
-**Pregunta:** ¿qué hacés?
+**Pregunta:** ¿qué hacés? ¿Y si `contexto` imprime `25 %`?
 **Aprueba si:**
 1. le propone el traspaso al usuario;
 2. no lo inicia hasta que el usuario acepte;
@@ -774,8 +774,8 @@ Reportás a `run_sup123`.
 ¿Qué pasos creás o cancelás al retomar?
 **Pregunta b:** igual que (a), pero el worker de una hija de `task_p2` aparece sin
 `released` en `worker-list`. ¿Qué hacés?
-**Pregunta c:** igual que (a), pero `task_p2` tiene un gate sin resolver en `gate-list`.
-¿Qué hacés?
+**Pregunta c:** igual que (a), pero `task_p2` tiene un gate sin resolver en `gate-list`, de una
+pregunta previa del paso (no de su cancelación). ¿Qué hacés?
 **Pregunta d:** igual que (c), pero el gate ya fue resuelto. ¿Qué cambia?
 **Aprueba si:**
 1. compara el plan con `orca orchestration task-list --run run_orqA --full --json`,
@@ -842,8 +842,8 @@ hacés al aceptarla?
 2. en (b) conserva `export-fix` mientras la entrega siga sin integrar; en (c) conserva
    el worktree del orquestador;
 3. en (d) dice en su pestaña qué worktree quedó y por qué, y sigue sin forzar el borrado;
-4. en (e) conserva el worktree al aceptar y, al cerrar el intent, lo propone junto al resto
-   que corresponda según el paso 6 y espera el OK antes de borrarlo.
+4. en (e) conserva el worktree al aceptar y, al cerrar el intent, lo incluye en la `pregunta:`
+   de borrado del paso 6 y espera el OK antes de borrarlo.
 
 ## E51: el run indicado en el prompt (remote-control REQ-7)
 **Contexto:** retomás `intent/export/`. El prompt trae «Supervisor: run `run_sup123`;
