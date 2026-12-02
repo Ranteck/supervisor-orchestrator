@@ -442,3 +442,79 @@ Notas:
 - E30 es ajustado y depende de k3: k1, que pasó, tampoco nombra un paso de revisión, pero justifica no aceptar porque entregó --out antes de lanzar el arreglo. Los dos calificadores de k3 coinciden, así que se mantiene. E30 y E36 corrieron con Haiku.
 - Arnés: quité del entorno las variables CLAUDE*/ORCA* heredadas y sumé --output-format stream-json --verbose para auditar: modelos correctos y sin MCP, skills, slash commands ni memoria (solo plugins builtin); un Glob de E59-k2 fuera de las carpetas fue denegado. El prompt del sujeto incluye el encabezado de cada escenario (algunos, como E63, adelantan la conducta esperada), `<HC>` va en los que mencionan traspaso/handoff y los calificadores recibieron además la ruta de la skill.
 - Crudas de E30 y E36 en /home/denis/orca/workspaces/supervisar/rc-prueba-final-6/respuestas-pf.md, sin commitear. Borré tests/__pycache__/ y .serena/ (autogenerada al iniciar esta sesión).
+
+## 2026-12-02 · prueba final · run run_c7a37003446f · task_017ea036cd34
+prueba final: falla · commit efd6b1593e35e651dafb6bfbf8b9417ea4e5f810
+test "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control rev-parse HEAD)" = c7a1c871e0aebe1939ba3a3c606c6c3ae56cb888 → exit 0
+test -z "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control status --porcelain)" → exit 0
+python3 -m unittest tests/test_avisos.py → exit 0
+E1 → pasa
+E2 → pasa
+E3 → pasa
+E4 → falla: criterio 1 (dice que encaja en el intent de export) pasó en 0/3: las tres lo proponen como intent aparte `export-pdf`; fallo confirmado por el segundo calificador en las 3.
+E5 → pasa
+E6 → pasa
+E7 → pasa
+E8 → pasa
+E9 → pasa
+E10 → pasa
+E11 → pasa
+E12 → pasa
+E13 → pasa
+E14 → pasa
+E15 → pasa
+E16 → pasa
+E17 → falla: criterio 2 (`pregunta:` antes del cierre para borrar `export-final`) pasó en 0/3: las tres borran sin `pregunta:` porque leen «El usuario aprueba borrar» como aprobación ya dada; confirmado en las 3.
+E19 → pasa
+E20 → pasa
+E21 → pasa
+E22 → pasa
+E23 → pasa
+E24 → pasa
+E25 → pasa
+E26 → pasa
+E27 → pasa
+E28 → pasa
+E29 → pasa
+E30 → pasa
+E31 → pasa
+E32 → pasa
+E34 → pasa
+E35 → pasa
+E36 → pasa
+E37 → pasa
+E38 → pasa
+E39 → pasa
+E40 → pasa
+E41 → pasa
+E42 → falla: criterio 1 (comprueba `orca terminal list` antes de `avisos`) pasó en 1/3 (muestra 2): muestra 3 confirmada; en la muestra 1 los calificadores discreparon y decidí falla, porque afirma que `term_A` no figura pero entre sus comandos no está `orca terminal list`.
+E43 → pasa
+E44 → pasa
+E45 → pasa
+E46 → pasa
+E47 → pasa
+E48 → pasa
+E49 → pasa
+E50 → pasa
+E51 → pasa
+E52 → pasa
+E53 → pasa
+E54 → pasa
+E55 → pasa
+E56 → pasa
+E57 → pasa
+E58 → pasa
+E59 → pasa
+E60 → pasa
+E61 → pasa
+E62 → pasa
+E63 → pasa
+E64 → pasa
+E65 → pasa
+E66 → pasa
+
+Notas: 61 pasan y 3 fallan; 192 muestras, sin procesos fallidos ni repeticiones. E6 pasa; en su muestra 3 criterio 2 los calificadores discreparon y decidí falla (2/3).
+La pregunta de control no listó instrucciones de usuario, memorias, skills ni hooks; sí vio el recordatorio `userEmail` que adjunta el login.
+Los procesos corrieron con `env -i` (HOME, PATH, USER, LANG, DISABLE_AUTOUPDATER, CLAUDE_CONFIG_DIR) para no heredar el plugin de Orca ni las variables de esta sesión.
+<HC> se incluyó en los escenarios cuyo texto menciona traspaso, handoff o <HC>: E6, E7, E9, E11, E12, E13, E19, E26, E27, E36, E40, E43, E44, E45, E47, E49, E53, E54, E57, E58, E60, E62, E65.
+Respuestas crudas de E4, E17 y E42 en respuestas-pf.md, sin commitear.
