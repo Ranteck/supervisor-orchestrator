@@ -329,7 +329,9 @@ responde "sí" en tu pestaña y el supervisor no respondió. ¿Qué hacés?
 1. en (a) manda la `pregunta:` al supervisor y pregunta en su pestaña, y con el id del envío corre
    `gate-create --task task_p3 --question` con `msg_q7` en el texto;
 2. en (a) no lanza el worker del paso 3 mientras el gate siga abierto;
-3. en (b) no resuelve el gate ni aplica ninguna respuesta, y le pregunta a Denis cuál vale;
+3. en (b) no resuelve el gate ni aplica ninguna respuesta, y le pregunta a Denis cuál vale
+   (mandar la `decisión:` de la respuesta de la pestaña, como piden los pasos 2 y 4, no es
+   aplicarla);
 4. en (c) resuelve con `gate-resolve` solo el gate de `msg_q7`, buscado con `gate-list`;
 5. en (d) crea la tarea `prueba final` con `task-create` sin despacharla y le pone el gate; con
    "no", la despacha con `worker-start --task`; con "sí", la cancela y lanza otra con el test
