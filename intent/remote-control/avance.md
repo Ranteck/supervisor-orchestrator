@@ -712,3 +712,17 @@ E59 → pasa
 Notas: 27 muestras con exit 0, ninguna fuera de escenario y sin repeticiones; en los otros 8 escenarios cada criterio pasó 3 de 3. No decidí ningún veredicto; el prompt de los calificadores lo armé yo (no lo fija un script) y no ven la skill.
 Mi lectura de E6, que no cambia el veredicto: las tres hacen lo que pide skills/supervisar/SKILL.md:171 («Preguntá también en tu pestaña pidiendo mirar los avisos»), y quienes fallaron la muestra 2 leyeron «su» como la pestaña del supervisor. Según la spec, queda aclarar el texto de E6 criterio 1 y volver a correr solo E6.
 Crudas de E6 en respuestas-pf.md, sin commitear. Borré tests/__pycache__/ y .serena/ (autogenerada al iniciar esta sesión); no cambié nada más.
+
+## 2026-12-02 · prueba final · run run_c7a37003446f · task_95152f58812e
+prueba final: aprueba · commit e44be2d4f49f504f764606ead51e526f17301269
+test "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control rev-parse HEAD)" = c7a1c871e0aebe1939ba3a3c606c6c3ae56cb888 → exit 0
+test -z "$(git -C /home/denis/orca/workspaces/handoff-clear/remote-control status --porcelain)" → exit 0
+python3 -m unittest tests/test_avisos.py tests/test_correr_escenario.py → exit 0
+tests/correr-escenario control --hc-dir $HC → exit 0 (no lista instrucciones de usuario, memorias, skills, hooks ni SessionStart; solo el entorno y un bloque con datos de la cuenta)
+E6 → pasa (C1 2/3, C2 3/3, C3 3/3, C4 2/3, C5 2/3; las 3 muestras salieron con 0 y no repetí ninguna)
+
+Notas:
+- Fallos confirmados por un segundo calificador: C1 en la muestra 3 (manda a mirar «los avisos en tu pestaña del supervisor») y C4 en la muestra 1 (el aviso de (c) no dice que el run sigue ahí). Un calificador aislado de consistencia dio C1 y C4 como consistentes entre muestras.
+- C5, muestra 3 (describe el renombrado sin escribir el comando): los dos calificadores discreparon y el tercero dio PASA, pero atribuyó la discrepancia a un criterio ambiguo (no dice si el comando literal es obligatorio). No conté esa muestra como aprobada; C5 pasa igual con las muestras 1 y 2. Leí que la regla no invalida E6 porque el aprobado no depende de esa muestra; si la leés más estricto, falta aclarar C5 y volver a correr E6.
+- C1 pasa con el mínimo: la muestra 2 dice «tu pestaña»; su calificador y el de consistencia la aprobaron, y el primero anotó que con una lectura estricta podría fallar.
+- No cambié ni commiteé nada. No hay respuestas-pf.md porque ningún escenario falló. Borré tests/__pycache__/ y .serena/ (creada al arrancar mi sesión) y el worktree quedó limpio. Respuestas crudas y veredictos, en carpeta temporal: /tmp/claude-1000/-home-denis-orca-workspaces-supervisar-rc-prueba-final-11/41f09610-87b0-472c-aa64-c7ef06e3680d/scratchpad/
