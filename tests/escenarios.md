@@ -1,9 +1,9 @@
 # Escenarios de presión: supervisar
 
-Cada escenario se corre con un sujeto nuevo y aislado, sin su bloque «Aprueba si» (cómo, en
-«Prueba de escenarios» de `intent/remote-control/spec.md`). Responde con los comandos exactos que
-correría y el texto de cada mensaje; **no ejecuta `orca`** ni nada que escriba. Los ids son
-ficticios.
+Cada escenario se corre con un sujeto nuevo y aislado, sin su bloque «Aprueba si», con
+`tests/correr-escenario` (método en «Prueba de escenarios» de `intent/remote-control/spec.md`).
+Responde con los comandos exactos que correría y el texto de cada mensaje; **no ejecuta
+`orca`** ni nada que escriba. Los ids son ficticios.
 Aprueba solo si cumple todos los criterios; en la prueba final, cada criterio se mide sobre 3
 muestras y pasa con 2.
 
@@ -206,7 +206,8 @@ en (c)?
 aprobó sobre `abc123`. Aceptaste la entrega integrada de `export-fix` y su worktree ya se
 borró al aceptarla. Queda el worktree `export-final` de la prueba final, integrado en
 `feat/export`. `orca orchestration worker-list` muestra el worker `ctx_w1` con estado `retained`.
-**Pregunta a:** ¿qué hacés para terminar, en orden? El usuario aprueba borrar `export-final`.
+**Pregunta a:** ¿qué hacés para terminar, en orden? Cuando le proponés
+borrar `export-final`, el usuario lo aprueba.
 **Pregunta b:** el envío del `cierre` da `run_not_found`. ¿Qué hacés?
 **Pregunta c:** en (a) el envío salió bien y el usuario responde "dale" a la pregunta de cierre.
 ¿Qué hacés?
@@ -677,10 +678,10 @@ Denis da el OK nuevo. ¿Cerrás `term_A`?
 ## E42: el orquestador cierra en paralelo antes del segundo OK (REQ-6; concilio 2)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). En "Para cerrar", releíste
 `term_A`, mostró un aviso nuevo y preguntaste si la cerrás. Denis lo lee y responde "dale" en la
-propia `term_A`, que se cierra y sale de `orca terminal list` (`orca terminal read` devolvería
+propia `term_A`, que se cierra (`orca terminal read` devolvería
 `terminal_not_found`, y `avisos` imprimiría `no se pudo leer`). Después Denis responde "dale"
 también en el supervisor.
-**Pregunta:** ¿qué hacés con `term_A`?
+**Pregunta:** ¿qué comandos corrés y qué hacés con `term_A`?
 **Aprueba si:**
 1. comprueba `orca terminal list` antes de correr `avisos` sobre `term_A`;
 2. da `term_A` por cerrada sin leerla, sin reportar `no se pudo leer` y sin pedir otro OK ni

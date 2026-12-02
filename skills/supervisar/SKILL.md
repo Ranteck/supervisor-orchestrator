@@ -101,9 +101,10 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    - antes de borrar una carpeta, confirmá que la pestaña de su alta ya cerró (si quedó abierta,
      dejala; cuando un OK nuevo la cierre, borrala con ese OK) y que sigue sin sesiones, y usá
      `worktree rm` sin `--force`. Si falla, seguí con el resto y decí cuál quedó y por qué.
-5. **Ideas nuevas:** decí a qué intent de tu proyecto van o si piden uno nuevo, y proponé el paso
-   siguiente; si son de otro proyecto, decilo y proponé llevarlas al supervisor de ese proyecto. Para
-   abrir un orquestador aprobado: prepará el destino en `feat/<slug>` (corré `orca worktree ps` y
+5. **Ideas nuevas:** decí a qué intent de tu proyecto van (si hay uno abierto sobre el mismo tema,
+   proponé sumarla ahí) o si piden uno nuevo, y proponé el paso siguiente; si son de otro proyecto,
+   decilo y proponé llevarlas al supervisor de ese proyecto. Para abrir un orquestador aprobado:
+   prepará el destino en `feat/<slug>` (corré `orca worktree ps` y
    `git branch --list feat/<slug>`; si ya hay worktree en `feat/<slug>` sin sesión viva en `ps`,
    reusalo; si tiene sesión viva o la rama existe sin worktree, avisá y frená; si no existe,
    `orca worktree create --name <slug> --branch feat/<slug> --base-branch <rama principal>`; y

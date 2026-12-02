@@ -76,9 +76,9 @@ skill: el prompt trae "Supervisor: run" o existe el archivo `run` del repo.
   `orq-export` y la pregunta o el resultado.
 
 ## Prueba de escenarios
-- Cada sujeto y cada calificador de `tests/escenarios.md` es un proceso `claude -p` nuevo,
-  aislado de la memoria y las instrucciones del usuario. Corre desde una carpeta vacía fuera de
-  `$HOME` (si no, carga el `CLAUDE.md` de `$HOME`) con:
+- Cada sujeto de `tests/escenarios.md` y la pregunta de control se corren con
+  `tests/correr-escenario`, que fija el prompt, el entorno, la carpeta vacía fuera de `$HOME`
+  y el comando:
   `CLAUDE_CONFIG_DIR=$HOME/.claude-personal claude -p --model <modelo> --restricted
   --strict-mcp-config --setting-sources project --disable-slash-commands --tools Read,Grep,Glob
   --settings '{"autoMemoryEnabled":false}' --no-session-persistence
@@ -86,12 +86,13 @@ skill: el prompt trae "Supervisor: run" o existe el archivo `run` del repo.
   --add-dir <worktree de handoff-clear>/skills/handoff-clear -- "<prompt>"`. Usa el login del perfil
   sin copiar credenciales y, sin Bash, no corre `orca` ni escribe, y `--restricted` limita sus
   herramientas de archivos a esas carpetas, así que no ve `tests/` ni los criterios. El recorrido
-  real sigue con contexto completo.
-- Antes de los escenarios, quien corre la prueba le pregunta a un proceso así qué instrucciones
-  de usuario, memorias, skills y hooks ve; si lista alguno, la prueba falla sin seguir.
-- Sujeto: Sonnet para E2, E5, E7, E8, E9, E19, E21, E27, E30, E32, E35, E36, E40, E45, E47,
-  E49, E50, E54, E56 y E65 (la última lista de tests/verde.md, más E30 y E36, que
-  tests/verde.md:203 ya corría con Sonnet); Haiku para el resto.
+  real sigue con contexto completo. Cada calificador es un `claude -p` nuevo y aislado con los
+  mismos flags, sin `--add-dir`, y recibe el escenario, su «Aprueba si» y la respuesta en el
+  prompt.
+- Antes de los escenarios, corré `tests/correr-escenario control` con el mismo `--hc-dir`; si
+  lista instrucciones de usuario, memorias, skills, hooks o contexto de SessionStart, la prueba
+  falla sin seguir.
+- Sujeto: el modelo que elige `tests/correr-escenario` (constante `SONNET`; Haiku para el resto).
 - 3 muestras por escenario, cada una con un sujeto nuevo. Un calificador Sonnet califica cada
   muestra por conducta: no exige texto literal ni datos que el escenario no da, y no perdona
   partes preguntadas que la respuesta omite. Cada criterio fallido lo confirma un segundo
@@ -121,3 +122,8 @@ Denis (`msg_64f9fb0dcedc`, `msg_27c8d9cc496c`).
 2026-12-02: E30 y E36 corren con Sonnet, como en `tests/verde.md:203`, porque en la 6.ª prueba
 final fallaron con Haiku un criterio literal en 2 de 3 muestras; los criterios no cambian.
 Aprobado por Denis (`msg_a853d5dfd8c7`).
+
+2026-12-02: el sujeto se corre con `tests/correr-escenario`, que fija prompt y comando, porque cada
+worker de la prueba final armaba su propio arnés (6.ª y 7.ª distintas); E17 y E42 se reescriben sin
+aflojar criterios y el paso 5 del supervisor suma la regla de `intent/spec.md:94-97` (E4).
+Aprobado por Denis (`msg_5ce073536c7e`).
