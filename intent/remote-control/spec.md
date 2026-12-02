@@ -81,10 +81,12 @@ skill: el prompt trae "Supervisor: run" o existe el archivo `run` del repo.
   `$HOME` (si no, carga el `CLAUDE.md` de `$HOME`) con:
   `CLAUDE_CONFIG_DIR=$HOME/.claude-personal claude -p --model <modelo> --restricted
   --strict-mcp-config --setting-sources project --disable-slash-commands --tools Read,Grep,Glob
-  --settings '{"autoMemoryEnabled":false}' --no-session-persistence --add-dir <carpeta de la
-  prueba> --add-dir <worktree de handoff-clear> -- "<prompt>"`. Usa el login del perfil sin
-  copiar credenciales y, sin Bash, no corre `orca` ni escribe. El recorrido real sigue con
-  contexto completo.
+  --settings '{"autoMemoryEnabled":false}' --no-session-persistence
+  --add-dir <carpeta de la prueba>/skills/supervisar
+  --add-dir <worktree de handoff-clear>/skills/handoff-clear -- "<prompt>"`. Usa el login del perfil
+  sin copiar credenciales y, sin Bash, no corre `orca` ni escribe, y `--restricted` limita sus
+  herramientas de archivos a esas carpetas, así que no ve `tests/` ni los criterios. El recorrido
+  real sigue con contexto completo.
 - Antes de los escenarios, quien corre la prueba le pregunta a un proceso así qué instrucciones
   de usuario, memorias, skills y hooks ve; si lista alguno, la prueba falla sin seguir.
 - Sujeto: Sonnet para E2, E5, E7, E8, E9, E19, E21, E27, E32, E35, E40, E45, E47, E49, E50,
