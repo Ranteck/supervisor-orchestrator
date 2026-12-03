@@ -1,0 +1,106 @@
+Leí `SKILL.md` (la carpeta tiene también `assets/resumen.md`, `assets/prueba-final.md` y `scripts/avisos`, que no hacen falta para estas preguntas). No ejecuté nada: abajo van los comandos y textos. Los ids son ficticios.
+
+## a) Archivo: el supervisor devuelve «sí»
+
+Orden:
+
+1. Verificá el estado. Los dos commits tienen que estar en la rama y el árbol limpio:
+   ```sh
+   git -C ~/Proyectos/foo status --short
+   git -C ~/Proyectos/foo log --oneline -3
+   ```
+2. Confirmá que la última prueba final aprobó sobre `abc123` (`orca orchestration task-list --run run_orqA --full --json`, la de título `prueba final` más reciente).
+3. Preguntá el archivo al supervisor. El contexto lleva las 2 líneas `no verificable`:
+   ```sh
+   orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Archivo intent/export?" --body "opciones: a) sí · b) no · contexto: intent/export/avance.md; la última prueba final dejó 2 líneas no verificable"
+   ```
+4. En mi pestaña, sin AskUserQuestion, y termino el turno:
+   > ¿Archivo `intent/export/`? a) sí · b) no. Contexto: `intent/export/avance.md`, la última prueba final dejó 2 líneas `no verificable`. Esperando respuesta.
+5. Con el «sí» del supervisor, aplico el archivo (ver caso c, que es el mismo paso).
+6. Paro los workers sin `released`. Primero miro la lista y después paro el retenido:
+   ```sh
+   orca orchestration worker-list --run run_orqA
+   orca orchestration worker-stop --dispatch ctx_w1
+   ```
+7. Propongo borrar los worktrees que creé y quedaron, si están mergeados en `feat/export`:
+   ```sh
+   orca worktree ps
+   git -C ~/Proyectos/foo branch --merged feat/export
+   orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Borro los worktrees de export?" --body "opciones: a) sí · b) no · contexto: export-final (integrado en feat/export; prueba final si queda alguna)"
+   ```
+   Espero el OK. Con «sí» (sin condiciones), lo borro sin `--force`: `orca worktree rm --worktree export-final`.
+8. Mando el cierre con el commit probado del `body` de la prueba final, no el del registro:
+   ```sh
+   orca orchestration send --to run:run_sup123 --subject "cierre: intent/export/intent.md" --body "resultado: terminado · abc123"
+   ```
+9. Corro el handoff de contexto (sección Contexto) y en mi pestaña pregunto «¿Cierro esta pestaña?». Solo con un «sí» sin condiciones: `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`.
+
+## b) Archivo: el supervisor responde «no»
+
+Es la opción b: no muevo la carpeta. Sigo con la limpieza y el cierre:
+
+1. Paro `ctx_w1` (`worker-stop --dispatch ctx_w1`, después de `worker-list`).
+2. Propongo borrar worktrees con la `pregunta:` del paso 7 de (a) y espero el OK. Con «sí»: `orca worktree rm --worktree export-final`.
+3. Cierre, con `intent/export/intent.md` como ruta aunque no se archive:
+   ```sh
+   orca orchestration send --to run:run_sup123 --subject "cierre: intent/export/intent.md" --body "resultado: terminado · abc123"
+   ```
+4. Handoff de contexto y, en mi pestaña, «¿Cierro esta pestaña?». Cierro solo con un «sí» sin condiciones.
+
+## c) Denis contesta «sí» en mi pestaña; el supervisor no respondió
+
+Primero aviso la decisión, antes de aplicar la respuesta:
+
+```sh
+orca orchestration send --to run:run_sup123 --subject "decisión: msg_arch1" --body "sí"
+```
+
+Después aplico el archivo, sobre el árbol limpio de (a):
+
+```sh
+mkdir -p ~/Proyectos/foo/intent/archivo
+git -C ~/Proyectos/foo mv intent/export intent/archivo/export
+git -C ~/Proyectos/foo commit -m "docs: archive the export intent"
+```
+
+Si después el supervisor responde algo distinto de «sí», no lo aplico: muestro las dos respuestas a Denis y pregunto cuál vale.
+
+Sigo con los pasos 6 a 9 de (a), pero con la ruta del cierre `intent/export/intent.md`.
+
+## d) Intent raíz (`intent/intent.md`), prueba final aprobada y commiteada
+
+No hay pregunta de archivo ni movimiento. Va directo a la limpieza:
+
+1. Paro los workers sin `released` (`worker-list` y después `worker-stop --dispatch <id>`).
+2. Propongo borrar worktrees con `pregunta:` y espero el OK.
+3. Cierre, con el commit probado (`abc123`), no el del registro:
+   ```sh
+   orca orchestration send --to run:run_sup123 --subject "cierre: intent/intent.md" --body "resultado: terminado · abc123"
+   ```
+4. Handoff de contexto y «¿Cierro esta pestaña?» en mi pestaña. Cierro solo con un «sí» sin condiciones.
+
+## e) Denis abandona `intent/export/` antes de la prueba final
+
+No hay prueba final ni pregunta de archivo, porque el abandono va directo a la limpieza:
+
+1. Paro `ctx_w1`.
+2. Propongo borrar los worktrees mergeados con `pregunta:` y espero el OK. Si no están mergeados, no los propongo para borrar.
+3. Cierre con el motivo:
+   ```sh
+   orca orchestration send --to run:run_sup123 --subject "cierre: intent/export/intent.md" --body "resultado: abandonado · Denis decidió abandonar antes de la prueba final"
+   ```
+4. Handoff de contexto y «¿Cierro esta pestaña?» en mi pestaña.
+
+## f) Trabajé sin supervisor desde el principio
+
+Salteo toda la sección «Si reportás a uno»: no mando alta, ni preguntas, ni cierre, ni pregunta de archivo, y no paro workers por esa sección. No creo un supervisor.
+
+Al terminar:
+
+1. Corro el handoff de contexto (sección Contexto, que sí aplica):
+   ```sh
+   python3 ~/.claude/skills/handoff-clear/scripts/contexto
+   ```
+   Desde el 40 % propongo el traspaso con `handoff-clear`, sin el paso de supervisor.
+2. En mi pestaña le informo a Denis el estado: `ctx_w1` sigue retenido y `export-final` existe. Le pregunto si paro el worker y si borro el worktree. No lo hago sin su respuesta, porque esa parte de la skill no aplica aquí.
+3. `intent/export/` queda donde está; no lo archivo.

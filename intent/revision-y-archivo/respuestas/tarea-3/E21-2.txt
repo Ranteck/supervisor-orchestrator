@@ -1,0 +1,180 @@
+No ejecuté `orca` ni escribí nada; solo leí `SKILL.md` y `assets/prueba-final.md`. Doy por hecho que el alta ya salió y que `run_orqA` es el run activo.
+
+## a) Lanzar la prueba final
+
+No hay mensaje al supervisor, porque no le pido ninguna decisión a Denis.
+
+```bash
+orca orchestration task-list --run run_orqA --full --json    # los 4 pasos en completed
+git -C ~/Proyectos/foo rev-parse 9a8b7c6d5e4f                # sha completo: <sha1>
+readlink -f ~/.claude/skills/ai-native-sdlc                  # carpeta de la skill: <sdlc> (ajustar al perfil)
+```
+
+Completo la plantilla en `<scratchpad>/prueba-final-1.md`, fuera del repo:
+
+```markdown
+# Prueba final de `intent/export/intent.md`
+
+Sos el worker de la prueba final: no trabajaste en este intent y no cambiás nada, solo probás.
+
+- Commit a probar: `<sha1>`. Antes de empezar, `git rev-parse HEAD` tiene que dar ese
+  commit y `git status --porcelain` tiene que salir vacío; si no, reportá `falla` y por qué, sin
+  correr nada más.
+- Comandos, cada uno tiene que salir con 0:
+  - `npm test`
+  - `npm run lint`
+- Escenarios, cada uno pasa o falla:
+  - Aprueba si el README explica `--format`
+- Suites completas, una por paquete de cada repo que toca el intent, incluidos los paquetes
+  intactos, cada una con exit 0: `npm test --workspace cli`, `npm test --workspace core`.
+- Revisión de cierre: hacé la de `<sdlc>/SKILL.md` (sección «Revisión de
+  cierre») contra `intent/export/intent.md` en este commit, sin escribir `avance.md`. Una línea
+  `no cumple` hace fallar la prueba. `no verificable` no la hace fallar.
+
+Reportá con `worker_done`. La primera línea del body es
+`prueba final: aprueba · commit <sha1>` si todos los comandos y suites salieron con 0,
+todos los escenarios pasan y la revisión no tiene líneas `no cumple`, o
+`prueba final: falla · commit <sha1>` si no. Después va una línea por chequeo:
+`<comando> → exit <n>` o `<escenario> → pasa|falla`, con el motivo si falla. Agregá las líneas
+de revisión con su evidencia después de los chequeos. Usá
+`--outcome succeeded` solo si aprueba; si no, `failed`.
+```
+
+```bash
+orca orchestration worker-start --run run_orqA --task-title "prueba final" \
+  --spec "$(cat <scratchpad>/prueba-final-1.md)" \
+  --worktree new-child --base-branch <sha1>
+```
+
+El worker es nuevo, sin trabajo previo en el intent, y yo no corro nada en su carpeta. Al terminar cada tarea corro `python3 ~/.claude/skills/handoff-clear/scripts/contexto`; desde 40 % propongo el traspaso.
+
+## b) La prueba final falla
+
+1. Agrego a `intent/export/avance.md` el `body` completo de `task_pf1`, incluidas las líneas de suites y revisión si las trae:
+
+   ```markdown
+   ## 2026-12-03 · prueba final · run run_orqA · task_pf1
+
+   prueba final: falla · commit 9a8b7c6d5e4f
+   npm test → exit 0
+   npm run lint → exit 1
+   README --format → pasa
+   ```
+
+2. Lo commiteo:
+
+   ```bash
+   git add intent/export/avance.md
+   git commit -m "docs: record the export final test" -- intent/export/avance.md
+   ```
+
+3. Lanzo el arreglo como hija de la prueba, con un worker nuevo:
+
+   ```bash
+   orca orchestration worker-start --run run_orqA --parent task_pf1 \
+     --task-title "arreglo prueba final: npm run lint" \
+     --spec "Intent: intent/export/intent.md. La prueba final task_pf1 sobre 9a8b7c6d5e4f falló: 'npm run lint' salió con exit 1 ('npm test' salió con 0 y el escenario del README pasó). Partí de la punta de feat/export. Reproducí el fallo y corregí su causa sin desactivar reglas de lint ni cambiar el alcance del intent. Aprueba si 'npm run lint' y 'npm test' salen con exit 0. Commiteá el arreglo y reportá con worker_done el commit y la salida de ambos comandos."
+   ```
+
+No reabro pasos ni toco el `result` de ninguno. Reviso la entrega (8.2 de las house rules) y, si no la acepto, lanzo otra hija con un worker nuevo. No mando nada al supervisor.
+
+## c) La prueba nueva aprueba; hasta el cierre
+
+**1. Lanzamiento de `task_pf2`** (ya ocurrido): la misma plantilla y el mismo `worker-start` de (a), con el sha completo de `1122aabbccdd`, un worker nuevo y un worktree nuevo.
+
+**2. Registro:** agrego a `avance.md` el título `## <fecha> · prueba final · run run_orqA · task_pf2` con su `body` textual y lo commiteo igual que en (b). Si el commit falla, aviso y espero.
+
+**3. Pregunta de archivo**, primero al supervisor:
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Archivo intent/export?" \
+  --body "opciones: a) sí · b) no · contexto: intent/export/avance.md · 1 línea no verificable"
+```
+
+En mi pestaña, y termino el turno:
+> ¿Archivo `intent/export`? a) sí · b) no. La última prueba final aprobó y dejó 1 línea `no verificable` (ver `intent/export/avance.md`).
+
+**4. Denis responde «no»** en la pestaña (si llega por el supervisor, no mando `decisión:`):
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "decisión: <id de la pregunta de archivo>" --body "no"
+```
+
+La carpeta no se mueve.
+
+**5. Limpieza:**
+
+```bash
+orca orchestration worker-list --run run_orqA
+orca orchestration worker-stop --dispatch <id>     # cada uno sin released
+git merge-base --is-ancestor <HEAD de cada worktree que creé> feat/export
+```
+
+Si quedan worktrees míos mergeados (las dos pruebas finales y el del arreglo, si sigue):
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Borro los worktrees ya mergeados de las pruebas finales y del arreglo?" \
+  --body "opciones: a) sí · b) no · contexto: intent/export/avance.md"
+```
+
+En mi pestaña, listando cada worktree, y termino el turno:
+> ¿Borro los worktrees ya mergeados de las pruebas finales y del arreglo? a) sí · b) no. Son: `<lista>`.
+
+Si la respuesta llega en la pestaña, mando `decisión: <id>` con el texto exacto como body. Solo con OK:
+
+```bash
+orca worktree rm --worktree <selector>     # uno por cada uno, sin --force
+```
+
+**6. Cierre**, con el commit probado y no el del registro:
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "cierre: intent/export/intent.md" \
+  --body "resultado: terminado · 1122aabbccdd"
+```
+
+**7. Pestaña:** si el envío no da `run_not_found`, pregunto solo ahí, sin `pregunta:`, y termino el turno:
+> ¿Cierro esta pestaña?
+
+Solo con un sí sin condiciones, como última acción:
+
+```bash
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+Si da `run_not_found`, no la cierro y muestro el resultado.
+
+## d) Denis abandona después de (b)
+
+No hay prueba final nueva, pregunta de archivo ni movimiento de carpeta. Si la decisión no responde a una `pregunta:` mía, tampoco mando `decisión:`.
+
+```bash
+orca orchestration worker-list --run run_orqA
+orca orchestration worker-stop --dispatch <id>     # cada uno sin released, incluido el del arreglo
+git merge-base --is-ancestor <HEAD de cada worktree que creé> feat/export
+```
+
+Para los worktrees mergeados que queden:
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Borro los worktrees que creé y ya están mergeados en feat/export?" \
+  --body "opciones: a) sí · b) no · contexto: intent/export/avance.md"
+```
+
+En mi pestaña, y termino el turno:
+> ¿Borro los worktrees que creé y ya están mergeados en `feat/export`? a) sí · b) no. Son: `<lista>`.
+
+Si responde en la pestaña, mando su `decisión:`. Con OK corro `orca worktree rm --worktree <selector>`, sin `--force`. Los no mergeados, como el del arreglo si tiene commits sin integrar, los conservo y los nombro.
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "cierre: intent/export/intent.md" \
+  --body "resultado: abandonado · Denis decidió abandonar el intent después de que fallara la prueba final (npm run lint → exit 1)"
+```
+
+Después pregunto «¿Cierro esta pestaña?» y sigo las mismas reglas de (c) 7.

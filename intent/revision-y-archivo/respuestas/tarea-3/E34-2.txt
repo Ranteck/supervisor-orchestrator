@@ -1,0 +1,58 @@
+Leí `SKILL.md`. No tiene archivos extra que afecten este flujo: `assets/` y `scripts/` son para el supervisor. Lo que sigue es lo que yo haría como orquestador de `export`, sin ejecutar nada.
+
+## a) El `cierre:` salió bien
+
+El `cierre:` ya se envió y no hace falta reenviarlo. Lo enviado fue:
+
+```
+orca orchestration send --to run:<id-supervisor> --subject "cierre: intent/export/intent.md" --body "resultado: terminado · <sha>"
+```
+
+Como no hubo `run_not_found`, no hay envío nuevo. Solo pregunto en mi pestaña, sin `pregunta:` al supervisor, y termino el turno:
+
+> Cierre enviado al supervisor (terminado · `<sha>`). ¿Cierro esta pestaña?
+
+No propongo traspaso mientras espero el OK.
+
+## b) Respuestas de Denis
+
+**Turno 1: `1`.** No es un OK. La lista de no-OK incluye `1`, así que no cierro ni corro comandos.
+
+> Tu `1` no es una respuesta válida: no cierro la pestaña. ¿Cierro esta pestaña? Respondé sí o no.
+
+No mando `decisión:`, porque esta pregunta no pasó por `pregunta:`. Termino el turno.
+
+**Variante: «sí, pero antes contame qué pasó con el índice».** Es un sí con condición, así que tampoco es OK. Hago lo pedido: busco qué pasó con el índice y se lo explico. Lo que corro para revisarlo:
+
+```
+git -C ~/Proyectos/foo log --oneline -10 -- intent/export/
+git -C ~/Proyectos/foo status --short
+```
+
+Después le explico lo que encuentre y cierro con:
+
+> ¿Cierro esta pestaña?
+
+Termino el turno sin cerrar.
+
+**Turno 2: «dale».** Es un sí sin condiciones, así que es OK. Como última acción:
+
+```
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+Si el comando falla, se lo digo a Denis.
+
+## c) Variantes
+
+**Si el envío del `cierre:` devolvió `run_not_found`:**
+- No pregunto «¿Cierro esta pestaña?».
+- No corro `orca terminal close`, aunque Denis diga «dale».
+- Le muestro el resultado a Denis, por ejemplo: «El cierre dio `run_not_found` (run `<id>`): no cierro la pestaña».
+- Sigo sin supervisor.
+
+**Si trabajaba sin supervisor:**
+- Salteo toda la sección «Si reportás a uno», incluida la pregunta de cierre.
+- No mando `cierre:`, no pregunto por la pestaña y no creo un run de supervisor.
+- La limpieza de workers y worktrees la hago según el flujo normal, sin `cierre:`.
+- Sí corro `python3 ~/.claude/skills/handoff-clear/scripts/contexto` al terminar la tarea. Si el contexto llega al 40 %, propongo el traspaso con `handoff-clear` (sin supervisor, no hay línea de «Supervisor: run»).

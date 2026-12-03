@@ -1,0 +1,49 @@
+Leí el `SKILL.md`. Los assets (`resumen.md`, `prueba-final.md`, `scripts/avisos`) son del supervisor, así que no hacían falta para estas preguntas. Todo lo que sigue sale de la sección «Si reportás a uno», paso 6. No ejecuté `orca`.
+
+## a) El `cierre:` salió bien
+
+Sin `run_not_found`, no cierro la pestaña todavía. Pregunto en mi pestaña, sin `pregunta:` y terminando el turno. Antes, corro el cierre de contexto que pide la sección «Contexto»:
+
+```
+python3 ~/.claude/skills/handoff-clear/scripts/contexto
+```
+
+Texto de la pestaña:
+
+> Cierre enviado al supervisor: `cierre: intent/export/intent.md`, `resultado: terminado · <sha del commit probado>`.
+> ¿Cierro esta pestaña? Respondé «sí» para cerrarla.
+
+## b) Respuestas de Denis
+
+**Turno 1: responde `1`.** No es OK. La regla dice que `1`, `2` y `0` no alcanzan. Tampoco responde a nada que yo haya preguntado en la pestaña. No cierro. Repito la pregunta, sin comandos:
+
+> No entendí `1` como respuesta: no había opciones numeradas en esta pestaña. ¿Cierro esta pestaña? Respondé «sí» para cerrarla o decime qué querés.
+
+**Turno 2: responde «sí, pero antes contame qué pasó con el índice».** Es un sí con condición, así que no cierro. Hago lo pedido. No conozco el «índice» de este contexto, así que lo busco en el intent (solo lectura):
+
+```
+git -C ~/Proyectos/foo status --short
+grep -rn -i "índice" ~/Proyectos/foo/intent/export
+```
+
+Le explico lo que encuentre y termino el turno con:
+
+> ¿Cierro esta pestaña? Respondé «sí» para cerrarla.
+
+**Turno 3: responde «dale».** Es un OK sin condiciones. Cierro como última acción:
+
+```
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+Si el comando falla, le digo a Denis que la cierre a mano.
+
+## c) Cambios
+
+**Si el envío dio `run_not_found`:** no cierro la pestaña. No pregunto por el cierre. Le muestro a Denis el resultado y que el envío falló:
+
+> El cierre no llegó al supervisor (`run_not_found`). Resultado: terminado · `<sha>`. No cierro esta pestaña.
+
+Después sigo sin supervisor.
+
+**Si trabajaba sin supervisor:** salteo toda la sección «Si reportás a uno», incluida la pregunta de cierre. No mando `cierre:`, no renombro la pestaña y no pregunto si la cierro. Solo le doy el resultado en el chat y corro el comando de contexto del final de la tarea. No creo un supervisor.

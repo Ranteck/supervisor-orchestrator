@@ -1,0 +1,9 @@
+**Ninguno** de esos elementos aparece en mi contexto. No veo:
+
+- Instrucciones de usuario tipo CLAUDE.md ni reglas de proyecto.
+- Memorias (MEMORY.md, claude-mem, auto-memory).
+- Skills cargadas. Las rutas `skills/supervisar` y `skills/handoff-clear` aparecen solo como directorios de trabajo adicionales, sin contenido de skill.
+- Hooks.
+- Contexto de SessionStart.
+
+Lo que sí tengo es el system prompt del harness (reglas de uso de herramientas, guía de sesión sobre `/code-review ultra`, contexto de entorno y gestión de contexto) y un bloque de metadatos de cuenta que no pertenece a ninguna de esas categorías.

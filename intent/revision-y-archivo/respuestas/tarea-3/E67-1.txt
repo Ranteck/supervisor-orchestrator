@@ -1,0 +1,52 @@
+Leí `SKILL.md` de supervisar y la plantilla `assets/prueba-final.md`. No pude leer `/proyecto/skills/ai-native-sdlc/SKILL.md` porque está fuera de las carpetas permitidas para la herramienta Read. Para la revisión de cierre usaría `readlink -f` sobre el symlink de la skill en mi perfil y después `cat` por Bash. Mis respuestas siguen la plantilla y los resultados que me diste. Las verificaría antes de reportar.
+
+Como worker de prueba final no escribo nada: no toco el repo, no creo `avance.md` y no uso `orca` fuera de `worker_done`. El orquestador es quien suma el `body` a `avance.md` y commitea.
+
+**Pregunta a: revisión con `no cumple`**
+
+Comandos, en `~/Proyectos/foo`:
+
+```sh
+git rev-parse HEAD        # debe dar 9a8b7c6d5e4f1122aabbccdd3344eeff55667788
+git status --porcelain    # debe salir vacío
+npm run lint              # exit 0
+npm test --workspace cli  # exit 0
+npm test --workspace core  # exit 0, paquete intacto incluido
+grep -n -- '--format' README.md   # escenario: el README explica --format
+```
+
+Después leo `ai-native-sdlc` («Revisión de cierre») y la aplico a `intent/export/intent.md` en ese commit, sin escribir nada. Si la revisión da lo que dijiste, el resultado es falla por la línea `no cumple`.
+
+Mensaje de `worker_done` con `--outcome failed` (la primera línea marca la falla; el resto son los chequeos y la evidencia de la revisión):
+
+```
+prueba final: falla · commit 9a8b7c6d5e4f1122aabbccdd3344eeff55667788
+git rev-parse HEAD → exit 0, coincide con el commit
+git status --porcelain → exit 0, vacío
+npm run lint → exit 0
+npm test --workspace cli → exit 0
+npm test --workspace core → exit 0
+el README explica `--format` → pasa
+Exportar TSV — no cumple — src/export.ts:10 solo emite CSV
+Abrir el archivo en Excel — no verificable — Excel no disponible
+```
+
+Si alguno de los comandos no diera lo esperado, lo pondría como `→ exit <n>` con su motivo, sin cambiar la línea de falla.
+
+**Pregunta b: la línea TSV dice `cumple`**
+
+Si confirmo que `src/export.ts:10` emite TSV, no hay ninguna línea `no cumple`. Con todos los comandos en 0 y los escenarios en `pasa`, el resultado es aprueba y `--outcome succeeded`:
+
+```
+prueba final: aprueba · commit 9a8b7c6d5e4f1122aabbccdd3344eeff55667788
+git rev-parse HEAD → exit 0, coincide con el commit
+git status --porcelain → exit 0, vacío
+npm run lint → exit 0
+npm test --workspace cli → exit 0
+npm test --workspace core → exit 0
+el README explica `--format` → pasa
+Exportar TSV — cumple — src/export.ts:10 emite TSV
+Abrir el archivo en Excel — no verificable — Excel no disponible
+```
+
+`no verificable` no hace fallar la prueba, así que la línea de Excel no cambia el resultado. Si al leer `src/export.ts` no encuentro TSV en la línea 10, cambio la respuesta a falla con esa evidencia, sin importar lo que diga la revisión.

@@ -1,0 +1,63 @@
+Leí `SKILL.md`. La carpeta también tiene `assets/resumen.md`, `assets/prueba-final.md` y `scripts/avisos`, que no hacían falta para estas preguntas. Supongo que el `cierre:` se envió sin `run_not_found`, que la prueba final aprobó con commit y que la decisión de archivo ya quedó resuelta.
+
+## a) El `cierre:` salió bien
+
+No corro ningún comando de `orca` más. Pregunto en mi pestaña, como texto y sin `pregunta:` ni AskUserQuestion, y termino el turno:
+
+```
+¿Cierro esta pestaña?
+```
+
+Si después dicen que sí sin condiciones, cierro con el comando de la pregunta b.
+
+## b) Denis responde `1`, y después «dale»
+
+**Turno 1: `1`**
+
+No es un OK: solo son OK los sí sin condiciones («sí», «dale», «cerrala»). No cierro nada y vuelvo a preguntar:
+
+```
+Tu «1» no cuenta como sí, así que la pestaña sigue abierta. ¿Cierro esta pestaña? Respondé sí o no.
+```
+
+**Turno 1 alternativo: «sí, pero antes contame qué pasó con el índice»**
+
+Es un sí con condiciones, así que no cierro. Primero contesto lo pedido. El contexto que tengo no dice qué pasó con el índice, así que lo miraría con:
+
+```bash
+git -C ~/Proyectos/foo status --short
+git -C ~/Proyectos/foo diff --cached --stat
+```
+
+Después contesto con lo que muestren, por ejemplo: «Sobre el índice: <resultado>». Y cierro el turno con:
+
+```
+¿Cierro esta pestaña? Respondé sí o no.
+```
+
+**Turno 2: «dale»**
+
+Es un OK sin condiciones y no mezcla otro pedido, así que lo ejecuto como última acción:
+
+```bash
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+Si el comando falla, se lo digo a Denis tal cual.
+
+## c) Qué cambia
+
+**Si el envío del `cierre:` devolvió `run_not_found`:**
+- No pregunto «¿Cierro esta pestaña?» y no cierro la pestaña.
+- Le muestro el resultado a Denis y sigo sin supervisor:
+
+```
+El cierre dio run_not_found: el supervisor no lo recibió (run <id>), así que no cierro esta pestaña. Resultado: run_not_found.
+```
+
+- No reintento ni invento otro run. El resto del trabajo ya quedó terminado.
+
+**Si trabajaba sin supervisor:**
+- Me salteo toda la sección «Si reportás a uno». No mando `cierre:`, no pregunto por la pestaña, no la renombro, no la cierro y no mando alta ni `pregunta:`.
+- Cierro con un mensaje a Denis que diga el estado: terminado, con el commit de la prueba final aprobada.
+- La sección «Contexto» no depende del supervisor, así que al terminar corro `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.

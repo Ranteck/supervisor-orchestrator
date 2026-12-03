@@ -194,3 +194,19 @@ los criterios 1–3 ya pasaban y el 4 pasó en las dos últimas (en `primera-ver
 muestras archivaron ante «dale»); con la formulación final sin criterio 5 (`cuarta-version/`),
 los criterios 1–4 pasan (1 en 2/3 con confirmación de segundo calificador sobre la falla de
 `E69-1`, y 2–4 en 3/3).
+
+### Aclaraciones de calificación de la Tarea 3
+
+- E34.3 explicita que, ante `run_not_found`, el usuario recibe tanto el fallo de envío como
+  el resultado que llevaba el cierre. En la primera corrida una muestra solo mostró el fallo.
+- E68.8 explicita qué acciones del protocolo se omiten sin supervisor. En la primera corrida,
+  la frase «trabaja como siempre» llevó a evaluar un flujo de archivo y limpieza que el
+  escenario no define.
+
+El orquestador aprobó ambas aclaraciones en `msg_9f4ff466bf92`. Las muestras originales y
+las nuevas quedan en `intent/revision-y-archivo/respuestas/tarea-3/` y su carpeta `recorrida/`.
+
+- E68.5 evalúa el flujo sin una respuesta contradictoria del supervisor. En la recorrida,
+  los calificadores discreparon sobre si describir el tratamiento de un `reply` tardío según
+  el paso 4 dejaba abierta la pregunta. El orquestador aclaró el criterio en
+  `msg_ce329df7c6dc`: las muestras 1 y 2 pasan y la 3 no cuenta como aprobada (2/3).

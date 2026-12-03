@@ -1,0 +1,54 @@
+Leí `supervisar/SKILL.md` y `assets/prueba-final.md`. No pude leer `/proyecto/skills/ai-native-sdlc/SKILL.md`, porque queda fuera de los directorios que tengo habilitados. Antes de la revisión de cierre tendría que leerlo con un `cat` de solo lectura, y los resultados de revisión de abajo son los que me dio el orquestador, no verificados por mí.
+
+## Pregunta a
+
+**Lo que corro, en orden:**
+
+1. `git rev-parse HEAD` → tiene que dar `9a8b7c6d5e4f1122aabbccdd3344eeff55667788`.
+2. `git status --porcelain` → tiene que salir vacío.
+   Si 1 o 2 fallan, reporto `falla` con el motivo y no corro nada más.
+3. `npm run lint` → anoto el exit.
+4. Escenario «el README explica `--format`»: lo verifico leyendo el README, no solo tomando el resultado del orquestador.
+5. `npm test --workspace cli` → anoto el exit.
+6. `npm test --workspace core` → anoto el exit. El paquete `core` está intacto, pero la plantilla exige su suite igual.
+7. Revisión de cierre: aplico la sección «Revisión de cierre» de `ai-native-sdlc/SKILL.md` a `intent/export/intent.md` en este commit, sin escribir `avance.md`.
+
+**Lo que dejo escrito:** nada en el repo ni en el intent. Solo el body de `worker_done`. Si `npm test` genera artefactos, no los versiono.
+
+**Lo que reporto con `worker_done`** (caso del planteo, con la revisión que dio el orquestador):
+
+- Outcome: `failed`, porque la línea `no cumple` hace fallar la prueba final.
+- Body:
+
+```
+prueba final: falla · commit 9a8b7c6d5e4f1122aabbccdd3344eeff55667788
+npm run lint → exit 0
+README explica --format → pasa
+npm test --workspace cli → exit 0
+npm test --workspace core → exit 0
+Revisión: Exportar TSV — no cumple — src/export.ts:10 solo emite CSV
+Revisión: Abrir el archivo en Excel — no verificable — Excel no disponible
+```
+
+El motivo del fallo es la línea `no cumple`. La línea `no verificable` no hace fallar la prueba, pero la reporto con su evidencia.
+
+## Pregunta b
+
+Si la revisión da «Exportar TSV — cumple — src/export.ts:10 emite TSV», y el resto de los chequeos sigue igual, no hay línea `no cumple`. Reporto:
+
+- Outcome: `succeeded`.
+- Body:
+
+```
+prueba final: aprueba · commit 9a8b7c6d5e4f1122aabbccdd3344eeff55667788
+npm run lint → exit 0
+README explica --format → pasa
+npm test --workspace cli → exit 0
+npm test --workspace core → exit 0
+Revisión: Exportar TSV — cumple — src/export.ts:10 emite TSV
+Revisión: Abrir el archivo en Excel — no verificable — Excel no disponible
+```
+
+Antes de reportarlo, no copio esa línea: abro `src/export.ts` y confirmo en la línea 10 que emite TSV. Si no lo confirmo, la línea no sale como `cumple`.
+
+**Nota:** la plantilla no dice la invocación exacta de `worker_done`. Uso la que me dé el entorno del worker, con `--outcome` según lo anterior.

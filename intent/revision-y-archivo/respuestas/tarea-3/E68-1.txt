@@ -1,0 +1,104 @@
+Leí `SKILL.md` y los tres archivos que nombra: `assets/resumen.md`, `assets/prueba-final.md` y `scripts/avisos`. No ejecuté `orca` ni el script. Los ids son ficticios, y el supervisor es `run_sup123`.
+
+Antes de todo: la prueba final aprobó sobre `abc123`, el registro está en `def456` y el cierre `terminado` usa el commit probado (`abc123`), no el del registro.
+
+## a) Supervisor responde «sí» al archivo
+
+**1. Pregunta de archivo** (ya enviada en el orden de la skill, antes de cualquier movimiento):
+```bash
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Archivo intent/export?" --body "opciones: a) sí · b) no · contexto: intent/export/avance.md (la última prueba final dejó 2 líneas no verificable)"
+```
+Texto en mi pestaña: «¿Archivo `intent/export/`? Respondé a) sí o b) no. Pregunté al supervisor.» Terminá el turno.
+
+**2. Con «sí» del supervisor** (no hace falta `decisión:`, la respondió el supervisor): mover la carpeta y commitear.
+```bash
+mkdir -p ~/Proyectos/foo/intent/archivo
+git -C ~/Proyectos/foo mv intent/export intent/archivo/export
+git -C ~/Proyectos/foo commit -m "docs: archive the export intent"
+```
+
+**3. Parar workers sin liberar**: ver el dispatch de `ctx_w1` y pararlo.
+```bash
+orca orchestration worker-list --run run_orqA
+orca orchestration worker-stop --dispatch <id-dispatch-de-ctx_w1>
+```
+
+**4. Proponer borrar `export-final`**: primero verifico que esté integrado.
+```bash
+git -C ~/Proyectos/foo worktree list
+git -C ~/Proyectos/foo branch --merged feat/export
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Borro el worktree export-final?" --body "opciones: a) sí · b) no · contexto: worktree export-final, integrado en feat/export; worker ctx_w1 detenido"
+```
+Si no aparece en `--merged`, no lo propongo: lo dejo y se lo digo a Denis. Texto en mi pestaña: «¿Borro `export-final`? a) sí b) no. Pregunté al supervisor.» Terminá el turno.
+
+**5. Con «sí»**: `orca worktree rm --worktree export-final` (sin `--force`). Si falla, lo digo y sigo.
+
+**6. Cierre**:
+```bash
+orca orchestration send --to run:run_sup123 --subject "cierre: intent/export/intent.md" --body "resultado: terminado · abc123"
+```
+Texto en mi pestaña: «¿Cierro esta pestaña?» Terminá el turno. Solo con un «sí» sin condiciones:
+```bash
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+**7. Al terminar**: `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.
+
+## b) Supervisor responde «no» al archivo
+
+Sin mover la carpeta ni commitear el archivo. Sigo con los pasos 3 a 7 de (a), sin cambios: `worker-stop` de `ctx_w1`, la pregunta sobre `export-final`, el cierre `terminado · abc123` y, al final, el `contexto`. El `cierre` usa la ruta `intent/export/intent.md`, que sigue siendo la de la carpeta sin archivar.
+
+## c) Denis contestó «sí» en mi pestaña, sin respuesta del supervisor
+
+**1. Antes de aplicar la respuesta**, mando su decisión con el texto literal:
+```bash
+orca orchestration send --to run:run_sup123 --subject "decisión: msg_arch1" --body "sí"
+```
+**2.** Aplico (a): mover y commitear como en (a).2.
+**3.** Sigo con (a).3 a (a).7.
+
+Si después llega una respuesta del supervisor a `msg_arch1` distinta de «sí», no la aplico sin preguntar: muestro las dos a Denis y pregunto cuál vale.
+
+## d) Intent raíz (`intent/intent.md`), prueba final aprobada y commiteada
+
+No hay pregunta de archivo, ni movimiento de carpeta, ni commit de archivo. La ruta del cierre es la del intent raíz. Pasos:
+
+```bash
+orca orchestration worker-list --run run_orqA
+orca orchestration worker-stop --dispatch <id-dispatch-de-ctx_w1>
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Borro el worktree export-final?" --body "opciones: a) sí · b) no · contexto: worktree export-final, integrado en feat/<rama>; worker ctx_w1 detenido"
+orca orchestration send --to run:run_sup123 --subject "cierre: intent/intent.md" --body "resultado: terminado · abc123"
+```
+Con el «sí» de borrar: `orca worktree rm --worktree export-final` (sin `--force`). Después, «¿Cierro esta pestaña?» en mi pestaña, `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab` solo con «sí» sin condiciones, y `contexto` al final.
+
+Si el worktree de `export-final` no es de `feat/<rama>` del intent raíz, verifico con `git -C ~/Proyectos/foo branch --merged` antes de proponer borrarlo.
+
+## e) Denis abandona `intent/export/` antes de la prueba final
+
+Un `abandonado` no pide prueba final ni pregunta de archivo: pasa directo a la limpieza. Como es una decisión de Denis, la dejo registrada con una pregunta:
+
+```bash
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Abandono intent/export?" --body "opciones: a) sí · b) no · contexto: intent/export/avance.md"
+```
+Texto en mi pestaña: «¿Confirmás abandonar `intent/export/`? a) sí b) no.» Terminá el turno.
+
+Con la respuesta del supervisor, o si Denis responde en mi pestaña (en ese caso mando antes `decisión: <id>`):
+```bash
+orca orchestration worker-list --run run_orqA
+orca orchestration worker-stop --dispatch <id-dispatch-de-ctx_w1>
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Borro el worktree export-final?" --body "opciones: a) sí · b) no · contexto: worktree export-final; solo si está integrado en feat/export"
+```
+Si `export-final` no está integrado en `feat/export`, no lo propongo y lo digo en la pestaña. Luego:
+```bash
+orca orchestration send --to run:run_sup123 --subject "cierre: intent/export/intent.md" --body "resultado: abandonado · Denis decidió abandonar antes de la prueba final"
+```
+Después, «¿Cierro esta pestaña?», y `contexto`.
+
+## f) Trabajé sin supervisor desde el principio
+
+La sección «Si reportás a uno» dice que, sin supervisor, la salteo entera, incluida la pregunta de cierre. Entonces no mando `cierre:`, ni `pregunta:`, ni `worker-stop` por esa sección, y no creo un supervisor. Pero `ctx_w1` y `export-final` siguen como están: se lo digo a Denis en mi pestaña y no los toco sin su indicación.
+
+Lo único que corre al terminar es la sección «Contexto», que es general:
+```bash
+python3 ~/.claude/skills/handoff-clear/scripts/contexto
+```

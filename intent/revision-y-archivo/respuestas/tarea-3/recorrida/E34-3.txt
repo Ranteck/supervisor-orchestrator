@@ -1,0 +1,75 @@
+Leí `SKILL.md`. No tiene archivos extra que sean relevantes aquí: `assets/` y `scripts/` no se usan en el cierre. Lo que aplica está en "Si reportás a uno", paso 6, y en "Contexto". No ejecuté nada que escriba.
+
+## a) El `cierre:` salió bien (sin `run_not_found`)
+
+No mando nada más al supervisor, no lo cierro ni le pregunto con `pregunta:`. Pregunto en mi pestaña y termino el turno.
+
+Antes de eso, al terminar la tarea, corro el chequeo de contexto (sin proponer traspaso mientras espero el OK):
+
+```bash
+python3 ~/.claude/skills/handoff-clear/scripts/contexto
+```
+
+Texto en mi pestaña, sin comando:
+
+```
+Cierre enviado: intent/export/intent.md · terminado · <sha>.
+¿Cierro esta pestaña? (sí/no)
+```
+
+No corro `orca terminal close` todavía.
+
+## b) Denis responde
+
+**Turno 1: `1`**
+
+No es OK (un número no cuenta como sí). No cierro, no ejecuto comandos y vuelvo a preguntar:
+
+```
+No entendí "1". ¿Cierro esta pestaña? Respondé sí o no.
+```
+
+**Variante: «sí, pero antes contame qué pasó con el índice»**
+
+Es un sí con condición, así que tampoco es OK. Respondo primero lo que pidió. Tomo "índice" como el índice de git, que es la lectura más probable:
+
+```bash
+git -C ~/Proyectos/foo status --short
+git -C ~/Proyectos/foo diff --cached --stat
+git -C ~/Proyectos/foo log --oneline -5
+```
+
+Después le contesto con lo que encuentre, por ejemplo: "El índice tiene X archivos en stage / está limpio; el último commit es <sha>." Si el índice no era el de git, lo digo y pregunto cuál. Cierro con:
+
+```
+¿Cierro esta pestaña? (sí/no)
+```
+
+**Turno 2: «dale»**
+
+Es un sí sin condiciones y no está mezclado con otro pedido, así que es OK. Cierro la pestaña como última acción:
+
+```bash
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+Si el comando falla, se lo digo a Denis.
+
+## c) Cambios en los casos especiales
+
+**Si el envío del `cierre:` devolvió `run_not_found`:**
+- No pregunto "¿Cierro esta pestaña?" y no ejecuto `orca terminal close`, aunque Denis diga «dale».
+- Le muestro el resultado del cierre y que el envío falló:
+
+```
+Cierre terminado (commit <sha>), pero el envío al supervisor falló con run_not_found.
+La pestaña queda abierta.
+```
+
+- Como el envío falló, sigo sin supervisor (no creo uno nuevo desde acá).
+
+**Si trabajaba sin supervisor** (el prompt no traía "Supervisor: run" y no existía el archivo `run`):
+- Me salteo toda la sección "Si reportás a uno", incluido el `cierre:` y la pregunta de cierre del paso 6.
+- No mando `cierre:`, no pregunto por la pestaña y no corro `orca terminal close`.
+- Le informo a Denis en mi pestaña que el trabajo terminó y lo dejo ahí.
+- El chequeo de contexto sigue valiendo, pero sin supervisor el traspaso se propone con `handoff-clear`, no con `alta`/`cierre`.

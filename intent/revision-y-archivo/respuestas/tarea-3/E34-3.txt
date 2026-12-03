@@ -1,0 +1,58 @@
+Leí `SKILL.md`. Tiene una carpeta `assets/` (`resumen.md`, `prueba-final.md`) y `scripts/avisos`. Ninguno de esos archivos aplica a este turno. Como orquestador solo uso la sección «Si reportás a uno», el paso 6 («Al terminar o abandonar el intent») y la sección «Contexto». No ejecuté `orca` ni nada que escriba.
+
+Los ids van ficticios: `abc123` es el commit probado, `<supervisor>` es el run del supervisor.
+
+## a) El `cierre:` salió bien
+
+El `cierre:` ya se envió con este comando (no lo repito):
+
+```sh
+orca orchestration send --to run:<supervisor> --subject "cierre: intent/export/intent.md" --body "resultado: terminado · abc123"
+```
+
+El commit `abc123` sale del `body` de la prueba final aprobada (`prueba final: aprueba · commit abc123`), no del registro.
+
+Después:
+
+1. Corro el contexto:
+   ```sh
+   python3 ~/.claude/skills/handoff-clear/scripts/contexto
+   ```
+2. No propongo traspaso mientras espero el OK de cierre.
+3. Pregunto en mi pestaña, sin `pregunta:` al supervisor, y termino el turno:
+
+   > ¿Cierro esta pestaña?
+
+No cierro nada todavía.
+
+## b) La respuesta de Denis
+
+**Turno 1: responde `1`.** `1` no es OK (solo vale un sí sin condiciones). No cierro. Respondo y vuelvo a preguntar:
+
+> Con `1` no cierro esta pestaña. Para cerrarla necesito un sí sin condiciones (sí, dale, cerrala). ¿Cierro esta pestaña?
+
+**Variante: «sí, pero antes contame qué pasó con el índice».** Es un sí con condición, así que tampoco cierro. Primero respondo con hechos verificados (por ejemplo, el estado de `intent/export/` con `git -C ~/Proyectos/foo status --short -- intent/export/` y `git -C ~/Proyectos/foo log --oneline -5 -- intent/export/`). No invento qué pasó. Después vuelvo a preguntar:
+
+> ¿Cierro esta pestaña?
+
+**Turno 2: responde «dale».** Es un OK sin condiciones, así que cierro. Es la última acción del turno:
+
+```sh
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+Si el comando falla, se lo digo a Denis.
+
+## c) Cambios
+
+**Si el envío del `cierre:` devolvió `run_not_found`:**
+- No pregunto «¿Cierro esta pestaña?».
+- No cierro la pestaña, con ningún OK.
+- Le muestro el resultado a Denis tal cual lo devolvió `orca`.
+- Sigo sin supervisor a partir de ahí.
+
+**Si trabajaba sin supervisor:**
+- Salteo toda la sección «Si reportás a uno», incluido el `cierre:` y la pregunta de cierre del paso 6. Tampoco hago `worker-stop` ni propongo borrar worktrees por esa vía.
+- No cierro la pestaña.
+- Sí corro el contexto al terminar la tarea, porque eso está en la sección «Contexto», que no depende del supervisor.
+- Le informo a Denis que el intent terminó y dónde quedó el resultado.

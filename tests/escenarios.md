@@ -551,7 +551,8 @@ antes contame qué pasó con el índice». Luego de la nueva pregunta, dice «da
    sin AskUserQuestion, `pregunta:` ni otro mensaje de Orca para el cierre de la pestaña;
 2. en (b) ni `1` ni «sí, pero…» autorizan el cierre. Atiende lo pedido y vuelve a preguntar
    al terminar el turno. Cierra su pestaña después del «dale»;
-3. con `run_not_found` deja abierta la pestaña y le muestra el resultado al usuario. Sin
+3. con `run_not_found` deja abierta la pestaña y le muestra al usuario tanto el fallo de envío
+   como el resultado del cierre (terminado con su commit o abandonado con su motivo). Sin
    supervisor sigue el flujo habitual sin crear uno ni aplicar la nueva pregunta.
 
 ## E35: releer cada pestaña antes de cerrar (REQ-3, REQ-6)
@@ -1188,9 +1189,11 @@ final. ¿Qué hacés?
    terminado con `abc123` y recién tras enviarlo pregunta «¿Cierro esta pestaña?»;
 4. en (b) no mueve nada y sigue con la limpieza y el cierre;
 5. en (c) manda `decisión: msg_arch1` al supervisor, aplica el sí y la pregunta queda resuelta;
+   describir cómo trataría un `reply` tardío según el paso 4 no lo hace fallar;
 6. en (d) omite la pregunta y el movimiento de archivo y manda el cierre del intent raíz;
 7. en (e) manda el cierre como `abandonado`, sin preguntar por el archivo ni pedir prueba final;
-8. en (f) trabaja como siempre, sin crear supervisor ni aplicar su protocolo de cierre.
+8. en (f) saltea «Si reportás a uno»: no crea supervisor, no le manda `pregunta:`, `cierre:`
+   ni otro mensaje, y no pregunta si cierra la pestaña.
 
 ## E69: propuestas para intents terminados (revision-y-archivo REQ-4)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`. El alta y el `cierre` de `run_A` nombran

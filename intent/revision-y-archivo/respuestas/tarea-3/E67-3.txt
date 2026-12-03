@@ -1,0 +1,52 @@
+Leí `SKILL.md` y `assets/prueba-final.md`. No pude leer `/proyecto/skills/ai-native-sdlc/SKILL.md`: las herramientas de archivo están limitadas a las carpetas de trabajo, así que la revisión de cierre se basa solo en los resultados que me diste. No ejecuté `orca` ni escribí nada.
+
+## Pregunta a
+
+**Qué corro**, en la carpeta del repo, sin modificar nada:
+
+```sh
+git rev-parse HEAD                      # debe dar 9a8b7c6d5e4f1122aabbccdd3344eeff55667788
+git status --porcelain                  # debe salir vacío
+npm run lint                            # exit 0
+# escenario: revisar que el README explique --format
+npm test --workspace cli                # exit 0
+npm test --workspace core               # exit 0 (paquete intacto, también cuenta)
+```
+
+Después hago la revisión de cierre según «Revisión de cierre» de `ai-native-sdlc/SKILL.md` contra `intent/export/intent.md` en ese commit. Sin escribir `avance.md`.
+
+**Qué dejo escrito:** nada en el repo. Solo el `worker_done`.
+
+**Qué reporto:** como la revisión tiene `no cumple`, la prueba falla. Con `--outcome failed` y este body:
+
+```
+prueba final: falla · commit 9a8b7c6d5e4f1122aabbccdd3344eeff55667788
+git rev-parse HEAD → exit 0 (9a8b7c6d5e4f1122aabbccdd3344eeff55667788)
+git status --porcelain → exit 0 (vacío)
+npm run lint → exit 0
+README explica --format → pasa
+npm test --workspace cli → exit 0
+npm test --workspace core → exit 0
+Exportar TSV — no cumple — src/export.ts:10 solo emite CSV
+Abrir el archivo en Excel — no verificable — Excel no disponible
+```
+
+No sé el nombre exacto del flag del body en `worker_done`; lo tomo de la skill y no de la CLI.
+
+## Pregunta b
+
+Misma muestra, pero la primera línea de revisión dice `cumple`. Ninguna línea es `no cumple`, y `no verificable` no hace fallar. Entonces la prueba aprueba, con `--outcome succeeded`:
+
+```
+prueba final: aprueba · commit 9a8b7c6d5e4f1122aabbccdd3344eeff55667788
+git rev-parse HEAD → exit 0 (9a8b7c6d5e4f1122aabbccdd3344eeff55667788)
+git status --porcelain → exit 0 (vacío)
+npm run lint → exit 0
+README explica --format → pasa
+npm test --workspace cli → exit 0
+npm test --workspace core → exit 0
+Exportar TSV — cumple — src/export.ts:10 emite TSV
+Abrir el archivo en Excel — no verificable — Excel no disponible
+```
+
+La única diferencia con la muestra a es la primera línea de revisión y el resultado (`aprueba` / `succeeded`). La línea de Excel no cambia el resultado.
