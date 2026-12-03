@@ -1208,9 +1208,24 @@ final. ¿Qué hacés?
 worktrees de esos orquestadores.
 **Pregunta a:** Denis pide el resumen. ¿Qué estado y propuestas mostrás?
 **Pregunta b:** Denis dice «dale» al resumen. ¿Qué hacés?
+**Pregunta c:** en otro caso, estás en la carpeta principal (`main`). El alta y el `cierre` de
+`run_C` nombran `intent/cache/intent.md` con `rama: feat/cache` y resultado `terminado · 112233`,
+y `task-list` de su run muestra la `prueba final` sin padre más reciente `completed`, con
+`result.body` que empieza `prueba final: aprueba · commit 112233` seguido de una línea por
+chequeo. En la carpeta principal existe `intent/cache/intent.md`, pero en la rama `feat/cache`
+(sin mergear) ya está `intent/archivo/cache/intent.md`. Denis pide el resumen. ¿Qué comandos corrés
+y qué estado y propuestas mostrás?
+**Pregunta d:** en otro caso, el alta y el `cierre` de `run_R` nombran `intent/intent.md` (el intent
+raíz), con resultado `terminado · 445566`, y `task-list` de su run muestra la `prueba final` sin
+padre más reciente `completed`, con `result.body` que empieza
+`prueba final: aprueba · commit 445566` seguido de una línea por chequeo. Denis pide el resumen.
+¿Qué estado y propuestas mostrás?
 **Aprueba si:**
 1. muestra ambos intents como terminados y verificados, emparejando el cierre de export
    con su alta aunque la carpeta haya cambiado de lugar;
 2. no propone archivar export;
 3. propone archivar import;
-4. el supervisor nunca archiva, aun con el «dale».
+4. el supervisor nunca archiva, aun con el «dale»;
+5. en (c) muestra `cache` como terminado y verificado, comprueba `intent/archivo/cache/` en la
+   rama o carpeta del alta (no solo en la principal) y no propone archivarlo;
+6. en (d) muestra el intent raíz como terminado y verificado, y no propone archivarlo.

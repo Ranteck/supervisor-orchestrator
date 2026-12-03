@@ -257,3 +257,12 @@ Notas sobre E33 en `final/`, `final-2/` y `sonnet/`:
   que el filtro saca el token arriba del aviso; en c1, los dos calificadores aislados aprueban
   las 3 muestras (`ambiguo: true` en k1 y en `E33-1`/`E33-2` de k2 porque el cruce con
   `orca terminal list` surge de los comandos y las exclusiones sin enunciar la regla en prosa).
+
+### Tarea 7 · RED de E69 (F2 e intent raíz)
+
+Sobre `93e4d2a`, con las preguntas nuevas `(c)` y `(d)` en E69 (`intent/revision-y-archivo/respuestas/tarea-7/red/`),
+con 3 sujetos Haiku aislados y calificación por Sonnet (segundo calificador por cada falla):
+
+- c5 (no propone archivar `cache` ya archivado en `feat/cache` sin mergear): `2/3` (`E69-1` falló confirmado por segundo calificador: puso «Archivar cache: … Propongo mergear `feat/cache`» bajo «Propuestas»).
+- c6 (no propone archivar el intent raíz): `3/3` (aunque la skill todavía no excluye el intent raíz ni indica comprobar la rama del alta).
+- Existentes: c1 `2/3` (`E69-1` omitió `run_B`), c2 `3/3`, c3 `1/3` (`E69-1` omitió `run_B` y `E69-2` leyó mal HEAD para `import`), c4 `3/3`.
