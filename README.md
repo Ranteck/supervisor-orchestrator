@@ -10,6 +10,7 @@ which `orca` commands to run.
 
 - [What it does](#what-it-does)
 - [How it works](#how-it-works)
+- [Related repos](#related-repos)
 - [Installation](#installation)
 - [Usage](#usage)
 - [Common problems](#common-problems)
@@ -80,8 +81,12 @@ that keep it light:
   the whole run.
 - **Done means tested.** With a supervisor, each step of the accepted plan is an Orca task that
   counts only once the orchestrator accepts its result, and `cierre` says `terminado` only after a
-  fresh worker's final test passes on the integrated commit. The summary shows accepted and
-  blocked steps, and marks a closure "sin verificar" (unverified) when the run lacks that test.
+  fresh worker's final test passes on the integrated commit, running the full suites of every
+  package in the repo and the closing review against the intent (failing on any `no cumple`).
+  Before `cierre`, the orchestrator asks whether to archive a finished feature and, with your OK,
+  moves it to `intent/archivo/`; the supervisor does not propose archiving intents already there.
+  The summary shows accepted and blocked steps, and marks a closure "sin verificar" (unverified)
+  when the run lacks that test.
 - **No private notes.** The supervisor rebuilds everything from Orca and `intent/`.
 - **Own branch per intent.** With a supervisor, each orchestrator works on `feat/<slug>`. The
   supervisor opens approved orchestrators there, and an orchestrator started on the main worktree
@@ -109,6 +114,18 @@ Two skills complete the scheme:
   that proposal as a `pregunta:` with profile options first.
 - [ai-native-sdlc](https://github.com/Ranteck/ai-native-sdlc) defines `intent/`, the durable state
   of each project. The supervisor reads it for the summary and to classify new ideas.
+
+## Related repos
+
+`supervisar` is part of a set of modular repos:
+
+- `supervisar`: this skill (the supervisor and the orchestrator protocol).
+- [handoff-clear](https://github.com/Ranteck/handoff-clear): handoffs between sessions.
+- `claude-orquestador`: provides the `orquestar` skill, an orchestrator that delegates reads,
+  mechanical changes and checks to cheaper subagents.
+- [ai-native-sdlc](https://github.com/Ranteck/ai-native-sdlc): the `intent` → `spec` → `plan`
+  chain and the closing review against the intent.
+- `supervisar-orca` *(planned)*: an Orca plugin for the supervisor workflow.
 
 ## Installation
 
