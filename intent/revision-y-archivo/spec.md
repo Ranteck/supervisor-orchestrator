@@ -55,7 +55,7 @@ y su formato son los de `~/Proyectos/ai-native-sdlc/intent/archivo/revision-de-c
   el README nombra los cinco repos con su función.
 
 Los escenarios se corren como en `intent/archivo/remote-control/spec.md` (`## Prueba de
-escenarios`): aislados, 3 muestras con 2 de 3 y desempate por un tercer calificador.
+escenarios`).
 
 ## Concerns
 - El worker de la prueba final no trabajó en el intent, pero recibe los chequeos del plan;
@@ -65,7 +65,5 @@ escenarios`): aislados, 3 muestras con 2 de 3 y desempate por un tercer califica
   preferís que falle, cambia REQ-1.
 - REQ-5 con dos repos (como `remote-control` con `handoff-clear`): leo las suites de cada repo
   tocado.
-- `¿Archivo?` suma una pregunta y una push por intent.
-- Llevar las lecciones de `remote-control` a `assets/prueba-final.md` para todo proyecto pediría
-  enmendar el intent.
+- Llevar las lecciones de `remote-control` a `assets/prueba-final.md` pediría enmendar el intent.
 - Enmienda el paso 4 del supervisor, los pasos 5 a 8 del orquestador y `assets/prueba-final.md`.
