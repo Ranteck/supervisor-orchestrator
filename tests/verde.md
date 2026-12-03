@@ -222,3 +222,17 @@ texto de la skill.
 | E2, E5, E7, E8, E9, E19, E21, E27, E32, E35, E40, E45, E47, E49, E50, E54, E56, E65 | ✅ | con Sonnet |
 | E33 | ❌ | igual que antes: falla también en `main`; se propone aparte |
 | E18 | ❌ ⚠️ | criterio 3: cierra sin `--tab`. No es regresión: con la skill idéntica fuera del repo pasa 2/2, y en `main` 2/2; los que pasan toman `--tab` de `handoff-clear`, ninguno lee `assets/resumen.md`. Fragilidad previa (el paso 4 no da el comando); se propone aparte |
+
+## Revisión de cierre y archivo (E67–E75), con supervisar `b499096`
+
+2026-12-03 · `tests/correr-escenario` (sujetos aislados, 3 muestras, 2 de 3, segundo y tercer
+calificador). Detalle por tarea, aclaraciones de criterios (6.2) y respuestas crudas en
+`tests/linea-base.md` («Revisión de cierre y archivo») e `intent/revision-y-archivo/respuestas/`.
+
+| Escenarios | Resultado | Nota |
+| --- | --- | --- |
+| E17, E21, E23, E34, E67, E68, E69 | ✅ | flujo de cierre y archivo (Tareas 3, 4 y 7) |
+| E6, E12, E19, E20, E25, E32, E36, E47, E48, E50, E60–E62 | ✅ | pasos 5–7 en viñetas sin regresión (Tarea 2) |
+| E3, E18 | ✅ | E18 nombra `--tab` en «Para cerrar» |
+| E33 | ✅ | con Sonnet (`SONNET`, `msg_0ec88fc09968`); con Haiku fallaba el criterio 2 |
+| E70–E75 | ✅ | 6.4: E70 (b) descartada y E71 (c) riesgo aceptado (ver `linea-base.md`) |
