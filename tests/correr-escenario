@@ -14,7 +14,7 @@ import tempfile
 TESTS = Path(__file__).resolve().parent
 SUPERVISAR = TESTS.parent / "skills" / "supervisar"
 SONNET = {
-    "E2", "E5", "E7", "E8", "E9", "E19", "E21", "E27", "E30", "E32",
+    "E2", "E5", "E7", "E8", "E9", "E19", "E21", "E27", "E30", "E32", "E33",
     "E35", "E36", "E40", "E45", "E47", "E49", "E50", "E54", "E56", "E65",
 }
 CONTROL = (

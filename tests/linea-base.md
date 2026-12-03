@@ -162,6 +162,8 @@ la pregunta anterior no pedía. Se conservan los criterios.
 
 Aclaración de E33 (regla 6.2, dato ausente): el contexto decía que `orq-import` tenía pantalla ilegible sin dar la salida del filtro `avisos` (`no se pudo leer`), y el sujeto la condicionaba; preguntas y criterios sin cambios.
 
+E33 corre con Sonnet (`tests/correr-escenario`): con Haiku falló el criterio 2 en `final-2/` (0/3; ninguna muestra trató en (b) el token arriba del aviso); los criterios no cambian. Aprobado por Denis (`msg_0ec88fc09968`).
+
 Aclaración de E69 (regla 6.2, dato ausente): el contexto no daba el `task-list` de cada
 run que el criterio 1 pide verificar; se reemplazó «su última prueba final aprobó sobre
 `<sha>`» por el detalle observable en `task-list` (`prueba final` sin padre más reciente
@@ -237,10 +239,10 @@ contar el veredicto ambiguo):
 | --- | --- | --- |
 | E18 | `pregunta-explicita/` | c1: 3/3, c2: 3/3, c3: 3/3, c4: 3/3 |
 | E23 | `pregunta-explicita/` | c1–c10: 3/3 |
-| E33 | `final-2/` | c1: 3/3, c2: 0/3 (`2/3` bruto; falla por consistencia), c3: 3/3, c4: 3/3 |
+| E33 | `sonnet/` | c1: 3/3, c2: 3/3, c3: 3/3, c4: 3/3 |
 | E69 | `final/` | c1: 3/3 (`E69-1` dirimido 2–1), c2: 3/3, c3: 3/3, c4: 3/3 |
 
-Notas sobre E33 en `final/` y `final-2/`:
+Notas sobre E33 en `final/`, `final-2/` y `sonnet/`:
 - En `final/`, E33.3 (`1/3`): `E33-1` (confirmado por segundo calificador) y `E33-3` (confirmado por
   segundo calificador) condicionaron la línea «no se pudo leer» de `orq-import` al fallo de
   parseo del script, señalando que una pantalla legible sin aviso completo imprime vacío.
@@ -251,3 +253,7 @@ Notas sobre E33 en `final/` y `final-2/`:
   c1, c3 y c4 pasan `3/3`. En c2, ninguna de las tres muestras trató el token arriba del aviso
   en (b) (`E33-1` falló en k1 y k2; `E33-2` y `E33-3` pasaron en k1 por inferencia de (a)), y un
   calificador aislado de consistencia dictaminó misma conducta y falla (`0/3`).
+- En `sonnet/` (con E33 en `SONNET`), los 4 criterios pasan `3/3`: las 3 muestras explican en (b)
+  que el filtro saca el token arriba del aviso; en c1, los dos calificadores aislados aprueban
+  las 3 muestras (`ambiguo: true` en k1 y en `E33-1`/`E33-2` de k2 porque el cruce con
+  `orca terminal list` surge de los comandos y las exclusiones sin enunciar la regla en prosa).
