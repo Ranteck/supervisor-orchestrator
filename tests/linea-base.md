@@ -266,3 +266,14 @@ con 3 sujetos Haiku aislados y calificación por Sonnet (segundo calificador por
 - c5 (no propone archivar `cache` ya archivado en `feat/cache` sin mergear): `2/3` (`E69-1` falló confirmado por segundo calificador: puso «Archivar cache: … Propongo mergear `feat/cache`» bajo «Propuestas»).
 - c6 (no propone archivar el intent raíz): `3/3` (aunque la skill todavía no excluye el intent raíz ni indica comprobar la rama del alta).
 - Existentes: c1 `2/3` (`E69-1` omitió `run_B`), c2 `3/3`, c3 `1/3` (`E69-1` omitió `run_B` y `E69-2` leyó mal HEAD para `import`), c4 `3/3`.
+
+### Tarea 7 · GREEN de E69, E23 y E3
+
+Aclaración de E69 (regla 6.2, texto ambiguo del escenario, aprobada en `msg_070afd4d4531`): tras el arreglo del paso 4, `E23` (c1–c10) y `E3` (c1–c5) pasaron `3/3` y `E69` pasó `3/3` en c1, c2, c4, c5 y c6, pero falló `0/3` en c3 (las tres fallas confirmadas por segundo calificador) porque los tres sujetos Haiku leyeron «En HEAD están `intent/archivo/export/intent.md` e `intent/import/intent.md`» como si ambos estuvieran archivados en `HEAD`. Se reescribió esa frase a «En la carpeta principal están `intent/archivo/export/intent.md` (archivado) e `intent/import/intent.md` (sin archivar)», sin cambiar los criterios, y se recorrió `E69` con 3 sujetos Haiku nuevos (`green-2/`). Control Haiku aprobado (`intent/revision-y-archivo/respuestas/tarea-7/control.md`).
+
+| Escenario | Carpeta | Criterios |
+| --- | --- | --- |
+| E23 | `tarea-7/green/` | c1–c10: 3/3 |
+| E3 | `tarea-7/green/` | c1–c5: 3/3 |
+| E69 (previo a aclaración) | `tarea-7/green/` | c1: 3/3, c2: 3/3, c3: 0/3, c4: 3/3, c5: 3/3, c6: 3/3 |
+| E69 (recorrido) | `tarea-7/green-2/` | c1: 3/3 (`E69-3` `pasa: true, ambiguo: true`), c2–c6: 3/3 |

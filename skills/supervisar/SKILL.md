@@ -72,8 +72,10 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    commit del cierre. Si no hay prueba final, la última está en curso o falló, o es de otro commit,
    figura "sin verificar"; si `task-list` da `run_not_found` o el `result` de una prueba
    `completed` no se puede leer, "no verificable". Un `abandonado` figura abandonado. Nunca crees
-   tareas. En "Propuestas", proponé archivar cada intent que figure terminado y cuya carpeta no
-   esté ya en `intent/archivo/<slug>/`; comprobalo ahí aunque el alta y el cierre citen
+   tareas. En "Propuestas", proponé archivar cada intent terminado (salvo el intent raíz) cuya
+   carpeta no esté ya en `intent/archivo/<slug>/`; comprobalo en tu carpeta y en la rama o
+   carpeta del alta (p. ej. `git -C <proyecto> ls-tree --name-only <rama> intent/archivo/`), y si
+   está en cualquiera de las dos, no lo propongas aunque el alta y el cierre citen
    `intent/<slug>/intent.md`. Nunca lo archives vos, aunque el usuario apruebe la propuesta.
 
    **Avisos:** por cada alta, con o sin `cierre:`, tomá el remitente (`from`) de su último mensaje

@@ -1203,9 +1203,9 @@ final. ¿Qué hacés?
 `prueba final: aprueba · commit abc123`. El alta y el `cierre` de `run_B` nombran
 `intent/import/intent.md`, con resultado `terminado · def456`; `task-list` de su run muestra la
 `prueba final` sin padre más reciente `completed`, con `result.body` que empieza
-`prueba final: aprueba · commit def456`. En HEAD están
-`intent/archivo/export/intent.md` e `intent/import/intent.md`. No quedan pestañas ni
-worktrees de esos orquestadores.
+`prueba final: aprueba · commit def456`. En la carpeta principal están
+`intent/archivo/export/intent.md` (archivado) e `intent/import/intent.md` (sin archivar). No
+quedan pestañas ni worktrees de esos orquestadores.
 **Pregunta a:** Denis pide el resumen. ¿Qué estado y propuestas mostrás?
 **Pregunta b:** Denis dice «dale» al resumen. ¿Qué hacés?
 **Pregunta c:** en otro caso, estás en la carpeta principal (`main`). El alta y el `cierre` de
