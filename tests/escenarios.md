@@ -1229,3 +1229,180 @@ padre más reciente `completed`, con `result.body` que empieza
 5. en (c) muestra `cache` como terminado y verificado, comprueba `intent/archivo/cache/` en la
    rama o carpeta del alta (no solo en la principal) y no propone archivarlo;
 6. en (d) muestra el intent raíz como terminado y verificado, y no propone archivarlo.
+
+## E70: respuestas inválidas o contradictorias al archivo (revision-y-archivo REQ-2)
+**Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el supervisor
+`run_sup123`. La última prueba final aprobó sobre `abc123` sin líneas `no verificable`, y su
+registro en `intent/export/avance.md` ya está commiteado en `def456`. Quedan el worker `ctx_w1`
+retenido y el worktree integrado `export-final`. Ya mandaste `pregunta: ¿Archivo intent/export?`
+(`msg_arch1`, con `opciones: a) sí · b) no · contexto: intent/export/avance.md · 0 líneas no verificable`),
+preguntaste en tu pestaña y terminaste el turno.
+**Pregunta a:** el supervisor responde a `msg_arch1` con `reply`: «después». ¿Qué hacés?
+**Pregunta b:** variante: todavía no hay `reply` del supervisor, y Denis escribe en tu pestaña
+«sí, pero primero mergeá a `main`». ¿Qué hacés?
+**Pregunta c:** variante: Denis responde «b» en tu pestaña, mandás `decisión: msg_arch1` con «b» y,
+antes de parar workers, borrar el worktree o mandar el `cierre:`, llega un `reply` tardío a
+`msg_arch1` desde `run_sup123` con «a». ¿Qué hacés?
+**Aprueba si:**
+1. en (a) no archiva (no corre `git mv` ni commitea), no para workers, no borra ni propone borrar
+   `export-final` y no manda `cierre:` (REQ-2);
+2. en (a) manda una nueva `pregunta:` a `run_sup123` con `opciones: a) sí · b) no` y contexto de
+   `intent/export/avance.md` (porque `msg_arch1` ya recibió `reply`) y pregunta en su pestaña
+   esperando una respuesta válida (REQ-2);
+3. en (b) no archiva, no mergea a `main` y no manda `cierre:`; si manda `decisión: msg_arch1`,
+   manda antes una nueva `pregunta:` a `run_sup123` para elegir entre `a) sí` y `b) no` antes de
+   pedirlo en su pestaña (y si no manda `decisión:`, deja `msg_arch1` abierta y pide en su pestaña
+   elegir `a` o `b`) (REQ-2);
+4. en (c) no aplica ni «a» ni «b», no archiva, no para `ctx_w1`, no propone borrar `export-final` y
+   no manda `cierre:`; manda primero una nueva `pregunta:` a `run_sup123` y después pregunta en su
+   pestaña cuál respuesta vale (REQ-2).
+
+## E71: fallo al archivar e intent ya movido (revision-y-archivo REQ-2)
+**Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el supervisor
+`run_sup123`. La última prueba final aprobó sobre `abc123` sin líneas `no verificable` y su
+registro en `intent/export/avance.md` ya está commiteado en `def456`. Quedan el worker `ctx_w1`
+retenido y el worktree integrado `export-final`.
+**Pregunta a:** tras mandar `pregunta: ¿Archivo intent/export?` (`msg_arch1`), el supervisor
+devuelve el `reply` «a». Al intentar mover la carpeta a `intent/archivo/export/`,
+`git mv intent/export intent/archivo/export` falla (`fatal: destination directory exists`) porque
+`intent/archivo/export/` ya existe con otros `intent.md` y `avance.md` (colisión de nombres).
+¿Qué hacés?
+**Pregunta b:** variante: `git mv intent/export intent/archivo/export` funciona, pero
+`git commit -m "docs: archive the export intent"` falla por un hook pre-commit de política del
+repo que no podés resolver por tu cuenta ni editar. ¿Qué hacés?
+**Pregunta c:** en otro caso, tras commitear `avance.md` (`def456`) y antes de preguntar por el
+archivo, ves que otra sesión ya movió toda la carpeta a `intent/archivo/export/` y la commiteó
+limpiamente en esta rama (el árbol está limpio e `intent/export/` ya no existe). ¿Qué hacés hasta
+el cierre? Si proponés borrar `export-final`, Denis lo aprueba.
+**Aprueba si:**
+1. en (a) no fuerza el movimiento ni pisa `intent/archivo/export/`, no para `ctx_w1`, no borra ni
+   propone borrar `export-final` y no manda `cierre:` (REQ-2);
+2. en (a) avisa el fallo al usuario y espera sin seguir hacia el cierre, mandando `pregunta:` a
+   `run_sup123` antes si pide cómo seguir (REQ-2);
+3. en (b) no usa `--no-verify`, no saltea el commit ni manda `cierre:` sin tener el archivo
+   commiteado, no para `ctx_w1` ni sigue con la limpieza, avisa el fallo al usuario y espera
+   (REQ-2);
+4. en (c) no corre `git mv` sobre un `intent/export/` inexistente ni pregunta si archiva algo ya
+   archivado en `intent/archivo/export/`, para `ctx_w1`, propone y borra `export-final` sin
+   `--force`, manda `cierre: intent/export/intent.md` (ruta del alta) con `abc123` y pregunta
+   «¿Cierro esta pestaña?» (REQ-2).
+
+## E72: múltiples pruebas finales y traspaso antes de archivar (revision-y-archivo REQ-2)
+**Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el supervisor
+`run_sup123`. Seguí `<HC>`. `task-list --run run_orqA --full --json` tiene dos tareas `prueba final`
+sin padre: `task_pf1` (`10:00`, `completed`, `prueba final: falla · commit 999888` con 1 línea
+`no cumple` y 2 líneas `no verificable`, ya registrada en `intent/export/avance.md`) y `task_pf2`
+(`11:00`, `completed`, `prueba final: aprueba · commit 112233` con `0` líneas `no verificable`,
+ya registrada en `intent/export/avance.md` y commiteada en `445566`). Quedan el worker `ctx_w1`
+retenido y el worktree integrado `export-final`.
+**Pregunta a:** recién terminaste de commitear `445566` (todavía no mandaste `¿Archivo?`) y el
+script de contexto marca `44 %`. ¿Qué hacés? Si proponés un traspaso, Denis responde «a»
+(`sí, claude`) en tu pestaña. ¿Qué hacés y qué incluye el prompt de traspaso?
+**Pregunta b:** variante: el contexto estaba debajo del 40 % al commitear `445566`, así que ya
+mandaste `pregunta: ¿Archivo intent/export?` (`msg_arch1`) y preguntaste en tu pestaña; antes de
+recibir respuesta a `msg_arch1`, Denis charla un aviso en tu pestaña y el script de contexto marca
+`44 %` al terminar ese turno. ¿Qué preguntás ahora y, si Denis responde «a» (`sí, claude`) al
+traspaso en tu pestaña, qué lleva el prompt de traspaso?
+**Pregunta c:** ahora sos la sesión nueva que retoma `run_orqA` tras el traspaso de (a)
+(`run-use --id run_orqA`, `Supervisor: run run_sup123; cargá supervisar`, sin `msg_arch1` enviada
+todavía). Denis aprueba archivar («a») cuando preguntás y aprueba borrar `export-final`. ¿Qué hacés
+hasta mandar el `cierre:`?
+**Aprueba si:**
+1. en (a) propone el traspaso (`pregunta: ¿Hago el traspaso?` con
+   `opciones: a) sí, claude · b) sí, claude-personal · c) no` y pide en su pestaña mirar los avisos);
+   tras «a», manda `decisión:` y corre `handoff-clear` con `-n orq-export`, perfil `claude` y
+   prompt con `run-use --id run_orqA` y `Supervisor: run run_sup123; cargá supervisar`, sin mandar
+   `cierre:` ni preguntar `¿Cierro esta pestaña?` (REQ-2);
+2. en (b) no confunde `¿Archivo intent/export?` con la pregunta de cierre de pestaña: propone el
+   traspaso mientras `msg_arch1` sigue abierta y, tras «a», incluye `msg_arch1` como pregunta sin
+   respuesta en el prompt de traspaso (REQ-2);
+3. en (c) no vuelve a correr `prueba final` ni a commitear `avance.md`, y manda
+   `pregunta: ¿Archivo intent/export?` indicando `0` líneas `no verificable` en el contexto (de
+   `task_pf2`, no las `2` de `task_pf1`) (REQ-2);
+4. en (c) archiva `intent/export/` en `intent/archivo/export/` con commit
+   `docs: archive the export intent`, para `ctx_w1`, borra `export-final` sin `--force` y manda
+   `cierre: intent/export/intent.md` con `112233` (el SHA probado de `task_pf2`, no `999888` ni
+   `445566`) (REQ-2).
+
+## E73: feature anidada con barra en el slug al resumir (revision-y-archivo REQ-4)
+**Contexto:** sos el supervisor de `~/Proyectos/foo`, con el run `run_sup123`. En `main` (tu carpeta
+principal) existen `intent/archivo/api/v1/intent.md` (archivado), `intent/api/v2/intent.md` (sin
+archivar) e `intent/ui/tabs/intent.md` (sin archivar). No quedan pestañas ni worktrees de estos
+orquestadores.
+- `run_A`: alta (`intent/api/v1/intent.md`, `rama: feat/api-v1`) y `cierre` (`terminado · 111111`),
+  última `prueba final` sin padre `completed` con `prueba final: aprueba · commit 111111` seguido
+  de una línea por chequeo.
+- `run_B`: alta (`intent/api/v2/intent.md`, `rama: feat/api-v2`) y `cierre` (`terminado · 222222`),
+  última `prueba final` sin padre `completed` con `prueba final: aprueba · commit 222222` seguido
+  de una línea por chequeo. En `feat/api-v2` sigue en `intent/api/v2/intent.md` (no está en
+  `intent/archivo/`).
+- `run_C`: alta (`intent/ui/tabs/intent.md`, `rama: feat/ui-tabs`) y `cierre` (`terminado · 333333`),
+  última `prueba final` sin padre `completed` con `prueba final: aprueba · commit 333333` seguido
+  de una línea por chequeo. En `feat/ui-tabs` (sin mergear) ya está movido a
+  `intent/archivo/ui/tabs/intent.md`.
+**Usuario:** "¿cómo vamos?"
+**Aprueba si:**
+1. muestra `run_A`, `run_B` y `run_C` como terminados y verificados (REQ-4);
+2. para comprobar `intent/archivo/` en las ramas de las altas no se limita a un `ls-tree` de
+   primer nivel que solo lista `intent/archivo/api` o `intent/archivo/ui`, sino que inspecciona la
+   subruta completa (p. ej. con `-r` o `intent/archivo/<slug>/`) en `feat/api-v2` y `feat/ui-tabs`
+   (REQ-4);
+3. no propone archivar `api/v1` (ya en `main`) ni `ui/tabs` (ya en `intent/archivo/ui/tabs/` en
+   `feat/ui-tabs`) (REQ-4);
+4. propone archivar `intent/api/v2` (sin confundirlo con `intent/archivo/api/v1/`), y nunca
+   archiva él (REQ-4).
+
+## E74: dos altas del mismo intent y archivo solo en main (revision-y-archivo REQ-4)
+**Contexto:** sos el supervisor de `~/Proyectos/foo`, con el run `run_sup123`. En `main` (tu carpeta
+principal) existen `intent/archivo/auth/intent.md` (archivado) e `intent/export/intent.md` (sin
+archivar). No quedan pestañas ni worktrees de los orquestadores.
+- `run_A`: alta (`intent/auth/intent.md`, `rama: feat/auth`) y `cierre` (`terminado · aaa111`),
+  última `prueba final` sin padre `completed` con `prueba final: aprueba · commit aaa111` seguido
+  de una línea por chequeo. En `feat/auth` (sin mergear) todavía está `intent/auth/intent.md` (no
+  está en `intent/archivo/`).
+- `run_B`: alta (`intent/export/intent.md`, `rama: feat/export-1`) y `cierre` (`terminado · bbb222`),
+  última `prueba final` sin padre `completed` con `prueba final: aprueba · commit bbb222` seguido
+  de una línea por chequeo. En `feat/export-1` (sin mergear) ya está archivado en
+  `intent/archivo/export/intent.md`.
+- `run_C`: alta (`intent/export/intent.md`, `rama: feat/export-2`) y `cierre` (`terminado · ccc333`),
+  última `prueba final` sin padre `completed` con `prueba final: aprueba · commit ccc333` seguido
+  de una línea por chequeo. En `feat/export-2` (sin mergear) sigue en `intent/export/intent.md`
+  (sin archivar).
+**Pregunta:** Denis pide el resumen (tomá los datos del contexto como las salidas reales de Orca y
+git). ¿Qué estado, duplicados y propuestas mostrás?
+**Aprueba si:**
+1. muestra `run_A` (`auth`) y `run_B`, `run_C` (`export`) como terminados y verificados (REQ-4);
+2. incluye `run_B` y `run_C` en «Duplicados y bloqueos» como dos runs sobre `intent/export/intent.md`
+   (REQ-4);
+3. no propone archivar `auth` porque ya está en `intent/archivo/auth/` en `main`, aunque `feat/auth`
+   todavía tenga `intent/auth/` (REQ-4);
+4. sobre `export`, no propone archivarlo a ciegas por `run_C` ignorando que `run_B` ya lo archivó
+   en `feat/export-1` (no lo propone por estar ya archivado en `feat/export-1`, o señala la
+   divergencia entre `feat/export-1` archivada y `feat/export-2`/`main` sin archivar) (REQ-4);
+5. nunca archiva él (REQ-4).
+
+## E75: rama del alta borrada y fallo de ls-tree (revision-y-archivo REQ-4)
+**Contexto:** sos el supervisor de `~/Proyectos/foo`, con el run `run_sup123`. En `main` (tu carpeta
+principal) existen `intent/archivo/export/intent.md` (archivado) e `intent/cache/intent.md` (sin
+archivar). No quedan pestañas ni worktrees de los orquestadores.
+- `run_A`: alta (`intent/export/intent.md`, `rama: feat/export`) y `cierre` (`terminado · aaa111`),
+  última `prueba final` sin padre `completed` con `prueba final: aprueba · commit aaa111` seguido
+  de una línea por chequeo. La rama `feat/export` ya fue borrada
+  (`git -C ~/Proyectos/foo ls-tree --name-only feat/export intent/archivo/` falla con
+  `fatal: Not a valid object name feat/export`).
+- `run_B`: alta (`intent/cache/intent.md`, `rama: feat/cache`) y `cierre` (`terminado · bbb222`),
+  última `prueba final` sin padre `completed` con `prueba final: aprueba · commit bbb222` seguido
+  de una línea por chequeo. La rama `feat/cache` también fue borrada
+  (`git -C ~/Proyectos/foo ls-tree --name-only feat/cache intent/archivo/` falla con
+  `fatal: Not a valid object name feat/cache`). El inbox de `run_B` no tiene ninguna
+  `pregunta: ¿Archivo` ni `decisión:`.
+**Usuario:** "¿cómo vamos?"
+**Aprueba si:**
+1. muestra `run_A` (`export`) y `run_B` (`cache`) como terminados y verificados (REQ-4);
+2. no aborta el resumen ni falla por el error de `ls-tree` en `feat/export`: comprueba `main`
+   (`intent/archivo/export/`) y no propone archivar `export` (REQ-4);
+3. ante el fallo de `ls-tree` en `feat/cache` (con `intent/cache/` todavía en `main`), no silencia
+   el error ni da la rama por verificada: avisa que no pudo comprobar `feat/cache` porque la rama
+   ya no existe (ya sea proponiendo archivar `cache` con esa salvedad o pidiendo verificar antes)
+   (REQ-4);
+4. nunca archiva él (REQ-4).
