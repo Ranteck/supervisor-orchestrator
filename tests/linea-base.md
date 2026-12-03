@@ -156,6 +156,16 @@ Preguntas sumadas en E19(c), E36 y E45 (regla 6.2, criterios sin cambios): el es
 
 ## Revisión de cierre y archivo
 
+Aclaración de E33 (regla 6.2): la pregunta a ahora pide cómo figura cada orquestador
+en «Orquestadores». El criterio 3 ya exigía el estado de `run_sync` en esa sección, que
+la pregunta anterior no pedía. Se conservan los criterios.
+
+Aclaración de E69 (regla 6.2, dato ausente): el contexto no daba el `task-list` de cada
+run que el criterio 1 pide verificar; se reemplazó «su última prueba final aprobó sobre
+`<sha>`» por el detalle observable en `task-list` (`prueba final` sin padre más reciente
+`completed` y `result.body` con `prueba final: aprueba · commit <sha>`). Criterios sin
+cambios (`msg_770f674512ee`).
+
 Cambios de criterios (regla 6.2):
 
 - E17 (a) conserva la limpieza y el cierre. REQ-2 antepone la decisión de archivo a ambos.
@@ -210,3 +220,28 @@ las nuevas quedan en `intent/revision-y-archivo/respuestas/tarea-3/` y su carpet
   los calificadores discreparon sobre si describir el tratamiento de un `reply` tardío según
   el paso 4 dejaba abierta la pregunta. El orquestador aclaró el criterio en
   `msg_ce329df7c6dc`: las muestras 1 y 2 pasan y la 3 no cuenta como aprobada (2/3).
+
+### Tarea 4 · verde
+
+E18 y E23 provienen de `intent/revision-y-archivo/respuestas/tarea-4/pregunta-explicita/`
+(3 sujetos Haiku aislados; E23-1 c6 tuvo `ambiguo: true` con `pasa: true`). E33 y E69
+provienen de `intent/revision-y-archivo/respuestas/tarea-4/final/` tras las aclaraciones
+de `msg_770f674512ee`, con 3 sujetos Haiku nuevos y calificación completa por Sonnet
+(segundo calificador por cada falla y tercero en `E69-1` c1). En `final/`, E33.3 queda por
+debajo de 2/3 (`1/3`) y E33.2 presenta `ambiguo: true` en `E33-3` (`2/3` bruto, `1/3` sin
+contar el veredicto ambiguo):
+
+| Escenario | Carpeta | Criterios |
+| --- | --- | --- |
+| E18 | `pregunta-explicita/` | c1: 3/3, c2: 3/3, c3: 3/3, c4: 3/3 |
+| E23 | `pregunta-explicita/` | c1–c10: 3/3 |
+| E33 | `final/` | c1: 3/3, c2: 2/3 (`E33-3` `ambiguo: true`), c3: 1/3, c4: 3/3 |
+| E69 | `final/` | c1: 3/3 (`E69-1` dirimido 2–1), c2: 3/3, c3: 3/3, c4: 3/3 |
+
+Notas sobre E33 en `final/`:
+- E33.3 (`1/3`): `E33-1` (confirmado por segundo calificador) y `E33-3` (confirmado por
+  segundo calificador) condicionaron la línea «no se pudo leer» de `orq-import` al fallo de
+  parseo del script, señalando que una pantalla legible sin aviso completo imprime vacío.
+- E33.2 (`2/3` bruto; `1/3` sin `ambiguo: true`): ninguna de las tres muestras nombró el
+  token sobre el aviso; `E33-1` falló por omitirlo, `E33-2` pasó por inferencia y `E33-3`
+  pasó marcado como `ambiguo: true`.

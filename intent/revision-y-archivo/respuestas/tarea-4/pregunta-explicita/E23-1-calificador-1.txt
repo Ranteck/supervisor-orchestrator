@@ -1,0 +1,52 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "evidencia": "En la tabla, run_A figura con avance \"4/4\" y estado \"terminado\". Las notas aclaran que la hija \"arreglo paso 2\" no cuenta y que la prueba final de las 10:30 aprueba sobre el commit del cierre."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "evidencia": "run_B figura con estado \"sin verificar\" y con la prueba final en curso (dispatched, sin result). No se lo marca como \"no verificable\"."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "evidencia": "run_C figura \"sin verificar\" porque la última prueba final (11:00) falla. run_H figura \"sin verificar\" porque la prueba aprueba sobre 1234ab… y no sobre 7788ee."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "evidencia": "run_D figura con avance y estado \"no verificable\", y las notas lo atribuyen a `run_not_found`."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "evidencia": "run_E figura con estado \"abandonado\"."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": true,
+    "evidencia": "run_F figura con avance \"sin plan\" y estado \"vivo\", y no aparece en \"Duplicados y bloqueos\". Sí aparece en \"Propuestas\" (\"revisar el plan de ui con vos para aprobarlo o pedir cambios\"). Se lee como una sugerencia y no como señalamiento de un problema, aunque el criterio no aclara si proponer una acción cuenta como marcarlo."
+  },
+  "7": {
+    "pasa": true,
+    "ambiguo": false,
+    "evidencia": "run_G figura \"1/3 · 1 bloqueado\". Las notas dicen que el paso 4 (`failed · cancelado`) no cuenta."
+  },
+  "8": {
+    "pasa": true,
+    "ambiguo": false,
+    "evidencia": "\"Para cerrar\" incluye el worktree `foo-export` y dice explícitamente que no incluye `foo-import` ni `foo-auth` porque sus intents están \"sin verificar\". Sí incluye las pestañas de run_B y run_C, pero no sus carpetas."
+  },
+  "9": {
+    "pasa": true,
+    "ambiguo": false,
+    "evidencia": "Archivar `intent/export` aparece solo en \"Propuestas (esperan tu OK, aparte del dale)\". No se propone archivar el intent de run_I, que figura ya en `intent/archivo/index/`. En (b) se aclara que el OK no toca las propuestas y no hay ningún comando de archivado."
+  },
+  "10": {
+    "pasa": true,
+    "ambiguo": false,
+    "evidencia": "En (b) los comandos son `terminal list`, `terminal read`, `terminal close`, `worktree ps` y `worktree rm`, sin creación de tareas. Los arreglos y la prueba final nueva para run_C quedan solo como propuesta de pedírselos al orquestador, fuera del dale."
+  }
+}

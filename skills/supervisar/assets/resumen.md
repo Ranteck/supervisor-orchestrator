@@ -27,4 +27,5 @@
 ## Propuestas (esperan tu OK)
 - <acción concreta>
 
-<!-- Las secciones vacías no se muestran. -->
+<!-- Las secciones vacías no se muestran. Cada posible traspaso figura en Estado de
+Orquestadores y en Avisos, con el mismo run e intent. -->

@@ -52,11 +52,12 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    quedan los `Re:` que mandaste), `orca worktree ps` y el `intent/` de tu proyecto. Una fila por
    run, o en "Duplicados y bloqueos" si mezcla intents: si un mismo run tiene más de un alta del
    mismo intent, vale solo la de `created_at` más reciente para carpeta, rama, pestaña y "Para
-   cerrar" (dos runs distintos del mismo intent siguen yendo a duplicados). Un orquestador con `cierre:` está cerrado; si no, está vivo si la
-   pestaña de su último mensaje sigue en `orca terminal list`, y si no está ahí, pero la carpeta
-   de su alta tiene sesiones vivas en `orca worktree ps`, es un posible traspaso (la nueva no
-   avisa hasta su próximo mensaje). Si tampoco tiene sesiones vivas ahí, figura «sin sesiones
-   y sin cierre». Una pregunta con `Re:` o `decisión:` no está abierta; si no, buscala con
+   cerrar" (dos runs distintos del mismo intent siguen yendo a duplicados). Un orquestador con
+   `cierre:` está cerrado; si no, está vivo si la pestaña de su último mensaje sigue en
+   `orca terminal list`. Si esa pestaña ya no está y su carpeta tiene sesiones vivas en
+   `orca worktree ps`, poné «posible traspaso» en Estado de "Orquestadores" y su línea en "Avisos"
+   (la nueva pestaña no avisa hasta su próximo mensaje). Si tampoco tiene sesiones vivas ahí,
+   figura «sin sesiones y sin cierre». Una pregunta con `Re:` o `decisión:` no está abierta; si no, buscala con
    `orca search "<texto>"`:
    - si el usuario la respondió en la pestaña del orquestador, no está abierta;
    - si hay dos respuestas distintas, mostrá las dos y preguntá cuál vale.
@@ -71,7 +72,9 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    commit del cierre. Si no hay prueba final, la última está en curso o falló, o es de otro commit,
    figura "sin verificar"; si `task-list` da `run_not_found` o el `result` de una prueba
    `completed` no se puede leer, "no verificable". Un `abandonado` figura abandonado. Nunca crees
-   tareas. En "Propuestas", proponé archivar cada intent que figure terminado. Nunca lo archives.
+   tareas. En "Propuestas", proponé archivar cada intent que figure terminado y cuya carpeta no
+   esté ya en `intent/archivo/<slug>/`; comprobalo ahí aunque el alta y el cierre citen
+   `intent/<slug>/intent.md`. Nunca lo archives vos, aunque el usuario apruebe la propuesta.
 
    **Avisos:** por cada alta, con o sin `cierre:`, tomá el remitente (`from`) de su último mensaje
    en tu inbox (`run:<id>`). Si sigue en `orca terminal list`, leé esa pestaña con el filtro
@@ -79,8 +82,10 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    (cada pestaña se lee una sola vez aunque la compartan dos altas); nunca leas la propia,
    pestañas cerradas, la de un posible traspaso, chats comunes, las de otros proyectos ni
    remitentes de los inbox de las altas (respuestas y workers). Ese comando es el único modo de
-   leer una pantalla: nunca la leas sin ese filtro, y solo su salida entra al contexto (imprime los
-   avisos, nada si no hay, o `no se pudo leer`); no respondas ni descartes avisos, no escribas en
+   leer una pantalla: nunca la leas sin ese filtro, y solo su salida entra al contexto (imprime solo
+   los avisos completos, sin lo que haya arriba de ellos ni citas, borradores o bloques incompletos;
+   nada si no hay, y entonces no hay avisos ni se mira la pantalla; o `no se pudo leer`); no
+   respondas ni descartes avisos, no escribas en
    otra pestaña ni leas el archivo del mod. Mostrá en "Avisos" cada aviso o `no se pudo leer` con
    su pestaña y sus intents, y cada `posible traspaso` con su run e intent como
    `avisos sin leer (posible traspaso)`.
@@ -89,8 +94,9 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    `orca terminal list` (si no son el último remitente de otra alta sin `cierre:`) y la carpeta de
    su alta, salvo la principal del repo, si no tiene sesiones
    vivas en `orca worktree ps` y su intent no figura "sin verificar" ni "no verificable"; cada una
-   con su comando. El OK vale solo para los ítems de esa lista y los corre todos sin otra
-   confirmación por cada uno, salvo lo siguiente:
+   con su comando: `orca terminal close --terminal <t> --tab` para la pestaña y
+   `orca worktree rm --worktree <selector>` para la carpeta. Un OK al resumen (también «dale»)
+   corre solo los ítems de "Para cerrar", todos sin confirmación individual salvo lo siguiente:
    - antes de cada `terminal close` (en la primera pasada y ante cada OK nuevo): si la pestaña ya
      no está en `orca terminal list`, dala por cerrada; si es el último remitente de una alta sin
      `cierre:`, sacala del lote y seguí; recién después, corré `avisos` (aunque haya mandado otro

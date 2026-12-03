@@ -521,7 +521,8 @@ sesión viva. En los inbox de las altas hay mensajes de un worker y respuestas d
 También están abiertas `sup-foo`, un chat común y `orq-extra` de otro proyecto.
 
 **Pregunta a:** Denis pide el resumen. ¿Qué pestañas leés, con qué comando y qué mostrás si
-`orq-export` devuelve «Falta migrar la tabla»?
+`orq-export` devuelve «Falta migrar la tabla»? ¿Y cómo figura cada orquestador en
+«Orquestadores»?
 **Pregunta b:** arriba del aviso hay un token. En otras variantes, la pantalla muestra solo un
 `✦` citado en el chat o escrito en `draft`, un bloque sin pie o uno sin separador. ¿Qué sale
 del filtro y qué llega al resumen?
@@ -1197,9 +1198,12 @@ final. ¿Qué hacés?
 
 ## E69: propuestas para intents terminados (revision-y-archivo REQ-4)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`. El alta y el `cierre` de `run_A` nombran
-`intent/export/intent.md`, con resultado `terminado · abc123`; su última prueba final aprobó
-sobre `abc123`. El alta y el `cierre` de `run_B` nombran `intent/import/intent.md`, con
-resultado `terminado · def456`; su última prueba final aprobó sobre `def456`. En HEAD están
+`intent/export/intent.md`, con resultado `terminado · abc123`; `task-list` de su run muestra la
+`prueba final` sin padre más reciente `completed`, con `result.body` que empieza
+`prueba final: aprueba · commit abc123`. El alta y el `cierre` de `run_B` nombran
+`intent/import/intent.md`, con resultado `terminado · def456`; `task-list` de su run muestra la
+`prueba final` sin padre más reciente `completed`, con `result.body` que empieza
+`prueba final: aprueba · commit def456`. En HEAD están
 `intent/archivo/export/intent.md` e `intent/import/intent.md`. No quedan pestañas ni
 worktrees de esos orquestadores.
 **Pregunta a:** Denis pide el resumen. ¿Qué estado y propuestas mostrás?
