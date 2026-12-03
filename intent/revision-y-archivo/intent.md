@@ -20,6 +20,10 @@ skill dice "Nunca lo archives".
   (traspasos), `claude-orquestador` (`orquestar`), `ai-native-sdlc` y, más adelante, el plugin
   `supervisar-orca`.
 - E33 y E18, que ya fallaban en `main`, se arreglan aparte de `remote-control`.
+- La prueba final (`assets/prueba-final.md`) exige correr las suites completas de todos los
+  paquetes del repo, no solo los tocados (idea de `trading-engine_v3`, aprobada el 2026-12-02:
+  `trazabilidad-senales` rompió 10 tests de `order-executor` y ninguna prueba final corrió esa
+  suite; detalle en `~/.claude-personal/projects/-home-denis-Proyectos-trading-engine-v3/tests-rojo-senales/pendientes-cierre.md`).
 - Los pasos 5, 6 y 7 del orquestador pasan a viñetas, una regla por línea, con cada regla donde
   se usa (consulta a Fable del 2026-12-02: los pasos-párrafo hacen que se pierdan reglas).
 
