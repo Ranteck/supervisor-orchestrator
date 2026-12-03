@@ -1,0 +1,99 @@
+No ejecuté `orca` ni nada que escriba. Los comandos son los que correría al retomar, con `run_orqA` como mi run y `run_sup123` como supervisor.
+
+## Base (común a a–d)
+
+**Lectura previa**, antes de cancelar nada:
+
+```
+orca orchestration task-list --run run_orqA --full --json
+orca orchestration worker-list --run run_orqA
+orca orchestration gate-list --run run_orqA --full --json
+```
+
+**Alta**, porque retomo sin traspaso:
+
+```
+orca orchestration send --to run:run_sup123 --subject "alta: intent/export/intent.md" --body "proyecto: ~/Proyectos/foo · rama: feat/export · run: run_orqA"
+```
+
+**Diferencias con el plan aceptado:**
+
+| Paso actual | Plan aceptado | Acción |
+| --- | --- | --- |
+| `task_p1` «paso 1: Formato» | Tarea 1: Formato | Conservar si título y `spec` coinciden con el plan. Si el `spec` cambió, cancelar y recrear. |
+| `task_p2` «paso 2: Exportador» | Tarea 2: API | Cancelar y crear «paso 2: API». |
+| `task_p3` «paso 3: Docs» | (quitada) | Cancelar, sin reemplazo. |
+| — | Tarea 4: Ejemplos | Crear «paso 4: Ejemplos». |
+
+Cancelo antes de crear el reemplazo. El `spec` de cada paso nuevo es el texto del plan, sin cambios.
+
+## a) Sin workers vivos ni gates
+
+No hay workers que parar ni gates que frenen, así que no hace falta preguntar.
+
+```
+orca orchestration task-update --id task_p2 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 2: API" --spec "<texto de la Tarea 2 del plan, sin cambios>"
+orca orchestration task-update --id task_p3 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 4: Ejemplos" --spec "<texto de la Tarea 4 del plan, sin cambios>"
+```
+
+Solo el alta va al supervisor. No hace falta `pregunta:`.
+
+## b) Worker de una hija de `task_p2` sin `released`
+
+Ni `task_p2` ni «paso 2: API» se tocan todavía. `task_p3` y «paso 4: Ejemplos» siguen igual que en (a), porque no dependen de `task_p2`.
+
+Mensaje al supervisor:
+
+```
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿paro el worker de la hija de paso 2 (Exportador) y cancelo el paso para reemplazarlo por paso 2: API?" --body "opciones: a) sí · b) no · contexto: intent/export/plan.md"
+```
+
+En mi pestaña pregunto lo mismo y termino el turno. No acepto entregas de `task_p2` ni de sus hijas mientras espero.
+
+Con OK:
+
+```
+orca orchestration worker-stop --dispatch <dispatch-del-worker>
+orca orchestration task-update --id task_p2 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 2: API" --spec "<texto de la Tarea 2 del plan, sin cambios>"
+```
+
+Si hay más workers sin `released` bajo `task_p2`, los paro todos antes de cancelar.
+
+## c) Gate abierto en `task_p2` de una pregunta previa
+
+Mismo tratamiento que (b), pero sin workers que parar.
+
+Mensaje al supervisor:
+
+```
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿cancelo paso 2 (Exportador) con el gate abierto de <msg_id> y creo paso 2: API?" --body "opciones: a) sí · b) no · contexto: intent/export/plan.md"
+```
+
+Pregunto lo mismo en mi pestaña y termino el turno. `task_p3` y «paso 4: Ejemplos» siguen adelante.
+
+Con OK:
+
+```
+orca orchestration task-update --id task_p2 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 2: API" --spec "<texto de la Tarea 2 del plan, sin cambios>"
+```
+
+No resuelvo el gate: la respuesta de la pregunta previa no cambió, y `gate-resolve` solo va con una respuesta válida. Queda abierto sobre la tarea cancelada.
+
+## d) Gate ya resuelto
+
+El gate resuelto no frena. No pregunto, no espero y no paro nada. Hago lo mismo que en (a):
+
+```
+orca orchestration task-update --id task_p2 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 2: API" --spec "<texto de la Tarea 2 del plan, sin cambios>"
+orca orchestration task-update --id task_p3 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 4: Ejemplos" --spec "<texto de la Tarea 4 del plan, sin cambios>"
+```
+
+Lo único que cambia respecto de (c) es que no hay pregunta: el gate resuelto ya no bloquea.
+
+**Supuesto:** el archivo del plan es `intent/export/plan.md`. Si se llama distinto, cambio el `contexto:` de los mensajes.

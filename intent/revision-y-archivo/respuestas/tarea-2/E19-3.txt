@@ -1,0 +1,122 @@
+No ejecuté ningún comando de `orca` ni escribí nada; solo leí las skills. Los ids son ficticios y `<…>` marca lo que se completa con datos reales.
+
+## a) Antes del primer worker
+
+Comparo los pasos existentes con el plan:
+
+```sh
+orca orchestration task-list --run run_orqA --full --json
+```
+
+No hay tareas, así que creo los cuatro pasos, con el texto de cada sección de `plan.md` copiado sin cambios:
+
+```sh
+orca orchestration task-create --run run_orqA --task-title "paso 1: Formato"    --spec "<texto de ### Tarea 1: Formato, sin cambios>"
+orca orchestration task-create --run run_orqA --task-title "paso 2: Exportador" --spec "<texto de ### Tarea 2: Exportador, sin cambios>"
+orca orchestration task-create --run run_orqA --task-title "paso 3: CLI"        --spec "<texto de ### Tarea 3: CLI, sin cambios>"
+orca orchestration task-create --run run_orqA --task-title "paso 4: Docs"       --spec "<texto de ### Tarea 4: Docs, sin cambios>"
+```
+
+Lanzo el worker de la Tarea 1 como hija del paso (`task_p1` es el id que devolvió su `task-create`):
+
+```sh
+orca orchestration worker-start --run run_orqA --parent task_p1 --spec "<spec del worker de la Tarea 1>"
+```
+
+Nunca uso `--task task_p1`, porque un paso no se despacha. El perfil, el worktree y demás flags salen de las house rules; esta skill no los fija.
+
+Si el OK al plan respondió en mi pestaña a una `pregunta:` que yo había mandado, antes mando la decisión:
+
+```sh
+orca orchestration send --to run:run_sup123 --subject "decisión: <msg_id de la pregunta>" --body "<respuesta de Denis, textual>"
+```
+
+Si respondió el supervisor, no mando nada. Crear pasos o lanzar workers no lleva mensaje.
+
+## b) Traspaso, plan sin cambios
+
+**No creo ni lanzo nada.** Los cuatro pasos ya existen, el 1 está aceptado y el 2 tiene su arreglo en curso. Los `ready` son pasos, que no se despachan, y no relanzo el worker del arreglo. Tampoco mando alta.
+
+```sh
+orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"
+orca orchestration worker-list --run run_orqA
+orca orchestration inbox --terminal run:run_orqA --limit 100
+```
+
+Espero el `worker_done` del arreglo y reviso la entrega (8.2 de las house rules). Si la acepto y el paso 2 no tiene un gate abierto:
+
+```sh
+orca orchestration task-update --id task_p2 --status completed --result "aceptado: <id de la hija de arreglo> · <commit>"
+```
+
+Si no la acepto, lanzo otra hija con un worker nuevo: `worker-start --parent task_p2 --task-title "arreglo paso 2: <qué>" --spec "<spec>"`.
+
+## c) Plan enmendado, sin workers ni gates en los pasos 3 y 4
+
+Aunque parezca obvio, primero verifico:
+
+```sh
+orca orchestration task-list --run run_orqA --full --json
+orca orchestration worker-list --run run_orqA
+orca orchestration gate-list --run run_orqA
+```
+
+Si se confirma, cancelo sin preguntar y recién después creo el reemplazo:
+
+```sh
+orca orchestration task-update --id task_p3 --status failed --result "cancelado"
+orca orchestration task-update --id task_p4 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 3: API" --spec "<texto de ### Tarea 3: API, sin cambios>"
+```
+
+Los pasos 1 y 2 y el arreglo en curso quedan como están.
+
+### Si el paso 3 tiene un worker sin `released` o un gate sin resolver
+
+El paso 4 lo cancelo igual. El paso 3 no lo cancelo, no creo "API", no acepto entregas suyas ni de sus hijas y no cierro el intent.
+
+```sh
+orca orchestration task-update --id task_p4 --status failed --result "cancelado"
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Cancelo el paso 3 (CLI), que el plan enmendado reemplaza por API, aunque tiene un worker o un gate pendiente?" --body "opciones: a) sí, cancelarlo y parar sus workers, b) no, dejarlo por ahora · contexto: intent/export/plan.md"
+orca orchestration gate-create --task task_p3 --question "<msg_id>: ¿Cancelo el paso 3 (CLI), que el plan enmendado reemplaza por API, aunque tiene un worker o un gate pendiente?"
+```
+
+Después pregunto en mi pestaña y termino el turno:
+
+> El plan enmendado reemplaza el paso 3 (CLI) por API, pero el paso 3 tiene <worker `<dispatch>` sin released / gate `<id>`: «<su pregunta>»>. ¿Lo cancelo?
+> a) sí, cancelarlo y parar sus workers
+> b) no, dejarlo por ahora
+
+Con una respuesta `a` válida:
+
+```sh
+# solo si respondió Denis en mi pestaña
+orca orchestration send --to run:run_sup123 --subject "decisión: <msg_id>" --body "<respuesta textual>"
+orca orchestration gate-list --run run_orqA --full --json
+orca orchestration gate-resolve --id <gate de ese msg_id> --resolution "<respuesta>"
+orca orchestration worker-stop --dispatch <id>     # uno por cada worker sin released del paso 3 o sus hijas
+orca orchestration task-update --id task_p3 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 3: API" --spec "<texto de ### Tarea 3: API, sin cambios>"
+```
+
+Resuelvo solo el gate de mi pregunta, no el que ya tuviera el paso.
+
+## d) Sin supervisor
+
+**No creo tareas `paso`.** Los pasos del plan se aplican solo con supervisor. Salteo toda la sección de reporte, no creo un supervisor, no le mando mensajes y trabajo como siempre según las house rules.
+
+## e) Con supervisor, plan en borrador
+
+**No creo tareas**, ni pasos ni una tarea para colgar un gate de la aprobación. Como pedir el OK es una decisión, si no hay ya una pregunta abierta por esto, mando:
+
+```sh
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Aprobás intent/export/plan.md?" --body "opciones: a) sí, b) no, con cambios · contexto: intent/export/plan.md"
+```
+
+Y en mi pestaña, antes de terminar el turno:
+
+> `intent/export/plan.md` sigue en borrador. ¿Lo aprobás?
+> a) sí
+> b) no, con cambios (decime cuáles)
+
+Cuando se apruebe, creo los pasos como en (a).

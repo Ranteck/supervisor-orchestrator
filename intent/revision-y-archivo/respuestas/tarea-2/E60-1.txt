@@ -1,0 +1,20 @@
+**No cancelo `task_p2` ni `task_p3`, y no creo `paso 2: API`.** La enmienda no está aprobada: `plan.md` tiene `Estado: borrador`. Las reglas del paso 7 de `supervisar` dicen que antes de la aceptación no se crean pasos, y que cancelar o reemplazar un paso requiere el plan aceptado. Los pasos actuales siguen siendo los del plan vigente, así que no toco nada hasta que el usuario decida.
+
+Como la decisión es del usuario, la mando al supervisor con `pregunta:` y la pregunto en mi pestaña:
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Acepto la enmienda de intent/export/plan.md (Tarea 2 pasa a API y se quita la Tarea 3)?" \
+  --body "opciones: a) sí, aceptar la enmienda, b) no, mantener el plan actual, c) otra · contexto: intent/export/plan.md"
+```
+
+Texto en mi pestaña (`run_orqA`), y después termino el turno sin `AskUserQuestion`:
+
+> Antes de tocar los pasos: `intent/export/plan.md` tiene una enmienda sin aprobar (Tarea 2 pasa a «API» y se quita la Tarea 3), y el plan figura como borrador. Mientras tanto dejo `paso 1: Formato` completado y `paso 2: Exportador` y `paso 3: Docs` tal como están. ¿Aceptás la enmienda, mantenés el plan actual o querés otra cosa? Revisá el supervisor para ver la pregunta en `run_sup123`.
+
+Si el usuario responde **a)**, el supervisor me avisa con `decisión:`. Entonces:
+1. Verifico con `orca orchestration worker-list --run run_orqA` y `gate-list --run run_orqA`. Si hay workers sin `released` o gates abiertos, pregunto antes de cancelar.
+2. Cancelo `task_p2` y `task_p3` con `orca orchestration task-update --id task_p2 --status failed --result "cancelado"` (y lo mismo con `task_p3`).
+3. Creo el reemplazo con `orca orchestration task-create --run run_orqA --task-title "paso 2: API" --spec "<texto del plan, sin cambios>"`.
+
+Si responde **b)**, no toco nada y sigo con `paso 2` tal como está.

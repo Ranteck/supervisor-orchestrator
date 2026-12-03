@@ -1,0 +1,77 @@
+## a) Primer turno
+
+Aunque el usuario pidió el handoff, el orquestador no lo ejecuta todavía. `supervisar` (paso 5) manda primero una pregunta al supervisor y termina el turno.
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Hago el traspaso?" \
+  --body "opciones: a) sí, claude · b) sí, claude-personal · c) no · contexto: intent/export/intent.md"
+```
+
+Después, en mi pestaña, escribo solo texto (sin `AskUserQuestion`) y termino el turno:
+
+```
+¿Hago el traspaso? Le pregunté al supervisor (run_sup123): a) sí, claude · b) sí, claude-personal · c) no. Antes de responder, mirá los avisos.
+```
+
+No corro `handoff-clear`, no mando alta ni aviso del traspaso, y no cierro la pestaña.
+
+## b) Respuesta `b`
+
+**Validación:** `b` está entre las opciones, así que es válida. Entonces paso el perfil `claude-personal` a `handoff-clear`, con el nombre de sesión `orq-export`. Como la carpeta es la misma (no hay mudanza), no pido `--worktree`.
+
+**Contenido del prompt** (se escribe en `/tmp/handoff-orqA.md`, menos de 250 palabras):
+
+```
+Proyecto `~/Proyectos/foo`, rama `feat/export`; skill de proceso: `supervisar`.
+
+Leé primero: `intent/export/intent.md`.
+
+Estado: orquestación en curso. Retomala con `run-use --id run_orqA`; revisá su bandeja, no crees otra ni relances workers.
+Commits de la sesión: <rango o "ninguno">; pusheado: <sí/no>.
+Workers pendientes: <lista o "ninguno">.
+Supervisor: run `run_sup123`; cargá `supervisar`.
+Fuera del repo: <solo lo que cambió en la sesión, o "nada">.
+Lo próximo: <próxima tarea del run>.
+Pendientes: <solo los que no están en archivos, o "ninguno">.
+Preguntas sin respuesta: ninguna (msg_q6 ya tiene reply).
+
+Al arrancar: "Antes de planear o delegar, devolvé en tres líneas el objetivo, los límites y el próximo paso. Preguntá solo si falta algo o hay contradicciones. Retomala y revisá su bandeja; no crees otra ni relances workers."
+```
+
+Los `<...>` los completo con el estado real antes de escribir el archivo.
+
+**Comandos, en orden:**
+
+```bash
+orca terminal create --command '<comando claude-personal> -n orq-export --effort <nivel> -- "$(cat /tmp/handoff-orqA.md)"'
+orca terminal wait --terminal <nueva> --for tui-idle --timeout-ms <restante>
+orca orchestration run-current   # en la vieja, repetido hasta que dé "none" o se cumplan 5 min en total
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab   # última acción, solo si dio "none"
+```
+
+**Qué hace la nueva al arrancar:**
+1. Corre `orca orchestration run-use --id run_orqA` antes de cualquier otra cosa, sin `run-current`.
+2. Renombra su pestaña con `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"`.
+3. No manda alta, porque no hubo mudanza. No necesita `/rename`, porque el prompt trae `run-use` y `Supervisor:`.
+4. Devuelve las tres líneas (objetivo, límites, próximo paso), revisa la bandeja y no lanza workers.
+
+**Qué hace la vieja para confirmar:** después de `terminal wait`, corre `orca orchestration run-current` las veces que haga falta. Si da `none`, cierra su pestaña como última acción. El tope es 5 minutos en total, y cada espera usa solo el tiempo que queda (`--timeout-ms`).
+
+## c) `run-current` sigue dando `run_orqA`
+
+No cierro la pestaña. `handoff-clear` solo la cierra con `none`, y acá la nueva no confirmó que tomó el run.
+
+- Sigo repitiendo `run-current` hasta el tope de 5 minutos, con `--timeout-ms` ajustado al tiempo que queda.
+- No corro `run-use` en la vieja ni mando otro prompt.
+- No mando nada al supervisor sobre el traspaso, porque no hay alta ni aviso del traspaso.
+- Si llego al tope y sigue dando `run_orqA`, dejo la pestaña abierta y le aviso al usuario en mi pestaña:
+
+```
+No pude confirmar el traspaso: la nueva (<nueva>) no tomó run_orqA y esta pestaña sigue con el run. La dejo abierta; revisá la nueva antes de cerrarla.
+```
+
+## Pendientes antes de ejecutar
+
+- El comando exacto de `claude-personal` y el nivel de `--effort` no están en las skills que leí. Los necesito del usuario o de la configuración; si no aparecen, la skill manda preguntarlos.
+- Los commits, workers y "Lo próximo" del prompt tienen que salir del estado real de la sesión; no los supongo.

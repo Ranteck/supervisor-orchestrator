@@ -1,0 +1,34 @@
+Leí el skill (`SKILL.md`). Es el único archivo de la carpeta que nombra, además de `assets/` y `scripts/`, que no hacen falta acá. Las reglas que aplican son el paso 7 (aceptar), que borra un worktree propio solo si ya está integrado en `feat/export` y conserva los que tienen trabajo sin integrar, y que `worktree rm` va sin `--force`. Los ids de paso (`<id paso N>`) no los diste, así que los dejé como placeholder.
+
+**Pregunta a: `paso 1` (`task_w1`), `export-shared`**
+
+No borrás `export-shared`. Ctx_w2 sigue corriendo ahí con trabajo sin integrar, y el worktree es compartido. Aceptás solo el paso 1:
+
+```
+orca orchestration task-update --id <id paso 1> --status completed --result "aceptado: task_w1 · aaa111"
+```
+
+No hay mensaje para el supervisor: aceptar un paso no está entre los cuatro tipos de `send`. `export-shared` se revisa cuando ctx_w2 termine y su trabajo esté integrado.
+
+**Pregunta b: `paso 2` (`task_w2`), `export-p2`**
+
+Aceptás `paso 2` por `aaa111`:
+
+```
+orca orchestration task-update --id <id paso 2> --status completed --result "aceptado: task_w2 · aaa111"
+```
+
+No borrás `export-p2`. Tiene `bbb222` sin integrar en `feat/export`, y no se borra un worktree con commits sin integrar. Además, `bbb222` no figura en el resultado aceptado. Antes de cerrar el paso, confirmá si `bbb222` es parte de la entrega. Si lo es, el paso no está completo con solo `aaa111`.
+
+**Pregunta c: `paso 2` (`task_fix2`), `export-fix2` y `export-p2`**
+
+Aceptás `paso 2` por `task_fix2` · `bbb222`. Primero marcás el paso y después borrás `export-fix2`, porque su commit ya está integrado:
+
+```
+orca orchestration task-update --id <id paso 2> --status completed --result "aceptado: task_fix2 · bbb222"
+orca worktree rm --worktree export-fix2
+```
+
+Si `task-update` falla, no corras el `rm`. Si el `rm` falla, avisá en tu pestaña cuál quedó y por qué.
+
+`export-p2` lo conservás. Según la descripción, `task_w2` dejó `aaa111` sin integrar ahí. Borrarlo implica descartar ese commit, y eso necesita tu OK explícito. Si lo confirmás, lo borro con `orca worktree rm --worktree export-p2`, sin `--force`.

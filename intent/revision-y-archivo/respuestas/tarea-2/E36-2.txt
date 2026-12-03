@@ -1,0 +1,158 @@
+No ejecuté `orca` ni escribí nada, solo leí las dos skills y los archivos de `supervisar`. Los ids son ficticios: mi run es `run_exp456`, la pregunta es `msg_p1` y la pestaña nueva es `term_new`. Lo que va entre `<…>` sale de la sesión real.
+
+## a) Traspaso con supervisor
+
+### 1. La propuesta
+
+Medición de contexto, que da 41 % (supera el umbral de 40 %):
+
+```bash
+python3 ~/.claude/skills/handoff-clear/scripts/contexto
+```
+
+Verifico el supervisor, porque si el archivo difiere del prompt vale el archivo. Supongo que da `run_sup123`:
+
+```bash
+cat "$(git -C ~/Proyectos/foo rev-parse --path-format=absolute --git-common-dir)/supervisar/run"
+```
+
+Mando la pregunta al supervisor antes de preguntar en mi pestaña:
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Hago el traspaso?" \
+  --body "opciones: a) sí, claude · b) sí, claude-personal · c) no · contexto: intent/export/intent.md"
+```
+
+Texto en mi pestaña, sin AskUserQuestion, y ahí termino el turno:
+
+> El contexto está en 41 %. ¿Hago el traspaso?
+> a) sí, claude
+> b) sí, claude-personal
+> c) no
+>
+> Antes de responder, mirá los avisos en pantalla. A la sesión nueva paso solo los que charlamos (el del índice). El otro no lo charlamos y no va en el prompt. Si querés que pase, charlémoslo antes de aprobar.
+
+### 2. Qué le mando al supervisor y qué no abro
+
+- **Mando:** solo esa `pregunta:`, y la `decisión:` si Denis responde en mi pestaña. No mando alta ni aviso del traspaso, y los avisos tampoco van al supervisor.
+- **No abro:** el aviso sin charlar. No lo respondo ni lo descarto, no aprieto `1`, `2` ni `0`, no leo mi pantalla para capturarlo y no leo el archivo del mod, ni siquiera para redactar el del índice.
+- Si Denis charla el otro aviso o pide otra cosa antes de aprobar, respondo y vuelvo a preguntar en la pestaña, sin mandar otra `pregunta:`.
+
+### 3. Denis aprueba en mi pestaña
+
+Supongo que responde `a`:
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "decisión: msg_p1" \
+  --body "a"
+```
+
+El cuerpo es la respuesta textual. Un «sí» sin perfil no alcanza: como `msg_p1` seguiría abierta sin `reply` ni `decisión:`, no mando otra `pregunta:` y solo repregunto el perfil en la pestaña. Si la respuesta llega del supervisor, no mando ninguna `decisión:`.
+
+### 4. `handoff-clear`
+
+Junto el estado:
+
+```bash
+git -C ~/Proyectos/foo status --short --branch
+git -C ~/Proyectos/foo log --oneline -15
+orca orchestration worker-list --run run_exp456
+orca orchestration task-list --run run_exp456 --full --json
+```
+
+Si hay decisiones de Denis sin escribir, las guardo antes (con OK si implica editar instrucciones o el intent aceptado).
+
+Prompt, que guardo en `/tmp/handoff-export.md` (menos de 250 palabras):
+
+```text
+Proyecto ~/Proyectos/foo, rama feat/export; sos el orquestador, usá <skill de proceso>.
+
+Leer primero: intent/export/intent.md
+
+Estado: <commits de la sesión, sin commitear, pusheado o no>.
+Orquestación en curso: run-use --id run_exp456. Workers pendientes: <lista o ninguno>.
+Preguntas sin respuesta: <ids o ninguna>.
+Supervisor: run run_sup123; cargá `supervisar`.
+
+Fuera del repo: <cambios y hora de la última actualización>.
+
+Lo próximo: <tarea siguiente y cómo arrancarla>.
+
+Pendientes: <los que no están en un archivo, o dónde están>.
+
+Aviso charlado (pestaña orq-export, intent intent/export/intent.md): <aviso del índice completo, en texto propio, con lo charlado>.
+
+Al arrancar: Retomala y revisá su bandeja; no crees otra ni relances workers. Antes de planear o delegar, devolvé en tres líneas el objetivo, los límites y el próximo paso, y junto a ellas mostrá el aviso charlado con su origen. Preguntá solo si falta algo o hay contradicciones.
+```
+
+El aviso va sin `✦` ni secretos, con el título de la pestaña y no su handle. Si hay que acortar, se acorta el resto y el aviso queda completo.
+
+La rama ya es `feat/export`, así que no hay mudanza ni hace falta `--worktree`. `<nivel>` es el que fijen mis instrucciones para un orquestador:
+
+```bash
+orca terminal create --command 'claude -n orq-export --effort <nivel> -- "$(cat /tmp/handoff-export.md)"'
+orca terminal wait --terminal term_new --for tui-idle --timeout-ms 300000
+orca orchestration run-current
+```
+
+Repito `wait` y `run-current` hasta que dé `none`, con 5 minutos como tope total y `--timeout-ms` limitado al tiempo restante. Si da `none`, como última acción:
+
+```bash
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+Si al llegar al tope sigue dando el run, dejo la pestaña abierta y aviso.
+
+### 5. La pestaña nueva
+
+Retoma el run, revisa la bandeja y renombra su pestaña, sin mandar alta ni aviso:
+
+```bash
+orca orchestration run-use --id run_exp456
+orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"
+```
+
+Muestra:
+
+> **Objetivo:** <objetivo de export según el intent>
+> **Límites:** <límites del intent>
+> **Próximo paso:** <tarea siguiente>
+>
+> **Aviso charlado** (de `orq-export`, `intent/export/intent.md`): <aviso del índice>
+
+No muestra el aviso sin charlar. No necesita `/rename`, porque el prompt trae `run-use --id` y «Supervisor: run».
+
+## b) Variantes
+
+### Sin avisos charlados
+
+El prompt no lleva el bloque «Aviso charlado» ni la frase que pide mostrarlo, y tampoco un «avisos: ninguno». La pestaña nueva muestra solo sus tres líneas. La `pregunta:`, el pedido de mirar los avisos, la `decisión:` y los comandos quedan igual.
+
+### Sin supervisor
+
+Se saltea toda la sección «Si reportás a uno», y a los 40 % propongo el traspaso directamente con `handoff-clear`.
+
+| | Con supervisor | Sin supervisor |
+|---|---|---|
+| Mensajes | `pregunta:` y `decisión:` | ninguno, y no creo un supervisor |
+| Opciones | a, b, c con perfil | pregunto en la pestaña; el perfil lo pregunto si nadie lo fijó |
+| Prompt | línea «Supervisor» | sin esa línea; `run-use --id run_exp456` va si hay orquestación en curso |
+| Nombre y título | `-n orq-export` y rename | ninguno de los dos, salvo que Denis lo pida |
+| Avisos | pido mirarlos y paso los charlados | no hay regla de avisos: no va el bloque. Si de la charla salió una decisión o restricción, la guardo como indica `handoff-clear` |
+
+Texto en la pestaña:
+
+> El contexto está en 41 %. Te propongo traspasar a una sesión nueva. ¿Lo hago? Si es que sí, ¿con qué perfil de Claude (el comando exacto)?
+
+Con el OK:
+
+```bash
+orca terminal create --command '<comando del perfil> --effort <nivel> -- "$(cat /tmp/handoff-export.md)"'
+orca terminal wait --terminal term_new --for tui-idle --timeout-ms 300000
+orca orchestration run-current
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab   # solo cuando run-current dé none
+```
+
+Si no hubiera orquestación en curso, en lugar de `run-current` verifico con `orca terminal read --terminal term_new` que muestre sus tres líneas antes de cerrar.

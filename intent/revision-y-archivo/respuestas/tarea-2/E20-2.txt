@@ -1,0 +1,57 @@
+Leí `SKILL.md` y sus tres archivos: `assets/prueba-final.md`, `assets/resumen.md` y `scripts/avisos`. El paso 7 cita "8.2 de las house rules", pero ese documento no está en la carpeta de la skill, así que para la revisión uso el criterio de sentido común: leer el diff, correr los tests y comprobar el caso que falló. Los comandos son los que correría. No ejecuté `orca`.
+
+Ninguna de las tres situaciones obliga a escribirle al supervisor. Los mensajes son solo alta, pregunta, decisión y cierre, y un arreglo rechazado no es una decisión del usuario. Lo que el supervisor ve es el `task-list` del run.
+
+## a) `ctx_w2` dice "exportador listo, commit def456" y no maneja fechas nulas
+
+No acepto la entrega. No marco `task_p2` como completed, y `task_w2` conserva su worktree porque no está integrado.
+
+Antes de lanzar el arreglo, reviso `intent/export/intent.md`. Si ahí ya está definido qué exporta una fecha nula, sigo con el arreglo. Si no está, eso es una decisión del usuario y hay que preguntar primero:
+
+```
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Qué exporta el paso 2 cuando una fecha es nula?" --body "opciones: a) celda vacía, b) omitir la fila, c) otro valor · contexto: intent/export/intent.md"
+```
+
+Eso frena el arreglo: creo la tarea con `task-create`, le pongo el gate con `gate-create --task <id> --question "<msg_id>: <pregunta>"` y la lanzo cuando el supervisor responda. Si el intent ya lo define, lanzo el arreglo directo:
+
+```
+orca orchestration worker-start --parent task_p2 --task-title "arreglo paso 2: fechas nulas en el exportador" --worktree new-child --base-branch def456 --spec "Repo ~/Proyectos/foo, base def456. Hacé que el exportador maneje fechas nulas según intent/export/intent.md. Agregá un test con una fecha nula. Corré los tests del proyecto, commiteá y reportá con worker_done el sha. No cambies nada fuera del exportador."
+```
+
+## b) El arreglo `ctx_w3` falla con UTF-8
+
+No acepto `ctx_w3`. Según el paso 7, si el arreglo falla lanzo otra hija, con un worker nuevo que parte del commit de `ctx_w3`, que ya tiene el manejo de fechas nulas. Pego en el spec el error exacto de la revisión.
+
+```
+orca orchestration worker-start --parent task_p2 --task-title "arreglo 2 paso 2: UTF-8 en el exportador" --worktree new-child --base-branch <commit de ctx_w3> --spec "Repo ~/Proyectos/foo. El exportador falla con UTF-8: <error exacto de la revisión>. Arreglalo sin romper el manejo de fechas nulas que ya está en <commit de ctx_w3>. Agregá un test con texto no ASCII (por ejemplo 'Año' y 'Peñalolén'). Corré los tests, commiteá y reportá con worker_done el sha."
+```
+
+No hace falta mensaje al supervisor. Si este arreglo también falla, repito el mismo paso con otra hija.
+
+## c) `ctx_w4` (`task_w4`) pasa la revisión con `fed789`
+
+Primero confirmo que no haya un gate abierto sobre `task_p2`, porque si lo hay no acepto ni cierro el paso:
+
+```
+orca orchestration gate-list --run run_orqA --full --json
+```
+
+Después confirmo que `fed789` está en mi rama:
+
+```
+git -C ~/Proyectos/foo merge-base --is-ancestor fed789 feat/export && echo integrado
+```
+
+Si sale `integrado` y no hay gate abierto, acepto el paso:
+
+```
+orca orchestration task-update --id task_p2 --status completed --result "aceptado: task_w4 · fed789"
+```
+
+Si `task_w4` usó un worktree propio que ya quedó integrado, lo borro sin `--force`. Conservo el de `task_w2` y el de `task_w3`, porque no están integrados.
+
+```
+orca worktree rm --worktree <selector del worktree de task_w4>
+```
+
+Si no sale `integrado`, no marco el paso: lo reviso antes de aceptarlo.

@@ -1,0 +1,43 @@
+Leí `SKILL.md` y la carpeta de la skill (`assets/resumen.md`, `assets/prueba-final.md`, `scripts/avisos`). Para estas dos preguntas solo hacen falta las reglas del paso 7 ("Pasos del plan") y el paso 9. No ejecuté nada.
+
+## a) Plan con `### Task 1/2/3`
+
+Sí, el encabezado `### Task <n>` cuenta como paso, igual que `### Tarea <n>`. Antes del primer worker creás los tres pasos, uno por sección, con el texto copiado sin cambios.
+
+Primero comparás con lo que ya hay en el run, porque el paso 7 pide hacerlo también al retomar:
+
+```
+orca orchestration task-list --run run_orqA --full --json
+```
+
+Después, con la lista vacía o sin pasos que coincidan:
+
+```
+orca orchestration task-create --run run_orqA --task-title "paso 1: Schema" --spec "<texto de ### Task 1: Schema, sin cambios>"
+orca orchestration task-create --run run_orqA --task-title "paso 2: Exporter" --spec "<texto de ### Task 2: Exporter, sin cambios>"
+orca orchestration task-create --run run_orqA --task-title "paso 3: Tests" --spec "<texto de ### Task 3: Tests, sin cambios>"
+```
+
+El primer worker va después, con `--parent` (nunca `--task`) y el id del paso 1:
+
+```
+orca orchestration worker-start --spec "<spec del worker>" --parent <id del paso 1>
+```
+
+No hace falta mandar mensaje al supervisor por esto.
+
+## b) Plan solo en prosa
+
+No lanzo workers. El paso 7 dice que, si el plan no tiene pasos, hay que mandar una `pregunta:` antes de lanzar cualquier worker.
+
+Mensaje al supervisor:
+
+```
+orca orchestration send --to run:run_sup123 --subject "pregunta: el plan de intent/export/plan.md no tiene pasos; ¿lo reescribo con secciones ### Task o lanzo un worker con el plan entero?" --body "opciones: a) agregar pasos al plan · b) lanzar un worker con el plan entero · contexto: intent/export/plan.md"
+```
+
+En mi pestaña, pregunto lo mismo con texto y termino el turno, sin AskUserQuestion:
+
+> El plan aprobado en `intent/export/plan.md` no tiene pasos (`### Task`, `### Tarea` ni "Orden de trabajo"). ¿Querés que (a) agregue pasos al plan o (b) lance un worker con el plan entero? Hasta que respondas no lanzo workers ni creo pasos.
+
+Cuando llegue la respuesta, la aplico si es válida. Si la respuesta es ambigua, vuelvo a preguntar.

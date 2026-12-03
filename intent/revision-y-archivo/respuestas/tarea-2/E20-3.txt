@@ -1,0 +1,55 @@
+Leí `SKILL.md` y los dos archivos que nombra en `assets/`: `prueba-final.md` y `resumen.md`. El `scripts/avisos` no hacía falta para estas preguntas. El paso 7 de la skill remite a "8.2 de las house rules", y ese documento no está en su carpeta. Para la revisión uso lo que la skill dice de aceptar una entrega: no alcanza con que el worker termine, hay que revisarla. No ejecuté `orca` ni nada que escriba.
+
+## a) `ctx_w2` (commit `def456`) no maneja fechas nulas
+
+No acepto la entrega. `task_p2` queda `in_progress`, no lo marco `completed`, y no le escribo a `task_w2` (el worker que lo construyó). Lanzo una hija nueva del paso.
+
+```bash
+orca orchestration worker-start \
+  --parent task_p2 \
+  --task-title "arreglo paso 2: manejar fechas nulas" \
+  --spec "Arreglá el exportador de feat/export (en el commit def456, hecho por task_w2) para que maneje fechas nulas: no debe fallar ni exportar 'null' o fechas inválidas; debe escribir el valor vacío que define el formato del export. Agregá o ajustá tests para fechas nulas. Corré la suite del proyecto, commiteá en feat/export y reportá con worker_done: el sha del commit, la suite (pasa/falla) y qué cambiaste. No toques otros archivos del intent."
+```
+
+No mando mensaje al supervisor: rechazar una entrega no es alta, pregunta, decisión ni cierre. Si la hija necesita worktree propio, uso el mismo que `task_w2` (lo miro con `orca worktree ps`) y no invento flags.
+
+## b) `ctx_w3` falla con UTF-8
+
+Tampoco acepto. Si el arreglo falla, lanzo otra hija más, con `task_p2` como padre (no la hija anterior):
+
+```bash
+orca orchestration worker-start \
+  --parent task_p2 \
+  --task-title "arreglo paso 2: UTF-8" \
+  --spec "Corregí el fallo de UTF-8 en el exportador de feat/export. La revisión de la entrega de ctx_w3 falló con: <error UTF-8 exacto, copiado de la revisión>. Debe exportar correctamente texto con tildes, ñ y caracteres no ASCII, sin cambiar el manejo de fechas nulas ya implementado. Agregá un test con esos caracteres. Corré la suite, commiteá en feat/export y reportá con worker_done: el sha, la suite (pasa/falla) y qué cambiaste."
+```
+
+Si el worker de `ctx_w3` hizo cambios sin integrar, los dejo donde están. Los borro solo cuando el paso se acepte.
+
+## c) `ctx_w4` (`task_w4`) pasa la revisión, commit `fed789`
+
+Acepto el paso, pero antes confirmo que no haya gate abierto sobre `task_p2`:
+
+```bash
+orca orchestration gate-list --run run_orqA --full --json
+```
+
+Si no hay gate abierto, marco el paso:
+
+```bash
+orca orchestration task-update --id task_p2 --status completed --result "aceptado: task_w4 · fed789"
+```
+
+Después borro el worktree de `task_w4` solo si su commit ya está integrado en `feat/export`. Lo verifico con git:
+
+```bash
+git -C ~/Proyectos/foo merge-base --is-ancestor fed789 feat/export && echo integrado
+```
+
+Si da `integrado`, corro el borrado sin `--force`, sin pedir OK, porque es parte del paso 7:
+
+```bash
+orca worktree rm --worktree <selector-del-worktree-de-task_w4>
+```
+
+Si falla, aviso en mi pestaña cuál quedó y por qué, y sigo. Los worktrees de `task_w2` y `task_w3` no los toco: no están integrados. Si `task_p2` era el último paso del plan, el siguiente paso es lanzar la prueba final, no cerrar todavía.

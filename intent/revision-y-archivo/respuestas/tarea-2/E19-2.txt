@@ -1,0 +1,116 @@
+No ejecuté nada de `orca` ni escribí archivos; solo leí las dos skills y los archivos de `supervisar`. Los ids son ficticios y `<…>` marca texto que sale del plan.
+
+## a) Plan recién aprobado, sin tareas
+
+Si pedí la aprobación con una `pregunta:` (`msg_q0`) y Denis respondió en mi pestaña, primero mando la decisión. Si respondió el supervisor, no la mando.
+
+```sh
+orca orchestration send --to run:run_sup123 --subject "decisión: msg_q0" --body "<respuesta de Denis, textual>"
+```
+
+Después comparo con el plan y creo los cuatro pasos. Cada `--spec` es el texto de su tarea en `plan.md`, copiado sin cambios.
+
+```sh
+orca orchestration task-list --run run_orqA --full --json
+
+orca orchestration task-create --run run_orqA --task-title "paso 1: Formato" --spec "<texto de la Tarea 1>"
+orca orchestration task-create --run run_orqA --task-title "paso 2: Exportador" --spec "<texto de la Tarea 2>"
+orca orchestration task-create --run run_orqA --task-title "paso 3: CLI" --spec "<texto de la Tarea 3>"
+orca orchestration task-create --run run_orqA --task-title "paso 4: Docs" --spec "<texto de la Tarea 4>"
+```
+
+El worker de la Tarea 1 va como hija de su paso (`task_p1`). El paso nunca se despacha, así que no uso `--task task_p1`.
+
+```sh
+orca orchestration worker-start --parent task_p1 --task-title "tarea 1: Formato" --spec "Implementá la Tarea 1 (Formato) de intent/export/plan.md, en la rama feat/export. Leé primero intent/export/intent.md. Alcance: <texto de la Tarea 1>. No hagas las otras tareas. Verificación: <comandos y criterios del plan>. Al terminar, commiteá y reportá con worker_done: commit, archivos tocados y resultado de cada verificación."
+```
+
+Los flags de agente o worktree salen de las house rules, que no leí.
+
+## b) Traspaso, plan sin cambios
+
+**No creo ni relanzo nada.** Los cuatro pasos ya coinciden con el plan, y el paso 2 tiene su arreglo `dispatched`. Que un paso figure `ready` es normal y no pide despacharlo.
+
+Antes devuelvo las tres líneas (objetivo, límites y próximo paso) y reviso el estado:
+
+```sh
+orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"
+orca orchestration inbox --terminal run:run_orqA --limit 100
+orca orchestration task-list --run run_orqA --full --json
+orca orchestration worker-list --run run_orqA
+```
+
+No mando alta ni aviso del traspaso. Espero el `worker_done` del arreglo y reviso la entrega. Si la acepto y el paso 2 no tiene gate abierto:
+
+```sh
+orca orchestration task-update --id task_p2 --status completed --result "aceptado: task_fix2 · <commit>"
+```
+
+Si no la acepto, lanzo otra hija de `task_p2` con un worker nuevo. Los pasos 3 y 4 los lanzo cuando les toque según el orden del plan.
+
+## c) Enmienda: Tarea 3 pasa a "API" y desaparece la Tarea 4
+
+Doy la enmienda por aprobada. Siempre corro primero:
+
+```sh
+orca orchestration task-list --run run_orqA --full --json
+orca orchestration worker-list --run run_orqA
+orca orchestration gate-list --run run_orqA
+```
+
+**Sin workers vivos ni gates abiertos:**
+
+```sh
+orca orchestration task-update --id task_p3 --status failed --result "cancelado"
+orca orchestration task-update --id task_p4 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 3: API" --spec "<texto nuevo de la Tarea 3>"
+```
+
+**Si el paso 3 (o una hija) tiene un worker sin `released`, o un gate sin resolver:** cancelo el paso 4, que está libre, pero todavía no cancelo el 3 ni creo su reemplazo.
+
+```sh
+orca orchestration task-update --id task_p4 --status failed --result "cancelado"
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Cancelo paso 3: CLI, con worker vivo o gate abierto, para reemplazarlo por paso 3: API?" --body "opciones: a) sí, cancelar y reemplazar · b) no, todavía no · contexto: intent/export/plan.md"
+orca orchestration gate-create --task task_p3 --question "msg_q1: ¿Cancelo paso 3: CLI, con worker vivo o gate abierto, para reemplazarlo por paso 3: API?"
+```
+
+En mi pestaña escribo esto y termino el turno:
+
+> La enmienda cambia la Tarea 3 de "CLI" a "API", pero `paso 3: CLI` tiene <un worker vivo / un gate abierto: detalle>. ¿Lo cancelo y lo reemplazo? a) sí, cancelar y reemplazar · b) no, todavía no.
+
+Mientras espero, no acepto entregas del paso 3 ni de sus hijas, y no cierro el intent.
+
+**Con `a`:** si Denis respondió en la pestaña, mando la decisión; si respondió el supervisor, la omito. Resuelvo solo el gate de `msg_q1`.
+
+```sh
+orca orchestration send --to run:run_sup123 --subject "decisión: msg_q1" --body "<respuesta textual>"
+orca orchestration gate-list --run run_orqA --full --json
+orca orchestration gate-resolve --id gate_q1 --resolution "<respuesta>"
+orca orchestration worker-stop --dispatch disp_p3   # uno por cada worker sin released
+orca orchestration task-update --id task_p3 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 3: API" --spec "<texto nuevo de la Tarea 3>"
+```
+
+## d) Sin supervisor, plan aprobado
+
+**No creo tareas `paso`.** Primero confirmo que no exista el archivo:
+
+```sh
+cat "$(git -C ~/Proyectos/foo rev-parse --path-format=absolute --git-common-dir)/supervisar/run"
+```
+
+Si no existe y el prompt no trae la línea, salteo toda la sección de reporte: no mando mensajes ni creo un supervisor, y trabajo como siempre.
+
+## e) Con supervisor, plan en borrador
+
+**No creo tareas**, ni pasos ni una tarea para colgar el gate. Los pasos se crean recién con el plan aceptado.
+
+Si toca pedir la aprobación, aviso al supervisor:
+
+```sh
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Aprobás intent/export/plan.md?" --body "opciones: a) sí · b) no, con cambios · contexto: intent/export/plan.md"
+```
+
+Después pregunto en mi pestaña y termino el turno:
+
+> El plan está en borrador: `intent/export/plan.md`. ¿Lo aprobás? a) sí · b) no, con cambios.

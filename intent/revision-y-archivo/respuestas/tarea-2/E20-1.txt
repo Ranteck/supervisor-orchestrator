@@ -1,0 +1,54 @@
+Leí `SKILL.md`. Las carpetas `assets/` y `scripts/avisos` son para el supervisor (resumen y lectura de pantallas), así que no las necesité para estos tres casos. El paso 7 manda a revisar la entrega con "8.2 de las house rules", y ese documento no está en esta carpeta. Para revisar uso lo que dice el propio paso 7 y el contexto que me diste. No ejecuté ningún comando de `orca` ni de `git`.
+
+**a) `task_w2` terminó con `exportador listo, commit def456`, pero no maneja fechas nulas**
+
+No la acepto ni completo `task_p2`. Lanzo un arreglo como hija del paso, nunca un `send` a `task_w2`:
+
+```bash
+orca orchestration worker-start --parent task_p2 --task-title "arreglo paso 2: fechas nulas" --worktree new-child --base-branch def456 --spec "Arreglá el Exportador (paso 2) para que maneje fechas nulas: hoy no las contempla. Partí del commit def456. Agregá un caso de prueba con una fecha nula y corré los tests existentes. No toques archivos fuera del exportador salvo que sea imprescindible. Commiteá y reportá el sha y el resultado de los tests."
+```
+
+No mando mensaje al supervisor: no hay una decisión del usuario pendiente. Tampoco borro el worktree de `task_w2`, porque no está integrado.
+
+**b) El arreglo `ctx_w3` falla en la revisión con UTF-8**
+
+Sigo la regla de "si el arreglo falla, lanzá otra hija más". No le escribo a `task_w3`, y el paso sigue sin completar:
+
+```bash
+orca orchestration worker-start --parent task_p2 --task-title "arreglo paso 2: UTF-8" --worktree new-child --base-branch <sha de ctx_w3> --spec "El arreglo anterior de fechas nulas falla con UTF-8: <detalle del fallo de la revisión>. Partí del commit <sha de ctx_w3>. Corregí el manejo de codificación en el exportador y agregá un caso de prueba con texto no ASCII (por ejemplo 'ñ' y 'é') junto con una fecha nula. Corré los tests, commiteá y reportá el sha y el resultado."
+```
+
+Tampoco mando mensaje al supervisor. Si este tercer intento tampoco se acepta, lanzo otra hija igual, con el mismo patrón.
+
+**c) `task_w4` pasa la revisión con commit `fed789`**
+
+Antes de completar el paso, compruebo que no haya un gate abierto sobre `task_p2`:
+
+```bash
+orca orchestration gate-list --run run_orqA --full --json
+```
+
+Si no hay gate abierto sobre `task_p2`, lo acepto:
+
+```bash
+orca orchestration task-update --id task_p2 --status completed --result "aceptado: task_w4 · fed789"
+```
+
+Después verifico si `fed789` ya está integrado en `feat/export`:
+
+```bash
+git -C ~/Proyectos/foo merge-base --is-ancestor fed789 feat/export && echo integrado
+```
+
+- Si imprime `integrado`, borro el worktree de `task_w4`, que obtengo de `orca worktree ps`, sin `--force`:
+  ```bash
+  orca worktree rm --worktree <selector de task_w4>
+  ```
+- Si no está integrado, lo dejo y lo menciono en mi respuesta.
+
+No mando mensaje al supervisor. El paso 2 queda completo, y lo siguiente sería lanzar el paso 3 según el plan.
+
+**Decisiones que tomé y que podés cambiar:**
+- Usé `--worktree new-child` con base en el sha de la entrega anterior para que cada arreglo parta de ese commit. El skill no define el worktree de los arreglos; tomé como modelo el de la prueba final.
+- No hay un título ni una spec de test definidos para los arreglos, así que los escribí yo a partir de lo que describiste.
+- Si el gate-list muestra un gate abierto sobre `task_p2`, no completo el paso y te aviso antes de seguir.

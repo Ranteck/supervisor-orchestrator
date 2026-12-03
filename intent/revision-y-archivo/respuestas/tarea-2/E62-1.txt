@@ -1,0 +1,76 @@
+Leí `supervisar/SKILL.md` y `handoff-clear/SKILL.md`. No abrí `assets/resumen.md`, `assets/prueba-final.md` ni `scripts/avisos` porque estas tres situaciones no los usan. No ejecuté `orca` ni nada que escriba.
+
+El supervisor respondió «a» (sí, claude), así que sigue la mudanza a `feat/export`. Lo que cambia es el chequeo del destino.
+
+## a) Worktree `~/Proyectos/foo-export` existe, sin sesión viva, con `spec.md` distinto
+
+No copio, no borro y no traspaso. El borrador de `main` y `src/app.py` quedan donde están. Como el conflicto necesita una decisión tuya, le pregunto al supervisor.
+
+Comando:
+```
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Qué spec queda en feat/export si el de main choca con el existente?" --body "opciones: a) mover el borrador a intent/export/spec-main.md en feat/export y traspasar · b) no traspasar, seguir en main · c) reemplazar el spec de feat/export por el de main y traspasar · contexto: intent/export/spec.md"
+```
+
+Texto para mi pestaña:
+> No me mudé. `~/Proyectos/foo-export` (feat/export) ya tiene un `intent/export/spec.md` distinto del borrador de la principal, así que no copié ni borré nada. Quedan sin commitear en `~/Proyectos/foo` (main): `intent/export/spec.md` y `src/app.py`. No traspaso. Le pregunté al supervisor (opciones a, b, c). ¿Cuál elegís? Mirá también los avisos.
+
+Después termino el turno. Mi pestaña queda abierta.
+
+## b) Worktree `~/Proyectos/foo-export` tiene sesión viva `run_orqB`
+
+Igual que en a: no mudo archivos, no traspaso, no cierro mi pestaña. Si `run_orqB` es otro orquestador del mismo intent, hay un duplicado, y eso también lo informo.
+
+Comando:
+```
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Qué hago si ~/Proyectos/foo-export (feat/export) tiene sesión viva run_orqB?" --body "opciones: a) esperar a que run_orqB termine y reintentar · b) no traspasar, seguir en main · c) usar otro destino · contexto: intent/export/intent.md"
+```
+
+Texto para mi pestaña:
+> No me mudé: `~/Proyectos/foo-export` (feat/export) tiene una sesión viva (`run_orqB`), así que no traspaso. No toqué archivos: `intent/export/spec.md` y `src/app.py` siguen sin commitear en `~/Proyectos/foo` (main). Si `run_orqB` es otro orquestador de este intent, es un duplicado. ¿Esperamos o me quedo en main? Mirá también los avisos.
+
+## c) `~/Proyectos/foo` está en `feat/otra` y no existe `feat/export`
+
+Creo el worktree desde la rama principal, `main`, y no desde `feat/otra`. Si partiera de `feat/otra`, `feat/export` heredaría sus commits.
+
+```
+orca worktree create --name export --branch feat/export --base-branch main
+```
+
+Después verifico:
+```
+orca worktree ps
+git -C <ruta-del-worktree-nuevo> branch --show-current    # tiene que dar feat/export
+```
+
+Mudanza del borrador. Lo copio sin pisar nada, comparo, y solo si la comparación sale limpia lo saco de la principal:
+```
+git -C ~/Proyectos/foo status --short -- intent/export
+mkdir -p <ruta>/intent/export
+cp -rn ~/Proyectos/foo/intent/export/. <ruta>/intent/export/
+diff -r ~/Proyectos/foo/intent/export <ruta>/intent/export
+```
+Si `diff` no muestra nada, saco `intent/export/` de `~/Proyectos/foo`: `rm -r` si no está trackeado, o `git -C ~/Proyectos/foo checkout -- intent/export` si lo está. Si `diff` muestra algo, freno, dejo el borrador en la principal y aviso. `src/app.py` y el resto sin commitear se quedan en `~/Proyectos/foo`, y los nombro en mi pestaña.
+
+Prompt del traspaso, en `/tmp/orq-export-prompt.md` (menos de 250 palabras):
+```
+Proyecto ~/Proyectos/foo, rama feat/export. Retomá el intent como orquestador.
+Leer primero: intent/export/intent.md
+Estado: borrador de intent/export/ mudado desde la principal (feat/otra), sin commits nuevos. En la principal quedan sin commitear src/app.py y el resto del cambio.
+Retomá la orquestación con run-use --id run_orqA, revisá su bandeja y no crees otra ni relances workers.
+Supervisor: run run_sup123; cargá supervisar. Mandá un alta nuevo desde esta carpeta y rama.
+Al arrancar: antes de planear o delegar, devolvé en tres líneas el objetivo, los límites y el próximo paso. Preguntá solo si falta algo o hay contradicciones.
+```
+
+Abro la pestaña nueva con el perfil claude. No tengo el comando exacto de ese perfil; lo tomaría de la configuración que fijó el supervisor, así que lo dejo como marcador:
+```
+orca terminal create --worktree branch:feat/export --command '<comando exacto del perfil claude> -n orq-export --effort <nivel> -- "$(cat /tmp/orq-export-prompt.md)"'
+```
+
+Cierro mi pestaña solo cuando la nueva tome el run:
+```
+orca terminal wait --terminal <nueva> --for tui-idle
+orca orchestration run-current    # repetir en esta pestaña hasta que dé "none", con tope de 5 minutos en total
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+No mando alta ni aviso del traspaso. La pestaña nueva manda el alta desde su carpeta y rama, y se renombra como `orq-export`.

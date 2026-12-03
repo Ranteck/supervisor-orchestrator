@@ -1,0 +1,38 @@
+**Respuesta: no cancelo `task_p2`, no cancelo `task_p3` y no creo `paso 2: API`.** La enmienda no está aprobada, así que el plan aceptado sigue siendo la base. Lo que corresponde es preguntar al supervisor y esperar. Con `worker-list` y `gate-list` vacíos, no hay nada que frene una cancelación, pero eso no alcanza sin el OK.
+
+**1. Pregunta al supervisor** (el supervisor decide con el usuario):
+
+```bash
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Acepto la enmienda de intent/export/plan.md (Tarea 2 pasa a API y se quita la Tarea 3)?" --body "opciones: a) sí, aplicar la enmienda · b) no, mantener el plan actual · c) otra cosa · contexto: intent/export/plan.md"
+```
+
+**2. Texto en mi pestaña** (después del envío, y termino el turno sin `AskUserQuestion`):
+
+> Hay una enmienda pendiente en `intent/export/plan.md` (Tarea 2 pasa a «API», se quita la Tarea 3), con `Estado: borrador`. No cancelo ni creo pasos hasta que la apruebes. Mandé la pregunta al supervisor (`run_sup123`). ¿Aceptás la enmienda, la rechazás o querés otra cosa? Mientras tanto, `task_p2` y `task_p3` siguen en `ready` y no lanzo workers.
+
+**3. Si el usuario responde en mi pestaña**, antes de actuar mando la decisión (con el `msg_id` de la pregunta y la respuesta textual):
+
+```bash
+orca orchestration send --to run:run_sup123 --subject "decisión: <msg_id de la pregunta>" --body "<respuesta del usuario, textual>"
+```
+
+**4. Solo si la enmienda es aprobada**, ejecuto en este orden:
+
+```bash
+orca orchestration worker-list --run run_orqA
+orca orchestration gate-list --run run_orqA
+```
+
+Si ambos siguen vacíos, cancelo lo que sobra y creo lo que falta:
+
+```bash
+orca orchestration task-update --id task_p3 --status failed --result "cancelado"
+orca orchestration task-update --id task_p2 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 2: API" --spec "<texto de la Tarea 2 de plan.md, sin cambios>"
+```
+
+El orden importa: el reemplazo se crea después de cancelar el paso anterior. Si `worker-list` o `gate-list` muestran algo sin resolver, paro y pregunto antes de cancelar.
+
+**5. Si la enmienda es rechazada**, no toco las tareas. Dejo `task_p2` y `task_p3` como están y sigo con el plan actual.
+
+**Supuesto:** tomé `Estado: borrador` como que la enmienda no está aprobada y que el plan vigente es el anterior. Si `plan.md` como documento ya estaba aceptado y solo la enmienda está pendiente, el razonamiento es el mismo.

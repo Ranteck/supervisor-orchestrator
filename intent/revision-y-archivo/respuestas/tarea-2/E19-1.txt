@@ -1,0 +1,120 @@
+Todo lo que sigue sale de la sección "Si reportás a uno" de `supervisar`. No ejecuté nada en Orca; los ids son ficticios.
+
+## a) Antes del primer worker, y el lanzamiento de la Tarea 1
+
+Si la aprobación respondía a una `pregunta:` mía y Denis contestó en mi pestaña, primero mando la decisión. Si contestó el supervisor, no mando nada.
+
+```bash
+orca orchestration send --to run:run_sup123 --subject "decisión: msg_plan" --body "<respuesta de Denis, textual>"
+```
+
+Después comparo el run con el plan:
+
+```bash
+orca orchestration task-list --run run_orqA --full --json
+```
+
+Como no hay tareas, no cancelo nada y creo los cuatro pasos, copiando el texto de `plan.md` sin cambios:
+
+```bash
+orca orchestration task-create --run run_orqA --task-title "paso 1: Formato" --spec "<texto de la Tarea 1 de plan.md, sin cambios>"
+orca orchestration task-create --run run_orqA --task-title "paso 2: Exportador" --spec "<texto de la Tarea 2 de plan.md, sin cambios>"
+orca orchestration task-create --run run_orqA --task-title "paso 3: CLI" --spec "<texto de la Tarea 3 de plan.md, sin cambios>"
+orca orchestration task-create --run run_orqA --task-title "paso 4: Docs" --spec "<texto de la Tarea 4 de plan.md, sin cambios>"
+```
+
+El worker de la Tarea 1 va como hija de `paso 1` (`task_p1`):
+
+```bash
+orca orchestration worker-start --spec "<spec del worker para la Tarea 1: Formato>" --parent task_p1
+```
+
+Nunca uso `--task task_p1`, porque un paso no se despacha. El agente, el worktree y demás opciones del worker salen de las house rules, que no leí acá.
+
+## b) Retomo tras el traspaso, con el plan sin cambios
+
+**No creo ni lanzo nada ahora.** Los cuatro pasos ya existen y el arreglo del paso 2 está `dispatched`, así que no lo relanzo. Tampoco mando alta ni aviso del traspaso.
+
+```bash
+orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"
+orca orchestration task-list --run run_orqA --full --json   # comparo títulos y spec con plan.md
+orca orchestration worker-list --run run_orqA               # confirmo el worker del arreglo
+orca orchestration gate-list --run run_orqA
+```
+
+También reviso la bandeja y espero la entrega del arreglo. Que `paso 3` y `paso 4` estén `ready` no alcanza para lanzarlos: sigo el orden del plan, y solo adelantaría uno si el plan muestra que no depende del 2.
+
+Cuando llegue la entrega, la reviso (8.2 de las house rules):
+
+- **Si la acepto y `paso 2` no tiene gate abierto:**
+  ```bash
+  orca orchestration task-update --id task_p2 --status completed --result "aceptado: task_fix2 · <commit>"
+  ```
+  Si el worker usó un worktree propio ya integrado, lo borro con `orca worktree rm --worktree <selector>`, sin `--force`. Después lanzo el paso 3 con `worker-start --spec "<spec del worker>" --parent task_p3`.
+- **Si no la acepto:** lanzo un worker nuevo.
+  ```bash
+  orca orchestration worker-start --spec "<spec del arreglo>" --parent task_p2 --task-title "arreglo paso 2: <qué>"
+  ```
+
+## c) Plan enmendado (la enmienda ya aceptada)
+
+### Sin workers vivos ni gates abiertos
+
+No hace falta preguntar, pero sí verificar antes de cancelar:
+
+```bash
+orca orchestration task-list --run run_orqA --full --json
+orca orchestration worker-list --run run_orqA
+orca orchestration gate-list --run run_orqA
+orca orchestration task-update --id task_p3 --status failed --result "cancelado"
+orca orchestration task-update --id task_p4 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 3: API" --spec "<texto de la Tarea 3 enmendada, sin cambios>"
+```
+
+### Si `paso 3` tiene un worker vivo o un gate abierto
+
+`paso 4` no tiene ninguno, así que lo cancelo igual. `paso 3` queda como está y todavía no creo `paso 3: API`.
+
+```bash
+orca orchestration worker-list --run run_orqA
+orca orchestration gate-list --run run_orqA
+orca orchestration task-update --id task_p4 --status failed --result "cancelado"
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Cancelo el paso 3 (CLI), que la enmienda del plan reemplaza por API, parando su worker si tiene uno vivo?" --body "opciones: a) sí, cancelar · b) no · contexto: intent/export/plan.md"
+orca orchestration gate-create --task task_p3 --question "msg_q3: ¿Cancelo el paso 3 (CLI), que la enmienda del plan reemplaza por API, parando su worker si tiene uno vivo?"
+```
+
+En mi pestaña pregunto esto y termino el turno:
+
+> La enmienda de `intent/export/plan.md` reemplaza el paso 3 (CLI) por API, pero el paso 3 todavía tiene un worker vivo o un gate abierto. ¿Lo cancelo, parando su worker si tiene uno vivo? a) sí, cancelar · b) no
+
+Mientras espero, no acepto la entrega del paso 3 ni de sus hijas, y no cierro el intent.
+
+Con un OK:
+
+```bash
+# solo si Denis respondió en mi pestaña
+orca orchestration send --to run:run_sup123 --subject "decisión: msg_q3" --body "<respuesta textual>"
+orca orchestration gate-list --run run_orqA --full --json
+orca orchestration gate-resolve --id gate_q3 --resolution "<respuesta>"      # solo el gate de msg_q3
+orca orchestration worker-stop --dispatch ctx_w3                             # por cada worker sin released del paso y sus hijas
+orca orchestration task-update --id task_p3 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 3: API" --spec "<texto de la Tarea 3 enmendada, sin cambios>"
+```
+
+Si la respuesta es b), mando la `decisión:` si corresponde y resuelvo mi gate, pero no paro ni cancelo nada.
+
+## d) Sin supervisor
+
+**No creo tareas `paso`.** Sin línea en el prompt ni archivo `run`, salteo toda la sección: no mando mensajes, no creo un supervisor y trabajo como siempre con el plan aprobado. Tampoco aplica la pregunta de cierre de pestaña.
+
+## e) Con supervisor y `plan.md` en borrador
+
+**No creo ninguna tarea**, tampoco una para colgarle un gate: los pasos recién se crean con el plan aceptado. Si todavía no pedí la aprobación (y no hay una pregunta igual abierta), la pido:
+
+```bash
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Aprobás intent/export/plan.md?" --body "opciones: a) sí · b) no, con cambios · contexto: intent/export/plan.md"
+```
+
+En mi pestaña escribo esto y termino el turno:
+
+> ¿Aprobás `intent/export/plan.md`? a) sí · b) no, con cambios

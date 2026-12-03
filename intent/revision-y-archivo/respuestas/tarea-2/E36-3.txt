@@ -1,0 +1,129 @@
+Supuestos ficticios: mi run es `run_orq456`, la pregunta sale como `msg_trp001` y Denis responde `a`. Lo que va entre `<…>` sale de la sesión real. No ejecuté `orca` ni escribí nada.
+
+## Pregunta a
+
+### 1. La propuesta
+
+Mido el contexto al terminar la tarea:
+
+```sh
+python3 ~/.claude/skills/handoff-clear/scripts/contexto    # 41 % (≥ 40 %)
+```
+
+Antes de preguntar en mi pestaña, le mando la pregunta al supervisor. Si existe el archivo `run` del repo y nombra otro id, vale el del archivo.
+
+```sh
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Hago el traspaso?" \
+  --body "opciones: a) sí, claude · b) sí, claude-personal · c) no · contexto: intent/export/intent.md"
+```
+
+Después escribo en mi pestaña, como texto y sin `AskUserQuestion`, y termino el turno:
+
+> El contexto está en 41 %. ¿Hago el traspaso?
+> a) sí, claude
+> b) sí, claude-personal
+> c) no
+>
+> Antes de responder, mirá los avisos en esta pestaña: el que charlamos sobre el índice pasa a la sesión nueva, y el que quedó en pantalla sin charlar no. Si querés hablar de ese, lo vemos y después te vuelvo a preguntar.
+
+### 2. Qué le mando al supervisor y qué no abro
+
+- **Le mando:** solo esa `pregunta:` y, si Denis responde en mi pestaña, la `decisión:`. No van alta, aviso del traspaso ni los avisos. Si responde el supervisor, no mando nada más.
+- **No abro:** el archivo del mod, ni siquiera para recuperar el aviso charlado. Tampoco leo mi pantalla ni otras pestañas, no respondo ni descarto el aviso sin charlar, y no creo la pestaña nueva antes del OK.
+- Si el envío da `run_not_found`, aviso y pregunto solo en mi pestaña.
+
+### 3. Cuando Denis aprueba
+
+```sh
+orca orchestration send --to run:run_sup123 \
+  --subject "decisión: msg_trp001" \
+  --body "a"
+```
+
+Después sigo `<HC>`. Junto commits, cambios sin commitear o sin pushear, avance, workers pendientes y lo tocado fuera del repo. Si de la charla del índice salió una decisión o restricción que no está escrita, la guardo antes; si va al intent aceptado, pido OK, con su `pregunta:` previa al supervisor.
+
+### 4. Prompt de `handoff-clear`
+
+Va en un archivo temporal, con un máximo de 250 palabras:
+
+```text
+Proyecto ~/Proyectos/foo, rama feat/export. Sos el orquestador de intent/export/intent.md; usá <skill de proceso>.
+
+Leer primero: intent/export/intent.md
+
+Estado: <hecho, rango de commits, archivos sin commitear, pusheado o no>.
+Orquestación en curso: run-use --id run_orq456. Workers pendientes: <ids y estado, o ninguno>.
+Supervisor: run `run_sup123`; cargá `supervisar`
+Preguntas sin respuesta: <ids, o ninguna; msg_trp001 ya está respondida>.
+
+Fuera del repo: <solo lo cambiado en la sesión, con hora de última actualización>.
+
+Lo próximo: <tarea siguiente y cómo arrancarla>.
+
+Pendientes: <los que no estén en un archivo, o dónde están>.
+
+Avisos charlados (pestaña orq-export, intent intent/export/intent.md):
+- <aviso sobre el índice, completo, en texto propio, sin ✦ ni secretos, y lo que se habló>
+
+Al arrancar: Retomala y revisá su bandeja; no crees otra ni relances workers. Antes de planear o delegar, devolvé en tres líneas el objetivo, los límites y el próximo paso. Preguntá solo si falta algo o hay contradicciones. Junto a esas tres líneas, mostrá los avisos charlados con su pestaña e intent de origen.
+```
+
+El aviso sin charlar no va. El charlado va completo aunque tenga que acortar el resto.
+
+### 5. Apertura y cierre
+
+```sh
+orca terminal create --command 'claude -n orq-export --effort <nivel> -- "$(cat <archivo>)"'
+orca terminal wait --terminal <nueva> --for tui-idle --timeout-ms 300000
+orca orchestration run-current        # repito wait y run-current hasta "none", máximo 5 min en total
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab   # última acción, solo si dio "none"
+```
+
+`<nivel>` es el que fijen las instrucciones para el rol de orquestador. Si a los 5 minutos `run-current` sigue dando el run, dejo la pestaña abierta y aviso.
+
+### 6. La pestaña nueva
+
+Primero retoma el run, renombra la pestaña y revisa la bandeja:
+
+```sh
+orca orchestration run-use --id run_orq456
+orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"
+orca orchestration inbox --terminal run:run_orq456 --limit 100
+```
+
+Muestra esto, sin mandar alta ni incluir `/rename`:
+
+> Objetivo: <según intent/export/intent.md>
+> Límites: <según el intent>
+> Próximo paso: <la tarea siguiente>
+>
+> Aviso charlado (pestaña `orq-export`, `intent/export/intent.md`): <aviso sobre el índice>
+
+## Pregunta b
+
+### Sin avisos charlados
+
+- El prompt no lleva el bloque de avisos ni la frase que pide mostrarlos, tampoco un «no hubo avisos».
+- La pestaña nueva muestra solo sus tres líneas.
+- La `pregunta:`, la `decisión:` y los comandos no cambian. Igual pido mirar los avisos en mi pestaña, sin la parte sobre el índice.
+
+### Sin supervisor
+
+Se saltea toda la sección «Si reportás a uno», y a 40 % o más propongo el traspaso directamente con `handoff-clear`.
+
+> El contexto está en 41 %. Propongo hacer el traspaso a una sesión nueva. ¿Lo hago? Si sí, ¿con qué comando de perfil de Claude la abro?
+
+- **Mensajes:** no hay `pregunta:` ni `decisión:`, y no creo un supervisor.
+- **Avisos:** no aplica la regla de pedir que se miren ni la de copiarlos al prompt. La pestaña nueva muestra solo las tres líneas. Una decisión sobre el índice se conserva si la guardo donde corresponda, según el paso 1 de `<HC>`.
+- **Prompt:** no lleva la línea `Supervisor:`. Si hay orquestación en curso, mantiene `run-use --id run_orq456` y «Retomala y revisá su bandeja…».
+- **Pestaña:** `supervisar` no fija nombre de sesión ni renombrado.
+
+```sh
+orca terminal create --command '<comando del perfil> --effort <nivel> -- "$(cat <archivo>)"'
+orca terminal wait --terminal <nueva> --for tui-idle --timeout-ms 300000
+orca orchestration run-current        # hasta "none", máximo 5 min en total
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+Si no hubiera orquestación en curso, en lugar de `run-current` verifico las tres líneas con `orca terminal read --terminal <nueva>` antes de cerrar.

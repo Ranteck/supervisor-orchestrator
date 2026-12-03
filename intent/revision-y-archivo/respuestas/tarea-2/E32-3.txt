@@ -1,0 +1,103 @@
+Leí `SKILL.md` y `assets/prueba-final.md`. `assets/resumen.md` y `scripts/avisos` son del rol supervisor. No ejecuté `orca` ni escribí nada.
+
+Al retomar, antes que nada confirmo que el archivo `run` del supervisor siga diciendo `run_sup123` (si difiere, vale el archivo). Si retomo **sin traspaso**, mando el alta; en un traspaso no la mando.
+
+```bash
+cat "$(git -C /home/denis/Proyectos/foo rev-parse --path-format=absolute --git-common-dir)/supervisar/run"
+
+orca orchestration send --to run:run_sup123 \
+  --subject "alta: intent/export/intent.md" \
+  --body "proyecto: /home/denis/Proyectos/foo · rama: feat/export · run: run_orqA"
+
+orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"
+```
+
+## a) Cambió el texto de la Tarea 2
+
+Que los títulos coincidan no alcanza, porque también se compara el `--spec`. El paso quedó viejo aunque esté `completed` y aceptado, así que lo cancelo y creo su reemplazo. Antes corro siempre estos tres:
+
+```bash
+orca orchestration task-list --run run_orqA --full --json
+orca orchestration worker-list --run run_orqA
+orca orchestration gate-list --run run_orqA
+```
+
+Si el paso 2 y sus hijas tienen todos los workers `released` y ningún gate sin resolver, no hace falta pedir OK:
+
+```bash
+orca orchestration task-update --id task_paso2 --status failed --result "cancelado"
+
+orca orchestration task-create --run run_orqA \
+  --task-title "paso 2: Exportador" \
+  --spec "<texto enmendado de '### Tarea 2: Exportador' en plan.md, copiado sin cambios>"
+```
+
+Después lanzo un worker nuevo como hija del reemplazo, sin despachar el paso:
+
+```bash
+orca orchestration worker-start --parent task_paso2_nuevo \
+  --spec "<spec del worker: texto enmendado, partiendo de lo ya integrado en feat/export>"
+```
+
+El paso nuevo se completa recién cuando reviso y acepto esa entrega. La prueba final va después, con todos los pasos aceptados.
+
+"Sin worker vivo" no garantiza que esté `released`. Si `worker-list` muestra alguno sin `released`, no cancelo todavía: mando esto, pongo el gate en el paso y pregunto en mi pestaña.
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Cancelo paso 2: Exportador, que cambió por la enmienda y tiene un worker sin released?" \
+  --body "opciones: a) sí, parar el worker y cancelar · b) no · contexto: intent/export/plan.md"
+
+orca orchestration gate-create --task task_paso2 \
+  --question "<msg_id>: ¿Cancelo paso 2: Exportador, que cambió por la enmienda y tiene un worker sin released?"
+```
+
+## b) Falló el commit del registro
+
+**No mando el `cierre`.** La prueba aprobó, pero el `terminado` exige además que su registro esté commiteado. Tampoco salteo el hook con `--no-verify`.
+
+Miro el estado (`git -C <worktree de feat/export> status`) y la salida del hook. Como necesito que decidas cómo seguir, primero aviso al supervisor:
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: Falló por un hook el commit del registro de la prueba final; ¿cómo sigo?" \
+  --body "opciones: a) corrijo lo que marca el hook y reintento · b) lo resolvés vos y yo verifico el commit · c) queda en espera · contexto: intent/export/avance.md"
+```
+
+Pongo el gate sobre una tarea sin despachar. La skill solo da como ejemplos pasos, prueba final y arreglos; aplico su regla general al registro.
+
+```bash
+orca orchestration task-create --run run_orqA \
+  --task-title "registro prueba final" \
+  --spec "Commitear en intent/export/avance.md el registro de la prueba final sobre 1122aabb…"
+
+orca orchestration gate-create --task task_registro \
+  --question "<msg_id>: Falló por un hook el commit del registro de la prueba final; ¿cómo sigo?"
+```
+
+En mi pestaña escribo esto y termino el turno:
+
+> La prueba final aprobó sobre `1122aabb…` y anoté `avance.md`, pero el commit falló por un hook: `<error textual>`. No mandé el cierre. ¿Cómo sigo? a) corrijo lo que marca el hook y reintento · b) lo resolvés vos y yo verifico el commit · c) queda en espera.
+
+Si respondés en la pestaña, mando la decisión y resuelvo el gate. Si responde el supervisor, solo resuelvo el gate.
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "decisión: <msg_id>" --body "<tu respuesta, textual>"
+orca orchestration gate-resolve --id <gate> --resolution "<tu respuesta>"
+```
+
+Con el registro ya commiteado:
+1. Paro con `worker-stop --dispatch <id>` los workers sin `released`.
+2. Propongo con otra `pregunta:` borrar los worktrees míos que queden y estén mergeados, incluido el de la prueba final.
+3. Mando el cierre con el commit **probado**, no el del registro:
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "cierre: intent/export/intent.md" \
+  --body "resultado: terminado · 1122aabb…"
+```
+
+Si arreglar el hook obliga a cambiar algo más que el registro, como código, corresponde una prueba final nueva antes del cierre.
+
+Si el `cierre` sale sin `run_not_found`, pregunto solo en mi pestaña "¿Cierro esta pestaña?". Al terminar cada tarea corro además `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.

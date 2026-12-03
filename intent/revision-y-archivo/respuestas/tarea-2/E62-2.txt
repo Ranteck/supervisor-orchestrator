@@ -1,0 +1,48 @@
+## Pregunta a: conflicto en `spec.md`
+
+No muevo nada, no traspaso y dejo esta pestaña abierta. El `reply` «a» era válido, pero el conflicto exige una decisión tuya, así que lo planteo como pregunta nueva. No mando `decisión:`, porque la respuesta vino del supervisor.
+
+Antes de preguntar, miro la diferencia (solo lectura):
+
+```bash
+diff ~/Proyectos/foo/intent/export/spec.md ~/Proyectos/foo-export/intent/export/spec.md
+```
+
+Mensaje al supervisor:
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Cómo resuelvo el conflicto de intent/export/spec.md con foo-export?" \
+  --body "opciones: a) pisar el spec.md de foo-export con el borrador de foo · b) no traspasar, sigo en main · contexto: intent/export/spec.md"
+```
+
+Texto en mi pestaña (`orq-export`), y termino el turno:
+
+> Hay conflicto en `intent/export/spec.md`: el de `~/Proyectos/foo-export` es distinto del borrador. No moví nada. El borrador queda sin commitear en `~/Proyectos/foo`, junto con `src/app.py`, que tampoco toqué. No hago el traspaso y esta pestaña sigue abierta. Decidí: **a)** pisar el spec de foo-export con el borrador, o **b)** no traspasar y seguir en `main`. Revisá también los avisos pendientes antes de responder.
+
+## Pregunta b: worktree con sesión viva
+
+La carpeta destino está ocupada, así que frenó la mudanza. No copio ni borro `intent/export/`, no traspaso y sigo en `main`. Como la decisión es tuya, también la mando al supervisor como pregunta nueva:
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Espero a que cierre run_orqB o sigo en main?" \
+  --body "opciones: a) esperar a que cierre run_orqB y reintentar · b) seguir en main sin traspasar · contexto: intent/export/spec.md"
+```
+
+Texto en mi pestaña:
+
+> `~/Proyectos/foo-export` tiene una sesión viva (`run_orqB`), así que no muevo `intent/export/` ni traspaso. Sigo en `~/Proyectos/foo` (`main`), con el borrador de `intent/export/spec.md` y `src/app.py` sin commitear. Decidí: **a)** esperar a que cierre esa sesión y reintentar, o **b)** seguir en `main` sin traspasar.
+
+## Pregunta c: `feat/export` no existe
+
+No hay destino, así que lo creo desde `main` (la rama principal), no desde `feat/otra`, que es la rama donde está hoy la carpeta. El «a» ya aprobó la mudanza, así que no hace falta preguntar de nuevo:
+
+```bash
+orca worktree ps
+git branch --list feat/export
+orca worktree create --name export --branch feat/export --base-branch main
+git -C <carpeta del worktree que devuelva create> branch --show-current   # debe dar: feat/export
+```
+
+Después, si hay borrador en `intent/export/`, lo copio al worktree nuevo y lo saco de la principal solo si la copia no tiene conflicto. Luego hago el traspaso con `handoff-clear` a `branch:feat/export`. Si `branch --show-current` no da `feat/export`, frenó y sigo en la principal.

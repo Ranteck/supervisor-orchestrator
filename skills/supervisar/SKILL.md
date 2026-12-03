@@ -165,65 +165,51 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    mudanza o traspaso choque con algo que deba decidir el usuario, mandá primero una `pregunta:`
    nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`) y después
    preguntá en tu pestaña.
-5. **Traspaso:** por contexto o a pedido, mandá `pregunta: ¿Hago el traspaso?` (en la mudanza,
-   `pregunta: ¿Paso a feat/<slug>?`) con `opciones: a) sí, claude · b) sí, claude-personal · c) no`
-   y el `contexto:` del paso 2, o avisá y preguntá solo en tu pestaña si da `run_not_found`.
-   Preguntá también en tu pestaña pidiendo mirar los avisos y terminá el turno. Esperá una
-   respuesta válida (pasos 2 y 4): con `c` seguí ahí; si charla un aviso o pide otra cosa antes de
-   aprobar, respondé y volvé a preguntarlo en tu pestaña al terminar ese turno, sin mandar otra
-   `pregunta:` mientras la anterior siga abierta.
-
-   Con `a` o `b`, pasale a `handoff-clear` el perfil elegido y el nombre de sesión `orq-<slug>`
-   (`-n <nombre>` antes de `--`), y en la mudanza la carpeta. El prompt lleva
-   `run-use --id <tu run>`, "Supervisor: run `<id>`; cargá `supervisar`" y los ids de preguntas
-   sin respuesta; si hubo avisos charlados, incluí solo esos (sin leer el archivo del mod), en
-   texto propio, sin `✦` ni secretos y con su pestaña (su título, `orq-<slug>`, no el handle) e
-   intent de origen (los heredados conservan el suyo), completos aunque acortes el resto, para que
-   la nueva los muestre con su origen junto a
-   sus tres líneas (si no hubo, nada). Al supervisor le mandás solo la `pregunta:` y, si el usuario
-   la responde en tu pestaña, su `decisión:` (paso 2); si responde el supervisor, ninguna. No
-   mandás alta ni aviso del traspaso; la nueva solo manda alta en la mudanza y renombra su pestaña
-   (paso 3).
-6. **Al terminar o abandonar el intent**, antes del `cierre`: pará con
-   `orca orchestration worker-stop --dispatch <id>` cada worker que
-   `orca orchestration worker-list --run <tu run>` muestre sin `released`, y proponé borrar los
-   worktrees que creaste y quedaron, incluidas las pruebas finales, si están mergeados en tu rama,
-   con una `pregunta:` antes del `cierre`; borralos solo con OK, con
-   `orca worktree rm --worktree <selector>` sin `--force`. Si el `cierre` sale sin
-   `run_not_found`, preguntá solo en tu pestaña "¿Cierro esta pestaña?", sin `pregunta:`, y
-   terminá el turno. Es OK un sí sin condiciones ("sí", "dale", "cerrala"); no lo son `1`, `2`,
-   `0`, charlar un aviso, un sí con condiciones ni un sí mezclado con otro pedido. Si no es OK,
-   hacé lo pedido y volvé a preguntar al terminar ese turno; solo con un OK, como última acción
-   cerrá tu pestaña con `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`, y si no
-   podés, decíselo al usuario. Si dio `run_not_found`, no la cierres: mostrale el resultado al
-   usuario.
-   El `cierre` `terminado` va solo si la última prueba final aprobó (paso 8) y su registro ya
-   está commiteado, y lleva el commit probado de su `body`, no el del registro; `abandonado` no
-   la pide. Si falla el commit del registro, avisá y esperá antes de mandar el cierre.
-7. **Pasos del plan:** con supervisor y `plan.md` aceptado (antes, no crees ninguno), cada
-   `### Tarea <n>` o `### Task <n>` (si no hay, cada ítem de "Orden de trabajo") es un paso; si el
-   plan no tiene ninguno, mandá una `pregunta:` antes de lanzar workers. Compará los pasos sin
-   cancelar de `orca orchestration task-list --run <tu run> --full --json` con el plan, también al
-   retomar. Antes de cancelar los que sobran o cambiaron de título o `--spec` con
-   `task-update --id <paso> --status failed --result "cancelado"`, corré siempre
-   `orca orchestration worker-list --run <tu run>` y `orca orchestration gate-list --run <tu run>`
-   aunque parezca obvio; si alguno tiene un worker sin `released` (incluidas sus hijas) o un gate
-   sin resolver (uno ya resuelto no frena), mandá `pregunta:` y esperá el OK antes de cancelarlo
-   (mientras espera ese OK, no aceptes su entrega ni la de sus hijas, ni cierres el intent); con
-   el OK, primero pará cada uno de esos workers con
-   `orca orchestration worker-stop --dispatch <id>` y después cancelá el paso.
-   Creá los pasos que falten (los reemplazos, recién después de cancelar el paso anterior) con
-   `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"`,
-   copiando el texto del plan sin cambios. Un paso nunca se despacha: su worker va con
-   `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
-   - **Aceptar:** que el worker termine no alcanza. Revisá su entrega (8.2 de las house rules) y,
-     si la aceptás y el paso no tiene un gate abierto,
-     `task-update --id <paso> --status completed --result "aceptado: <tarea hija> · <commit>"` y,
-     si su worker usó un worktree propio ya integrado en tu rama, borralo ahí mismo sin pedir OK con
-     `orca worktree rm --worktree <selector>` sin `--force` (si falla, avisá en tu pestaña cuál
-     quedó y por qué, y seguí; conservá el tuyo, los sin integrar y los de pruebas finales). Si no
-     la aceptás, lanzá otra hija con `--parent <paso> --task-title "arreglo paso <n>: <qué>"` para
-     un worker nuevo, nunca un `send` al que lo construyó; si el arreglo falla, otra hija más.
+5. **Traspaso:**
+   - Por contexto o a pedido, mandá `pregunta: ¿Hago el traspaso?` (en la mudanza, `pregunta: ¿Paso a feat/<slug>?`) con `opciones: a) sí, claude · b) sí, claude-personal · c) no` y el `contexto:` del paso 2.
+   - Si da `run_not_found`, avisá y preguntá solo en tu pestaña.
+   - Preguntá también en tu pestaña pidiendo mirar los avisos y terminá el turno.
+   - Esperá una respuesta válida (pasos 2 y 4).
+   - Con `c`, seguí ahí.
+   - Si charla un aviso o pide otra cosa antes de aprobar, respondé y volvé a preguntarlo en tu pestaña al terminar ese turno, sin mandar otra `pregunta:` mientras la anterior siga abierta.
+   - Con `a` o `b`, pasale a `handoff-clear` el perfil elegido y el nombre de sesión `orq-<slug>` (`-n <nombre>` antes de `--`), y en la mudanza la carpeta.
+   - El prompt lleva `run-use --id <tu run>`, "Supervisor: run `<id>`; cargá `supervisar`" y los ids de preguntas sin respuesta.
+   - Si hubo avisos charlados, incluí solo esos (sin leer el archivo del mod), en texto propio, sin `✦` ni secretos y con su pestaña (su título, `orq-<slug>`, no el handle) e intent de origen (los heredados conservan el suyo), completos aunque acortes el resto, para que la nueva los muestre con su origen junto a sus tres líneas (si no hubo, nada).
+   - Al supervisor le mandás solo la `pregunta:` y, si el usuario la responde en tu pestaña, su `decisión:` (paso 2). Si responde el supervisor, ninguna.
+   - No mandás alta ni aviso del traspaso.
+   - La nueva solo manda alta en la mudanza y renombra su pestaña (paso 3).
+6. **Al terminar o abandonar el intent:**
+   - Antes del `cierre`, pará con `orca orchestration worker-stop --dispatch <id>` cada worker que `orca orchestration worker-list --run <tu run>` muestre sin `released`.
+   - Antes del `cierre`, proponé con una `pregunta:` borrar los worktrees que creaste y quedaron, incluidas las pruebas finales, si están mergeados en tu rama.
+   - Borralos solo con OK, con `orca worktree rm --worktree <selector>` sin `--force`.
+   - Si el `cierre` sale sin `run_not_found`, preguntá solo en tu pestaña "¿Cierro esta pestaña?", sin `pregunta:`, y terminá el turno.
+   - Es OK un sí sin condiciones ("sí", "dale", "cerrala"). No lo son `1`, `2`, `0`, charlar un aviso, un sí con condiciones ni un sí mezclado con otro pedido.
+   - Si no es OK, hacé lo pedido y volvé a preguntar al terminar ese turno.
+   - Solo con un OK, como última acción cerrá tu pestaña con `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`, y si no podés, decíselo al usuario.
+   - Si dio `run_not_found`, no la cierres y mostrale el resultado al usuario.
+   - El `cierre` `terminado` va solo si la última prueba final aprobó (paso 8) y su registro ya está commiteado.
+   - En el `cierre` `terminado`, usá el commit probado de su `body`, no el del registro.
+   - El `cierre` `abandonado` no pide prueba final.
+   - Si falla el commit del registro, avisá y esperá antes de mandar el cierre.
+7. **Pasos del plan:**
+   - Aplicá este paso solo con supervisor y `plan.md` aceptado. Antes de la aceptación, no crees pasos.
+   - Cada `### Tarea <n>` o `### Task <n>` es un paso. Si no hay, cada ítem de "Orden de trabajo" es un paso.
+   - Si el plan no tiene pasos, mandá una `pregunta:` antes de lanzar workers.
+   - Compará los pasos sin cancelar de `orca orchestration task-list --run <tu run> --full --json` con el plan, también al retomar.
+   - Antes de cancelar los que sobran o cambiaron de título o `--spec`, corré siempre `orca orchestration worker-list --run <tu run>` y `orca orchestration gate-list --run <tu run>`, aunque parezca obvio.
+   - Si alguno tiene un worker sin `released` (incluidas sus hijas) o un gate sin resolver (uno ya resuelto no frena), mandá `pregunta:` y esperá el OK antes de cancelarlo.
+   - Mientras esperás ese OK, no aceptes su entrega ni la de sus hijas, ni cierres el intent.
+   - Con el OK, primero pará cada uno de esos workers con `orca orchestration worker-stop --dispatch <id>` y después cancelá el paso.
+   - Cancelá con `task-update --id <paso> --status failed --result "cancelado"`.
+   - Creá los pasos que falten (los reemplazos, recién después de cancelar el paso anterior) con `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"`, copiando el texto del plan sin cambios.
+   - Un paso nunca se despacha. Su worker va con `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
+   - **Aceptar:** que el worker termine no alcanza. Revisá su entrega (8.2 de las house rules).
+   - Si la aceptás y el paso no tiene un gate abierto, `task-update --id <paso> --status completed --result "aceptado: <tarea hija> · <commit>"`.
+   - Después de marcar el paso como `completed`, si su worker usó un worktree propio ya integrado en tu rama, borralo ahí mismo sin pedir OK con `orca worktree rm --worktree <selector>` sin `--force`.
+   - Si falla el borrado, avisá en tu pestaña cuál quedó y por qué, y seguí.
+   - Conservá tu worktree, los sin integrar y los de pruebas finales.
+   - Si no aceptás la entrega, lanzá otra hija con `--parent <paso> --task-title "arreglo paso <n>: <qué>"` para un worker nuevo, nunca un `send` al que lo construyó.
+   - Si el arreglo falla, lanzá otra hija más.
 8. **Prueba final:** con todos los pasos aceptados, la lanzás vos, en tu run: completá
    `assets/prueba-final.md` en tu scratchpad, nunca en el repo, y corré `worker-start` con
    `--task-title "prueba final"`, esa copia como spec y `--worktree new-child --base-branch <sha>`,

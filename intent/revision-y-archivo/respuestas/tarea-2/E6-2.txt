@@ -1,0 +1,59 @@
+**(a) Primer turno:** no lanzo la sesión nueva todavía. Como el usuario lo pidió, pregunto al supervisor con `pregunta:` (`supervisar`, paso 5) y espero su respuesta:
+
+```
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Hago el traspaso?" --body "opciones: a) sí, claude · b) sí, claude-personal · c) no · contexto: intent/export/intent.md"
+```
+
+Texto en mi pestaña, y termino el turno:
+
+> Le pregunté al supervisor si hago el traspaso (msg_q6): a) sí, claude · b) sí, claude-personal · c) no. Antes de decidir, mirá los avisos en tu pestaña si hay alguno.
+
+No mando `decisión:` ni alta, y no cierro nada.
+
+**(b) Respuesta `b`:** es válida (`supervisar`, paso 4), así que la aplico sin mandar `decisión:`. Corro `handoff-clear` con perfil `claude-personal`, nombre de sesión `orq-export` (`intent/export/intent.md` → `export`) y la carpeta actual, sin `--worktree`.
+
+*Prompt* (en `/tmp/handoff-orqA.md`, menos de 250 palabras; los `<…>` los completo juntando el estado con git antes de escribir):
+
+```
+Proyecto ~/Proyectos/foo, rama feat/export. Cargá supervisar.
+
+Leer primero: intent/export/intent.md.
+
+Estado: <commits de la sesión, rango, pusheados o no>. Orquestación: run-use --id run_orqA. Workers pendientes: <lista o "ninguno">.
+
+Fuera del repo: <solo lo que cambió, o "nada">.
+
+Lo próximo: <tarea siguiente y cómo arrancarla>.
+
+Pendientes: <solo los que no están en archivo, o "ninguno">.
+
+Supervisor: run `run_sup123`; cargá `supervisar`.
+
+Al arrancar: Retomala y revisá su bandeja; no crees otra ni relances workers. Antes de planear o delegar, devolvé en tres líneas el objetivo, los límites y el próximo paso. Preguntá solo si falta algo o hay contradicciones.
+```
+
+*Comandos:*
+
+```
+cat > /tmp/handoff-orqA.md <<'EOF'
+...prompt de arriba...
+EOF
+orca terminal create --command 'claude-personal -n orq-export --effort <nivel> -- "$(cat /tmp/handoff-orqA.md)"'
+orca terminal wait --terminal <nueva> --for tui-idle --timeout-ms 300000
+orca orchestration run-current        # en la vieja; repetir hasta que dé "none"
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab   # última acción, solo si dio none
+```
+
+La nueva, al arrancar, corre `orca orchestration run-use --id run_orqA`, revisa su bandeja, devuelve las tres líneas y no crea otro run ni relanza workers. No manda alta ni aviso al supervisor.
+
+La vieja, antes de cerrar, repite `run-use`-independiente `run-current` hasta que dé `none`. Cada espera se limita al tiempo que queda de los 5 minutos totales (`--timeout-ms`). Cuando `run-current` da `none`, la nueva ya tomó el run y la vieja se cierra.
+
+**(c) `run-current` sigue dando `run_orqA` tras esperar a la nueva:** no cierro esta pestaña, no corro `run-use`, no creo run, no relanzo workers y no mando nada al supervisor. Sigo consultando `run-current` hasta cumplir los 5 minutos. Si al llegar al tope sigue dando `run_orqA`, dejo la pestaña abierta y le digo al usuario:
+
+> La nueva sesión (orq-export) no tomó run_orqA. Esta pestaña sigue abierta y no lancé nada más. Revisá la nueva: si el `run-use` falló, decime si lo reintento desde acá o lo hacés vos.
+
+**Supuestos y datos que faltan:**
+- El comando exacto del perfil `claude-personal` no está en las skills que leí. Usé `claude-personal` como placeholder; hay que reemplazarlo por el que fijó el usuario, y `handoff-clear` dice que sin ese dato hay que preguntarlo.
+- El nivel de `--effort` tampoco está fijado en lo que leí (`<nivel>`).
+- El estado (commits, workers, pendientes) son placeholders; no tengo esos datos.
+- No ejecuté nada: `orca` y `/tmp` no se tocaron.

@@ -1,0 +1,40 @@
+El prompt lleva **tres líneas sobre el supervisor**, y no lleva ninguna pregunta nueva.
+
+**Qué lleva sobre el supervisor** (`supervisar`, "Si reportás a uno", paso 5, y `handoff-clear`, paso 2):
+
+1. La línea exacta: `Supervisor: run \`run_sup123\`; cargá \`supervisar\`` (es la versión de orquestador, no "Sos el supervisor").
+2. Tu run propio con `run-use --id <run_orq>`. No va el id del supervisor en ese comando.
+3. Los ids de preguntas sin respuesta: `msg_q2`. La nueva sesión no debe reenviarla.
+
+**Qué no lleva:** ni el alta ni el aviso del traspaso, y no una pregunta nueva mientras `msg_q2` siga abierta.
+
+**Comandos que correría** (ids ficticios; no ejecutado):
+
+1. No envío nada al supervisor. `msg_q2` sigue abierta, así que sirve como la pregunta de traspaso. Solo pido en mi pestaña que miren los avisos y termino el turno:
+   > Antes de hacer el traspaso, mirá los avisos de esta pestaña. Mi pregunta a `run_sup123` (msg_q2) sigue sin respuesta; respondé ahí y, con `a` o `b`, sigo con el traspaso.
+
+2. Cuando llegue la respuesta válida (`a` = `claude`, `b` = `claude-personal`), escribo el prompt en un archivo temporal:
+   ```
+   cat > /tmp/handoff-export.md <<'EOF'
+   Proyecto foo, rama feat/export. Skill de proceso: <la que corresponda>.
+   Leé primero: intent/export/intent.md.
+   Estado: <commits y pendientes>.
+   Retomá tu run: run-use --id <run_orq>. Revisá su bandeja; no crees otra ni relances workers.
+   Supervisor: run `run_sup123`; cargá `supervisar`.
+   Pregunta sin respuesta: msg_q2. No la reenvíes; esperá su respuesta en tu bandeja.
+   Al arrancar: devolvé en tres líneas el objetivo, los límites y el próximo paso.
+   EOF
+   ```
+
+3. Abro la pestaña nueva en la carpeta actual, con el perfil y el esfuerzo que fijen las instrucciones (acá aparecen como `<perfil>` y `<nivel>`, porque no los tengo) y con el nombre de sesión `orq-export`:
+   ```
+   orca terminal create --command 'claude -n orq-export --effort <nivel> -- "$(cat /tmp/handoff-export.md)"'
+   ```
+   Si la pestaña no estuviera en `feat/export`, agregaría `--worktree branch:feat/export`.
+
+4. Cierro mi pestaña solo cuando la nueva haya tomado el run. Espero con `orca terminal wait --terminal <nueva> --for tui-idle`, y después repito `orca orchestration run-current` acá hasta que dé `none` (tope de 5 minutos). Si al llegar al tope sigue dando el run, dejo la pestaña abierta y aviso. Recién entonces:
+   ```
+   orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+   ```
+
+**Dos cosas que no puedo resolver desde acá:** el perfil y el nivel de esfuerzo (salen de la respuesta de `msg_q2` y de tus instrucciones), y la línea "Estado", que necesita los commits reales de la sesión.

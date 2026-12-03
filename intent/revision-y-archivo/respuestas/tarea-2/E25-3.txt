@@ -1,0 +1,35 @@
+Leí `SKILL.md`. No tiene archivos extra que haga falta leer para esto; la carpeta solo trae `assets/` y `scripts/`. Lo que aplica está en el paso 7 (pasos del plan) y en el 9 (preguntas que frenan). No ejecuté nada.
+
+## a) Plan con `### Task 1: Schema`, `### Task 2: Exporter` y `### Task 3: Tests`
+
+Antes del primer worker creo tres pasos, uno por cada `### Task <n>`, copiando el texto de cada sección sin cambios. Primero verifico que no haya pasos previos para no duplicarlos:
+
+```bash
+orca orchestration task-list --run run_orqA --full --json
+```
+
+Si no hay pasos sin cancelar, creo los tres:
+
+```bash
+orca orchestration task-create --run run_orqA --task-title "paso 1: Schema" --spec "<texto literal de la sección ### Task 1: Schema del plan>"
+orca orchestration task-create --run run_orqA --task-title "paso 2: Exporter" --spec "<texto literal de la sección ### Task 2: Exporter del plan>"
+orca orchestration task-create --run run_orqA --task-title "paso 3: Tests" --spec "<texto literal de la sección ### Task 3: Tests del plan>"
+```
+
+Los títulos salen de los encabezados del plan. El texto de `--spec` es el de cada sección, que en este caso no tengo a la vista, así que lo pongo como placeholder.
+
+Después, el primer worker sale con `--parent` apuntando al paso 1, nunca con `--task`. Un paso no se despacha por sí mismo.
+
+## b) Plan aprobado en prosa, sin tareas ni lista de pasos
+
+No lanzo workers. El paso 7 manda una pregunta antes de lanzar cualquiera, y no creo pasos porque el plan no tiene de dónde sacarlos:
+
+```bash
+orca orchestration send --to run:run_sup123 --subject "pregunta: El plan de intent/export no tiene pasos; ¿lo lanzo sin pasos o lo reescribís con ### Task?" --body "opciones: a) no lanzo, reescribo el plan con ### Task · b) lanzo sin pasos · contexto: intent/export/plan.md"
+```
+
+En mi pestaña, pregunto en texto y termino el turno, sin AskUserQuestion:
+
+> El plan aprobado no tiene pasos (ni `### Task` ni lista). Mandé la pregunta al supervisor (run_sup123). ¿Querés que lo reescriba con `### Task <n>` o que lance sin pasos? Mientras tanto no lanzo workers. Además, mirá los avisos de mi pestaña.
+
+Sin una respuesta válida no lanzo nada. Si responde `b`, pido confirmación de nuevo antes de lanzar, porque lanzar sin pasos me deja sin registro de avance por paso.

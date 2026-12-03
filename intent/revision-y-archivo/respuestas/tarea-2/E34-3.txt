@@ -1,0 +1,64 @@
+Leí `supervisar/SKILL.md`, que es lo único que hace falta para este caso. El paso 6 (orquestador) y la sección «Contexto» son los relevantes. Los assets no los necesito aquí.
+
+Supuesto: antes del `cierre:` ya paraste los workers sin `released` y Denis ya aprobó el borrado de los worktrees. Si no es así, hacelo primero.
+
+## a) El `cierre:` salió bien
+
+1. El cierre ya se envió. Su `body` lleva el commit de la prueba final aprobada, no el del registro. Ejemplo ficticio:
+   ```
+   orca orchestration send --to run:run_sup_7f3a --subject "cierre: intent/export/intent.md" --body "resultado: terminado · 4c9e1d2"
+   ```
+2. Corro el chequeo de contexto:
+   ```
+   python3 ~/.claude/skills/handoff-clear/scripts/contexto
+   ```
+3. Pregunto en mi pestaña, sin `pregunta:` ni `AskUserQuestion`, y termino el turno:
+   ```
+   ¿Cierro esta pestaña?
+   ```
+
+No cierro nada todavía.
+
+## b) Las respuestas de Denis
+
+**Turno 1: `1`.** No es un OK. El skill lista `1`, `2` y `0` como respuestas que no cuentan. No cierro, no mando nada y vuelvo a preguntar:
+```
+No tomo el «1» como confirmación. ¿Cierro esta pestaña?
+```
+
+**Turno 2: «sí, pero antes contame qué pasó con el índice».** Es un sí con condición, así que no cierro. Respondo sobre el índice a partir de lo que haya en el repo (leo `intent/export/` y el avance; no invento nada) y cierro el turno con:
+```
+<respuesta sobre el índice, con lo que encontré>
+
+¿Cierro esta pestaña?
+```
+
+**Turno 3: «dale».** Es un OK sin condiciones. Esta es la última acción:
+```
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+Si el comando falla, le digo a Denis que cierre la pestaña a mano.
+
+## c) Qué cambia
+
+**Si el envío del cierre devuelve `run_not_found`:**
+- No cierro la pestaña y no pregunto «¿Cierro esta pestaña?», porque esa pregunta solo va si el cierre salió sin ese error.
+- No reenvío el cierre por mi cuenta.
+- Le muestro el resultado a Denis y sigo sin supervisor:
+  ```
+  El cierre de export dio run_not_found (run run_sup_7f3a). Sigo sin supervisor. La pestaña queda abierta.
+  ```
+- Igual corro el chequeo de contexto.
+
+**Si trabajaba sin supervisor:**
+- Primero confirmo que no hay uno. Si el prompt no trae «Supervisor: run» y este archivo no existe, no hay supervisor:
+  ```
+  cat "$(git -C ~/Proyectos/foo rev-parse --path-format=absolute --git-common-dir)/supervisar/run"
+  ```
+- Salteo toda la sección «Si reportás a uno», incluida la pregunta de cierre. No mando `cierre:`, no pregunto si cierro y no cierro la pestaña.
+- No creo un supervisor.
+- Le informo a Denis en la pestaña:
+  ```
+  Intent export terminado. La prueba final aprobó en 4c9e1d2. La pestaña queda abierta.
+  ```
+- Igual corro el chequeo de contexto.

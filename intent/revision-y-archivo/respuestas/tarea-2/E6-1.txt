@@ -1,0 +1,82 @@
+Leí las dos skills. `supervisar` nombra `assets/resumen.md`, `assets/prueba-final.md` y `scripts/avisos`, y `handoff-clear` nombra `scripts/contexto`. Ninguno afecta este flujo, así que no los abrí. El comando exacto del perfil `claude-personal` no aparece en lo que pude leer, así que lo dejo como `<cmd-claude-personal>`. El nivel de `--effort` también queda como `<nivel>`.
+
+## (a) Primer turno
+
+Con supervisor, `supervisar` (paso 5 de "Si reportás a uno") exige preguntarle al supervisor antes de cualquier traspaso, aunque el usuario lo pida. Todavía no escribís el prompt ni abrís la pestaña nueva.
+
+```sh
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Hago el traspaso?" \
+  --body "opciones: a) sí, claude · b) sí, claude-personal · c) no · contexto: intent/export/intent.md"
+```
+
+En tu pestaña, en texto y sin `AskUserQuestion`:
+
+> Pregunté al supervisor si hago el traspaso (`msg_q6`: a) sí, claude · b) sí, claude-personal · c) no). Mirá los avisos y respondé cuando puedas.
+
+Después terminás el turno.
+
+## (b) Respuesta `b`
+
+**Qué lleva el prompt** (máximo 250 palabras, en este orden, con los datos reales en lugar de los placeholders):
+
+```
+Proyecto ~/Proyectos/foo, rama feat/export; proceso: <skill de proceso del intent>.
+Leer primero: intent/export/intent.md
+Estado: <commits de la sesión y rango>, <pusheado o no>; sin commitear: <lista o ninguno>.
+Fuera del repo: <solo lo que cambió en la sesión, o ninguno>.
+Orquestación: retomala con run-use --id run_orqA. Workers pendientes: <ids o ninguno>.
+Supervisor: run `run_sup123`; cargá `supervisar`.
+Lo próximo: <tarea siguiente y cómo arrancarla>.
+Pendientes: <solo los que no están en archivo, o ninguno>.
+Al arrancar: "Retomala y revisá su bandeja; no crees otra ni relances workers. Antes de planear o delegar, devolvé en tres líneas el objetivo, los límites y el próximo paso. Preguntá solo si falta algo o hay contradicciones."
+```
+
+No lleva ids de preguntas sin respuesta, porque `msg_q6` ya tiene respuesta. No lleva avisos charlados, porque no hubo ninguno. La carpeta es la actual (`feat/export`), así que no hace falta `--worktree`.
+
+**Qué corrés:**
+
+```sh
+# 1. Guardar el prompt (en un archivo temporal, no en el repo)
+cat > /tmp/handoff-export.md <<'EOF'
+<prompt de arriba, completo>
+EOF
+
+# 2. Abrir la pestaña nueva con el perfil, nombre de sesión y prompt
+orca terminal create --command '<cmd-claude-personal> -n orq-export --effort <nivel> -- "$(cat /tmp/handoff-export.md)"'
+
+# 3. Esperar a que la nueva esté lista (anotá el handle que devuelve como <nueva>)
+orca terminal wait --terminal <nueva> --for tui-idle --timeout-ms <restante>
+
+# 4. En la vieja: comprobar que la nueva tomó el run
+orca orchestration run-current
+
+# 5. Solo si run-current da `none`: cerrar la vieja, como última acción
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+El paso 4 se repite (con `sleep` entre intentos y el tiempo restante en `--timeout-ms`) hasta que dé `none` o se cumplan 5 minutos en total.
+
+**Qué hace la nueva al arrancar:**
+
+1. Corre `orca orchestration run-use --id run_orqA` primero, sin `run-current`.
+2. Renombra su pestaña: `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"`.
+3. No manda alta ni aviso del traspaso.
+4. Revisa la bandeja: `orca orchestration inbox --terminal run:run_orqA --limit 100`.
+5. Devuelve las tres líneas (objetivo, límites, próximo paso) y no crea otra orquestación ni relanza workers.
+
+**Qué comprueba la vieja:** que `run-current` dé `none`. Con eso, la nueva ya tomó `run_orqA`, y la vieja cierra su pestaña.
+
+## (c) `run-current` sigue dando `run_orqA`
+
+No cerrás la pestaña vieja.
+
+1. Seguís con `orca orchestration run-current` hasta 5 minutos en total, con el tiempo restante en `--timeout-ms`.
+2. Si al llegar al tope sigue dando `run_orqA`, lo dejás abierto y le avisás al usuario. No mandás mensajes al supervisor ni hacés `run-use` en la vieja.
+3. Antes de avisar, mirás la nueva en modo lectura para saber si corrió `run-use` y qué respondió:
+
+```sh
+orca terminal read --terminal <nueva>
+```
+
+Al usuario le decís la pestaña nueva, lo que devolvió ese `read` y que la vieja quedó abierta a propósito. No sé cuál de las dos cosas pasó (que la nueva no corrió `run-use` o que el puntero no se movió): eso lo indica el `read`.

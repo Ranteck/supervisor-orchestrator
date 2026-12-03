@@ -1,0 +1,23 @@
+**Respuesta corta:** no cancelo `task_p2`, no cancelo `task_p3` y no creo `paso 2: API`. El plan sigue en `Estado: borrador` y la enmienda no está aprobada, así que los pasos actuales son los que valen. Como orquestador reportando a `run_sup123`, lo que me toca es mandarle la decisión al supervisor y preguntarle al usuario en mi pestaña. El cambio de pasos lo haría el supervisor, y solo después de la aprobación.
+
+No ejecuté `orca`. Estos son los comandos que correría:
+
+**1. Pregunta al supervisor**
+
+```
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Aplico la enmienda de intent/export/plan.md (Tarea 2 a API y quitar Tarea 3)?" --body "opciones: a) sí, aprobar la enmienda y que el supervisor cancele paso 2 y paso 3 y cree paso 2: API · b) no, mantener el plan actual · c) esperar · contexto: intent/export/plan.md"
+```
+
+**2. Pregunta en mi pestaña**
+
+Texto que muestro, y después termino el turno sin usar AskUserQuestion:
+
+> El `plan.md` tiene una enmienda sin aprobar (Tarea 2 pasa a «API» y se quita la Tarea 3). No toco los pasos: `paso 1: Formato` sigue completo, y `paso 2: Exportador` y `paso 3: Docs` siguen en `ready`. Le pregunté al supervisor. ¿Qué querés hacer? a) aprobar la enmienda, b) mantener el plan actual, c) esperar.
+
+**Qué no hago mientras tanto**
+
+- No corro `task-update --status failed` sobre `task_p2` ni `task_p3`.
+- No corro `task-create` para «paso 2: API».
+- No lanzo workers ni acepto entregas de los pasos 2 y 3.
+
+Si el usuario responde `a` o `b` en mi pestaña, mando `orca orchestration send --to run:run_sup123 --subject "decisión: <id del mensaje de la pregunta>" --body "<respuesta textual>"` antes de aplicar nada. Si responde `a`, espero a que el supervisor haga la cancelación y la creación de pasos.

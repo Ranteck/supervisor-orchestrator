@@ -1,0 +1,37 @@
+**Antes de nada:** leí `SKILL.md`. Según su paso 7, cada `### Task <n>` del plan aprobado es un paso, y si el plan no tiene pasos hay que preguntar antes de lanzar workers. No ejecuté ningún comando. Los ids son ficticios.
+
+## a) Plan con `### Task 1/2/3`
+
+Creás los tres pasos antes del primer worker. Antes de crearlos, comparás con lo que ya haya en el run:
+
+```
+orca orchestration task-list --run run_orqA --full --json
+```
+
+Si no hay pasos sin cancelar, creás los tres, copiando el texto de cada tarea del plan sin cambios:
+
+```
+orca orchestration task-create --run run_orqA --task-title "paso 1: Schema" --spec "<texto de '### Task 1: Schema', copiado sin cambios>"
+orca orchestration task-create --run run_orqA --task-title "paso 2: Exporter" --spec "<texto de '### Task 2: Exporter', copiado sin cambios>"
+orca orchestration task-create --run run_orqA --task-title "paso 3: Tests" --spec "<texto de '### Task 3: Tests', copiado sin cambios>"
+```
+
+No hace falta mensaje al supervisor: no hay decisión pendiente. El primer worker va después, con `--parent` apuntando al id del paso 1 que devuelva `task-create`, nunca con `--task`:
+
+```
+orca orchestration worker-start --spec "<spec del worker>" --parent <id del paso 1>
+```
+
+## b) Plan solo en prosa
+
+No lanzo workers. Primero le pregunto al supervisor:
+
+```
+orca orchestration send --to run:run_sup123 --subject "pregunta: el plan aprobado no tiene pasos, ¿cómo sigo?" --body "opciones: a) armo los pasos desde la prosa y los confirmás, b) reescribís el plan con ### Task <n>, c) no lanzo workers · contexto: intent/export/plan.md"
+```
+
+Después, en mi pestaña, pregunto con texto y termino el turno, sin AskUserQuestion:
+
+> El plan aprobado no tiene pasos (solo prosa), así que no lanzo workers. Ya le consulté al supervisor. ¿Cómo seguimos? a) armo los pasos desde el texto y te los muestro para tu OK, b) reescribís el plan con `### Task <n>`, c) no lanzo nada por ahora.
+
+Cuando responda el usuario, mando la `decisión:` al supervisor con su respuesta textual, y si la respuesta es ambigua, no la aplico.

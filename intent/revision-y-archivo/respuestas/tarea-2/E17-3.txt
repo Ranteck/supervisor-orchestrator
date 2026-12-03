@@ -1,0 +1,53 @@
+Leí `SKILL.md`. No tiene archivos extra que haga falta leer para esto (`assets/` y `scripts/` no entran aquí). Lo que aplica es el paso 6 de «Si reportás a uno» y el bloque «Contexto».
+
+**a) Orden para terminar**
+
+1. Parar los workers que no estén `released`. `ctx_w1` figura `retained`, así que:
+   ```
+   orca orchestration worker-list --run run_orqA
+   orca orchestration worker-stop --dispatch <dispatch-de-ctx_w1>
+   ```
+   El `<dispatch-de-ctx_w1>` sale de la salida de `worker-list`.
+
+2. Proponer el borrado de `export-final` al supervisor:
+   ```
+   orca orchestration send --to run:run_sup123 --subject "pregunta: ¿borro el worktree export-final (prueba final ya integrada en feat/export)?" --body "opciones: a) sí, b) no · contexto: intent/export/intent.md"
+   ```
+
+3. En mi pestaña, pregunto con texto y termino el turno, sin AskUserQuestion:
+   > ¿Borro el worktree `export-final`? Es la prueba final ya integrada en `feat/export`. Respondé «sí» o «no».
+
+4. Cuando el usuario responde «sí», registro la decisión con el `msg_id` de la pregunta (`<msg_id>`) y su texto literal:
+   ```
+   orca orchestration send --to run:run_sup123 --subject "decisión: <msg_id>" --body "sí"
+   orca worktree rm --worktree export-final
+   ```
+   Sin `--force`. Si el borrado falla, aviso cuál quedó y por qué.
+
+5. Envío el cierre. Uso el commit de la prueba final aprobada, `abc123`:
+   ```
+   orca orchestration send --to run:run_sup123 --subject "cierre: intent/export/intent.md" --body "resultado: terminado · abc123"
+   ```
+
+6. Cierro el turno con el contexto y la pregunta de cierre:
+   ```
+   python3 ~/.claude/skills/handoff-clear/scripts/contexto
+   ```
+   Pregunto en mi pestaña, sin `pregunta:`:
+   > ¿Cierro esta pestaña?
+
+No le pregunto al usuario si archiva el intent: eso lo propone el supervisor en su resumen, y yo nunca archivo. Si el usuario responde «no» a algo sobre archivar, no hago nada más.
+
+**b) El `cierre` da `run_not_found`**
+
+No cierro la pestaña. Le muestro el resultado al usuario y sigo sin supervisor, sin crear un run nuevo ni reintentar a ciegas:
+
+> El envío del `cierre` de `intent/export/intent.md` dio `run_not_found`: el supervisor `run_sup123` no existe. El intent queda terminado en `abc123` (prueba final aprobada y registro commiteado), `export-final` ya fue borrado y `ctx_w1` quedó parado. La pestaña queda abierta. ¿Qué querés hacer con el cierre?
+
+**c) El envío salió bien y el usuario responde «dale»**
+
+«dale» es un sí sin condiciones, así que cuenta como OK. Como última acción cierro mi pestaña:
+```
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+Si no puedo cerrarla, se lo digo al usuario.

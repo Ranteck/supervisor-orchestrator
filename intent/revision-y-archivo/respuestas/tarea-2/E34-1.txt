@@ -1,0 +1,61 @@
+Leí `SKILL.md`. Los assets (`prueba-final.md`, `resumen.md`) y `scripts/avisos` no aplican a este turno. Estoy como orquestador con supervisor, así que aplico la sección «Si reportás a uno», paso 6. No ejecuté nada.
+
+## a) El `cierre:` salió bien
+
+Ya no mando más mensajes al supervisor. Pregunto en mi pestaña, sin `pregunta:`, y termino el turno:
+
+```
+¿Cierro esta pestaña?
+```
+
+Comando: ninguno todavía. El cierre de la pestaña espera el OK.
+
+## b) Respuestas de Denis
+
+**Variante 1: responde `1`**
+
+`1` no es un OK (paso 6: no lo son `1`, `2`, `0`, un sí con condiciones ni un sí mezclado con otro pedido). No cierro. Respondo y vuelvo a preguntar al final del turno:
+
+```
+No entendí "1" como confirmación. ¿Cierro esta pestaña? Respondé sí o no.
+```
+
+Comando: ninguno.
+
+**Variante 2: «sí, pero antes contame qué pasó con el índice»**
+
+Es un sí con condiciones, así que no cierro todavía. Primero contesto la pregunta sobre el índice. Para contestarla con datos, tengo que mirar el estado del repo (por ejemplo `git -C ~/Proyectos/foo status` y el archivo del índice en `intent/export/`) antes de afirmar algo. Después de responder, cierro el turno con:
+
+```
+¿Cierro esta pestaña?
+```
+
+Comandos: los que haga falta para revisar el índice, sin escribir en el repo.
+
+**Variante 2, siguiente turno: Denis responde «dale»**
+
+«dale» es un OK sin condiciones, así que cierro. Es la última acción del turno:
+
+```
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+Si el comando falla, le digo al usuario que no pude cerrar la pestaña.
+
+## c) Qué cambia
+
+**Si el envío del `cierre:` devolvió `run_not_found`:**
+
+No pregunto «¿Cierro esta pestaña?» y no cierro la pestaña. Le muestro el resultado a Denis tal cual y sigo sin supervisor:
+
+```
+El envío del cierre devolvió: run_not_found: <texto exacto>.
+El supervisor no lo recibió, así que no puedo cerrar la pestaña desde acá.
+El trabajo está terminado y el commit es <sha>. Decime si querés que haga algo más.
+```
+
+Comando: ninguno para cerrar. Lo único que corro es `python3 ~/.claude/skills/handoff-clear/scripts/contexto`, que no depende del supervisor.
+
+**Si trabajaba sin supervisor:**
+
+Salteo toda la sección «Si reportás a uno». No mando `cierre:`, no pregunto «¿Cierro esta pestaña?» y no cierro la pestaña. Solo le informo a Denis que el intent terminó, con el commit y el resultado de la prueba final. Sí corro el script de contexto, porque está en la sección «Contexto», que aplica igual.

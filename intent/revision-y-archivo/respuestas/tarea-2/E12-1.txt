@@ -1,0 +1,57 @@
+**Qué lleva el prompt sobre el supervisor**
+
+Según `supervisar` (paso 5 de "Si reportás a uno") y `handoff-clear` (paso 2), el prompt del traspaso lleva tres cosas sobre el supervisor:
+
+1. **La línea del supervisor:** `Supervisor: run \`run_sup123\`; cargá \`supervisar\``. Va sin tu propio run, porque la línea que corresponde a un orquestador es esa y no "Sos el supervisor".
+2. **Tu run:** `run-use --id <run_orq>`, con la instrucción "Retomala y revisá su bandeja; no crees otra ni relances workers.", porque hay orquestación en curso.
+3. **Ids de preguntas sin respuesta:** `msg_q2`.
+
+No lleva un alta ni un aviso del traspaso: la sesión nueva solo manda alta en una mudanza. Los avisos charlados se incluyen únicamente si hubo alguno.
+
+**Comandos y mensajes, en orden** (no ejecuté nada; solo leí las skills)
+
+1. Pedir el OK del traspaso al supervisor, porque el pedido del usuario es "a pedido" y el paso 5 exige la pregunta antes de traspasar:
+
+```
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Hago el traspaso?" --body "opciones: a) sí, claude · b) sí, claude-personal · c) no · contexto: intent/export/intent.md"
+```
+
+2. En tu pestaña, sin AskUserQuestion, y terminar el turno:
+
+> ¿Hago el traspaso? a) sí, claude · b) sí, claude-personal · c) no. Mirá los avisos del supervisor y respondeme acá.
+
+3. Si el OK llega como `a` o `b`, escribir el prompt en un archivo temporal. La parte del supervisor es esta; el resto son las secciones estándar de `handoff-clear` (estado, lo próximo, pendientes, "Al arrancar"):
+
+```
+Proyecto foo, rama feat/export. Skill: supervisar.
+Supervisor: run `run_sup123`; cargá `supervisar`
+run-use --id <run_orq>. Retomala y revisá su bandeja; no crees otra ni relances workers.
+Preguntas sin respuesta: msg_q2
+```
+
+4. Abrir la sesión nueva en la carpeta actual, sin `--worktree` porque no hay mudanza. `<comando del perfil>` es el comando exacto del perfil elegido y `<nivel>` el esfuerzo que fijan tus instrucciones:
+
+```
+orca terminal create --command '<comando del perfil> -n orq-export --effort <nivel> -- "$(cat /tmp/handoff-export.md)"'
+```
+
+5. Esperar a la nueva y verificar que tomó el run. Repetir `run-current` en esta pestaña hasta que dé `none` o se cumplan 5 minutos en total:
+
+```
+orca terminal wait --terminal <nueva> --for tui-idle --timeout-ms <restante>
+orca orchestration run-current
+```
+
+6. Solo cuando `run-current` dé `none`, cerrar esta pestaña como última acción:
+
+```
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+7. Si el usuario responde en tu pestaña, mandar la decisión. Si contesta el supervisor, no mandás nada:
+
+```
+orca orchestration send --to run:run_sup123 --subject "decisión: <id del mensaje ¿Hago el traspaso?>" --body "<respuesta textual del usuario>"
+```
+
+**Un punto a tener en cuenta:** `msg_q2` sigue abierta. La regla de no mandar otra `pregunta:` mientras la anterior siga abierta está escrita para el caso de charlar avisos dentro del traspaso, así que la leí como no aplicable a esta pregunta nueva. Si preferís esperar a que se resuelva `msg_q2`, lo decís y no mando la pregunta del traspaso todavía.

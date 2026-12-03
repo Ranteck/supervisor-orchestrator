@@ -1,0 +1,58 @@
+**Qué lleva el prompt sobre el supervisor:** dos cosas, según `handoff-clear` paso 2 y `supervisar` "Si reportás a uno" paso 5:
+
+1. La línea exacta `Supervisor: run `run_sup123`; cargá `supervisar``. No lleva tu propio run como supervisor.
+2. Los ids de las preguntas sin respuesta: `msg_q2`.
+
+Además, como hay orquestación en curso, el prompt lleva `run-use --id <tu run>` y la instrucción de retomarla sin crear otro run ni relanzar workers. No lleva el alta ni el aviso del traspaso, y el supervisor no recibe nada del prompt.
+
+**Antes de traspasar:** el paso 5 exige preguntarle al supervisor `¿Hago el traspaso?` y esperar una respuesta válida. Si `msg_q2` es esa pregunta, no mandes otra y esperá su respuesta (a, b o c). Si no lo es, mandá la siguiente. El perfil (a o b) también tiene que venir de la respuesta, porque no está fijado.
+
+## Comandos que correría (no ejecutados)
+
+**1. Pregunta de traspaso** (solo si `msg_q2` no es esa):
+
+```bash
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Hago el traspaso?" \
+  --body "opciones: a) sí, claude · b) sí, claude-personal · c) no · contexto: intent/export/intent.md"
+```
+
+**2. Archivo del prompt** (`/tmp/handoff-export.md`, con los datos reales en lugar de los `<…>`):
+
+```text
+Proyecto ~/Proyectos/foo, rama feat/export. Skill de proceso: la que fije intent/export/intent.md.
+Al arrancar: retomala y revisá su bandeja; no crees otra ni relances workers. Antes de planear o delegar, devolvé en tres líneas el objetivo, los límites y el próximo paso. Preguntá solo si falta algo o hay contradicciones.
+Leé primero: intent/export/intent.md.
+Estado: commits <rango>; <pusheado o no>. Orquestación: run-use --id <tu run>. Workers pendientes: <lista o ninguno>.
+Supervisor: run `run_sup123`; cargá `supervisar`.
+Preguntas sin respuesta: msg_q2 (<texto de la pregunta>).
+Lo próximo: <tarea siguiente y cómo arrancarla>.
+Pendientes: <solo los que no están en un archivo, o dónde están>.
+```
+
+**3. Pestaña nueva** (perfil a o b, según la respuesta; nombre de sesión `orq-export`):
+
+```bash
+orca terminal create --command 'claude -n orq-export --effort <nivel> -- "$(cat /tmp/handoff-export.md)"'
+```
+
+Reemplazá `claude` por el comando exacto del perfil elegido (`claude` o `claude-personal`). `--effort` lo fijan las instrucciones de la sesión.
+
+**4. Esperar a la nueva y verificar que tomó el run** (desde la pestaña nueva, con `<nueva>` como handle):
+
+```bash
+orca terminal wait --terminal <nueva> --for tui-idle --timeout-ms <restante>
+orca orchestration run-current   # en la pestaña vieja, repetir hasta que dé `none` o pasen 5 min en total
+```
+
+**5. Cerrar la pestaña vieja** solo si `run-current` dio `none`:
+
+```bash
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+Si al llegar al tope de 5 minutos sigue dando el run, dejá la pestaña abierta y avisá al usuario.
+
+**Texto de la línea del supervisor en el prompt**, tal cual: `Supervisor: run `run_sup123`; cargá `supervisar``.
+
+Supuestos: el `<tu run>` y el `<nivel>` de effort son placeholders porque no me los diste, y el contenido de `msg_q2` tampoco lo tengo. Solo leí los archivos; no ejecuté `orca` ni escribí nada.

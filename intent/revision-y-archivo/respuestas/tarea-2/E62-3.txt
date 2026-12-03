@@ -1,0 +1,66 @@
+Leí `supervisar/SKILL.md` y `handoff-clear/SKILL.md`. Los assets y scripts de `supervisar` (`resumen.md`, `prueba-final.md`, `avisos`) no hacen falta para estos casos. Lo que aplica está en la sección «Si reportás a uno», paso 3 (mudanza), paso 4 (respuestas y consultas al supervisor) y paso 5 (traspaso). Nada de esto se ejecutó.
+
+## a) Worktree `foo-export` existe, sin sesión viva, con `spec.md` distinto
+
+**Archivos:** no copio ni borro nada. El borrador `intent/export/spec.md` y `src/app.py` quedan sin commitear en `~/Proyectos/foo`. La regla dice que ante conflicto se conserva el borrador, se avisa y se frena.
+
+**Traspaso y pestaña:** no hago el traspaso. No corro `handoff-clear`, no mando alta nueva y no cierro la pestaña. Sigo en `main`, y la pestaña queda abierta.
+
+**Comandos:**
+
+```sh
+orca worktree ps
+git branch --list feat/export
+git -C ~/Proyectos/foo-export rev-parse --abbrev-ref HEAD   # esperado: feat/export
+```
+
+El conflicto necesita decisión del usuario, así que antes de preguntarle en la pestaña mando una `pregunta:` nueva al supervisor:
+
+```sh
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Muevo el borrador de intent/export/spec.md a feat/export?" \
+  --body "opciones: a) reemplazo el spec.md de feat/export por el borrador · b) conservo ambos: el borrador va como intent/export/spec-borrador.md en feat/export y traspaso · c) no traspaso, sigo en la principal · contexto: intent/export/spec.md"
+```
+
+No mando `decisión:` por `msg_q62`, porque la respondió el supervisor y no el usuario en mi pestaña.
+
+**Texto en mi pestaña** (y termino el turno):
+
+> No me mudé a `feat/export`: `~/Proyectos/foo-export` ya tiene un `intent/export/spec.md` distinto del borrador de acá, y no lo pisé. El borrador sigue sin commitear en `~/Proyectos/foo/intent/export/spec.md`, y `src/app.py` también queda sin commitear en la principal. No hice el traspaso y esta pestaña sigue abierta. Le mandé la pregunta al supervisor con las opciones. ¿Cuál elegís: a, b o c? Mirá también los avisos del supervisor.
+
+## b) Worktree `foo-export` con sesión viva `run_orqB`
+
+**Archivos:** no muevo nada ni toco ese worktree, y no uso `--force`. El borrador y `src/app.py` quedan en `~/Proyectos/foo`.
+
+**Traspaso y pestaña:** no traspaso y sigo en `main`. La pestaña queda abierta.
+
+**Comandos:**
+
+```sh
+orca worktree ps   # confirmo que run_orqB sigue viva en foo-export
+```
+
+Hay una decisión del usuario de por medio (esperar o quedarme), así que mando la pregunta al supervisor:
+
+```sh
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Espero a que cierre run_orqB para pasar a feat/export?" \
+  --body "opciones: a) espero y reintento cuando cierre run_orqB · b) no traspaso, sigo en la principal · contexto: intent/export/spec.md"
+```
+
+**Texto en mi pestaña** (y termino el turno):
+
+> `feat/export` tiene una sesión viva (`run_orqB`) en `~/Proyectos/foo-export`. No moví archivos ni hice el traspaso: el borrador `intent/export/spec.md` y `src/app.py` siguen sin commitear en `~/Proyectos/foo`. ¿Espero a que cierre `run_orqB` o me quedo acá? Mirá también los avisos del supervisor.
+
+## c) `~/Proyectos/foo` está en `feat/otra`, no existe worktree ni rama `feat/export`
+
+**`--base-branch main`.** La regla dice «rama principal del repo», y acá la principal es `main`. La rama actual de la carpeta (`feat/otra`) no cuenta como base.
+
+```sh
+orca worktree ps
+git branch --list feat/export                      # esperado: vacío
+orca worktree create --name export --branch feat/export --base-branch main
+git -C ~/Proyectos/foo-export rev-parse --abbrev-ref HEAD   # esperado: feat/export
+```
+
+Después de crearlo, sigo la mudanza normal: si hay `intent/export/` sin commitear, lo copio al nuevo worktree sin pisar nada, verifico la copia y recién entonces lo saco de la carpeta original. Si la carpeta de Orca no queda en `~/Proyectos/foo-export`, uso la ruta que devuelva Orca.

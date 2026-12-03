@@ -1,0 +1,46 @@
+# Avance: revisión de cierre y archivo
+
+## Inventario de los pasos 5–7
+
+- Paso 5, «por contexto o a pedido» → paso 5, viñeta 1 (formato en el paso 2 y mudanza en el paso 3).
+- Paso 5, «o avisá y preguntá solo en tu pestaña» → paso 5, viñeta 2.
+- Paso 5, «Preguntá también en tu pestaña» → paso 5, viñeta 3 (pregunta de mudanza en el paso 3).
+- Paso 5, «Esperá una respuesta válida» → paso 5, viñeta 4 (respuestas en los pasos 2 y 4).
+- Paso 5, «con `c` seguí ahí» → paso 5, viñeta 5 (mudanza en el paso 3).
+- Paso 5, «si charla un aviso o pide otra cosa antes de aprobar» → paso 5, viñeta 6.
+- Paso 5, «Con `a` o `b`, pasale a `handoff-clear`» → paso 5, viñeta 7 (carpeta de mudanza en el paso 3).
+- Paso 5, «El prompt lleva» → paso 5, viñeta 8.
+- Paso 5, «si hubo avisos charlados» → paso 5, viñeta 9.
+- Paso 5, «Al supervisor le mandás solo la `pregunta:`» → paso 5, viñeta 10 (formato de decisión en el paso 2).
+- Paso 5, «No mandás alta ni aviso del traspaso» → paso 5, viñeta 11.
+- Paso 5, «la nueva solo manda alta en la mudanza» → paso 5, viñeta 12 (alta y renombre en el paso 3).
+- Paso 6, «antes del `cierre`: pará» → paso 6, viñeta 1.
+- Paso 6, «proponé borrar los worktrees que creaste y quedaron» → paso 6, viñeta 2.
+- Paso 6, «borralos solo con OK» → paso 6, viñeta 3.
+- Paso 6, «Si el `cierre` sale sin `run_not_found`» → paso 6, viñeta 4 (envío del cierre en el paso 2 y espera del OK en Contexto).
+- Paso 6, «Es OK un sí sin condiciones» → paso 6, viñeta 5.
+- Paso 6, «Si no es OK» → paso 6, viñeta 6.
+- Paso 6, «solo con un OK, como última acción» → paso 6, viñeta 7.
+- Paso 6, «Si dio `run_not_found`» → paso 6, viñeta 8.
+- Paso 6, «El `cierre` `terminado` va solo» → paso 6, viñeta 9 (resultado de la prueba y registro en el paso 8).
+- Paso 6, «lleva el commit probado de su `body`» → paso 6, viñeta 10 (registro del body en el paso 8).
+- Paso 6, «`abandonado` no la pide» → paso 6, viñeta 11.
+- Paso 6, «Si falla el commit del registro» → paso 6, viñeta 12.
+- Paso 7, «con supervisor y `plan.md` aceptado» → paso 7, viñeta 1.
+- Paso 7, «cada `### Tarea <n>` o `### Task <n>`» → paso 7, viñeta 2.
+- Paso 7, «si el plan no tiene ninguno» → paso 7, viñeta 3.
+- Paso 7, «Compará los pasos sin cancelar» → paso 7, viñeta 4.
+- Paso 7, «Antes de cancelar los que sobran o cambiaron» → paso 7, viñeta 5.
+- Paso 7, «si alguno tiene un worker sin `released`» → paso 7, viñeta 6 (creación y resolución del gate en el paso 9).
+- Paso 7, «mientras espera ese OK» → paso 7, viñeta 7.
+- Paso 7, «con el OK, primero pará» → paso 7, viñeta 8.
+- Paso 7, «con `task-update --id <paso> --status failed --result "cancelado"`» → paso 7, viñeta 9.
+- Paso 7, «Creá los pasos que falten» → paso 7, viñeta 10.
+- Paso 7, «Un paso nunca se despacha» → paso 7, viñeta 11 (uso de --parent y gates en el paso 9).
+- Paso 7, «**Aceptar:** que el worker termine no alcanza. Revisá su entrega» → paso 7, viñeta 12 (revisión de los arreglos de prueba final en el paso 8).
+- Paso 7, «si la aceptás y el paso no tiene un gate abierto» → paso 7, viñeta 13 (bloqueo de aceptación en el paso 9).
+- Paso 7, «si su worker usó un worktree propio ya integrado en tu rama» → paso 7, viñeta 14.
+- Paso 7, «si falla, avisá en tu pestaña cuál quedó y por qué, y seguí» → paso 7, viñeta 15.
+- Paso 7, «conservá el tuyo, los sin integrar y los de pruebas finales» → paso 7, viñeta 16.
+- Paso 7, «Si no la aceptás, lanzá otra hija» → paso 7, viñeta 17.
+- Paso 7, «si el arreglo falla, otra hija más» → paso 7, viñeta 18.

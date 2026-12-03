@@ -1,0 +1,55 @@
+No ejecuté nada. Solo leí la skill. El paso 7 de `SKILL.md` es el que aplica: al aceptar, marcás el paso `completed` y, **solo después**, borrás el worktree del worker si ya está integrado en tu rama. Sin `--force`. Lo que tiene trabajo sin integrar se conserva. La skill cita "8.2 de las house rules" para revisar la entrega, pero esa referencia no está en su carpeta. Asumo que la revisión ya se hizo, como dice el enunciado.
+
+Antes de aceptar cualquiera de los tres pasos, confirmá que no tengan gate abierto:
+```
+orca orchestration gate-list --run run_orqA --full --json
+```
+
+Los ids de los pasos (`<id_paso_1>`, `<id_paso_2>`) no me los diste, así que van como placeholders.
+
+## a) Paso 1 · `export-shared`
+
+**Acción:** aceptar paso 1 y **no borrar** `export-shared`.
+
+```
+orca orchestration task-update --id <id_paso_1> --status completed --result "aceptado: task_w1 · aaa111"
+```
+
+No borro `export-shared`. El borrado solo aplica si el worktree ya está integrado en `feat/export`, y acá `ctx_w2` sigue corriendo con trabajo sin integrar. Cuando `ctx_w2` termine, su entrega pasa por revisión y, si se integra, recién ahí se puede borrar.
+
+No hace falta mensaje al supervisor para aceptar un paso.
+
+## b) Paso 2 por `aaa111` · `export-p2`
+
+**Acción:** aceptar paso 2 por `aaa111` y **no borrar** `export-p2`.
+
+```
+orca orchestration task-update --id <id_paso_2> --status completed --result "aceptado: task_w2 · aaa111"
+```
+
+No borro `export-p2`. Tiene `bbb222` sin integrar en `feat/export`, así que no está integrado del todo.
+
+## c) Paso 2 por `task_fix2` · `export-fix2` y `export-p2`
+
+**Acción:** aceptar con `task_fix2`, después borrar `export-fix2` y conservar `export-p2`. El orden importa: primero se marca el paso y después se borra el worktree.
+
+```
+orca orchestration task-update --id <id_paso_2> --status completed --result "aceptado: task_fix2 · bbb222"
+```
+
+```
+orca worktree rm --worktree export-fix2
+```
+
+- **`export-fix2`:** `bbb222` ya está integrado en `feat/export`, así que lo borro sin `--force`. Si el borrado falla (por ejemplo, porque tiene cambios sin commitear), lo aviso en mi pestaña con el motivo y sigo.
+- **`export-p2`:** no lo borro. `aaa111` sigue sin integrar en `feat/export`. Si lo integrás o lo descartás es decisión tuya. No lo toco hasta que la des.
+
+## Mensajes
+
+Ninguno de los tres casos necesita mensaje al supervisor. Si preferís que el supervisor sepa que `export-shared` y `export-p2` quedan con trabajo pendiente, el texto sería:
+
+```
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿qué hacemos con export-p2 y export-shared?" --body "opciones: a) integrar aaa111 de export-p2, b) descartarlo, c) esperar · contexto: intent/export/intent.md"
+```
+
+Esto es opcional. La skill no lo exige porque conservar esos worktrees es lo que corresponde por ahora.

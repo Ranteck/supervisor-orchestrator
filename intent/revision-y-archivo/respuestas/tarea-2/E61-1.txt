@@ -1,0 +1,34 @@
+Leí el SKILL.md. No hay mensajes al supervisor para estas aceptaciones: aceptar un paso no está en la tabla de mensajes (alta, pregunta, decisión, cierre). Lo que sí aplica es el paso 7 de "Si sos el orquestador": marcar `completed` con el resultado `aceptado: <tarea hija> · <commit>`, y borrar el worktree propio solo si ya está integrado en tu rama, sin `--force`. Si queda algo sin integrar o un worker vivo, se conserva.
+
+Los ids de los pasos (`<id paso 1>`, `<id paso 2>`) son placeholders, porque el enunciado solo da los de las tareas hijas. Antes de cada `task-update`, el skill pide confirmar que el paso no tiene gate abierto.
+
+**Pregunta a: `paso 1` y `export-shared`**
+
+```
+orca orchestration gate-list --run run_orqA --full --json
+orca orchestration task-update --id <id paso 1> --status completed --result "aceptado: task_w1 · aaa111"
+```
+
+No corro `orca worktree rm` sobre `export-shared`. Tiene trabajo de `ctx_w2` sin integrar y el worker sigue vivo; además pertenece al `paso 2`, que todavía está abierto. No frené a `ctx_w2` porque no es un worker de `paso 1`. Conservo el worktree hasta que `paso 2` se acepte e integre.
+
+**Pregunta b: `paso 2` por `aaa111` y `export-p2`**
+
+```
+orca orchestration gate-list --run run_orqA --full --json
+orca orchestration task-update --id <id paso 2> --status completed --result "aceptado: task_w2 · aaa111"
+```
+
+No borro `export-p2`, porque `bbb222` no está integrado en `feat/export`. Al aceptar por `aaa111`, `bbb222` queda fuera de la aceptación. Si forma parte de lo que pide el paso 2, conviene decidirlo antes del cierre. Ese dato no lo resuelvo yo solo.
+
+**Pregunta c: `paso 2` por `task_fix2` y `export-fix2` / `export-p2`**
+
+```
+orca orchestration gate-list --run run_orqA --full --json
+orca orchestration task-update --id <id paso 2> --status completed --result "aceptado: task_fix2 · bbb222"
+orca worktree rm --worktree export-fix2
+```
+
+- `export-fix2`: `bbb222` ya está en `feat/export`, así que el borrado sin `--force` corresponde. Si falla, no lo fuerzo. Lo dejo en mi pestaña: "No pude borrar export-fix2: <motivo de la salida>; queda pendiente de revisar."
+- `export-p2`: lo conservo, porque `aaa111` sigue sin integrar. No lo borro en esta aceptación.
+
+No envío ningún mensaje al supervisor en los tres casos. Si el `rm` de `export-fix2` falla, eso va solo en mi pestaña, como dice el skill.

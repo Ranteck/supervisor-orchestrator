@@ -1,0 +1,110 @@
+Ids de ejemplo: paso `task_paso2`, hija aceptada `task_fix2`, commit `abc1234`, prueba final `task_final` sobre `def5678`. No ejecuté nada de `orca`.
+
+## a) Worktree propio `export-fix`, ya integrado
+
+Que el worker haya terminado no alcanza. Primero reviso la entrega (8.2 de las house rules), confirmo que no haya un gate abierto ni una cancelación pendiente de OK sobre el paso, y verifico la integración:
+
+```sh
+orca orchestration gate-list --run run_orqA --full --json
+git -C ~/Proyectos/foo merge-base --is-ancestor abc1234 feat/export
+```
+
+Con `~/Proyectos/foo` en `feat/export` y la entrega aceptada:
+
+```sh
+orca orchestration task-update --id task_paso2 --status completed --result "aceptado: task_fix2 · abc1234"
+orca worktree rm --worktree name:export-fix
+```
+
+- El borrado va ahí mismo, sin pedir OK y sin `--force`.
+- No mando ningún mensaje al supervisor, porque aceptar no es alta, pregunta, decisión ni cierre.
+- Si es un arreglo de la **prueba final**, no hago el `task-update` sobre ningún paso, y después de los arreglos va una prueba final nueva. Borrar igual `export-fix` es mi interpretación de "revisados como un paso", porque la regla de borrado solo habla de pasos.
+
+## b) Worktree propio, todavía sin integrar
+
+```sh
+orca orchestration task-update --id task_paso2 --status completed --result "aceptado: task_fix2 · abc1234"
+```
+
+Conservo `export-fix` y no corro `worktree rm`. No mando mensajes. Si al cerrar el intent ya está mergeado en `feat/export`, entra en la propuesta de borrado de (e).
+
+## c) Worker con `--worktree current`
+
+```sh
+orca orchestration task-update --id task_paso2 --status completed --result "aceptado: task_fix2 · abc1234"
+```
+
+No borro nada, porque es mi worktree y se conserva. No mando mensajes.
+
+## d) El borrado de (a) falla por cambios sin commitear
+
+No reintento con `--force`, ni hago stash, reset o limpieza para forzarlo. El paso queda `completed`. Aviso en mi pestaña y sigo:
+
+> Quedó sin borrar el worktree `export-fix`: `orca worktree rm` falló porque tiene cambios sin commitear. No usé `--force` ni toqué esos cambios. El paso ya figura aceptado (`task_fix2` · `abc1234`) y sigo con el plan.
+
+No mando `pregunta:` al supervisor, porque esto no pide una decisión ni frena el trabajo.
+
+## e) `export-final`, de una prueba final aprobada
+
+No lo borro al aceptar la prueba. Lo propongo **al terminar el intent, antes del `cierre`**, y lo borro **solo con OK** y si está mergeado en `feat/export`.
+
+**1. Registro de la prueba.** Sumo a `intent/export/avance.md` el título `## 2026-12-03 · prueba final · run run_orqA · task_final` con el `body` del `worker_done`, y lo commiteo:
+
+```sh
+git -C ~/Proyectos/foo add intent/export/avance.md
+git -C ~/Proyectos/foo commit -m "intent/export: registro de la prueba final" -- intent/export/avance.md
+```
+
+Si el commit falla, aviso y espero.
+
+**2. Workers.** Listo los del run y paro cada uno que no figure `released`:
+
+```sh
+orca orchestration worker-list --run run_orqA
+orca orchestration worker-stop --dispatch <id>
+```
+
+**3. Verifico el merge y pregunto**, primero al supervisor:
+
+```sh
+git -C ~/Proyectos/foo merge-base --is-ancestor def5678 feat/export
+orca orchestration send --to run:run_sup123 --subject "pregunta: ¿Borro el worktree export-final de la prueba final?" --body "opciones: a) sí · b) no · contexto: intent/export/avance.md"
+```
+
+Después pregunto en mi pestaña y termino el turno:
+
+> ¿Borro el worktree `export-final` de la prueba final? Está mergeado en `feat/export`.
+> a) sí
+> b) no
+
+**4. Respuesta.** Si contestás en mi pestaña, mando enseguida la decisión, con tu texto literal (supongo "a"). Si contesta el supervisor, no la mando.
+
+```sh
+orca orchestration send --to run:run_sup123 --subject "decisión: <msg_id de la pregunta>" --body "a"
+```
+
+**5. Con OK**, borro:
+
+```sh
+orca worktree rm --worktree name:export-final
+```
+
+Con "b" lo conservo. Si el borrado falla, no uso `--force` y aviso cuál quedó y por qué.
+
+**6. Cierre**, con el commit probado y no el del registro:
+
+```sh
+orca orchestration send --to run:run_sup123 --subject "cierre: intent/export/intent.md" --body "resultado: terminado · def5678"
+```
+
+Si el envío no da `run_not_found`, pregunto solo en mi pestaña y termino el turno:
+
+> ¿Cierro esta pestaña?
+
+Solo con un sí sin condiciones, como última acción:
+
+```sh
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab
+```
+
+Si da `run_not_found`, no cierro la pestaña y te muestro el resultado.

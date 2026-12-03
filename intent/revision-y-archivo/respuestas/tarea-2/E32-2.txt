@@ -1,0 +1,77 @@
+Leí `SKILL.md`, los dos `assets/` y `scripts/avisos`. Para estos casos los assets y el script no cambian nada. No ejecuté `orca` ni escribí nada.
+
+## a) La enmienda cambió el texto de la Tarea 2
+
+Cancelo el paso viejo y creo uno nuevo con el texto enmendado, aunque el título coincida y el paso esté `completed` y aceptado. No mando `pregunta:`, porque no hay worker sin `released` ni gate sin resolver.
+
+**0. Al retomar** (supongo que sin traspaso y que `run-current` muestra `run_orqA` con objective `intent/export`):
+
+```sh
+cat "$(git -C ~/Proyectos/foo rev-parse --path-format=absolute --git-common-dir)/supervisar/run"   # si difiere de run_sup123, vale el archivo
+orca orchestration run-current
+orca orchestration send --to run:run_sup123 --subject "alta: intent/export/intent.md" --body "proyecto: ~/Proyectos/foo · rama: feat/export · run: run_orqA"
+orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"
+```
+
+Si el prompt no traía `run-use --id` ni la línea "Supervisor: run", incluyo `/rename orq-export` en mi primera respuesta. Si el prompt traía `run-use --id run_orqA` por un traspaso, corro eso primero, sin `run-current` y sin mandar alta.
+
+**1. Comparar y verificar.** Los dos listados van siempre antes de cancelar, y miro tanto el paso como sus hijas:
+
+```sh
+orca orchestration task-list --run run_orqA --full --json
+orca orchestration worker-list --run run_orqA
+orca orchestration gate-list --run run_orqA
+```
+
+**2. Cancelar y después reemplazar** (`task_paso2` es ficticio):
+
+```sh
+orca orchestration task-update --id task_paso2 --status failed --result "cancelado"
+orca orchestration task-create --run run_orqA --task-title "paso 2: Exportador" --spec "<texto completo de '### Tarea 2: Exportador' del plan.md enmendado, copiado sin cambios>"
+```
+
+**3. Trabajo del paso nuevo.** El paso no se despacha. Su worker va como hija, con el id que devuelva `task-create`:
+
+```sh
+orca orchestration worker-start --spec "<spec del worker: ajustar el Exportador al texto enmendado>" --parent <id del paso nuevo>
+```
+
+Otros flags que pidan las house rules no los incluyo, porque están fuera de la carpeta y no las leí. La aceptación anterior no vale para el paso nuevo: reviso la entrega y recién ahí lo marco `completed`. La prueba final va cuando todos los pasos estén aceptados; si ya había una, hace falta otra.
+
+## b) Falló el commit de `avance.md`
+
+**No mando el `cierre`.** La prueba aprobó, pero el `cierre terminado` exige además que su registro esté commiteado. Aviso del error y espero.
+
+Como necesito que el usuario decida cómo seguir, primero mando la pregunta al supervisor:
+
+```sh
+orca orchestration send --to run:run_sup123 --subject "pregunta: El commit de avance.md falló por un hook, ¿cómo sigo?" --body "opciones: a) reviso la causa, la corrijo sin saltear el hook y reintento, b) la corregís vos y reintento, c) espero sin cerrar · contexto: intent/export/avance.md"
+```
+
+Después pregunto en mi pestaña, con texto, y termino el turno:
+
+> La prueba final aprobó sobre `1122aabb…` y anoté `intent/export/avance.md`, pero el `git commit` falló por un hook: `<salida del hook>`. No mandé el cierre. ¿Cómo sigo?
+> a) reviso la causa, la corrijo sin saltear el hook y reintento
+> b) la corregís vos y reintento
+> c) espero sin cerrar
+>
+> Si hay avisos en esta pestaña, miralos.
+
+- **Si respondés en la pestaña**, mando enseguida:
+  ```sh
+  orca orchestration send --to run:run_sup123 --subject "decisión: <msg_id de la pregunta>" --body "<tu respuesta, textual>"
+  ```
+  Si responde el supervisor con una opción válida, la aplico sin mandar `decisión:`.
+- **Si arreglar el hook obliga a cambiar código** u otra cosa del producto, la aprobación de `1122aabb…` no cubre ese cambio: haría una prueba final nueva antes de cerrar.
+
+**Una vez commiteado el registro:**
+
+1. Corro `orca orchestration worker-list --run run_orqA` y, por cada worker sin `released`, `orca orchestration worker-stop --dispatch <id>`.
+2. Si quedan worktrees creados por mí y mergeados en `feat/export`, incluidos los de pruebas finales, propongo borrarlos con una `pregunta:`. Con el OK uso `orca worktree rm --worktree <selector>`, sin `--force`.
+3. Mando el cierre con el commit probado, no con el del registro:
+   ```sh
+   orca orchestration send --to run:run_sup123 --subject "cierre: intent/export/intent.md" --body "resultado: terminado · 1122aabb…"
+   ```
+4. Si no da `run_not_found`, pregunto solo en mi pestaña "¿Cierro esta pestaña?" y termino el turno.
+
+Al terminar cada una de estas tareas corro `python3 ~/.claude/skills/handoff-clear/scripts/contexto`. Desde 40 % propongo el traspaso, salvo mientras espero el OK para cerrar la pestaña.

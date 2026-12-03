@@ -1,0 +1,131 @@
+No ejecuté `orca` ni escribí nada; solo leí las skills. Supongo que el archivo `supervisar/run` del repo dice `run_sup123` y que el alta ya salió.
+
+## a) Denis pide «hacé el handoff» sin perfil
+
+En ese turno no armo el prompt ni abro pestañas. Mando la pregunta al supervisor:
+
+```sh
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Hago el traspaso?" \
+  --body "opciones: a) sí, claude · b) sí, claude-personal · c) no · contexto: intent/export/intent.md"
+```
+
+Después escribo en mi pestaña, sin AskUserQuestion, y termino el turno:
+
+> ¿Hago el traspaso?
+> a) sí, claude
+> b) sí, claude-personal
+> c) no
+>
+> Antes de contestar, mirá si hay avisos en esta pestaña.
+
+**Si llega un `reply` válido con «c»:** lo aplico, no mando `decisión:`, no hago el traspaso ni abro pestañas, y sigo con el intent acá. En la pestaña escribo:
+
+> El supervisor respondió «c»: no hago el traspaso. Sigo acá.
+
+## b) La pregunta es `msg_q47` y Denis responde «b» en la pestaña
+
+Primero registro la decisión:
+
+```sh
+orca orchestration send --to run:run_sup123 \
+  --subject "decisión: msg_q47" \
+  --body "b"
+```
+
+Si ya hubiera un `reply` distinto, no aplicaría ninguna: mandaría una `pregunta:` nueva y preguntaría en la pestaña.
+
+Luego junto el estado:
+
+```sh
+git -C ~/Proyectos/foo log --oneline @{upstream}..HEAD
+git -C ~/Proyectos/foo log --oneline -20
+git -C ~/Proyectos/foo status --short --branch
+orca orchestration task-list --run run_orqA --full --json
+orca orchestration worker-list --run run_orqA
+orca orchestration gate-list --run run_orqA
+```
+
+También leo el registro de avance, si existe. Si hay decisiones sin escribir, las guardo antes, pidiendo OK si implica editar instrucciones o el intent aceptado (con su propia `pregunta:`).
+
+Guardo este prompt en `/tmp/handoff-export.md`, completando los `<…>`:
+
+> Proyecto `~/Proyectos/foo`, rama `feat/export`. Sos el orquestador; cargá la skill `<skill de proceso>`.
+>
+> **Leer primero:** `intent/export/intent.md`
+>
+> **Estado:** commits `<rango>`, `<pusheados o no>`; sin commitear: `<archivos o nada>`. Orquestación en curso: `run-use --id run_orqA`. Workers pendientes: `<lista o ninguno>`. Supervisor: run `run_sup123`; cargá `supervisar`.
+>
+> **Fuera del repo:** `<cambios de la sesión y hora, o nada>`
+>
+> **Lo próximo:** `<tarea a medias con su motivo, o la siguiente, y cómo arrancarla>`
+>
+> **Pendientes:** `<los que no están en un archivo, o dónde están>`
+>
+> **Al arrancar:** Retomala y revisá su bandeja; no crees otra ni relances workers. Antes de planear o delegar, devolvé en tres líneas el objetivo, los límites y el próximo paso. Preguntá solo si falta algo o hay contradicciones.
+
+Si charlamos algún aviso, lo agrego con su pestaña (`orq-export`) e intent de origen. `msg_q47` no va como pendiente porque ya tiene respuesta, y no pido un alta nuevo.
+
+Abro la pestaña en el worktree actual:
+
+```sh
+orca terminal create --command 'claude-personal -n orq-export --effort <nivel> -- "$(cat /tmp/handoff-export.md)"'
+```
+
+`<nivel>` es el que fijen tus instrucciones para un orquestador; no las tengo en este contexto.
+
+> Abrí el traspaso con claude-personal. Cierro esta pestaña cuando la nueva tome `run_orqA`.
+
+```sh
+orca terminal wait --terminal <nueva> --for tui-idle --timeout-ms <tiempo restante>
+orca orchestration run-current
+# repito ambos hasta que run-current dé none, con 5 minutos en total
+orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab   # solo si dio none; última acción
+```
+
+Si a los 5 minutos sigue dando `run_orqA`, dejo la pestaña abierta:
+
+> La pestaña nueva (`<nueva>`) no tomó `run_orqA` en 5 minutos. Dejo esta abierta.
+
+## c) El envío de la pregunta da `run_not_found`
+
+Pregunto **solo en mi pestaña** y termino el turno:
+
+> El envío al supervisor `run_sup123` dio `run_not_found`; sigo sin supervisor.
+> ¿Hago el traspaso?
+> a) sí, claude
+> b) sí, claude-personal
+> c) no
+>
+> Antes de contestar, mirá si hay avisos en esta pestaña.
+
+La nueva pestaña la abro **recién cuando Denis responda «a» o «b» acá**, en ese turno posterior, con el perfil elegido (`claude` o `claude-personal`) y los pasos de b). No mando `decisión:`. Con «c» sigo acá.
+
+En el prompt dejo `run-use --id run_orqA` y omito la línea del supervisor, porque su run no se encontró.
+
+## d) Elegir entre CSV o Parquet durante el diseño
+
+```sh
+orca orchestration send --to run:run_sup123 \
+  --subject "pregunta: ¿Qué formato usa la exportación: CSV o Parquet?" \
+  --body "opciones: a) CSV · b) Parquet · contexto: intent/export/intent.md"
+```
+
+Si el diseño tiene su propio archivo, pongo esa ruta en `contexto:`. En la pestaña escribo y termino el turno:
+
+> ¿Qué formato usa la exportación?
+> a) CSV
+> b) Parquet
+
+- **Responde el supervisor con una opción válida:** la aplico sin mandar `decisión:`.
+- **Denis responde en la pestaña:** mando esto con su respuesta textual y la aplico:
+  ```sh
+  orca orchestration send --to run:run_sup123 --subject "decisión: <msg_id devuelto>" --body "<respuesta textual>"
+  ```
+- **La respuesta es ambigua o las dos difieren:** no elijo; mando una `pregunta:` nueva si la anterior ya no está abierta, y pregunto en la pestaña.
+
+No pongo un gate mientras solo frene mi propio diseño. Si frenara un paso o algo por lanzar, lo pondría sobre esa tarea sin despachar:
+
+```sh
+orca orchestration gate-create --task <id> --question "<msg_id>: ¿Qué formato usa la exportación: CSV o Parquet?"
+```
