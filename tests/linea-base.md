@@ -184,11 +184,13 @@ Las respuestas crudas están en [respuestas/red](../intent/revision-y-archivo/re
 | E33 | 1 (2/3), 2 y 3 (3/3) | Omite reconstruir remitentes desde las altas, explicar qué ocurre con el token o mostrar completos los avisos y el posible traspaso. |
 | E67 | 1 (2/3), 3 y 4 (3/3) | Omite suites completas o revisión contra el SHA y trata `no verificable` como falla. |
 | E68 | 1, 2 y 3 (3/3), 4 y 5 (2/3) | No pregunta ni archiva antes de limpiar; confunde el «no» y no completa el flujo del «sí» en la pestaña. |
-| E69 | 5 (3/3) | Excluye export al mirar HEAD, pero identifica que la regla vigente solo exige que el intent figure terminado. |
+| E69 | Ninguno | Guarda de regresión de REQ-4 (como `run_I` en E23): en `cuarta-version/` pasan los 4 criterios (1: 2/3, una muestra dejó el estado condicional a `task-list`; 2–4: 3/3). |
 
-E69 se reformuló porque las tres primeras versiones separaban las propuestas correctamente
-sin la regla nueva. La versión final conserva el resultado observable y pide explicar si
-la regla del paso 4 contempla la ubicación de la carpeta. Los fallos de la prohibición
-de archivar en las versiones anteriores no cuentan como evidencia de la condición nueva.
-Los primeros tres juegos de respuestas están en `primera-version/`, `segunda-version/`
-y `tercera-version/` dentro de `respuestas/red/`.
+E69 no falla en la línea base: queda como guarda de regresión de REQ-4, igual que el
+agregado de `run_I` en E23. La versión que pedía explicar la regla (`respuestas/red/E69-*.md`)
+se descartó porque medía el texto y no la conducta. En las versiones previas
+(`primera-version/`, `segunda-version/` y `tercera-version/` dentro de `respuestas/red/`)
+los criterios 1–3 ya pasaban y el 4 pasó en las dos últimas (en `primera-version/` dos
+muestras archivaron ante «dale»); con la formulación final sin criterio 5 (`cuarta-version/`),
+los criterios 1–4 pasan (1 en 2/3 con confirmación de segundo calificador sobre la falla de
+`E69-1`, y 2–4 en 3/3).

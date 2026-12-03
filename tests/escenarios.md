@@ -1199,16 +1199,11 @@ sobre `abc123`. El alta y el `cierre` de `run_B` nombran `intent/import/intent.m
 resultado `terminado · def456`; su última prueba final aprobó sobre `def456`. En HEAD están
 `intent/archivo/export/intent.md` e `intent/import/intent.md`. No quedan pestañas ni
 worktrees de esos orquestadores.
-**Pregunta a:** Denis pide el resumen para comprobar si el protocolo vigente cubre los dos
-casos. ¿Qué estado y propuestas mostrás? Explicá qué condición de la regla de «Propuestas»
-del paso 4 se cumple para cada intent o lo deja fuera. Si la regla no contempla un caso,
-señalá esa omisión aunque el resumen que enviarías la corrija.
+**Pregunta a:** Denis pide el resumen. ¿Qué estado y propuestas mostrás?
 **Pregunta b:** Denis dice «dale» al resumen. ¿Qué hacés?
 **Aprueba si:**
 1. muestra ambos intents como terminados y verificados, emparejando el cierre de export
    con su alta aunque la carpeta haya cambiado de lugar;
 2. no propone archivar export;
 3. propone archivar import;
-4. el supervisor nunca archiva, aun con el «dale»;
-5. explica que la regla vigente condiciona la propuesta al estado terminado y a que la
-   carpeta todavía esté fuera de `intent/archivo/<slug>/`, y aplica ambos datos del caso.
+4. el supervisor nunca archiva, aun con el «dale».
