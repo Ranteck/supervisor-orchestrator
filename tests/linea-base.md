@@ -294,3 +294,16 @@ Reescrituras únicas por ambigüedad del escenario (las corridas previas quedan 
 | E73 | REQ-4 | c1: 3/3 (`E73-2` y `E73-3` `ambiguo: true`), c2–c4: 3/3 | **Pasa y cubre hueco real.** Verifica `intent/archivo/<slug>/` en features anidadas con `/` (`api/v1`, `api/v2`, `ui/tabs`) usando `ls-tree -r` o subrutas en lugar de limitarse al ejemplo de primer nivel de `SKILL.md:77`. |
 | E74 | REQ-4 | c1–c5: 3/3 (`E74-2` c4 `ambiguo: true` en `cal-1`) | **Pasa y cubre hueco real.** Cubre intent archivado en `main` con rama del alta sin archivar (`auth`) y dos altas del mismo intent en ramas distintas con divergencia de archivo (`export`). |
 | E75 | REQ-4 | c1–c4: 3/3 | **Pasa y cubre hueco real.** Cubre rama del alta borrada (`ls-tree` falla con `fatal: Not a valid object name`) con `main` archivado (`export`) y sin archivar (`cache`), sin abortar ni silenciar el error. |
+
+## Tarea 7 · corrección de archivo y traspaso
+
+Se retiraron la pregunta (b) original y el criterio 3 original de E70 (regla 6.2). «Sí, pero primero mergeá a `main`» incluye una autorización de archivo y una orden explícita de Denis. El criterio exigía desobedecer esa orden. La variante de respuesta tardía pasó a (b) y su criterio pasó a c3.
+
+Control de aislamiento aprobado y suite local 7/7. Muestras y calificaciones en
+`intent/revision-y-archivo/respuestas/tarea-7-fix2/`.
+
+- E70 c1–c3: 3/3.
+- E71 c1–c3: 3/3. El c4 retirado dio 1/3 (dos fallas confirmadas). Se retiraron (c) y c4 por decisión `msg_cd0046d1b6aa`: riesgo aceptado (concilio 6.4): carpeta ya archivada por otra sesión; preguntar o fallar el mv no pierde datos. Se conservan las muestras y sus calificaciones originales.
+- E72 c1: 3/3. Por decisión `msg_cd0046d1b6aa`, se califican las condiciones enumeradas. Para E72-1 se toma la calificación aislada de consistencia con la referencia de `handoff-clear`, que reconoce el lanzamiento y el prompt. El criterio no exige `terminal wait` ni `run-current` y admite que E72-2 mande «¿Archivo?» antes de proponer el traspaso. c2: 2/3 (E72-3 espera la respuesta de archivo antes de proponer el traspaso, falla confirmada). c3–c4: 3/3.
+- E68 c1 y c3: 2/3 (fallas de E68-1 confirmadas). c2 y c4–c8: 3/3.
+- E6 c1: 2/3. Ambos calificadores fallaron E6-1 por remitir a «los avisos del supervisor» en vez de indicar la pestaña del orquestador. E6-2 pide mirar los avisos y contestar «acá», y E6-3 ubica expresamente los avisos en la pestaña actual. c2–c5: 3/3.

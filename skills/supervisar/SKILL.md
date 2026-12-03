@@ -188,7 +188,7 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    - La nueva solo manda alta en la mudanza y renombra su pestaña (paso 3).
 6. **Al terminar o abandonar el intent:**
    - El `cierre` `terminado` va solo si la última prueba final aprobó (paso 8) y su registro ya está commiteado.
-   - Si falla el commit del registro, avisá y esperá antes de mandar el cierre.
+   - Si falla el commit del registro, el movimiento de la carpeta al archivo o su commit, avisá y esperá antes de limpiar o mandar `cierre:`, sin forzar el movimiento ni saltear hooks.
    - El `cierre` `abandonado` no pide prueba final.
    - Para una feature terminada, primero mandá `pregunta: ¿Archivo intent/<slug>?` con `opciones: a) sí · b) no · contexto: intent/<slug>/avance.md`, agregando al contexto cuántas líneas `no verificable` dejó la última prueba final.
    - Preguntá también en tu pestaña y esperá una respuesta válida (pasos 2 y 4). Si responde en tu pestaña, mandá su `decisión:` antes de aplicar la respuesta.
@@ -252,8 +252,8 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
 ## Contexto
 
 Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré
-`python3 ~/.claude/skills/handoff-clear/scripts/contexto`. Mientras esperás el OK de la pregunta
-de cierre del paso 6, no propongas el traspaso. Desde 40 %, el orquestador propone el traspaso
+`python3 ~/.claude/skills/handoff-clear/scripts/contexto`. Mientras esperás el OK de «¿Cierro esta
+pestaña?» del paso 6, no propongas el traspaso. Desde 40 %, el orquestador propone el traspaso
 (con supervisor, según el paso 5; sin él, con `handoff-clear`). Desde 30 %, el supervisor propone
 el traspaso con `handoff-clear`, pasa nombre de sesión `sup-<repo>`, su run como la orquestación
 en curso (`run-use --id <tu run>` en el prompt) y "Sos el supervisor; cargá `supervisar`" en vez
