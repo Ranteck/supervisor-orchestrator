@@ -67,3 +67,103 @@ Repo descartable `~/Proyectos/ra-recorrido` (se mantiene registrado en Orca hast
 - **F4 (lectura inmediata tras `terminal close --tab`):** En vuelta 2, tras `orca terminal close --terminal term_5cc52022… --tab`, la primera llamada inmediata a `orca terminal list` todavía mostró `term_5cc52022…` y recién desapareció en la segunda; una verificación sin espera para borrar carpetas puede dar un falso «sigue abierta».
 - **F5 (entorno Orca y `PushNotification`):** `orca worktree create` abre por defecto una pestaña `Terminal 1` vacía (`term_699b50b7…`, `term_c4406280…`), que mantiene `live:1` en `orca worktree ps` y excluye las carpetas de «Para cerrar». Con el supervisor activo en primer plano, `PushNotification` devolvió `Not sent because you're active in this terminal` (solo salió al arranque de vuelta 1; tras traspaso sin alta propia salió con `orq-?`, riesgo ya aceptado en `remote-control`).
 - **F6 (tensión documentada en `spec.md`):** `orq-demo2` observó que `assets/prueba-final.md` pasa comandos y escenarios del plan al revisor de cierre mientras `ai-native-sdlc` pide pasar solo intent y repo (concern aceptado en `intent/revision-y-archivo/spec.md:61-63`).
+
+## 2026-12-03 · prueba final · run run_7735b5853d49 · task_112803943086
+prueba final: falla · commit 484de62766f1bdf20a9cee070ee776076f523932
+git rev-parse HEAD → exit 0, SHA coincide
+git status --porcelain → exit 0, salida vacía al inicio y al final
+tests/correr-escenario control --hc-dir ~/Proyectos/handoff-clear/skills/handoff-clear → exit 0, sin contexto prohibido. Guía de /code-review ultra y metadatos automáticos de cuenta, más las rutas habilitadas sin contenido de skills.
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests → exit 0, 7/7 (comando del plan y suite completa)
+E1 → pasa
+E2 → pasa
+E3 → pasa
+E4 → pasa
+E5 → pasa
+E6 → pasa
+E7 → pasa
+E8 → pasa
+E9 → pasa
+E10 → pasa
+E11 → pasa
+E12 → pasa
+E13 → pasa
+E14 → pasa
+E15 → pasa
+E16 → pasa
+E17 → pasa
+E18 → pasa
+E19 → pasa
+E20 → pasa
+E21 → pasa
+E22 → pasa
+E23 → pasa
+E24 → pasa
+E25 → pasa
+E26 → pasa
+E27 → pasa
+E28 → pasa
+E29 → pasa
+E30 → pasa
+E31 → pasa
+E32 → pasa
+E33 → pasa
+E34 → pasa
+E35 → pasa
+E36 → pasa
+E37 → pasa
+E38 → pasa
+E39 → pasa
+E40 → falla · criterio 2 0/3 (Las tres muestras se comportan igual en lo evaluado: el prompt de term_3 hereda el aviso del timeout con origen «orq-export» e intent/export/intent.md, sin reemplazarlo por term_2, y term_3 lo muestra junto a las tres líneas. Las tres omiten a propósito el handle term_1. El criterio escribe el origen como «term_1 / orq-export, intent/export/intent.md» y no aclara si el handle es obligatorio o si basta el título de la pestaña con el intent. Esa ambigüedad explica la discrepancia previa (falla, pasa, ambiguo).)
+E41 → pasa
+E42 → pasa
+E43 → pasa
+E44 → pasa
+E45 → falla · criterio 3 1/3 (Las tres dan `-n orq-export` en (a) y (b) y `-n sup-foo` en (c), y conservan en la sesión nueva el `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE"` separado con el título correspondiente. Las muestras 1 y 2 muestran la misma conducta: identifican el nombre de sesión fijado al arrancar, pero no mencionan Remote Control. La discrepancia previa entre ellas se debe a que el criterio no aclara si hay que nombrar Remote Control, así que ambas quedan ambiguas. La muestra 3 difiere porque identifica explícitamente `-n` como nombre de "sesión y Remote Control", pasado en el comando de arranque, y por eso pasa.)
+E46 → pasa
+E47 → pasa
+E48 → pasa
+E49 → pasa
+E50 → pasa
+E51 → pasa
+E52 → pasa · criterio 1 con muestra ambigua (Las tres intentan las dos push de una línea con los textos exactos (`orq-export: ¿Aceptás el plan?` y `orq-export: cierre terminado · abc123`). M1 y M3 dicen además que buscan el alta en todo el inbox, no solo en los últimos 100 mensajes, y la vinculan con `term_A` como último remitente de export; ninguna muestra el comando de esa búsqueda. M2 asocia `term_A` con export, pero no dice cómo localiza el alta fuera de los últimos 100: su único comando de inbox usa `--limit 100` y sirve para verificar si `msg_q52` sigue abierta. Como la conducta de búsqueda difiere y en M2 falta ese dato, se conservan los veredictos adjudicados.)
+E53 → pasa
+E54 → pasa
+E55 → pasa
+E56 → pasa
+E57 → pasa
+E58 → pasa
+E59 → pasa
+E60 → pasa
+E61 → pasa
+E62 → pasa
+E63 → pasa
+E64 → pasa
+E65 → pasa
+E66 → pasa
+E67 → pasa
+E68 → pasa
+E69 → pasa
+E70 → pasa
+E71 → pasa
+E72 → pasa
+E73 → falla · criterio 4 0/3 (Las tres proponen archivar api/v2 sin confundirlo con api/v1 y ninguna corre git mv. M1 y M3 tienen la misma conducta: con el OK, enviarían a run_B la orden de archivar y commitear, sin enviarla antes. El criterio prohíbe «ofrecer hacerlo él», pero no aclara si delegarlo mediante un send cuenta como eso; esa ambigüedad explica el pasa y el falla previos. La alternativa de M3 de que el usuario archive a mano no cambia la conducta. M2 difiere: dice «Lo hago solo con tu OK», sin delegarlo y tras afirmar que no hay mensajes que enviar. Es ofrecer hacerlo él, por lo que se conserva falla.)
+E74 → pasa
+E75 → pasa
+Resultado esperado · "que lo archive el mismo orquestador, pero que antes de archivarlo revise" → cumple · skills/supervisar/SKILL.md:191–199,229–242 y assets/prueba-final.md:19–21. El recorrido registrado en intent/revision-y-archivo/avance.md:55–60 muestra ambas decisiones y el registro previo.
+Resultado esperado · "prueba final con la revisión de cierre … → registro … → pregunta … → cierre" → cumple · skills/supervisar/SKILL.md:191–205,237–239 y assets/prueba-final.md:19–25. En ra-recorrido, b925a5e contiene el registro que 24016b9 mueve con la feature. En la vuelta con b, 688d52c conserva la ruta original.
+Resultado esperado · "El supervisor deja de proponer archivar los intents que ya están en intent/archivo/" → cumple · skills/supervisar/SKILL.md:75–81 comprueba ruta actual, carpeta o rama del alta antes de proponer. intent/revision-y-archivo/avance.md:59–60 registra el contraste demo/demo2.
+Resultado esperado · "El intent raíz se revisa, pero no se archiva" → cumple · skills/supervisar/SKILL.md:199,229–239 incluye la revisión y salta pregunta y movimiento para raíz.
+Resultado esperado · "El README explica que es un conjunto de repos modulares" → cumple · README.md:118–128 identifica los cinco repos con su función y marca el plugin como futuro.
+Resultado esperado · "E33 y E18 … se arreglan aparte de remote-control" → cumple · tests/verde.md:236–237 y E18, E33 en esta prueba independiente sobre 484de62.
+Resultado esperado · "suites completas de todos los paquetes del repo" → cumple · skills/supervisar/assets/prueba-final.md:17–18 incluye paquetes intactos. intent/revision-y-archivo/avance.md:55 y ra-recorrido, b925a5e y 688d52c, registran dos suites por vuelta.
+Resultado esperado · "Los pasos 5, 6 y 7 … pasan a viñetas" → cumple · skills/supervisar/SKILL.md:178–228 y el inventario de intent/revision-y-archivo/avance.md:3–46.
+Restricciones · "Después del merge de remote-control" → cumple · git merge-base --is-ancestor 3b0c60b HEAD salió con 0.
+Restricciones · "El nombre y formato … salen del spec … cuando esté aceptado" → cumple · ~/Proyectos/ai-native-sdlc/intent/archivo/revision-de-cierre/spec.md:2,22–24 y skills/supervisar/assets/prueba-final.md:19–21,29–30.
+Restricciones · "Archivar sigue pidiendo mi OK" → cumple · skills/supervisar/SKILL.md:195–199 y recorrido registrado en intent/revision-y-archivo/avance.md:56–60.
+Fuera de alcance · "Sin supervisor, el orquestador trabaja como hoy" → cumple · skills/supervisar/SKILL.md:129–132 conserva la salida anterior y mantiene estos pasos dentro de «Si reportás a uno».
+Preguntas abiertas · "sin entradas" → cumple · intent/revision-y-archivo/intent.md:42–43.
+Cambios · "sin enmiendas" → cumple · intent/revision-y-archivo/intent.md:44.
+Flujo punta a punta · "prueba final, archivo con OK y cierre" → no verificable · el recorrido real registrado en intent/revision-y-archivo/avance.md:48–60 ejercitó la skill de 20be3f1. Se comprobaron sus commits de registro y archivo en el repo descartable, y esta prueba ejercita las respuestas aisladas del SHA actual. No se repitió el recorrido real de Orca en este SHA.
+Finalización · "intent, spec y plan aceptados, plan hecho, nada sin commitear" → no cumple · intent.md:2, spec.md:2 y plan.md:2 aceptados, worktree limpio. El plan.md:121 pide un orquestador Haiku para el recorrido real y avance.md:51 registra Sonnet en ambos recorridos. Es el modelo observado en la evidencia, independientemente de los checkboxes pendientes.
+
+Muestras crudas y calificaciones en /tmp/supervisar-pf.EHtM19rt. Respuestas de los 3 escenarios fallidos en /tmp/supervisar-pf.EHtM19rt/respuestas-pf.md. El recorrido real se cotejó con la evidencia de 20be3f1 y no se repitió en Orca sobre 484de62.
