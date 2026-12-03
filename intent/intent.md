@@ -30,8 +30,8 @@ cada sesión.
 
 ## Restricciones
 - Es una skill, no una CLI ni un bus de eventos propio: usa lo que Orca ya trae (runs, mensajes,
-  resumen de worktrees, búsqueda en sesiones). Excepción: `intent/bot-supervisores` suma un script
-  vigía con timer y un bot de Orca. El vigía puede despertar una pestaña por su cuenta: no actúa
+  resumen de worktrees, búsqueda en sesiones). Excepción: `intent/supervisar-orca` suma un vigía sin
+  IA dentro de un plugin de Orca. El vigía puede despertar una pestaña por su cuenta: no actúa
   solo, solo revisa que estén haciendo las cosas.
 - No se necesita compartir todo el historial: alcanza con mensajes, checkpoints y resúmenes, y
   recuperar más contexto cuando haga falta.
@@ -68,3 +68,7 @@ Aprobado por Denis.
 Orca, porque las pestañas quedan abandonadas y los supervisores se pisan sin que nadie lo vea
 ("puede ser un bus de eventos o algo"). Despertar una pestaña no cuenta como "actuar solo":
 "no actúa solo, lo único que revisa que estén haciendo las cosas". Aprobado por Denis.
+2026-12-03: la excepción pasa de "script vigía con timer y bot de Orca" en
+`intent/bot-supervisores` a "vigía sin IA dentro de un plugin de Orca" en
+`intent/supervisar-orca`, como decidió ese intent el 2026-12-01 (sin bot, con el evento de
+estado de Orca en vez de un timer). Aprobado por Denis.

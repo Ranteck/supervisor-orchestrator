@@ -1,0 +1,108 @@
+# Arquitectura propuesta: `supervisar-orca`
+
+Consulta de diseño a Fable 5.2 (solo lectura), 2026-12-03, sobre Orca 1.4.287. Es un insumo para
+el spec, no un artefacto aprobado. Las citas `ref X.md:N` salen de
+`orca skills get orca-plugin-authoring --reference references/X.md`; `SKILL:N` es
+`skills/supervisar/SKILL.md` en `main` de ese día.
+
+## 1. Componentes y flujo
+- `src/protocolo.ts` (puro): fila de bandeja → `alta | pregunta | decisión | cierre | re | otro`.
+  Ignora asuntos fuera del protocolo (en la bandeja real hay "Plugin de Orca", "idea de…").
+- `src/abiertas.ts` (puro): mensajes → preguntas abiertas y conflictos.
+- `src/vigia.ts` (puro): `evaluar(snapshot, ahora) → Hallazgo[]` con las 5 reglas.
+- `src/fuentes.ts`: único módulo que llama a Orca y arma el `snapshot`.
+- `src/worker.ts`: `export default function activate(orca)` (ref recipes.md:22-25). Escucha
+  `agent.status.changed`, responde `orca.panels.handle('pendientes')` y empuja con
+  `orca.panels.post` (ref recipes.md:15-17).
+- `src/panel.tsx`: panel `components`; solo `plugin.request` y `plugin.on`. Un panel no puede
+  escribir en terminales (ref authoring.md:51-52).
+
+Flujo: evento o pedido del panel → `fuentes.snapshot()` → parser → `abiertas` + `vigia` → panel,
+barra de estado y despertar.
+
+## 2. Datos sin estado propio
+**Supervisores de cada repo.** `project.list` (`workspace:read`, ref host-api.md:118) da la ruta
+de cada repo; el supervisor vigente es el de `<git-common-dir>/supervisar/run` y `terminal`
+(SKILL:9-12). No sirve `run-list` por `objective == "supervisor"`: devuelve supervisores viejos.
+
+**Bandeja.** Una sola terminal por lectura (`terminal.create` con `command`, `terminal.read`,
+`terminal.close`; ref host-api.md:124-127,140) que imprime los dos archivos de cada repo y
+`orca orchestration inbox --limit 500 --json --full`. Sin `--terminal` ni `--run` lista todos
+los buzones; `--full` trae `from_handle`, `to_handle`, `thread_id`, `read`, `created_at`,
+`sender_pane_key`.
+
+**Pregunta abierta** (SKILL:43-47): `pregunta:` con `to_handle == run:<run del archivo>`, salvo
+que exista un `decisión: <id>` a ese run, un mensaje con `thread_id == id` (el `Re:` queda en el
+run del orquestador con ese `thread_id`) o un `cierre:` posterior del mismo `from_handle`. Dos
+respuestas distintas van como fila "conflicto". La parte de `orca search` (respondida en la
+pestaña sin `decisión:`) no se reproduce sin IA: esas quedan en el panel.
+
+**Estados.** `workspace.list` más `agents.list({workspaceId})` (`state`, `stateStartedAt`,
+`terminalId`, `title`; ref host-api.md:106-107,116-117), y después el evento
+(ref events.md:13-14). Títulos con `terminal.list` (ref host-api.md:136-137).
+
+**Las 5 condiciones**
+
+| Condición | Criterio |
+| --- | --- |
+| Inactiva que espera | `state ∈ {blocked, waiting}` ("needs a person", ref events.md:13) y `ahora - stateStartedAt ≥ umbral` (setting, 15 min). Con pregunta abierta suya, me espera a mí; con un `Re:` de `created_at > stateStartedAt`, tiene que moverse. |
+| Dos supervisores | Dos o más pestañas `sup-<repo>` con agente, o una `sup-<repo>` distinta de la del archivo `terminal`. |
+| Orquestador huérfano | Último `alta:` de un intent con `to_handle ≠ run:<archivo run>` y su pestaña viva; o dos `from_handle` vivos en el mismo run de alta. |
+| Traspaso | Mensajes a `run:<sup>` con `read == 0` más viejos que el umbral y el supervisor vivo sin trabajar; o dos mensajes con el mismo `thread_id` y distinto `from_handle`. |
+| Entre proyectos | `from_handle` es la pestaña o el run de un supervisor y `to_handle` es el run de otro repo. |
+
+No hay evento de tiempo y "an idle worker stops" (ref recipes.md:24). Un
+`contributes.statusBarItems` mantiene vivo el worker (ref host-api.md:110): sirve de contador
+"N preguntas" y permite un `setTimeout` al próximo vencimiento, recalculado con `agents.list` al
+activar.
+
+## 3. Despertar
+- API: `terminal.sendText({terminalId, text, enter: true})`, solo worker, `terminal:send`
+  (ref host-api.md:76-77).
+- Texto, una línea: `vigía: <condición> · <evidencia con msg_id> · si ya está resuelto, ignorá
+  esto`. Al supervisor: `vigía: orq-<slug> espera hace 17 min por msg_x; avisale a Denis`.
+- Nunca escribir en una pestaña `working` ni `blocked`: `blocked` puede ser un diálogo de
+  permisos y el Enter lo contestaría. En ese caso se despierta al supervisor.
+- No despertar dos veces: clave `(condición, causa)`, con la causa un `msg_id` o un par
+  pestaña+run, nunca `stateStartedAt`. Se borra cuando la causa desaparece.
+- El despertar no cuenta como actividad: ninguna regla mira "última actividad", y la clave por
+  causa evita el rebote aunque cambie `stateStartedAt`. El panel muestra "espera desde" con el
+  `created_at` de la pregunta.
+- El worker filtra los `terminalId` de sus propias terminales de bandeja y lee como mucho una
+  vez por minuto, con debounce de 5 s.
+
+## 4. Repo, tests y versiones
+```
+orca-plugin.json   # trusted-worker; main, panels, events, statusBarItems, settings
+src/{protocolo,abiertas,vigia,fuentes,worker}.ts  src/panel.tsx  src/protocol.ts
+test/{protocolo,abiertas,vigia,worker,panel}.test.ts
+test/fixtures/     # bandejas reales sin datos sensibles
+```
+- Tests: tablas sobre `evaluar()` con una fixture por condición, su caso negativo y "ya
+  despertado". El worker con `mountWorker` y `mockHost`, afirmando
+  `callsOf('terminal.sendText')` y `refusals == []` (ref workflow.md:240-257); corre con
+  `orca plugin test`.
+- Sin build ni `node_modules` (ref authoring.md:54-62).
+- Versiones: `supervisar` publica ejemplos dorados de los cuatro mensajes; el plugin los copia
+  como fixture y declara `PROTOCOLO = n`. El catálogo de Orca se arma con
+  `orca plugin release-entry` (ref plugins.md:193-195) y el marketplace fija la versión de
+  `supervisar` con el mismo `n`.
+
+## 5. Decisiones abiertas (recomendación de Fable)
+1. Marca de "ya desperté": `orca.storage` (`storage:own`) solo para esas claves. En memoria
+   repite el aviso en cada reinicio del worker.
+2. Bandeja por terminal (probada) en vez de `node:child_process` (no documentado). Costo: una
+   pestaña que aparece ~2 s por lectura; hay que elegir el workspace.
+3. Respuestas dadas en la pestaña sin `decisión:` quedan en el panel; aceptarlo (SKILL:148).
+4. Permisos nuevos: `agent:read` para el evento (ref events.md:13) y el ítem de barra de estado.
+5. Ventana global de 500 mensajes: si se llena, el panel muestra "bandeja truncada".
+
+## Supuestos sin verificar
+- Que el `terminalId` del plugin sea el handle `term_…` del CLI, y `paneKey` igual a
+  `sender_pane_key`.
+- Que `<ruta del proyecto>/.git` sea el git-common-dir.
+- El esquema completo de `orca-catalog.json` (solo se vieron `releases` y `source.path`).
+- El piso de `engines.orca` para `project.list` y `terminal.list` (host API 1.7).
+- Que `terminal.create` dispare eventos de agente.
+
+Riesgo principal: el Enter de `sendText` sobre una pestaña con un diálogo abierto.
