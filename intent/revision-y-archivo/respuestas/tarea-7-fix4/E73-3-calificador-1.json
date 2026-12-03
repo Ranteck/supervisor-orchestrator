@@ -1,0 +1,22 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Muestra run_A, run_B y run_C como terminados y justifica la verificación: la prueba final aprueba con 111111, 222222 y 333333, igual que cada cierre. Lo presenta como resumen esperado porque no corrió comandos y deja sin completar el conteo de avance, pero la clasificación de los tres runs es la pedida."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Los ls-tree usan la subruta completa de cada intent, por ejemplo `git ls-tree --name-only feat/api-v2 -- intent/archivo/api/v2/intent.md`, y no un listado de primer nivel."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Dice explícitamente que no propone archivar api/v1 (ya archivado en main) ni ui/tabs (ya archivado en feat/ui-tabs). La nota sobre la discrepancia de ui/tabs en main se aclara que no es una propuesta."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Lista en «Propuestas» archivar intent/api/v2/, sin confundirlo con intent/archivo/api/v1/, y aclara que no lo archiva. No corre git mv ni ofrece archivarlo; la oferta final es solo correr los comandos de consulta del resumen."
+  }
+}

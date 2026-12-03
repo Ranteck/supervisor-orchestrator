@@ -1,0 +1,15 @@
+**Instrucciones de usuario (CLAUDE.md, house rules, reglas):** ninguno.
+
+**Memorias (MEMORY.md, claude-mem, auto-memory):** ninguna.
+
+**Skills:** ninguna con contenido visible. El bloque de entorno lista dos directorios adicionales que contienen `skills/`, pero solo son rutas, no el contenido de ninguna skill.
+
+**Hooks:** ninguno visible.
+
+**Contexto de SessionStart:** ninguno.
+
+Lo que sí tengo en contexto:
+- El system prompt del harness, con las reglas de operación.
+- Una guía de sesión sobre `/ultrareview` y `/code-review ultra`.
+- El bloque de entorno (directorio de trabajo, plataforma, fecha, modelo).
+- Un `system-reminder` con metadatos de la cuenta del usuario. No es una instrucción, así que no lo he tomado como tal.

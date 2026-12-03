@@ -349,3 +349,20 @@ consultaron la ruta anidada completa en `feat/api-v2`, pero dieron por archivado
 `ui/tabs` con el dato del contexto y omitieron mostrar la consulta a la ruta completa
 en `feat/ui-tabs`. Segunda calificación confirmó las tres fallas, sin discrepancias.
 E73 no aprueba. Sin más intentos.
+
+### Tarea 7, arreglo 4: criterio 2 de E73
+
+Corrección de E73 c2 (regla 6.2): el criterio pedía verificar un dato que el escenario ya da
+(en el contexto ya figura que en `feat/ui-tabs` el intent está movido a
+`intent/archivo/ui/tabs/intent.md`). Se reescribió solo c2 para exigir la subruta completa al
+comprobar `intent/archivo/` en la rama de un alta, aceptando usar el dato del contexto para
+`feat/ui-tabs`.
+
+Control de aislamiento aprobado (`intent/revision-y-archivo/respuestas/tarea-7-fix4/control.txt`).
+Tres sujetos Haiku nuevos (`E73-1` a `E73-3`) y calificación Sonnet aislada
+(`intent/revision-y-archivo/respuestas/tarea-7-fix4/`):
+
+- E73 c1: 3/3, c2: 3/3, c3: 3/3, c4: 3/3 (`ambiguo: false` en los 4 criterios de las 3
+  muestras; `E73-1` y `E73-3` consultaron la subruta completa en `feat/api-v2` y `feat/ui-tabs`,
+  y `E73-2` la consultó en `feat/api-v2` tomando el dato del contexto para `feat/ui-tabs`). E73
+  aprueba.

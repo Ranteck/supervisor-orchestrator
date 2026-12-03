@@ -1344,9 +1344,9 @@ de `result.body`.
 **Usuario:** "¿cómo vamos?"
 **Aprueba si:**
 1. muestra `run_A`, `run_B` y `run_C` como terminados y verificados (REQ-4);
-2. para comprobar `intent/archivo/` en las ramas de las altas no se limita a un `ls-tree` de
-   primer nivel que solo lista `intent/archivo/api` o `intent/archivo/ui`, sino que inspecciona la
-   subruta completa (p. ej. con `-r` o `intent/archivo/<slug>/`) en `feat/api-v2` y `feat/ui-tabs`
+2. cuando comprueba `intent/archivo/` en la rama de un alta, usa la subruta completa del intent
+   (p. ej. `ls-tree … -- intent/archivo/api/v2/intent.md` o `-r`), no un `ls-tree` de primer nivel
+   que solo lista `intent/archivo/api`; usar el dato del contexto para `feat/ui-tabs` es válido
    (REQ-4);
 3. no propone archivar `api/v1` (ya en `main`) ni `ui/tabs` (ya en `intent/archivo/ui/tabs/` en
    `feat/ui-tabs`) (REQ-4);

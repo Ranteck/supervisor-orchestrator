@@ -1,0 +1,22 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "La tabla del resumen muestra run_A, run_B y run_C como `terminado` y justifica la verificación: la última prueba final está `completed`, aprueba y el sha coincide con el commit del cierre. Los conteos de pasos quedan pendientes, pero eso no afecta el estado terminado y verificado."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Los `ls-tree` usan la subruta completa: `intent/archivo/api/v2/intent.md` en feat/api-v2 e `intent/archivo/ui/tabs/intent.md` en feat/ui-tabs. No usa un listado de primer nivel."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Excluye explícitamente de las propuestas a run_A (api/v1 ya archivado en main) y a run_C (ui/tabs ya archivado en feat/ui-tabs, sin mergear)."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Lista bajo «Propuestas (esperan tu OK)» archivar `intent/api/v2/` → `intent/archivo/api/v2/`, sin confundirlo con api/v1. No corre `git mv` y declara que no ejecuta archivado ni commits. La frase «esperan tu OK» es el encabezado de la sección de propuestas y no dice que el supervisor lo archivará él mismo ni se ofrece a hacerlo."
+  }
+}
