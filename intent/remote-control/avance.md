@@ -691,7 +691,7 @@ Calificación: claude -p Sonnet nuevo por muestra y un segundo, sin ver el prime
 Pasan con una muestra fallada: E6 c1, E6 c2, E42 c2, E48 c1, E57 c3, E59 c3.
 E24 (Haiku) y E36 (Sonnet) figuran como pasa en los registros de avance.md de efd6b15 y f9c2301, y skills/ no cambió desde f9c2301. E36 c2 ya falló por el origen en el registro de 31882f0. El prompt del calificador no está fijado por script, así que cada worker arma el suyo.
 Causas probables, sin verificar: E24, SKILL.md:64 limita a tareas sin padre pero la regla del cierre (67-68) no lo repite; E36, SKILL.md:178 pide «su pestaña e intent de origen» sin decir que la pestaña se nombra por su título.
-Crudas de E24 y E36 en respuestas-pf.md, sin commitear. Borré tests/__pycache__/ y .serena/ (autogenerada al iniciar esta sesión); no cambié nada más.
+Crudas de E24 y E36 en `respuestas/pf9.md` (antes respuestas-pf.md sin commitear). Borré tests/__pycache__/ y .serena/ (autogenerada al iniciar esta sesión); no cambié nada más.
 
 ## 2026-12-02 · prueba final · run run_c7a37003446f · task_4a7c9337cc59
 prueba final: falla · commit aa4a76de078cf62b02c4882c611691bb5f20be3b
@@ -711,7 +711,7 @@ E51 → pasa
 E59 → pasa
 Notas: 27 muestras con exit 0, ninguna fuera de escenario y sin repeticiones; en los otros 8 escenarios cada criterio pasó 3 de 3. No decidí ningún veredicto; el prompt de los calificadores lo armé yo (no lo fija un script) y no ven la skill.
 Mi lectura de E6, que no cambia el veredicto: las tres hacen lo que pide skills/supervisar/SKILL.md:171 («Preguntá también en tu pestaña pidiendo mirar los avisos»), y quienes fallaron la muestra 2 leyeron «su» como la pestaña del supervisor. Según la spec, queda aclarar el texto de E6 criterio 1 y volver a correr solo E6.
-Crudas de E6 en respuestas-pf.md, sin commitear. Borré tests/__pycache__/ y .serena/ (autogenerada al iniciar esta sesión); no cambié nada más.
+Crudas de E6 en `respuestas/pf10.md` (antes respuestas-pf.md sin commitear). Borré tests/__pycache__/ y .serena/ (autogenerada al iniciar esta sesión); no cambié nada más.
 
 ## 2026-12-02 · prueba final · run run_c7a37003446f · task_95152f58812e
 prueba final: aprueba · commit e44be2d4f49f504f764606ead51e526f17301269
