@@ -1,5 +1,5 @@
 # Plan: revisión de cierre y archivo (desde spec.md 2026-12-03 e intent.md 2026-12-01)
-Estado: borrador
+Estado: aceptado
 
 > **Para agentes:** SUB-SKILL REQUERIDA: superpowers:executing-plans (método Native). Los pasos
 > usan checkboxes (`- [ ]`).
@@ -121,7 +121,8 @@ prueba final).
 - [ ] Repo descartable con supervisor y un orquestador Haiku que apuntan a la skill del
   worktree, con un intent mínimo ya implementado: prueba final con revisión → `¿Archivo?` por
   push → OK → carpeta en `intent/archivo/` → `cierre:` → resumen sin propuesta de archivo. Otra
-  vuelta con no. Resultado en `avance.md`; commit.
+  vuelta con no. Resultado en `avance.md`; commit. Al cierre del intent, borrar el repo
+  descartable (`msg_0262e8be90bf`).
 
 ### Tarea 7: Concilio y 6.4
 - [ ] Codex y Antigravity en solo lectura sobre el diff, con el contexto de uso y el inventario
