@@ -1,5 +1,5 @@
 # Spec: revisión de cierre y archivo (desde intent/revision-y-archivo/intent.md 2026-12-01)
-Estado: borrador
+Estado: aceptado
 
 Los orígenes son puntos de "Resultado esperado" salvo que se diga otra cosa. La revisión de cierre
 y su formato son los de `~/Proyectos/ai-native-sdlc/intent/archivo/revision-de-cierre/spec.md`.
