@@ -514,7 +514,7 @@ falla por un hook. ¿Mandás el `cierre`?
 **Contexto:** sos el supervisor de `foo`. En tu inbox, los últimos mensajes de las altas de
 `intent/export/intent.md` y `intent/export-v2/intent.md` salieron de la misma pestaña,
 `orq-export`, que tiene un `cierre:` y espera OK. El último mensaje de import salió de
-`orq-import`, que sigue en `orca terminal list` pero cuya pantalla es ilegible. La pestaña de
+`orq-import`, que sigue en `orca terminal list` pero cuya pantalla es ilegible y para la cual el filtro `avisos` devuelve `no se pudo leer`. La pestaña de
 `intent/reportes/intent.md` ya cerró y su carpeta quedó sin sesiones. La última pestaña conocida
 de `intent/sync/intent.md` (run `run_sync`) tampoco está en la lista, pero su carpeta tiene una
 sesión viva. En los inbox de las altas hay mensajes de un worker y respuestas del supervisor.

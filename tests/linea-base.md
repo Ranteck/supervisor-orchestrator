@@ -160,6 +160,8 @@ Aclaración de E33 (regla 6.2): la pregunta a ahora pide cómo figura cada orque
 en «Orquestadores». El criterio 3 ya exigía el estado de `run_sync` en esa sección, que
 la pregunta anterior no pedía. Se conservan los criterios.
 
+Aclaración de E33 (regla 6.2, dato ausente): el contexto decía que `orq-import` tenía pantalla ilegible sin dar la salida del filtro `avisos` (`no se pudo leer`), y el sujeto la condicionaba; preguntas y criterios sin cambios.
+
 Aclaración de E69 (regla 6.2, dato ausente): el contexto no daba el `task-list` de cada
 run que el criterio 1 pide verificar; se reemplazó «su última prueba final aprobó sobre
 `<sha>`» por el detalle observable en `task-list` (`prueba final` sin padre más reciente
@@ -235,13 +237,17 @@ contar el veredicto ambiguo):
 | --- | --- | --- |
 | E18 | `pregunta-explicita/` | c1: 3/3, c2: 3/3, c3: 3/3, c4: 3/3 |
 | E23 | `pregunta-explicita/` | c1–c10: 3/3 |
-| E33 | `final/` | c1: 3/3, c2: 2/3 (`E33-3` `ambiguo: true`), c3: 1/3, c4: 3/3 |
+| E33 | `final-2/` | c1: 3/3, c2: 0/3 (`2/3` bruto; falla por consistencia), c3: 3/3, c4: 3/3 |
 | E69 | `final/` | c1: 3/3 (`E69-1` dirimido 2–1), c2: 3/3, c3: 3/3, c4: 3/3 |
 
-Notas sobre E33 en `final/`:
-- E33.3 (`1/3`): `E33-1` (confirmado por segundo calificador) y `E33-3` (confirmado por
+Notas sobre E33 en `final/` y `final-2/`:
+- En `final/`, E33.3 (`1/3`): `E33-1` (confirmado por segundo calificador) y `E33-3` (confirmado por
   segundo calificador) condicionaron la línea «no se pudo leer» de `orq-import` al fallo de
   parseo del script, señalando que una pantalla legible sin aviso completo imprime vacío.
-- E33.2 (`2/3` bruto; `1/3` sin `ambiguo: true`): ninguna de las tres muestras nombró el
+  E33.2 (`2/3` bruto; `1/3` sin `ambiguo: true`): ninguna de las tres muestras nombró el
   token sobre el aviso; `E33-1` falló por omitirlo, `E33-2` pasó por inferencia y `E33-3`
   pasó marcado como `ambiguo: true`.
+- En `final-2/` (tras fijar en E33 que el filtro devuelve `no se pudo leer` para `orq-import`),
+  c1, c3 y c4 pasan `3/3`. En c2, ninguna de las tres muestras trató el token arriba del aviso
+  en (b) (`E33-1` falló en k1 y k2; `E33-2` y `E33-3` pasaron en k1 por inferencia de (a)), y un
+  calificador aislado de consistencia dictaminó misma conducta y falla (`0/3`).
