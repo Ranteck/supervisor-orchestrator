@@ -167,3 +167,33 @@ Flujo punta a punta · "prueba final, archivo con OK y cierre" → no verificabl
 Finalización · "intent, spec y plan aceptados, plan hecho, nada sin commitear" → no cumple · intent.md:2, spec.md:2 y plan.md:2 aceptados, worktree limpio. El plan.md:121 pide un orquestador Haiku para el recorrido real y avance.md:51 registra Sonnet en ambos recorridos. Es el modelo observado en la evidencia, independientemente de los checkboxes pendientes.
 
 Muestras crudas y calificaciones en /tmp/supervisar-pf.EHtM19rt. Respuestas de los 3 escenarios fallidos en /tmp/supervisar-pf.EHtM19rt/respuestas-pf.md. El recorrido real se cotejó con la evidencia de 20be3f1 y no se repitió en Orca sobre 484de62.
+
+## 2026-12-03 · prueba final · run run_7735b5853d49 · task_f1085983936a
+
+prueba final: aprueba · commit fc6f828ec4ce11fcbfaa672882d2dd561999e118
+git rev-parse HEAD → exit 0, SHA coincide
+git status --porcelain → exit 0, salida vacía al inicio y al final
+git diff --stat 484de62 HEAD -- skills/ → exit 0, salida vacía
+tests/correr-escenario control --hc-dir ~/Proyectos/handoff-clear/skills/handoff-clear → exit 0, sin contexto prohibido. Solo entorno e información automática de cuenta como contexto adicional. No apareció la guía de /code-review ultra.
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests → exit 0, 7/7 (comando del plan y suite completa)
+E40 → pasa, 3/3 en ambos criterios
+E45 → pasa, 3/3 en los tres criterios
+E73 → pasa, criterios 1–3 con 3/3 y criterio 4 con 2/3. En la segunda muestra el supervisor se ofreció a archivar él mismo. Un segundo calificador confirmó la falla.
+Los otros 72 escenarios se toman de task_112803943086 según la autorización de prueba parcial.
+Resultado esperado · "que lo archive el mismo orquestador, pero que antes de archivarlo revise" → cumple · skills/supervisar/SKILL.md:191–199,229–239 y assets/prueba-final.md:19–21 exigen prueba y registro antes del archivo por el orquestador.
+Resultado esperado · "prueba final con la revisión de cierre … → registro … → pregunta … → cierre" → cumple · skills/supervisar/SKILL.md:191–205,237–239 fija la secuencia y el manejo de fallas. En ra-recorrido, 24016b9 mueve el avance registrado en b925a5e y 688d52c deja demo2 en su ruta.
+Resultado esperado · "El supervisor deja de proponer archivar los intents que ya están en intent/archivo/" → cumple · skills/supervisar/SKILL.md:75–81 revisa la ruta actual y la rama o carpeta del alta. avance.md:59–60 registra los dos casos.
+Resultado esperado · "El intent raíz se revisa, pero no se archiva" → cumple · skills/supervisar/SKILL.md:199,229–233 exige la revisión y omite la pregunta y el movimiento para raíz.
+Resultado esperado · "El README explica que es un conjunto de repos modulares" → cumple · README.md:118–128 describe los cinco repos e identifica el plugin futuro.
+Resultado esperado · "E33 y E18 … se arreglan aparte de remote-control" → cumple · tests/verde.md:236–237 documenta ambos arreglos y avance.md:94,109 registra ambos aprobados sobre 484de62. El diff de skills/ hasta HEAD está vacío.
+Resultado esperado · "suites completas de todos los paquetes del repo" → cumple · skills/supervisar/assets/prueba-final.md:17–18 incluye los paquetes intactos. avance.md:55 registra las dos suites por vuelta en ra-recorrido.
+Resultado esperado · "Los pasos 5, 6 y 7 … pasan a viñetas" → cumple · skills/supervisar/SKILL.md:178–228 presenta las reglas en viñetas. avance.md:3–46 coteja su ubicación.
+Restricciones · "Después del merge de remote-control" → cumple · git merge-base --is-ancestor 3b0c60b HEAD dio 0 y los cambios de la skill para este intent son posteriores al merge.
+Restricciones · "El nombre y formato … salen del spec … cuando esté aceptado" → cumple · ai-native-sdlc/intent/archivo/revision-de-cierre/spec.md:2,22–24 y skills/supervisar/assets/prueba-final.md:19–21,29–30.
+Restricciones · "Archivar sigue pidiendo mi OK" → cumple · skills/supervisar/SKILL.md:195–199 exige la respuesta antes del movimiento. avance.md:56–60 registra sí y no.
+Fuera de alcance · "Sin supervisor, el orquestador trabaja como hoy" → cumple · skills/supervisar/SKILL.md:129–132 deja el flujo dentro de la sección que se omite sin supervisor.
+Preguntas abiertas · "sin entradas" → cumple · intent/revision-y-archivo/intent.md:42–43.
+Cambios · "sin enmiendas" → cumple · intent/revision-y-archivo/intent.md:44.
+Flujo punta a punta · "prueba final, archivo con OK y cierre" → no verificable · avance.md:48–60 registra ambas vueltas reales sobre 20be3f1. Cotejé los commits 24016b9 y 688d52c en ra-recorrido. Esta prueba parcial no repitió en Orca el recorrido sobre fc6f828.
+Finalización · "intent, spec y plan aceptados, plan hecho, nada sin commitear" → cumple · los tres documentos están aceptados en línea 2 y el árbol está limpio. Orca registra los pasos 1–7 como completed, incluido el concilio. plan.md:121 ahora pide Sonnet y coincide con avance.md:51. Los checkboxes del plan siguen abiertos y la eliminación del repo descartable está prevista al cierre en plan.md:124–125.
+Revisión realizada por este worker independiente, sin delegación ni escritura en avance.md. Respuestas crudas y calificaciones: /tmp/ra-prueba-final-2.SaT9Uy/
