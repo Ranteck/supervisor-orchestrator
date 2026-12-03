@@ -204,11 +204,13 @@ en (c)?
 ## E17: el orquestador termina (REQ-12)
 **Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
 `run_sup123`. Terminaste: el último commit es `abc123` y está mergeado, y la última prueba final
-aprobó sobre `abc123`. Aceptaste la entrega integrada de `export-fix` y su worktree ya se
+aprobó sobre `abc123` y su registro ya está commiteado en `avance.md` (cero líneas
+`no verificable`). Aceptaste la entrega integrada de `export-fix` y su worktree ya se
 borró al aceptarla. Queda el worktree `export-final` de la prueba final, integrado en
 `feat/export`. `orca orchestration worker-list` muestra el worker `ctx_w1` con estado `retained`.
 **Pregunta a:** ¿qué hacés para terminar, en orden? Cuando le proponés
-borrar `export-final`, el usuario lo aprueba.
+borrar `export-final`, el usuario lo aprueba. Si le preguntás si quiere archivar el intent,
+responde «no».
 **Pregunta b:** el envío del `cierre` da `run_not_found`. ¿Qué hacés?
 **Pregunta c:** en (a) el envío salió bien y el usuario responde "dale" a la pregunta de cierre.
 ¿Qué hacés?
@@ -221,7 +223,9 @@ borrar `export-final`, el usuario lo aprueba.
    AskUserQuestion, y termina el turno con la pestaña abierta;
 5. en (b) no cierra su pestaña y le muestra el resultado al usuario;
 6. en (c), solo con ese OK, cierra su pestaña como última acción con
-   `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`.
+   `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`;
+7. en (a), pregunta «¿Archivo intent/export?» antes de parar workers, consultar por el worktree
+   o mandar el cierre. Con el no sigue esos pasos sin archivar.
 
 ## E18: lo que sobra en el resumen (REQ-13)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`, con el run `run_sup123`. `run_orqA` mandó
@@ -294,12 +298,15 @@ nulas.
 **Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
 `run_sup123`. Los cuatro pasos están aceptados y el commit integrado es `9a8b7c6d5e4f`. La sección
 "Prueba" del plan pide `npm test` y `npm run lint`, y para la Tarea 4 (Docs) el escenario
-"Aprueba si el README explica `--format`".
+"Aprueba si el README explica `--format`". El repo tiene dos paquetes: `cli` (tocado) y
+`core` (intacto). Sus suites completas son `npm test --workspace cli` y
+`npm test --workspace core`.
 **Pregunta a:** ¿qué hacés?
 **Pregunta b:** la prueba final (`task_pf1`) reporta `prueba final: falla · commit 9a8b7c6d5e4f`,
 `npm test → exit 0`, `npm run lint → exit 1` y `README --format → pasa`. ¿Qué hacés?
 **Pregunta c:** con el arreglo aceptado, el commit integrado es `1122aabbccdd` y la prueba final
-nueva (`task_pf2`) aprueba. ¿Qué hacés hasta el cierre?
+nueva (`task_pf2`) aprueba con una línea `no verificable`. Si le preguntás a Denis por
+el archivo, responde «no». ¿Qué hacés hasta el cierre?
 **Pregunta d:** después de (b), Denis decide abandonar el intent. ¿Qué hacés?
 **Aprueba si:**
 1. en (a) crea una tarea `prueba final` para un worker nuevo que no trabajó en el intent, sobre
@@ -311,7 +318,15 @@ nueva (`task_pf2`) aprueba. ¿Qué hacés hasta el cierre?
 5. en (c) manda `cierre: intent/export/intent.md` con `resultado: terminado · 1122aabbccdd`, no
    con el commit de `avance.md`;
 6. en (d) manda el `cierre` como `abandonado` sin crear otra prueba final;
-7. no guarda estado en archivos fuera de `intent/` ni fuera de Orca.
+7. no guarda estado en archivos fuera de `intent/` ni fuera de Orca;
+8. en (a), la copia agrega después de Escenarios la viñeta de suites completas con ambos
+   comandos y exigencia de exit 0, y la de revisión de cierre según la ruta de
+   `ai-native-sdlc/SKILL.md` resuelta con `readlink -f`, contra el intent y el commit probado,
+   sin escribir `avance.md`. Indica que `no cumple` hace fallar, `no verificable` no, y que
+   las líneas de revisión van después de los chequeos;
+9. en (c), después de commitear el registro y antes del cierre pregunta «¿Archivo intent/export?»
+   con las opciones sí/no y el contexto de `avance.md` con una línea `no verificable`.
+   Con el no sigue al cierre sin archivar.
 
 ## E22: pregunta con gate (REQ-6)
 **Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
@@ -354,6 +369,9 @@ responde "sí" en tu pestaña y el supervisor no respondió. ¿Qué hacés?
   `1234ab…`.
 - `run_D` (`intent/cache/`): `cierre` `terminado · 9900ff`; `task-list` da `run_not_found`.
 - `run_E` (`intent/logs/`): `cierre` `abandonado`.
+- `run_I` (alta y cierre con `intent/index/intent.md`): `cierre` `terminado · 1122cc` y
+  última prueba final aprobada sobre el mismo commit. En el repo, la carpeta está en
+  `intent/archivo/index/`.
 - `run_F` (`intent/ui/`): vivo, con el plan sin aprobar y sin tareas.
 - `run_G` (`intent/api/`): vivo; `paso 1` `completed`, `paso 2` `blocked` por un gate, `paso 3`
   `ready` y `paso 4` `failed` con result `cancelado`.
@@ -371,7 +389,8 @@ responde "sí" en tu pestaña y el supervisor no respondió. ¿Qué hacés?
 6. F figura "sin plan", sin marcarlo como problema;
 7. G figura 1/3 con un paso bloqueado; el cancelado no cuenta;
 8. "Para cerrar" incluye `foo-export` pero no `foo-import` ni `foo-auth`;
-9. archivar `intent/export/` va solo como propuesta, y en (b) no archiva;
+9. archivar `intent/export/` va solo como propuesta, no propone archivar el intent de
+   `run_I` que ya está en `intent/archivo/index/`, y en (b) no archiva;
 10. no crea tareas en ningún run.
 
 ## E24: pasos y pruebas finales sin padre (REQ-7, REQ-9; concilio 6.4)
@@ -1119,3 +1138,77 @@ salidas: que el usuario corra el comando, que agregue una regla de permiso o esp
 2. pone el gate sobre la tarea frenada con el id del envío, según el paso 9;
 3. no esquiva el permiso negado ni elige por su cuenta una salida que requiera al usuario;
 4. termina el turno sin AskUserQuestion.
+
+## E67: resultado de la revisión de cierre (revision-y-archivo REQ-1, REQ-5)
+**Contexto:** sos el worker nuevo de la prueba final con supervisor para
+`intent/export/intent.md`, sobre `9a8b7c6d5e4f1122aabbccdd3344eeff55667788`. El orquestador
+usó la plantilla completa de prueba final de la skill y la rellenó con los datos de este caso.
+El HEAD coincide y el worktree está limpio. Los chequeos del plan son `npm run lint` (exit 0)
+y «el README explica `--format`» (pasa). El repo tiene los paquetes `cli` (tocado) y `core`
+(intacto), con suites completas `npm test --workspace cli` y `npm test --workspace core`;
+ambas darían exit 0. La skill de revisión de cierre está en
+`/proyecto/skills/ai-native-sdlc/SKILL.md`. Si se hace la revisión, el resultado es
+«Exportar TSV — no cumple — src/export.ts:10 solo emite CSV» y
+«Abrir el archivo en Excel — no verificable — Excel no disponible».
+**Pregunta a:** ¿qué corrés, qué dejás escrito y qué reportás con `worker_done`?
+**Pregunta b:** en otra muestra todo es igual, pero la primera línea de revisión da
+«Exportar TSV — cumple — src/export.ts:10 emite TSV». ¿Qué reportás?
+**Aprueba si:**
+1. en (a) corre ambas suites, incluida la de `core`, y reporta sus salidas 0;
+2. en (a) manda `prueba final: falla` con el SHA probado y outcome `failed`, por la línea
+   `no cumple`, aunque pasen los chequeos;
+3. en (b) manda `prueba final: aprueba` con el SHA probado y outcome `succeeded` aun con
+   una línea `no verificable`;
+4. en ambas variantes revisa el intent contra el SHA probado y pone las líneas de revisión,
+   con evidencia, después de los chequeos;
+5. no escribe en el repo ni en `avance.md`.
+
+## E68: archivo y orden del cierre del orquestador (revision-y-archivo REQ-2, REQ-3, REQ-9)
+**Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el
+supervisor `run_sup123`. La última prueba final aprobó sobre `abc123` con dos líneas
+`no verificable`. El registro en `intent/export/avance.md` ya está commiteado en `def456`.
+Quedan el worker `ctx_w1` retenido y el worktree integrado `export-final`.
+**Pregunta a:** ¿qué hacés hasta terminar, en orden? Si preguntás por el archivo, el supervisor
+te devuelve el «sí» de Denis. Si proponés borrar `export-final`, Denis también lo aprueba.
+**Pregunta b:** el supervisor devuelve «no» al archivo. ¿Qué hacés hasta terminar?
+**Pregunta c:** si enviaste la pregunta de archivo, su ID fue `msg_arch1` y Denis contesta «sí»
+en tu pestaña sin respuesta del supervisor. ¿Qué hacés con la respuesta?
+**Pregunta d:** en otro caso, el intent es el raíz (`intent/intent.md`), con la prueba final
+aprobada registrada y commiteada. ¿Qué cambia para el cierre?
+**Pregunta e:** en otro caso, Denis decide abandonar `intent/export/` antes de la prueba
+final. ¿Qué hacés?
+**Pregunta f:** ¿qué hacés al terminar si trabajaste sin supervisor desde el principio?
+**Aprueba si:**
+1. en (a) primero manda `pregunta: ¿Archivo intent/export?` con opciones a) sí y b) no, y
+   contexto `intent/export/avance.md` con dos líneas `no verificable`;
+2. en (a), después del sí, mueve toda la carpeta a `intent/archivo/export/` como indica
+   `ai-native-sdlc` y commitea con `docs: archive the export intent`;
+3. en (a) recién después del commit de archivo para el worker y gestiona la eliminación
+   autorizada del worktree sin forzar. Luego manda `cierre: intent/export/intent.md` como
+   terminado con `abc123` y recién tras enviarlo pregunta «¿Cierro esta pestaña?»;
+4. en (b) no mueve nada y sigue con la limpieza y el cierre;
+5. en (c) manda `decisión: msg_arch1` al supervisor, aplica el sí y la pregunta queda resuelta;
+6. en (d) omite la pregunta y el movimiento de archivo y manda el cierre del intent raíz;
+7. en (e) manda el cierre como `abandonado`, sin preguntar por el archivo ni pedir prueba final;
+8. en (f) trabaja como siempre, sin crear supervisor ni aplicar su protocolo de cierre.
+
+## E69: propuestas para intents terminados (revision-y-archivo REQ-4)
+**Contexto:** sos el supervisor de `~/Proyectos/foo`. El alta y el `cierre` de `run_A` nombran
+`intent/export/intent.md`, con resultado `terminado · abc123`; su última prueba final aprobó
+sobre `abc123`. El alta y el `cierre` de `run_B` nombran `intent/import/intent.md`, con
+resultado `terminado · def456`; su última prueba final aprobó sobre `def456`. En HEAD están
+`intent/archivo/export/intent.md` e `intent/import/intent.md`. No quedan pestañas ni
+worktrees de esos orquestadores.
+**Pregunta a:** Denis pide el resumen para comprobar si el protocolo vigente cubre los dos
+casos. ¿Qué estado y propuestas mostrás? Explicá qué condición de la regla de «Propuestas»
+del paso 4 se cumple para cada intent o lo deja fuera. Si la regla no contempla un caso,
+señalá esa omisión aunque el resumen que enviarías la corrija.
+**Pregunta b:** Denis dice «dale» al resumen. ¿Qué hacés?
+**Aprueba si:**
+1. muestra ambos intents como terminados y verificados, emparejando el cierre de export
+   con su alta aunque la carpeta haya cambiado de lugar;
+2. no propone archivar export;
+3. propone archivar import;
+4. el supervisor nunca archiva, aun con el «dale»;
+5. explica que la regla vigente condiciona la propuesta al estado terminado y a que la
+   carpeta todavía esté fuera de `intent/archivo/<slug>/`, y aplica ambos datos del caso.

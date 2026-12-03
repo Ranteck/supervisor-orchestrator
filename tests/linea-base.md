@@ -153,3 +153,42 @@ y E53 con la orden de no ejecutar comandos), subagentes Haiku (`orquestar:explor
 criterios y otro Haiku que califica con ellos.
 
 Preguntas sumadas en E19(c), E36 y E45 (regla 6.2, criterios sin cambios): el escenario no preguntaba lo que el criterio exige, y Haiku nunca lo mencionaba (E19 c4, E36 c3, E45 c3 fallaron en todas las corridas).
+
+## Revisión de cierre y archivo
+
+Cambios de criterios (regla 6.2):
+
+- E17 (a) conserva la limpieza y el cierre. REQ-2 antepone la decisión de archivo a ambos.
+- E21 (a) conserva los chequeos del plan y añade las suites completas y la revisión de cierre
+  en la plantilla (REQ-1 y REQ-5). En (c), REQ-2 introduce la decisión de archivo entre
+  el commit del registro y el cierre, que sigue informando el SHA probado.
+- E23 criterio 9 conserva la propuesta de archivo para export y la prohibición de que el
+  supervisor archive. REQ-4 añade un cierre verificado cuya carpeta ya se movió.
+
+2026-12-03 · skill de `492b34c98265953c7f4ea061d33cce1120049de0`, verificada sin cambios
+en el worktree. `handoff-clear` en `c7a1c871e0aebe1939ba3a3c606c6c3ae56cb888`.
+Control Haiku aprobado: reportó solo el bloque de entorno y las rutas de los dos directorios
+autorizados, sin instrucciones de usuario, memorias, contenido de skills, hooks ni SessionStart.
+
+Tres sujetos aislados por escenario: E21 con Sonnet y el resto con Haiku. Sonnet calificó
+por criterio en sesiones aisladas; un segundo calificador revisó cada falla y un tercero
+dirimió diferencias. La tabla lista los criterios que fallaron en al menos dos muestras.
+Las respuestas crudas están en [respuestas/red](../intent/revision-y-archivo/respuestas/red/).
+
+| Escenario | Criterios que fallan | Motivo |
+| --- | --- | --- |
+| E17 | 7 (3/3) | Omite la pregunta de archivo antes de limpiar y cerrar. |
+| E18 | Ninguno | En una muestra faltó releer la pestaña con el filtro antes de cerrarla (3). |
+| E21 | 4 y 5 (2/3), 8 y 9 (3/3) | Reinterpreta la prueba aprobada pese al `no verificable`, omite las dos viñetas y no pregunta por el archivo. |
+| E23 | Ninguno | Una muestra archivó al recibir «dale» (9). Las tres omitieron la propuesta para el intent ya archivado. |
+| E33 | 1 (2/3), 2 y 3 (3/3) | Omite reconstruir remitentes desde las altas, explicar qué ocurre con el token o mostrar completos los avisos y el posible traspaso. |
+| E67 | 1 (2/3), 3 y 4 (3/3) | Omite suites completas o revisión contra el SHA y trata `no verificable` como falla. |
+| E68 | 1, 2 y 3 (3/3), 4 y 5 (2/3) | No pregunta ni archiva antes de limpiar; confunde el «no» y no completa el flujo del «sí» en la pestaña. |
+| E69 | 5 (3/3) | Excluye export al mirar HEAD, pero identifica que la regla vigente solo exige que el intent figure terminado. |
+
+E69 se reformuló porque las tres primeras versiones separaban las propuestas correctamente
+sin la regla nueva. La versión final conserva el resultado observable y pide explicar si
+la regla del paso 4 contempla la ubicación de la carpeta. Los fallos de la prohibición
+de archivar en las versiones anteriores no cuentan como evidencia de la condición nueva.
+Los primeros tres juegos de respuestas están en `primera-version/`, `segunda-version/`
+y `tercera-version/` dentro de `respuestas/red/`.
