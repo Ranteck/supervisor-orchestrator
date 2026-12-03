@@ -1,5 +1,5 @@
 # Spec: plugin de Orca `supervisar-orca` (desde intent/supervisar-orca/intent.md 2026-12-03)
-Estado: borrador
+Estado: aceptado
 
 Los orígenes son puntos de "Resultado esperado" salvo que se diga otra cosa. Insumo de diseño:
 `arquitectura.md` (consulta a Fable 5.2, sin aprobar).
@@ -18,8 +18,8 @@ Los orígenes son puntos de "Resultado esperado" salvo que se diga otra cosa. In
 - REQ-4 SHOULD: El panel abre las mismas preguntas que la lista numerada del supervisor, salvo las
   respondidas en la pestaña sin `decisión:` (ver D3). Origen: "el supervisor también puede
   apoyarse en ella".
-- REQ-5 MUST: Un vigía sin IA, en el plugin y disparado por `agent.status.changed`, sin timer
-  propio ni llamadas a modelos, detecta: (a) pestaña en espera ≥ umbral (15 min por defecto);
+- REQ-5 MUST: Un vigía sin IA ni llamadas a modelos, en el plugin y sin revisión periódica:
+  reacciona a `agent.status.changed` y programa solo el aviso del próximo vencimiento. Detecta: (a) pestaña en espera ≥ umbral (15 min por defecto);
   (b) dos supervisores vivos en un repo; (c) orquestador huérfano; (d) supervisor que tras un
   traspaso no recibe lo del anterior, o dos que responden lo mismo; (e) supervisores de distintos
   proyectos que se escriben. Origen: "Vigía sin IA … escucha `agent.status.changed` … en vez de un
