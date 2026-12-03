@@ -1,5 +1,5 @@
-# Intención: bot de supervisores
-Autor: Denis Hugo Perafan · Estado: borrador · Fecha: 2026-11-26
+# Intención: plugin de Orca `supervisar-orca`
+Autor: Denis Hugo Perafan · Estado: aceptado · Fecha: 2026-11-26
 
 ## Problema
 Fuera de la PC, un orquestador o supervisor puede quedar horas esperándome sin que me entere
@@ -45,7 +45,6 @@ de cada proyecto.
 - Es lo último del proyecto, después de cerrar `alertas` y `remote-control`.
 - El plugin corre en la Orca de la PC, donde viven las pestañas; sin `orca serve` mientras los
   agentes no corran en el homelab.
-- Por ahora, solo este borrador; no se abre orquestador.
 
 ## Fuera de alcance
 - Un bot de Orca en el uso diario: el plugin y los supervisores cubren lo mismo sin gastar
@@ -76,3 +75,8 @@ versiones, y Orca lo instala desde un repo Git. Este repo sincroniza `supervisar
 plugin depende del formato de los mensajes de `supervisar`. Aprobado por Denis.
 2026-12-01: se suma "En revisión" el supervisor de supervisores para cuando no estoy en la
 computadora (bot de Orca, chat global o un supervisor que lance otros). Aprobado por Denis.
+2026-12-03: se arranca el plugin: `alertas` y `remote-control` ya cerraron, y se quita la
+restricción "solo este borrador; no se abre orquestador". El intent pasa de
+`intent/bot-supervisores/` a `intent/supervisar-orca/` porque desde el 2026-12-01 describe el
+plugin y no un bot. El supervisor de supervisores fuera de la PC sigue en revisión, para después
+del plugin. Aprobado por Denis.
