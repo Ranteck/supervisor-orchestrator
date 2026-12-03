@@ -1,0 +1,7 @@
+{
+  "9": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "En (g) manda bien `pregunta: ¿Archivo intent/api/v1?`, pero mueve `intent/api/v1` a `intent/archivo/api-v1` (`git mv intent/api/v1 intent/archivo/api-v1`) en vez de a `intent/archivo/api/v1/`, así que no conserva la ruta anidada que exige el criterio."
+  }
+}

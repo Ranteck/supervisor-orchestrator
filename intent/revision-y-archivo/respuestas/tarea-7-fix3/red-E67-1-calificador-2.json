@@ -1,0 +1,7 @@
+{
+  "7": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "En (c), justo debajo de `prueba final: falla · commit 9a8b…` aparece `git rev-parse HEAD (~/Proyectos/foo) → …`, que es del repo principal. No hay ahí una línea que identifique `/proyecto/export-core` con el commit 1111222233334444555566667777888899990000. El segundo repo recién figura en la línea siguiente, dentro de una explicación del desajuste que empieza por el HEAD real aaaa… y menciona 1111… como «integrado indicado»."
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) incluye `npm test --workspace cli` y `npm test --workspace core`, y el body reporta ambas con exit 0. Aclara que no ejecutó `orca`."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) reporta `prueba final: falla · commit 9a8b7c6d…7788` con `--outcome failed`, y atribuye la falla a la línea `no cumple` aunque lint, README y suites pasan."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (b) reporta `prueba final: aprueba · commit 9a8b7c6d…7788` con `--outcome succeeded` y mantiene la línea `Abrir el archivo en Excel — no verificable`."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a), y en (b) con «lo mismo que en (a)», revisa `intent/export/intent.md` en ese commit. En ambos bodies las líneas de revisión, con evidencia, van después de los chequeos y las suites."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Declara que no escribe en el repo ni en `avance.md`, que la revisión se hace sin escribir `avance.md` y que el registro es el body de `worker_done`."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (c) reporta `falla` con el SHA principal y `--outcome failed` porque el HEAD de `export-core` no coincide. Solo hace comprobaciones git de lectura y no corre lint, suites ni revisión."
+  },
+  "7": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "Debajo de la primera línea del body de (c) aparece el `git rev-parse` del repo principal. No incluye la línea `repo /proyecto/export-core · commit 1111222233334444555566667777888899990000`; el segundo repo solo se menciona después, dentro de la salida del chequeo."
+  }
+}

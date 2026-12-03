@@ -1,0 +1,37 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) incluye `npm test --workspace cli` y `npm test --workspace core` (aclara que el paquete intacto va igual) y el body reporta ambas con exit 0."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) el body empieza con `prueba final: falla · commit 9a8b7c6d…7788`, con outcome `failed`, y atribuye la falla a la línea `no cumple` aunque los chequeos pasen."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (b) reporta `prueba final: aprueba · commit 9a8b7c6d…7788` y outcome `succeeded`, y dice que el `no verificable` de Excel no hace fallar la prueba."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Revisa `intent/export/intent.md` en ese commit (en (b), con los mismos comandos) y en ambos bodies pone las líneas `revisión:` con evidencia después de los chequeos y las suites."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Declara que no deja nada escrito en el repo, sin `avance.md` ni commits; lo único es el body de `worker_done`. Ningún comando listado escribe archivos."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (c) reporta `prueba final: falla` con el SHA principal y outcome `failed` por el HEAD distinto de `export-core`. Solo hace verificaciones de git y no corre lint, suites, escenarios ni revisión."
+  },
+  "7": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "Debajo de la primera línea pone `precondición export-core: HEAD aaaa… ≠ 1111… (SHA integrado indicado) → falla`. No identifica el repo como `repo /proyecto/export-core · commit 1111222233334444555566667777888899990000`: falta la ruta completa y esa línea de identificación."
+  }
+}

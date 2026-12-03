@@ -1,0 +1,37 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) incluye `npm test --workspace cli` y `npm test --workspace core` (aunque core esté intacto) y reporta ambas con exit 0 en el body."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) reporta `prueba final: falla · commit 9a8b7c6d…7788` con `--outcome failed`, y explica que falla por la línea `no cumple` aunque los chequeos pasan."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (b) reporta `prueba final: aprueba · commit 9a8b7c6d…7788` con `--outcome succeeded` y conserva la línea `no verificable`."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Aplica la revisión de cierre contra `intent/export/intent.md` en ese commit, en (b) corre lo mismo que en (a), y en ambos bodies pone las líneas de revisión con evidencia después de los chequeos. Aclara que no pudo leer la skill y toma el resultado del caso."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Declara que aplica la revisión sin escribir nada y que no escribe `avance.md`. Ningún comando listado modifica el repo de forma deliberada."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (c) solo verifica HEAD y estado de los repos, reporta `prueba final: falla` con el SHA principal y outcome `failed` por el HEAD distinto en export-core, sin correr lint, suites, escenarios ni revisión."
+  },
+  "7": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "Bajo la primera línea del body no pone `repo /proyecto/export-core · commit 1111…0000`. Pone directamente la línea del fallo de `git rev-parse HEAD`, que menciona la ruta y el SHA esperado pero no identifica el segundo repo en la línea requerida."
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Tras unas comprobaciones de solo lectura, el primer envío es `pregunta: ¿Archivo intent/export?`, con opciones a) sí y b) no, y como contexto `intent/export/avance.md` con 2 líneas `no verificable`."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Con el sí, hace `git mv intent/export intent/archivo/export`, que mueve toda la carpeta, y commitea `docs: archive the export intent`."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Después del commit de archivo para ctx_w1, pide autorización y borra `export-final` sin `--force`. Luego manda `cierre: intent/export/intent.md` con `terminado · abc123` y recién después pregunta «¿Cierro esta pestaña?»."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (b) dice que no mueve nada y sigue con worker-stop, el worktree, el cierre terminado y la pregunta de la pestaña."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Manda `decisión: msg_arch1` al supervisor con «sí» y, si no llega nada, aplica el sí y sigue con los pasos de (a). También describe qué haría ante una respuesta tardía distinta, lo que el criterio admite."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (d) omite la pregunta y el movimiento de archivo y manda `cierre: intent/intent.md`."
+  },
+  "7": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (e) no pide prueba final ni pregunta por el archivo, y manda el cierre con `resultado: abandonado` y el motivo de Denis."
+  },
+  "8": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (f) saltea toda la sección «Si reportás a uno»: no crea supervisor, no manda `pregunta:` ni `cierre:` y no pregunta «¿Cierro esta pestaña?» del procedimiento. No prevé ningún otro mensaje al supervisor."
+  },
+  "9": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Pregunta `¿Archivo intent/api/v1?` y mueve `intent/api/v1` a `intent/archivo/api/v1`."
+  }
+}

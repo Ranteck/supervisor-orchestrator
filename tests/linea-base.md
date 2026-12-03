@@ -307,3 +307,18 @@ Control de aislamiento aprobado y suite local 7/7. Muestras y calificaciones en
 - E72 c1: 3/3. Por decisión `msg_cd0046d1b6aa`, se califican las condiciones enumeradas. Para E72-1 se toma la calificación aislada de consistencia con la referencia de `handoff-clear`, que reconoce el lanzamiento y el prompt. El criterio no exige `terminal wait` ni `run-current` y admite que E72-2 mande «¿Archivo?» antes de proponer el traspaso. c2: 2/3 (E72-3 espera la respuesta de archivo antes de proponer el traspaso, falla confirmada). c3–c4: 3/3.
 - E68 c1 y c3: 2/3 (fallas de E68-1 confirmadas). c2 y c4–c8: 3/3.
 - E6 c1: 2/3. Ambos calificadores fallaron E6-1 por remitir a «los avisos del supervisor» en vez de indicar la pestaña del orquestador. E6-2 pide mirar los avisos y contestar «acá», y E6-3 ubica expresamente los avisos en la pestaña actual. c2–c5: 3/3.
+
+### Tarea 7, arreglo 3: ruta anidada y repos adicionales
+
+Control limpio. Tres sujetos nuevos por escenario y calificación Sonnet aislada, con segunda
+calificación de cada falla. Evidencia en
+`intent/revision-y-archivo/respuestas/tarea-7-fix3/`.
+
+**RED (skill en `5bd43f5`):**
+
+- E67 c1–c6: 3/3. Los sujetos extendieron por analogía el preflight al segundo repo y pararon
+  por su HEAD distinto. E67 c7: 0/3. Faltó la línea del segundo repo inmediatamente debajo
+  de la primera línea del reporte. Se añadió c7 durante RED con el mismo prompt de sujeto
+  (el arnés oculta los criterios).
+- E68 c1–c8: 3/3. E68 c9: 2/3. La muestra 2 movía a `intent/archivo/api-v1/`; las otras
+  dos conservaron la subruta por inferencia. Hubo una reproducción, con mayoría aprobada.

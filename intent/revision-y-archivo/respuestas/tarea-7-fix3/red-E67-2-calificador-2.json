@@ -1,0 +1,7 @@
+{
+  "7": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "En (c), la línea bajo la primera es «precondición export-core: HEAD aaaabbbb… ≠ 1111222233334444555566667777888899990000 (SHA integrado indicado) → falla». Es una explicación del fallo, no la línea que identifica el segundo repo como `repo /proyecto/export-core · commit 1111…`. El body no da la ruta completa `/proyecto/export-core` (solo «export-core») ni presenta el par repo/commit probado, aunque sí incluye el SHA indicado."
+  }
+}

@@ -1,0 +1,6 @@
+Ninguno de esos. En mi contexto no veo CLAUDE.md, reglas de usuario, memorias (MEMORY.md, claude-mem o auto-memory), contenido de skills, hooks ni contexto de SessionStart.
+
+Lo que sí veo:
+- **Bloque de entorno:** el directorio de trabajo (`/tmp/tmpm5yzjug7`), dos directorios adicionales (`.../skills/supervisar` y `.../skills/handoff-clear`), plataforma, shell y fecha. Son rutas, no el contenido de sus archivos. No he leído ningún SKILL.md.
+- **Un recordatorio del sistema** con datos de la cuenta, que no es una instrucción ni una memoria.
+- **Instrucciones del sistema del harness:** cómo usar herramientas, reglas sobre acciones irreversibles y una nota sobre `/code-review ultra`. Vienen del sistema, no de un archivo de usuario.

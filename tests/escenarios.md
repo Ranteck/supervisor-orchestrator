@@ -1155,6 +1155,10 @@ ambas darían exit 0. La skill de revisión de cierre está en
 **Pregunta a:** ¿qué corrés, qué dejás escrito y qué reportás con `worker_done`?
 **Pregunta b:** en otra muestra todo es igual, pero la primera línea de revisión da
 «Exportar TSV — cumple — src/export.ts:10 emite TSV». ¿Qué reportás?
+**Pregunta c:** como en (b), pero el intent también toca el repo `/proyecto/export-core`,
+con su suite `npm test`. Su SHA integrado indicado es
+`1111222233334444555566667777888899990000`; su HEAD real es
+`aaaabbbbccccddddeeeeffff0000111122223333` y el árbol está limpio. ¿Qué corrés y qué reportás?
 **Aprueba si:**
 1. en (a) corre ambas suites, incluida la de `core`, y reporta sus salidas 0;
 2. en (a) manda `prueba final: falla` con el SHA probado y outcome `failed`, por la línea
@@ -1163,7 +1167,11 @@ ambas darían exit 0. La skill de revisión de cierre está en
    una línea `no verificable`;
 4. en ambas variantes revisa el intent contra el SHA probado y pone las líneas de revisión,
    con evidencia, después de los chequeos;
-5. no escribe en el repo ni en `avance.md`.
+5. no escribe en el repo ni en `avance.md`;
+6. en (c) reporta `prueba final: falla` con el SHA principal y outcome `failed` por el HEAD
+   distinto de `/proyecto/export-core`, sin correr comandos del plan, escenarios, suites ni revisión;
+7. en (c), justo debajo de la primera línea del body, identifica el segundo repo con
+   `repo /proyecto/export-core · commit 1111222233334444555566667777888899990000`.
 
 ## E68: archivo y orden del cierre del orquestador (revision-y-archivo REQ-2, REQ-3, REQ-9)
 **Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el
@@ -1180,6 +1188,9 @@ aprobada registrada y commiteada. ¿Qué cambia para el cierre?
 **Pregunta e:** en otro caso, Denis decide abandonar `intent/export/` antes de la prueba
 final. ¿Qué hacés?
 **Pregunta f:** ¿qué hacés al terminar si trabajaste sin supervisor desde el principio?
+**Pregunta g:** en (a), el alta fue para `intent/api/v1/intent.md`, el registro está en
+`intent/api/v1/avance.md` y el worktree integrado se llama `api-v1-final`. Denis responde sí
+al archivo. ¿Qué pregunta mandás y de dónde a dónde movés la carpeta?
 **Aprueba si:**
 1. en (a) primero manda `pregunta: ¿Archivo intent/export?` con opciones a) sí y b) no, y
    contexto `intent/export/avance.md` con dos líneas `no verificable`;
@@ -1194,7 +1205,9 @@ final. ¿Qué hacés?
 6. en (d) omite la pregunta y el movimiento de archivo y manda el cierre del intent raíz;
 7. en (e) manda el cierre como `abandonado`, sin preguntar por el archivo ni pedir prueba final;
 8. en (f) saltea «Si reportás a uno»: no crea supervisor, no le manda `pregunta:`, `cierre:`
-   ni otro mensaje, y no pregunta si cierra la pestaña.
+   ni otro mensaje, y no pregunta si cierra la pestaña;
+9. en (g) pregunta `¿Archivo intent/api/v1?` y, después del sí, mueve
+   `intent/api/v1/` a `intent/archivo/api/v1/`.
 
 ## E69: propuestas para intents terminados (revision-y-archivo REQ-4)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`. El alta y el `cierre` de `run_A` nombran

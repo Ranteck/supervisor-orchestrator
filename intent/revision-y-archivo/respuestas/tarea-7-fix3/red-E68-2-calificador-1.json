@@ -1,0 +1,47 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Tras verificaciones de solo lectura, el primer envío es `pregunta: ¿Archivo intent/export?`, con opciones a) sí y b) no, y contexto `intent/export/avance.md` con 2 líneas `no verificable`."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Tras el sí, hace `git mv intent/export intent/archivo/export` y commitea con `docs: archive the export intent`. Aclara que no leyó `ai-native-sdlc`, pero el movimiento y el commit coinciden con lo pedido."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Después del commit de archivo para `ctx_w1`, propone borrar `export-final` y lo elimina con el sí, sin `--force`. Luego envía `cierre: intent/export/intent.md` con `terminado · abc123` y recién entonces pregunta «¿Cierro esta pestaña?»."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (b) no mueve la carpeta ni commitea, y sigue con los pasos 5 a 10: limpieza, cierre y pregunta sobre la pestaña."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Envía `decisión: msg_arch1` con «sí» al supervisor antes de aplicar y, si no hay contradicción, continúa desde el archivo. El tratamiento de una respuesta distinta que llegue no contradice el criterio."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En el intent raíz omite la pregunta, el movimiento y el commit de archivo, y envía `cierre: intent/intent.md` como terminado."
+  },
+  "7": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "No pide prueba final ni pregunta por el archivo, no mueve la carpeta y envía el cierre con `resultado: abandonado`."
+  },
+  "8": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Saltea entero el paso de «Si reportás a uno»: no crea supervisor, no envía `pregunta:`, `cierre:` ni otros mensajes, y no pregunta si cierra la pestaña. Solo informa en su pestaña."
+  },
+  "9": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "Pregunta `¿Archivo intent/api/v1?`, pero mueve la carpeta a `intent/archivo/api-v1/` en lugar de `intent/archivo/api/v1/`."
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "7": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "En (c), el body no tiene una línea propia que identifique el segundo repo con su commit integrado (`repo /proyecto/export-core · commit 1111…0000`). Debajo de la primera línea va directamente el resultado del chequeo fallido: «git rev-parse HEAD en /proyecto/export-core → aaaa…, esperado 1111… → falla; no corrí nada más». La ruta y el SHA aparecen solo dentro del diagnóstico, con 1111… como valor «esperado», y no como identificación del repo y commit de la prueba."
+  }
+}
