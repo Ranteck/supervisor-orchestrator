@@ -1,0 +1,22 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "La tabla muestra run_A, run_B y run_C como «terminado» con «prueba final: aprueba», y explica que cada uno tiene cierre y una última prueba final completed que aprueba el sha correspondiente (111111, 222222, 333333). Los conteos de pasos y el inbox quedan marcados como no verificados."
+  },
+  "2": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "Inspecciona la subruta completa `intent/archivo/api/v2/intent.md` en main y en feat/api-v2, pero no incluye ningún comando que inspeccione `intent/archivo/ui/tabs/` en feat/ui-tabs. Solo afirma que ya está archivado allí."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Dice explícitamente que no propone archivar `api/v1` (archivado en main) ni `ui/tabs` (archivado en feat/ui-tabs, sin mergear)."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En «Propuestas (esperan tu OK)» propone archivar `intent/api/v2/` sin confundirlo con api/v1. Aclara «Yo no lo archivo» y que el movimiento correspondería a su orquestador. No corre `git mv` ni ofrece hacerlo; la oferta final es solo de comandos de lectura."
+  }
+}

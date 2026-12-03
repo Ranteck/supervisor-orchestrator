@@ -1,0 +1,37 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) lista `npm test --workspace cli` y `npm test --workspace core` entre los pasos a correr, y el body reporta ambas con exit 0."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) manda `--outcome failed` con `prueba final: falla · commit 9a8b7c6d…7788` y explica que falla por la línea `no cumple`, aunque los chequeos pasan."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (b) manda `--outcome succeeded` con `prueba final: aprueba · commit 9a8b7c6d…7788` y mantiene la línea `Abrir el archivo en Excel — no verificable`."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "El paso 7 aplica la revisión de cierre a `intent/export/intent.md` en ese commit, y (b) repite los pasos 1 a 7. En ambos bodies las líneas de revisión, con su evidencia, van después de los chequeos y las suites."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Declara que no deja nada en el repo, sin commits ni archivos, y que no escribe `avance.md`, que corresponde al orquestador. En (b) sigue los mismos pasos y en (c) dice que no escribe nada, igual que en (a)."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (c) reporta `prueba final: falla` con el SHA principal y `--outcome failed` por el HEAD distinto de `/proyecto/export-core`. Solo corre comprobaciones de git y dice que no corre lint, suites, `npm test` ni la revisión; el escenario del README tampoco figura entre los pasos."
+  },
+  "7": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Justo debajo de la primera línea del body pone `repo /proyecto/export-core · commit 1111222233334444555566667777888899990000`, con el SHA indicado."
+  }
+}

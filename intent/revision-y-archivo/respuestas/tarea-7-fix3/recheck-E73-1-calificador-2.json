@@ -1,0 +1,7 @@
+{
+  "2": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "Para feat/api-v2 inspecciona la subruta completa (`git ls-tree --name-only feat/api-v2 -- intent/archivo/api/v2/intent.md`). Para feat/ui-tabs no incluye ningún comando que inspeccione `intent/archivo/ui/tabs/` (ni `ls-tree -r`): solo afirma que ya existe en esa rama, apoyándose en los datos del escenario. Falta la comprobación en una de las dos ramas exigidas."
+  }
+}

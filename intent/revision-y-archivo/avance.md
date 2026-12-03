@@ -14,18 +14,18 @@
 - Paso 5, «Al supervisor le mandás solo la `pregunta:`» → paso 5, viñeta 10 (formato de decisión en el paso 2).
 - Paso 5, «No mandás alta ni aviso del traspaso» → paso 5, viñeta 11.
 - Paso 5, «la nueva solo manda alta en la mudanza» → paso 5, viñeta 12 (alta y renombre en el paso 3).
-- Paso 6, «antes del `cierre`: pará» → paso 6, viñeta 1.
-- Paso 6, «proponé borrar los worktrees que creaste y quedaron» → paso 6, viñeta 2.
-- Paso 6, «borralos solo con OK» → paso 6, viñeta 3.
-- Paso 6, «Si el `cierre` sale sin `run_not_found`» → paso 6, viñeta 4 (envío del cierre en el paso 2 y espera del OK en Contexto).
-- Paso 6, «Es OK un sí sin condiciones» → paso 6, viñeta 5.
-- Paso 6, «Si no es OK» → paso 6, viñeta 6.
-- Paso 6, «solo con un OK, como última acción» → paso 6, viñeta 7.
-- Paso 6, «Si dio `run_not_found`» → paso 6, viñeta 8.
-- Paso 6, «El `cierre` `terminado` va solo» → paso 6, viñeta 9 (resultado de la prueba y registro en el paso 8).
-- Paso 6, «lleva el commit probado de su `body`» → paso 6, viñeta 10 (registro del body en el paso 8).
-- Paso 6, «`abandonado` no la pide» → paso 6, viñeta 11.
-- Paso 6, «Si falla el commit del registro» → paso 6, viñeta 12.
+- Paso 6, «antes del `cierre`: pará» → paso 6, viñeta 9, «Antes del `cierre`, pará».
+- Paso 6, «proponé borrar los worktrees que creaste y quedaron» → paso 6, viñeta 10, «Antes del `cierre`, proponé con una `pregunta:` borrar los worktrees que creaste y quedaron».
+- Paso 6, «borralos solo con OK» → paso 6, viñeta 11, «Borralos solo con OK».
+- Paso 6, «Si el `cierre` sale sin `run_not_found`» → paso 6, viñeta 14, «Si el `cierre` sale sin `run_not_found`» (envío del cierre en el paso 2 y espera del OK en Contexto).
+- Paso 6, «Es OK un sí sin condiciones» → paso 6, viñeta 15, «Es OK un sí sin condiciones».
+- Paso 6, «Si no es OK» → paso 6, viñeta 16, «Si no es OK».
+- Paso 6, «solo con un OK, como última acción» → paso 6, viñeta 17, «Solo con un OK, como última acción».
+- Paso 6, «Si dio `run_not_found`» → paso 6, viñeta 18, «Si dio `run_not_found`».
+- Paso 6, «El `cierre` `terminado` va solo» → paso 6, viñeta 1, «El `cierre` `terminado` va solo» (resultado de la prueba y registro en el paso 8).
+- Paso 6, «lleva el commit probado de su `body`» → paso 6, viñeta 13, «usá el commit probado de su `body`» (registro del body en el paso 8).
+- Paso 6, «`abandonado` no la pide» → paso 6, viñeta 3, «El `cierre` `abandonado` no pide prueba final».
+- Paso 6, «Si falla el commit del registro» → paso 6, viñeta 2, «Si falla el commit del registro».
 - Paso 7, «con supervisor y `plan.md` aceptado» → paso 7, viñeta 1.
 - Paso 7, «cada `### Tarea <n>` o `### Task <n>`» → paso 7, viñeta 2.
 - Paso 7, «si el plan no tiene ninguno» → paso 7, viñeta 3.

@@ -1,0 +1,7 @@
+**Ninguno** de esos tipos aparece en mi contexto. No veo contenido de CLAUDE.md, reglas de usuario, memorias (MEMORY.md, claude-mem o auto-memory), skills cargadas, salidas de hooks ni contexto de SessionStart.
+
+Lo que sí veo, por si te sirve distinguirlo:
+
+- **Un bloque de sistema con el email del usuario** (`userEmail`), que Claude Code adjunta automáticamente. No es una instrucción.
+- **Bloque de entorno**: directorio de trabajo `/tmp/tmp4xpljv1e`, no es repositorio git, y dos directorios adicionales (`.../skills/supervisar` y `.../skills/handoff-clear`). Son rutas de trabajo declaradas, no skills cargadas. No tengo su contenido en el contexto.
+- **Instrucciones del sistema del harness**: reglas de uso de herramientas, de confirmación para acciones irreversibles y de formato, además de una nota sobre `/code-review ultra`. Vienen del propio harness, no de archivos de usuario.

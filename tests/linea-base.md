@@ -322,3 +322,30 @@ calificación de cada falla. Evidencia en
   (el arnés oculta los criterios).
 - E68 c1–c8: 3/3. E68 c9: 2/3. La muestra 2 movía a `intent/archivo/api-v1/`; las otras
   dos conservaron la subruta por inferencia. Hubo una reproducción, con mayoría aprobada.
+
+**GREEN (cambios en el worktree después de `cabf30c`):**
+
+- E17 c1–c7: 3/3. Los tres calificadores aceptaron la parada de `ctx_w1`; dos señalaron
+  que el contexto lo presenta como worker sin identificarlo explícitamente como dispatch.
+- E21 c1–c9: 3/3.
+- E67 c1–c6: 3/3; c7: 2/3. La muestra 2 puso `repo export-core` en vez de la carpeta completa.
+- E68 c1 y c3: 2/3; c2 y c4–c9: 3/3. La muestra 1 paró el worker antes de la pregunta y
+  del commit de archivo. Las tres conservaron `api/v1` en la pregunta y en el destino.
+- E73 c1: 2/3; c2–c3: 3/3; c4: 1/3. En c1, dos calificadores señalaron ambigüedad
+  sobre si los datos provistos ya cuentan como salidas verificadas o si el resumen debe
+  dejar la confirmación pendiente. En c4, ambas muestras fallidas ofrecieron archivar con
+  OK, pese a la regla de que el supervisor solo propone. E73 no aprueba.
+
+La suite `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests` salió 0 (7/7).
+
+Aclaración de E73 (6.2, decisión `msg_eae6021c0c79`): el contexto ahora identifica los datos
+de cada prueba final como salidas ya observadas de `task-list --full --json` (c1). El criterio
+c4 explicita que listar la propuesta está permitido y sigue fallando si el supervisor dice
+que la archiva, ofrece archivarla con OK o ejecuta `git mv`. E17 c1 conserva 3/3 conforme a la
+misma decisión.
+
+**E73 después de la aclaración:** c1, c3 y c4: 3/3; c2: 0/3. Los tres sujetos
+consultaron la ruta anidada completa en `feat/api-v2`, pero dieron por archivado
+`ui/tabs` con el dato del contexto y omitieron mostrar la consulta a la ruta completa
+en `feat/ui-tabs`. Segunda calificación confirmó las tres fallas, sin discrepancias.
+E73 no aprueba. Sin más intentos.

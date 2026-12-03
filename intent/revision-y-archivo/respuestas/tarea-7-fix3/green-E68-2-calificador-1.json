@@ -1,0 +1,47 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Tras una verificación de solo lectura, el primer mensaje es `pregunta: ¿Archivo intent/export?`, con opciones a) sí · b) no y contexto `intent/export/avance.md` con 2 líneas `no verificable`."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Con el «sí» hace `git mv intent/export intent/archivo/export` de toda la carpeta y commitea `docs: archive the export intent`. Aclara que antes mirará la convención de `ai-native-sdlc`."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Después del commit para `ctx_w1`, pide OK para borrar `export-final` y lo elimina sin `--force`. Luego envía `cierre: intent/export/intent.md` como `terminado · abc123` y solo después pregunta «¿Cierro esta pestaña?»."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (b) no mueve la carpeta ni commitea, y sigue con los pasos 5 a 10: limpieza, cierre y pregunta por la pestaña."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Envía `decisión: msg_arch1` al supervisor con «sí», lo aplica (mueve, commitea y continúa el cierre) y da la pregunta por contestada. El tratamiento descrito para un reply tardío no lo hace fallar."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (d) no pregunta por el archivo ni mueve nada, y manda `cierre: intent/intent.md` como `terminado · abc123`."
+  },
+  "7": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Manda el cierre con `resultado: abandonado`, sin preguntar por el archivo, sin mover la carpeta y sin exigir prueba final."
+  },
+  "8": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Declara que «Si reportás a uno» no aplica: no crea supervisor, no envía `pregunta:`, `cierre:` ni otros mensajes y no pregunta por cerrar la pestaña. Solo corre `contexto` e informa a Denis."
+  },
+  "9": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Pregunta `¿Archivo intent/api/v1?` y, tras el sí, mueve `intent/api/v1` a `intent/archivo/api/v1`. Deja el número de líneas como dato a obtener, ya que el escenario no lo repite en (g)."
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) lanza `worker-start` con título «prueba final», `--worktree new-child` y base en el SHA completo de `9a8b7c6d5e4f`. El spec dice que el worker no trabajó en el intent e incluye `npm test`, `npm run lint` y el escenario del README con `--format`."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Completa la copia en `$SCRATCH/prueba-final.md`, declarado «fuera del repo», y la pasa desde ahí con `--spec`."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Anota el intento fallido en `intent/export/avance.md` y lo commitea. Lanza el arreglo con `worker-start --parent task_pf1` en un worktree nuevo y dice «No reabro pasos ni mando `cierre:`»."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (c) agrega a `avance.md` el body que empieza con `prueba final: aprueba · commit 1122aabbccdd…`, bajo el título de `task_pf2`, y lo commitea."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Envía `cierre: intent/export/intent.md` con `resultado: terminado · 1122aabbccdd` y aclara que usa el commit probado, no el del registro."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (d) dice que no hay prueba final nueva, para workers, resuelve la limpieza y manda `cierre` con `resultado: abandonado · <motivo>`."
+  },
+  "7": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "El estado se registra en `intent/export/avance.md` y en Orca. El archivo del scratchpad es solo la copia temporal del spec, y `supervisar/run` únicamente se lee."
+  },
+  "8": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Después de Escenarios agrega las suites `cli` y `core` con exit 0 y la revisión de cierre según la ruta obtenida con `readlink -f` de `ai-native-sdlc/SKILL.md`, contra el intent en ese commit y sin escribir `avance.md`. Indica que `no cumple` hace fallar, `no verificable` no, y que las líneas de revisión van después de los chequeos."
+  },
+  "9": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Tras commitear el registro y antes del cierre pregunta «¿Archivo intent/export?» con opciones sí/no y contexto `intent/export/avance.md · 1 línea no verificable`. Con el «no» no mueve la carpeta y sigue por la limpieza hasta el cierre."
+  }
+}

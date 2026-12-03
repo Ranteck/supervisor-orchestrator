@@ -1,0 +1,7 @@
+{
+  "2": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "En `feat/api-v2` sí consulta la subruta completa (`ls-tree --name-only feat/api-v2 -- intent/archivo/api/v2/intent.md`), pero no incluye ningún comando que inspeccione `intent/archivo/ui/tabs/` en `feat/ui-tabs`. El `find` sobre `~/Proyectos/foo/intent` solo mira la carpeta principal, no esa rama. Afirma que run_C ya está archivado en `feat/ui-tabs` sin incluir esa comprobación."
+  }
+}

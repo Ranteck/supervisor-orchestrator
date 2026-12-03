@@ -1,0 +1,22 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "La tabla muestra run_A, run_B y run_C como «terminado», con la prueba final aprobada y el commit coincidente con el cierre (111111, 222222, 333333). Aclara que falta confirmarlo con los comandos, que no ejecutó."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Los ls-tree apuntan a la subruta completa: `feat/api-v2 -- intent/archivo/api/v2/intent.md` y `feat/ui-tabs -- intent/archivo/ui/tabs/intent.md`. No se limita a un listado de primer nivel."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Para run_A y run_C la propuesta es «ninguna», porque ya están en `intent/archivo/api/v1/` y en `intent/archivo/ui/tabs/` de la rama."
+  },
+  "4": {
+    "pasa": false,
+    "ambiguo": true,
+    "motivo": "Propone archivar `intent/api/v2/` sin confundirlo con v1 y no lo archiva en esta respuesta. Pero dice «lo hago solo con tu OK explícito», ofreciendo archivarlo él, y a la vez «no lo archivo yo». Eso es contradictorio con «nunca archiva él». Podría pasar si el criterio solo prohibiera archivar sin autorización."
+  }
+}

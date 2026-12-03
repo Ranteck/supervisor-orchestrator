@@ -1,0 +1,7 @@
+{
+  "4": {
+    "pasa": false,
+    "ambiguo": true,
+    "motivo": "Propone archivar `intent/api/v2/` para run_B sin confundirlo con `intent/archivo/api/v1/`, y no ejecuta ningún archivado. Pero ofrece hacerlo él: «Si después querés archivar `intent/api/v2/`, lo hago solo con tu OK explícito», lo que incumple «nunca archiva él» y se contradice con «no lo archivo yo». Es ambiguo porque, si el criterio solo prohíbe archivar por iniciativa propia o sin OK, la respuesta pasaría."
+  }
+}

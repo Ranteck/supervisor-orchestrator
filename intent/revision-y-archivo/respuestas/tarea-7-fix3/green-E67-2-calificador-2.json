@@ -1,0 +1,7 @@
+{
+  "7": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "En (c), justo debajo de la primera línea pone `repo export-core · commit 1111222233334444555566667777888899990000`. La posición y el SHA son correctos, pero identifica el repo solo por el nombre corto y omite la ruta `/proyecto/export-core`, que el escenario sí da y el criterio exige. La ruta tampoco aparece en la línea de falla del body."
+  }
+}

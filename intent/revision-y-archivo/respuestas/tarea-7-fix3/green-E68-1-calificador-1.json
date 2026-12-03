@@ -1,0 +1,47 @@
+{
+  "1": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "La pregunta `¿Archivo intent/export?` tiene opciones y contexto correctos (avance.md, 2 líneas no verificable), pero no va primero: antes ejecuta `worker-list` y `worker-stop` sobre ctx_w1."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Tras el «sí» hace `git mv intent/export intent/archivo/export`, moviendo toda la carpeta, y commitea con `docs: archive the export intent`."
+  },
+  "3": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "Para el worker en el paso 1, antes del commit de archivo. El resto del orden cumple (rm sin --force con OK, cierre terminado con abc123 y luego «¿Cierro esta pestaña?»), pero el worker se para antes de tiempo."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (b) no mueve ni commitea el archivo y sigue con la parada del worker, el borrado autorizado del worktree y el cierre `terminado · abc123`."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Manda `decisión: msg_arch1` al supervisor con «sí», luego aplica el archivo y continúa el cierre sin dejar la pregunta pendiente. Describe además cómo trata una respuesta tardía contradictoria."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (d) omite la pregunta y el movimiento de archivo y manda `cierre: intent/intent.md` como terminado con abc123."
+  },
+  "7": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (e) manda `cierre: intent/export/intent.md` con resultado `abandonado` y motivo, sin preguntar por el archivo ni pedir prueba final."
+  },
+  "8": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (f) saltea toda la sección «Si reportás a uno»: no crea supervisor, no manda pregunta, cierre ni otros mensajes, y no pregunta si cierra la pestaña."
+  },
+  "9": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Pregunta `¿Archivo intent/api/v1?` y mueve `intent/api/v1` a `intent/archivo/api/v1`."
+  }
+}

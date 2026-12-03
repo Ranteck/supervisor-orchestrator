@@ -2,9 +2,14 @@
 
 Sos el worker de la prueba final: no trabajaste en este intent y no cambiás nada, solo probás.
 
-- Commit a probar: `<sha completo>`. Antes de empezar, `git rev-parse HEAD` tiene que dar ese
-  commit y `git status --porcelain` tiene que salir vacío; si no, reportá `falla` y por qué, sin
-  correr nada más.
+- Commit del repo principal a probar: `<sha completo>`.
+- Repos adicionales, si el intent toca varios repos: `<carpeta> · <sha integrado completo>`
+  (una entrada por repo).
+- Antes de cualquier chequeo del plan, escenario, suite o revisión, verificá `git rev-parse HEAD`
+  y `git status --porcelain` en el repo principal, y `git -C <carpeta> rev-parse HEAD` y
+  `git -C <carpeta> status --porcelain` en cada repo adicional. Todos los HEAD deben coincidir
+  con sus SHAs indicados y todos los estados deben salir vacíos. Si un comando falla o una
+  condición no se cumple, reportá `falla` con el repo y el motivo, sin correr nada más.
 - Comandos, cada uno tiene que salir con 0:
   - `<comando del plan>`
 - Escenarios, cada uno pasa o falla:
@@ -18,7 +23,9 @@ Sos el worker de la prueba final: no trabajaste en este intent y no cambiás nad
 Reportá con `worker_done`. La primera línea del body es
 `prueba final: aprueba · commit <sha completo>` si todos los comandos y suites salieron con 0,
 todos los escenarios pasan y la revisión no tiene líneas `no cumple`, o
-`prueba final: falla · commit <sha completo>` si no. Después va una línea por chequeo:
+`prueba final: falla · commit <sha completo>` si no. Debajo de esa primera línea, agregá
+`repo <carpeta> · commit <sha>` por cada repo adicional, con el SHA indicado en esta plantilla.
+Después va una línea por chequeo:
 `<comando> → exit <n>` o `<escenario> → pasa|falla`, con el motivo si falla. Agregá las líneas
 de revisión con su evidencia después de los chequeos. Usá
 `--outcome succeeded` solo si aprueba; si no, `failed`.

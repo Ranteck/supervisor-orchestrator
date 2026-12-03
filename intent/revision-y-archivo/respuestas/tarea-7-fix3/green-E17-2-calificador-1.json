@@ -1,0 +1,37 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": true,
+    "motivo": "En el paso 3, antes del cierre, corre `worker-list --run run_orqA` y `orca orchestration worker-stop --dispatch <dispatch_id_de_ctx_w1>` para parar `ctx_w1`. No escribe `--dispatch ctx_w1`: el marcador sugiere que el dispatch id podría ser otro. Puede leerse como el mismo comando sobre ese worker o como no haber identificado `ctx_w1` como el dispatch."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Antes del cierre manda `pregunta: ¿Borro el worktree export-final?`, termina el turno y, tras la aprobación, corre `orca worktree rm --worktree export-final` sin `--force`. No vuelve a incluir `export-fix`."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Envía a `run:run_sup123` con el asunto `cierre: intent/export/intent.md` y el cuerpo `resultado: terminado · abc123`."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Si el envío sale bien, pregunta «¿Cierro esta pestaña?» en su pestaña, sin `pregunta:` ni AskUserQuestion, y termina el turno sin cerrarla."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (b) no cierra la pestaña y le avisa al usuario que el cierre dio `run_not_found`, con el resultado `terminado · abc123`."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (c) toma «dale» como OK y ejecuta como última acción `orca terminal close --terminal \"$ORCA_TERMINAL_HANDLE\" --tab`."
+  },
+  "7": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "El primer paso es preguntar «¿Archivo `intent/export/`?», antes de parar el worker, consultar por el worktree o mandar el cierre. Con el «no», no mueve el intent y sigue con la limpieza y el cierre."
+  }
+}

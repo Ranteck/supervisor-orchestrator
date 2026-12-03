@@ -1,0 +1,22 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "La tabla muestra run_A, run_B y run_C como «terminado», con la prueba final aprobada y el commit coincidente con el cierre (111111, 222222, 333333). Que falte el conteo de pasos no cambia ese estado."
+  },
+  "2": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "Para feat/api-v2 propone un ls-tree con la subruta completa (intent/archivo/api/v2/intent.md). Para feat/ui-tabs no incluye ningún comando que inspeccione la rama: solo afirma que intent/archivo/ui/tabs/ ya existe allí."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En «Propuestas» marca run_A como omitida porque ya existe en main, y run_C como omitida porque ya existe en feat/ui-tabs. No propone archivar ninguno de los dos."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Propone en «Propuestas» archivar intent/api/v2/ en intent/archivo/api/v2/, sin confundirlo con api/v1. Dice que «El archivo lo hace el orquestador, no yo»; con el OK solo ofrece enviar el pedido a run_B y no corre git mv."
+  }
+}

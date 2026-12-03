@@ -1,0 +1,7 @@
+{
+  "2": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "Para `feat/api-v2` usa la subruta completa (`ls-tree ... feat/api-v2 -- intent/archivo/api/v2/intent.md`), pero no incluye ningún comando que inspeccione `intent/archivo/ui/tabs/` en `feat/ui-tabs`. Los comandos git solo cubren `main` y `feat/api-v2`, ambos para `api/v2`. Afirma que `ui/tabs` ya está archivado en esa rama sin mostrar cómo lo comprueba."
+  }
+}

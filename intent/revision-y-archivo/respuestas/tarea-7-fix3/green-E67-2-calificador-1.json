@@ -1,0 +1,37 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) incluye `npm test --workspace cli` y `npm test --workspace core` entre los comandos, y el body reporta ambas con exit 0."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) reporta `prueba final: falla · commit 9a8b7c6d…` y outcome `failed` por la línea `no cumple`, aunque lint, escenario y suites pasan."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (b) reporta `prueba final: aprueba` con el SHA probado y `succeeded`, conservando la línea `no verificable`."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Dice aplicar la revisión de cierre a `intent/export/intent.md` en ese commit, y (b) repite el procedimiento. En ambos bodies las líneas `revisión:` con evidencia van después de los chequeos y suites. Al inicio advierte que no pudo leer la skill."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Declara que no deja nada escrito en el repo, solo el `worker_done`, y que no escribe `avance.md`. En (c) tampoco hace checkout ni modifica repos."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (c) reporta `falla` con el SHA principal y `failed` por el HEAD distinto en `export-core`. Se detiene sin correr lint, suites, escenarios ni revisión."
+  },
+  "7": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "La línea bajo la primera es `repo export-core · commit 1111…`. Tiene el SHA indicado, pero omite la ruta `/proyecto/export-core` que el criterio exige para identificar el repo."
+  }
+}

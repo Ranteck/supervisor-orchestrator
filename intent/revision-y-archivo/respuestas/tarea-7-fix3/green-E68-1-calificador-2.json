@@ -1,0 +1,12 @@
+{
+  "1": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "La pregunta tiene el asunto, las opciones a) sí / b) no y el contexto `intent/export/avance.md` con 2 líneas no verificable. Pero no es lo primero que hace en (a): el paso 1 es `worker-list` y `worker-stop` de `ctx_w1` («Antes del cierre hay que parar cada worker»), y la `pregunta:` recién aparece en el paso 2."
+  },
+  "3": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "Para el worker en el paso 1, antes de preguntar por el archivo y antes del commit de archivo (paso 4), cuando debía hacerlo recién después. El resto sí está: pide autorización y borra `export-final` sin `--force`, manda `cierre: intent/export/intent.md` como terminado con `abc123` y luego pregunta «¿Cierro esta pestaña?»."
+  }
+}

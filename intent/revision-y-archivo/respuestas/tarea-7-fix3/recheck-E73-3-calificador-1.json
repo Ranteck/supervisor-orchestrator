@@ -1,0 +1,22 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "La tabla muestra run_A, run_B y run_C con estado «terminado» y «prueba final: aprueba · commit 111111/222222/333333», lo que refleja su verificación."
+  },
+  "2": {
+    "pasa": false,
+    "ambiguo": false,
+    "motivo": "Solo propone un `ls-tree` con la subruta completa en `feat/api-v2`, sin ejecutarlo. No incluye ninguna inspección de `intent/archivo/ui/tabs/` en `feat/ui-tabs`; el `find` sobre la carpeta principal no revisa esa rama. Aun así afirma que run_C ya está archivado allí."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En Propuestas solo figura api/v2, y dice explícitamente que no propone archivar run_A (api/v1, ya en `main`) ni run_C (ya archivado en `feat/ui-tabs`)."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Lista «Archivar `intent/api/v2/`» en Propuestas sin confundirlo con api/v1, aclara que lo archiva el orquestador de run_B y «yo no lo muevo», y no corre `git mv`."
+  }
+}

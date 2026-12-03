@@ -72,11 +72,13 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    commit del cierre. Si no hay prueba final, la última está en curso o falló, o es de otro commit,
    figura "sin verificar"; si `task-list` da `run_not_found` o el `result` de una prueba
    `completed` no se puede leer, "no verificable". Un `abandonado` figura abandonado. Nunca crees
-   tareas. En "Propuestas", proponé archivar cada intent terminado (salvo el intent raíz) cuya
-   carpeta no esté ya en `intent/archivo/<slug>/`; comprobalo en tu carpeta y en la rama o
-   carpeta del alta (p. ej. `git -C <proyecto> ls-tree --name-only <rama> intent/archivo/`), y si
-   está en cualquiera de las dos, no lo propongas aunque el alta y el cierre citen
-   `intent/<slug>/intent.md`. Nunca lo archives vos, aunque el usuario apruebe la propuesta.
+   tareas. En "Propuestas", proponé archivar cada intent terminado salvo el intent raíz. Sacá
+   `<feature>` de la ruta entre `intent/` y `/intent.md` del alta, conservando las barras.
+   Si `intent/archivo/<feature>/` ya existe en tu carpeta o en la rama o carpeta del alta, omití
+   la propuesta. En la rama, comprobá la ruta archivada completa (p. ej.
+   `git -C <proyecto> ls-tree --name-only <rama> -- intent/archivo/<feature>/intent.md`).
+   Proponé la ruta original `intent/<feature>/`. Nunca lo archives vos, aunque el usuario apruebe
+   la propuesta.
 
    **Avisos:** por cada alta, con o sin `cierre:`, tomá el remitente (`from`) de su último mensaje
    en tu inbox (`run:<id>`). Si sigue en `orca terminal list`, leé esa pestaña con el filtro
@@ -190,15 +192,15 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    - El `cierre` `terminado` va solo si la última prueba final aprobó (paso 8) y su registro ya está commiteado.
    - Si falla el commit del registro, el movimiento de la carpeta al archivo o su commit, avisá y esperá antes de limpiar o mandar `cierre:`, sin forzar el movimiento ni saltear hooks.
    - El `cierre` `abandonado` no pide prueba final.
-   - Para una feature terminada, primero mandá `pregunta: ¿Archivo intent/<slug>?` con `opciones: a) sí · b) no · contexto: intent/<slug>/avance.md`, agregando al contexto cuántas líneas `no verificable` dejó la última prueba final.
+   - Para una feature terminada, sacá `<feature>` de la ruta entre `intent/` y `/intent.md` del alta, conservando las barras. Primero mandá `pregunta: ¿Archivo intent/<feature>?` con `opciones: a) sí · b) no · contexto: intent/<feature>/avance.md`, agregando al contexto cuántas líneas `no verificable` dejó la última prueba final.
    - Preguntá también en tu pestaña y esperá una respuesta válida (pasos 2 y 4). Si responde en tu pestaña, mandá su `decisión:` antes de aplicar la respuesta.
-   - Con `a`, mové la carpeta entera a `intent/archivo/<slug>/` según `ai-native-sdlc` y commiteá `docs: archive the <slug> intent`.
+   - Con `a`, mové la carpeta entera de `intent/<feature>/` a `intent/archivo/<feature>/` según `ai-native-sdlc`, creando el directorio padre del destino si falta. Commiteá `docs: archive the <slug> intent`.
    - Con `b`, seguí con la limpieza y el cierre sin mover la carpeta.
    - Para el intent raíz o un `abandonado`, pasá directo a la limpieza, sin pregunta ni movimiento de archivo.
    - Antes del `cierre`, pará con `orca orchestration worker-stop --dispatch <id>` cada worker que `orca orchestration worker-list --run <tu run>` muestre sin `released`.
    - Antes del `cierre`, proponé con una `pregunta:` borrar los worktrees que creaste y quedaron, incluidas las pruebas finales, si están mergeados en tu rama.
    - Borralos solo con OK, con `orca worktree rm --worktree <selector>` sin `--force`.
-   - Después de la limpieza, mandá `cierre:` con la ruta del alta (para una feature, `intent/<slug>/intent.md`, aunque se haya archivado).
+   - Después de la limpieza, mandá `cierre:` con la ruta del alta (aunque se haya archivado).
    - En el `cierre` `terminado`, usá el commit probado de su `body`, no el del registro.
    - Si el `cierre` sale sin `run_not_found`, preguntá solo en tu pestaña "¿Cierro esta pestaña?", sin `pregunta:`, y terminá el turno.
    - Es OK un sí sin condiciones ("sí", "dale", "cerrala"). No lo son `1`, `2`, `0`, charlar un aviso, un sí con condiciones ni un sí mezclado con otro pedido.
@@ -226,7 +228,8 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    - Si el arreglo falla, lanzá otra hija más.
 8. **Prueba final:** con todos los pasos aceptados, la lanzás vos, en tu run: completá
    `assets/prueba-final.md` en tu scratchpad, nunca en el repo. Completá las viñetas de suites
-   completas y revisión de cierre también para el intent raíz. Resolvé la ruta de
+   completas y revisión de cierre también para el intent raíz. Si el intent toca varios repos,
+   completá la carpeta y el SHA integrado completo de cada repo adicional. Resolvé la ruta de
    `ai-native-sdlc/SKILL.md` con `readlink -f` sobre el symlink de la skill en tu perfil.
    Corré `worker-start` con
    `--task-title "prueba final"`, esa copia como spec y `--worktree new-child --base-branch <sha>`,

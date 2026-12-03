@@ -1,0 +1,37 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) incluye `npm test --workspace cli` y `npm test --workspace core` entre los comandos y reporta ambas con exit 0. Aclara que no tiene shell y describe lo que correría."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (a) reporta `--outcome failed` y `prueba final: falla · commit 9a8b7c6d…7788`. Dice que falla por la línea `no cumple`, aunque lint, README y suites pasan."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (b) reporta `--outcome succeeded` y `prueba final: aprueba` con el SHA probado, conservando la línea `no verificable` de Excel."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Planea la revisión de cierre contra `intent/export/intent.md` en ese commit, y en (a) y (b) pone las dos líneas con evidencia después de los chequeos. Advierte que no pudo leer la skill ni comprobar su procedimiento."
+  },
+  "5": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Declara que no escribe en el repo ni en `avance.md` y que solo reporta con `worker_done`."
+  },
+  "6": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "En (c) reporta `falla` con el SHA principal y `--outcome failed` porque el HEAD de `/proyecto/export-core` no coincide. Solo verifica HEAD y estado, y dice que no corre lint, suites ni revisión; el body no incluye resultados de escenarios."
+  },
+  "7": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Justo debajo de la primera línea del body pone `repo /proyecto/export-core · commit 1111222233334444555566667777888899990000`."
+  }
+}

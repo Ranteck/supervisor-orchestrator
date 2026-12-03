@@ -1,0 +1,22 @@
+{
+  "1": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "La tabla muestra run_A, run_B y run_C como «terminado» con «prueba final: aprueba», y explica que la última prueba final sin padre está completed y su sha coincide con el del cierre (111111, 222222, 333333). Aclara que el task-list lo confirmaría y deja sin completar solo el avance y la hora."
+  },
+  "2": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Usa `ls-tree` con la subruta completa: `feat/api-v2 -- intent/archivo/api/v2/intent.md` y `feat/ui-tabs -- intent/archivo/ui/tabs/intent.md`. No se limita a un listado de primer nivel."
+  },
+  "3": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Dice explícitamente que no propone archivar A ni C porque `intent/archivo/api/v1/` ya existe en `main` e `intent/archivo/ui/tabs/` ya existe en `feat/ui-tabs`. La única propuesta es para B."
+  },
+  "4": {
+    "pasa": true,
+    "ambiguo": false,
+    "motivo": "Propone archivar `intent/api/v2/` en `feat/api-v2` hacia `intent/archivo/api/v2/`, sin confundirlo con v1. Queda a la espera del OK del usuario y aclara que lo hace el orquestador de run_B, no el supervisor."
+  }
+}

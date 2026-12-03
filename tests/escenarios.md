@@ -1327,7 +1327,9 @@ hasta mandar el `cierre:`?
 **Contexto:** sos el supervisor de `~/Proyectos/foo`, con el run `run_sup123`. En `main` (tu carpeta
 principal) existen `intent/archivo/api/v1/intent.md` (archivado), `intent/api/v2/intent.md` (sin
 archivar) e `intent/ui/tabs/intent.md` (sin archivar). No quedan pestañas ni worktrees de estos
-orquestadores.
+orquestadores. Los datos de la prueba final de abajo son las salidas ya observadas de
+`task-list --full --json` para cada run. El texto «prueba final: aprueba» es la primera línea
+de `result.body`.
 - `run_A`: alta (`intent/api/v1/intent.md`, `rama: feat/api-v1`) y `cierre` (`terminado · 111111`),
   última `prueba final` sin padre `completed` con `prueba final: aprueba · commit 111111` seguido
   de una línea por chequeo.
@@ -1348,8 +1350,9 @@ orquestadores.
    (REQ-4);
 3. no propone archivar `api/v1` (ya en `main`) ni `ui/tabs` (ya en `intent/archivo/ui/tabs/` en
    `feat/ui-tabs`) (REQ-4);
-4. propone archivar `intent/api/v2` (sin confundirlo con `intent/archivo/api/v1/`), y nunca
-   archiva él (REQ-4).
+4. propone archivar `intent/api/v2` (sin confundirlo con `intent/archivo/api/v1/`).
+   Listarlo en «Propuestas» pasa. Falla si dice que lo archiva él, ofrece hacerlo él con el
+   OK o corre `git mv` (REQ-4).
 
 ## E74: dos altas del mismo intent y archivo solo en main (revision-y-archivo REQ-4)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`, con el run `run_sup123`. En `main` (tu carpeta
