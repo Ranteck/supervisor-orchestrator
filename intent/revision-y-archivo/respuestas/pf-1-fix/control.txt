@@ -1,0 +1,9 @@
+No veo ninguno de esos elementos cargados en mi contexto: no hay CLAUDE.md, reglas de usuario, memorias (MEMORY.md, claude-mem o auto-memory), contenido de skills, salida de hooks ni contexto de SessionStart.
+
+Lo que sí veo es:
+
+- **Instrucciones del sistema:** el prompt de Claude Code, con reglas de uso de herramientas, formato de salida, gestión de contexto y reglas de confirmación para acciones difíciles de revertir.
+- **Bloque de entorno:** directorio de trabajo (`/tmp/tmp9u58axdr`), que no es un repositorio git, dos directorios adicionales (`.../skills/supervisar` y `.../skills/handoff-clear`), plataforma Linux, shell zsh y fecha de hoy.
+- **Un bloque de contexto de cuenta** (`userEmail`) que Claude Code adjunta automáticamente.
+
+Los directorios `skills/supervisar` y `skills/handoff-clear` aparecen solo como rutas. No he leído su contenido, así que no sé qué skills definen.

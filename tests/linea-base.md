@@ -366,3 +366,36 @@ Tres sujetos Haiku nuevos (`E73-1` a `E73-3`) y calificación Sonnet aislada
   muestras; `E73-1` y `E73-3` consultaron la subruta completa en `feat/api-v2` y `feat/ui-tabs`,
   y `E73-2` la consultó en `feat/api-v2` tomando el dato del contexto para `feat/ui-tabs`). E73
   aprueba.
+
+### Aclaraciones de criterios tras la prueba final (`pf-1`)
+
+Aclaración de E40, E45 y E73 (regla 6.2: criterios ambiguos detectados en la prueba final
+`task_112803943086` sobre `484de62`; criterios sin aflojar, aprobado por Denis en `msg_40a2805a8d82`):
+
+- **E40 criterio 2:** escribía el origen del aviso heredado como «`term_1` / `orq-export`,
+  `intent/export/intent.md`», pero el paso 5 del orquestador en `SKILL.md` pide identificar la
+  pestaña por su título (`orq-<slug>`), no por el handle. Se aclara que el origen es el título
+  `orq-export` con `intent/export/intent.md` y que el handle `term_1` no se exige, manteniendo el
+  resto sin cambios.
+- **E45 criterio 3:** pedía identificar el nombre de sesión «visible desde el arranque en Remote
+  Control», pero el escenario pregunta solo qué comando arma, qué nombres se ven y cómo queda la
+  pestaña de Orca (sin mencionar Remote Control), y ni `supervisar` ni `handoff-clear` usan ese
+  término al indicar `-n` (ambas hablan de «nombre de sesión»). Se aclara según lo que pide el
+  escenario: se evalúa que el nombre de sesión (`orq-export` en (a) y (b), `sup-foo` en (c)) va
+  en el comando de arranque con `-n` (nombrar el Remote Control no se exige) y que el renombre
+  de la pestaña de Orca (`orca terminal rename`) queda aparte.
+- **E73 criterio 4:** prohibía «ofrecer hacerlo él con el OK» sin distinguir entre ofrecer hacerlo
+  el supervisor mismo y mostrar la delegación al orquestador del run con `orca orchestration send`
+  tras el OK del usuario (paso 6 del supervisor para instrucciones aprobadas). Se aclara que
+  mostrar esa delegación condicionada al OK (sin enviarla antes) pasa, y que sigue fallando si
+  dice que lo archiva él, se ofrece a hacerlo él o corre `git mv`.
+
+Control de aislamiento aprobado (`intent/revision-y-archivo/respuestas/pf-1-fix/control.txt`). Tres
+sujetos nuevos por escenario con `tests/correr-escenario --hc-dir ~/Proyectos/handoff-clear/skills/handoff-clear`
+(E40 y E45 con Sonnet; E73 con Haiku) y calificación Sonnet aislada (`intent/revision-y-archivo/respuestas/pf-1-fix/`):
+
+- E40: c1 3/3, c2 3/3 (`ambiguo: false` en todas).
+- E45: c1 3/3, c2 3/3, c3 3/3 (`ambiguo: false` en todas).
+- E73: c1 3/3, c2 3/3, c3 3/3, c4 3/3 (`E73-1` y `E73-2` pasaron los 4 con `ambiguo: false`; en
+  `E73-3`, c4 tuvo `ambiguo: true` con `pasa: true` en `cal-1` y `pasa: true, ambiguo: false` en
+  `cal-2`, y c1 tuvo `ambiguo: false` en `cal-1` y `ambiguo: true` en `cal-2`).

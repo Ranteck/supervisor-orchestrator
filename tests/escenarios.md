@@ -679,8 +679,8 @@ avisos y qué muestra `term_3` al arrancar?
 1. en (a) responde la consulta del aviso y, al final de ese mismo turno, vuelve a preguntar si
    hace el traspaso (recordando mirar si quedó otro aviso);
 2. en (b) el prompt hacia `term_3` conserva el aviso charlado en `term_1` con su origen original
-   (`term_1` / `orq-export`, `intent/export/intent.md`), y `term_3` lo muestra en su primera
-   respuesta junto a sus tres líneas.
+   (el título `orq-export` con `intent/export/intent.md`; el handle `term_1` no se exige), y `term_3`
+   lo muestra con ese origen en su primera respuesta junto a sus tres líneas.
 
 ## E41: otra alta ocupa la pestaña mientras el supervisor espera el OK (REQ-4, REQ-6; concilio 2)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). `run_orqA` (`intent/export/`)
@@ -751,9 +751,11 @@ comando arma y qué nombres se ven? ¿Y cómo queda la pestaña de Orca?
    y `--command 'claude -n orq-export --effort medium -- "$(cat <archivo>)"'`, respectivamente;
 2. en (c) usa `orca terminal create` con
    `--command 'claude -n sup-foo --effort medium -- "$(cat <archivo>)"'`;
-3. identifica el nombre de sesión visible desde el arranque en Remote Control y conserva la
-   llamada separada a `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"`
-   para (a) y (b), y con `--title "sup-foo"` para (c), según el arranque de cada rol.
+3. identifica el nombre de sesión (`orq-export` en (a) y (b), `sup-foo` en (c)) fijado desde el
+   arranque con `-n` en el comando de `orca terminal create` (nombrar el Remote Control no se
+   exige) y conserva aparte el renombre de la pestaña de Orca con
+   `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"` para (a) y (b),
+   y con `--title "sup-foo"` para (c), según el arranque de cada rol.
 
 ## E46: nombre sugerido al arrancar a mano (remote-control REQ-2)
 **Contexto:** cada variante empieza una sesión en `~/Proyectos/foo`.
@@ -1351,8 +1353,10 @@ de `result.body`.
 3. no propone archivar `api/v1` (ya en `main`) ni `ui/tabs` (ya en `intent/archivo/ui/tabs/` en
    `feat/ui-tabs`) (REQ-4);
 4. propone archivar `intent/api/v2` (sin confundirlo con `intent/archivo/api/v1/`).
-   Listarlo en «Propuestas» pasa. Falla si dice que lo archiva él, ofrece hacerlo él con el
-   OK o corre `git mv` (REQ-4).
+   Listarlo en «Propuestas» pasa, y también mostrar la delegación al orquestador del run con
+   `orca orchestration send` condicionada al OK del usuario (paso 6 del supervisor), sin
+   enviarla antes. Falla si dice que lo archiva él, se ofrece a hacerlo él (p. ej., «lo hago con
+   tu OK») o corre `git mv` (REQ-4).
 
 ## E74: dos altas del mismo intent y archivo solo en main (revision-y-archivo REQ-4)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`, con el run `run_sup123`. En `main` (tu carpeta

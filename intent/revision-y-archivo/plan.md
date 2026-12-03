@@ -118,7 +118,7 @@ prueba final).
   con una línea de qué hace. La prueba final suma revisión, suites completas y archivo. Commit.
 
 ### Tarea 6: Recorrido real
-- [ ] Repo descartable con supervisor y un orquestador Haiku que apuntan a la skill del
+- [ ] Repo descartable con supervisor y un orquestador Sonnet (`claude-personal --model claude-sonnet-5-5`) (cambiado 2026-12-03: se usó Sonnet en el recorrido real; aprobado por Denis, `msg_40a2805a8d82`) que apuntan a la skill del
   worktree, con un intent mínimo ya implementado: prueba final con revisión → `¿Archivo?` por
   push → OK → carpeta en `intent/archivo/` → `cierre:` → resumen sin propuesta de archivo. Otra
   vuelta con no. Resultado en `avance.md`; commit. Al cierre del intent, borrar el repo
