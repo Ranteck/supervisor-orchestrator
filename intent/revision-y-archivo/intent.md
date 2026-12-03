@@ -1,5 +1,5 @@
 # Intención: revisión de cierre y archivo en supervisar
-Autor: Denis Hugo Perafan · Estado: borrador · Fecha: 2026-12-01
+Autor: Denis Hugo Perafan · Estado: aceptado · Fecha: 2026-12-01
 
 ## Problema
 Cuando un intent termina, nadie revisa que lo hecho cumpla lo que pide el intent antes de
