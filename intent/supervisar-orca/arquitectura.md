@@ -153,3 +153,19 @@ Pedido por Denis vía supervisor (`msg_ecd13596c1fb`), con el análisis de Fable
 Lectura: el bot resuelve la identidad del supervisor, pero no el problema que abre este intent
 (una pestaña que espera horas sin que me entere), y choca con dos restricciones vigentes. Con el
 bot, el plugin quedaría reducido al vigía (a) y quizás al panel; sin el bot, sigue completo.
+
+### Bandeja "Needs you" vs panel de preguntas
+Pedido por Denis vía supervisor (`msg_9027bedf11b9`). Fuente: notas de versión de Orca 1.4.288 y
+1.4.291 (`gh release view -R stablyai/orca`); "sin probar" donde no hay fuente.
+
+| Qué | Activity inbox (bots) | Panel del plugin (spec) |
+| --- | --- | --- |
+| Qué junta | "Every Needs you from all your bots" (1.4.288); no las `pregunta:` de supervisores en pestañas. | Las `pregunta:` sin respuesta de los supervisores de todos los repos (REQ-1). |
+| Varios proyectos | Sí, si cada proyecto tiene su bot. | Sí. |
+| Celular | Sí: se sincroniza entre dispositivos, se responde desde la fila y sale en el ícono de la app (1.4.288, 1.4.291). | No; Denis dijo que no hace falta. El aviso al celular lo da el supervisor por el Remote Control. |
+| Respuestas viejas | El bot las rechaza (análisis de Fable, sin probar). | Marca conflicto cuando hay dos respuestas distintas (REQ-2). |
+| Remote Control de Claude | Sin probar: el chat de un bot es un chat de Orca, no una sesión de Claude Code. | No aplica: el panel vive en Orca; el Remote Control lo usa el supervisor. |
+| Estado | Experimental, se activa en Settings → Experimental → Activity Center. | A construir. |
+
+Lectura: hoy se complementan, porque cada una ve una fuente distinta. La bandeja reemplaza al
+panel solo si los supervisores pasan a ser bots (opción c de `msg_7cf7ce5dd4cf`).
