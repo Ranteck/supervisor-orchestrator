@@ -134,3 +134,22 @@ Pedido por el supervisor (`msg_84a378b125c9`). Fuente: `orca skills get orca-plu
     abierta mientras espera.
   - Los hooks `agent.tool.after` (envío: filtrar `orca orchestration send|reply`) y
     `agent.prompt.before`/`terminal.send` con `inputKind: "orchestration"` (entrega).
+
+## Evaluación de bots de Orca 2026-12-05
+Pedido por Denis vía supervisor (`msg_ecd13596c1fb`), con el análisis de Fable del 2026-12-04
+(`msg_594477c996ba`, Orca 1.4.290). Comprobado hoy en 1.4.291: `orca bot list` muestra
+`bot:Supervisor` (claude, 1 chat, sin vínculos); `--type status` no despierta a un bot y
+`question`/`handoff` sí (`orca bot --help`). Lo demás sale del análisis de Fable, sin probar.
+
+| Parte del intent | Con un bot por proyecto como supervisor |
+| --- | --- |
+| Panel de preguntas | Activity inbox (1.4.288, experimental) junta los "Needs you" de los bots, también en el celular. Sin probar si una `question` de un orquestador aparece ahí. |
+| Vigía (a): pestaña que espera 15–20 min | No lo cubre: "Look around" corre como mucho cada 2 h y gasta tokens. Sigue haciendo falta el plugin. |
+| Vigía (b)–(e): supervisores que se pisan | Los evita la dirección fija `bot:<nombre>`: no hay dos vivos ni traspaso de supervisor. |
+| Restricción raíz "no compacto" | Choca: el chat del bot se compacta solo y no tiene traspaso al 40 %. |
+| Cuenta por sesión (`claude`/`claude-personal`) | Se pierde: el bot usa la cuenta elegida en Orca. |
+| Skills y hooks de `supervisar` en el bot | Sin probar (Fable: deberían cargar, por el código de la app). |
+
+Lectura: el bot resuelve la identidad del supervisor, pero no el problema que abre este intent
+(una pestaña que espera horas sin que me entere), y choca con dos restricciones vigentes. Con el
+bot, el plugin quedaría reducido al vigía (a) y quizás al panel; sin el bot, sigue completo.
