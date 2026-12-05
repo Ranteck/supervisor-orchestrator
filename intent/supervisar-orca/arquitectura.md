@@ -106,3 +106,22 @@ test/fixtures/     # bandejas reales sin datos sensibles
 - Que `terminal.create` dispare eventos de agente.
 
 Riesgo principal: el Enter de `sendText` sobre una pestaña con un diálogo abierto.
+
+## Verificación 2026-12-05: evento de mensaje nuevo (Orca 1.4.291)
+Pedido por el supervisor (`msg_84a378b125c9`). Fuente: `orca skills get orca-plugin-authoring
+--reference references/events.md` y `references/host-api.md`, sección Hooks.
+
+- Confirmado: los eventos de worker son `workspace.created|removed|changed`,
+  `agent.status.changed` y `editor.typography.changed`. No hay "llegó un mensaje".
+- Lo que ya lo cubre con `agent.status.changed`, sin probar en un plugin dev:
+  - el emisor de una `pregunta:` termina su turno por protocolo (SKILL paso 2) y cambia a
+    `waiting`/`done`;
+  - si el receptor está vivo, Orca le escribe "You have N orchestration message" y pasa a
+    `working` (observado en esta sesión, 2026-12-05 10:49).
+- Hueco: un mensaje de un emisor que sigue trabajando, con el receptor muerto o quieto, espera
+  al próximo evento de cualquier pestaña o al vencimiento programado.
+- Alternativa sin revisión periódica ni bot: el hook `agent.tool.after` (desde 1.4.248, solo
+  observa, Orca no lo espera) ve cada tool call de los agentes en terminales de Orca; filtrando
+  `orca orchestration send|reply` da el instante exacto del envío. También
+  `agent.prompt.before` con `inputKind: "orchestration"` marca la entrega al receptor, pero frena
+  la escritura mientras decide (2 s por plugin). No hooka agentes en SSH o WSL.
