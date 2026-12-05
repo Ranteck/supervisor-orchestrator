@@ -125,3 +125,12 @@ Pedido por el supervisor (`msg_84a378b125c9`). Fuente: `orca skills get orca-plu
   `orca orchestration send|reply` da el instante exacto del envío. También
   `agent.prompt.before` con `inputKind: "orchestration"` marca la entrega al receptor, pero frena
   la escritura mientras decide (2 s por plugin). No hooka agentes en SSH o WSL.
+- Decisión (Denis, `msg_77ac7acde27c`): opción b, solo `agent.status.changed`; REQ-5 no cambia.
+- Event listener de mensaje nuevo (nota de Denis): `orca.events.on` no tiene uno en 1.4.291.
+  Alternativas sin revisión periódica ni bot, si el hueco molesta en el uso:
+  - `orca orchestration check --run <run del supervisor> --peek --wait --timeout-ms <n>` bloquea
+    hasta que llega un mensaje a ese buzón. Con `--peek` no consume lo que debe leer el agente
+    (nunca `--ack`). El plugin lo correría en una terminal propia por supervisor, que queda
+    abierta mientras espera.
+  - Los hooks `agent.tool.after` (envío: filtrar `orca orchestration send|reply`) y
+    `agent.prompt.before`/`terminal.send` con `inputKind: "orchestration"` (entrega).
