@@ -169,3 +169,35 @@ Pedido por Denis vía supervisor (`msg_9027bedf11b9`). Fuente: notas de versión
 
 Lectura: hoy se complementan, porque cada una ve una fuente distinta. La bandeja reemplaza al
 panel solo si los supervisores pasan a ser bots (opción c de `msg_7cf7ce5dd4cf`).
+
+### Respuestas del bot Supervisor 2026-12-05
+`bot:Supervisor` respondió al supervisor (`msg_93e3ae1cd009` y su agregado `msg_722e7daa58df`)
+en `msg_d4a6012d4dd0`, que reemplaza a `msg_90641ca71310`. Marca [V] lo que verificó y [I] lo
+que infiere; no lo comprobé aparte.
+
+- **Contexto del bot:** no arranca limpio en cada despertar: sigue en el mismo Home Chat, que se
+  compacta al llenarse; solo `bot new-chat` arranca de cero [V]. Con un solo chat, ~90
+  despertares por día de 2–5k tokens serían 200–450k tokens y varias compactaciones que mezclan
+  intents [I].
+- **Un chat o item por intent:** `send --to bot:Supervisor --chat new --subject '<intent>'` o
+  `send --item <n>` separan cada intent [V en la ayuda, sin probar]; serían 15–100k tokens por
+  chat y por día, sin compactar en el día [I]. El estado se reconstruye en cada despertar desde
+  inbox, task-list e items, como el paso 6 de `supervisar`.
+- **"Te necesita":** `bot item set --status needs-you --ask … --option …` muestra la pregunta con
+  botones y la respuesta despierta al bot, que la pasa con `reply --id` [V en sus reglas, sin
+  probar; tampoco desde el celular]. Si cada `pregunta:` termina ahí, el panel podría sobrar [I].
+- **Listener:** no hace falta para los mensajes: un `send --to bot:Supervisor --type question`
+  despierta al bot solo [V]. Los mensajes a un `bot:` no salen en `orchestration inbox` [V], así
+  que el resumen tendría que leer los chats o items del bot [I].
+- **Orquestadores callados:** ningún mensaje los delata; sigue haciendo falta el vigía con
+  `agent.status.changed` [V en los tipos, sin probar]. El plugin no puede mandar un mensaje de
+  orquestación ni despertar a un bot [V con grep, no exhaustivo]; el aviso quedaría en el panel o
+  iría por una automatización con `webhook.call` [I].
+- **Lo que se pierde con un bot general:** resumen, filtro de avisos, "Para cerrar" y traspaso al
+  30 % viven hoy en la pestaña del supervisor; el bot tendría que cargar `supervisar` o una skill
+  propia [I].
+
+Lectura: el bot como supervisor general cambia a dónde escriben los orquestadores y deja al
+plugin solo con el vigía; los orquestadores callados no se resuelven sin el plugin. Choca con lo
+aceptado: el intent raíz (un supervisor por proyecto), "Fuera de alcance" de este intent (bot en
+el uso diario) y REQ-8. Reemplaza a las preguntas `msg_7cf7ce5dd4cf` y `msg_cbdf13600501`.
