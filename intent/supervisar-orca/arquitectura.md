@@ -201,3 +201,19 @@ Lectura: el bot como supervisor general cambia a dónde escriben los orquestador
 plugin solo con el vigía; los orquestadores callados no se resuelven sin el plugin. Choca con lo
 aceptado: el intent raíz (un supervisor por proyecto), "Fuera de alcance" de este intent (bot en
 el uso diario) y REQ-8. Reemplaza a las preguntas `msg_7cf7ce5dd4cf` y `msg_cbdf13600501`.
+
+## Experimento del bot (borrador, 2026-12-06)
+Denis eligió b en `msg_cffb37c82d17`: primero el experimento y el plan después. Se prueba con
+`bot:Supervisor`, en chats e items nuevos, sin tocar su Home Chat. Lo corre el orquestador desde
+su pestaña; cada prueba anota qué se vio, sin inferir.
+
+| # | Qué se prueba | Cómo | Necesita a Denis |
+| --- | --- | --- | --- |
+| 1 | Chat por intent | `send --to bot:Supervisor --type question --chat new --subject 'exp supervisar-orca'`; ver si el envío devuelve el id del chat y si sale en `orca bot chats --bot Supervisor`; mandar un segundo mensaje con `--chat <id>`. | No |
+| 2 | La vuelta | El bot responde con `orchestration reply --id`; ver si despierta la pestaña del orquestador y si queda en algún inbox que lea el resumen. | No |
+| 3 | Skills, hooks y cuenta | Pedirle al bot, en ese chat, que diga si tiene `supervisar` y `handoff-clear`, qué contexto le inyectaron los hooks de SessionStart y qué `CLAUDE_CONFIG_DIR` usa. | No |
+| 4 | Tokens por despertar | El bot corre `handoff-clear/scripts/contexto` antes y después de cada mensaje de prueba; con el volumen ya medido (~90 por día, 5–21 por intent) se estima el día de un chat y cuándo compactaría. | No |
+| 5 | "Te necesita" | Pedirle un item para `supervisar-orca` con `item set --status needs-you --ask … --option …`; Denis responde una vez en la PC y otra en el celular; ver si la respuesta despierta al bot y si llega al orquestador con `reply`. | Sí: activar Activity Center (Settings → Experimental) y responder dos veces |
+
+No se mide un día real de uso (habría que mandar al bot el tráfico de los orquestadores); la
+prueba 4 lo estima.
