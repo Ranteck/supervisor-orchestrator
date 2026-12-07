@@ -29,10 +29,11 @@ También los manejo desde el Remote Control de Claude, fuera de la PC, donde sol
 cada sesión.
 
 ## Restricciones
-- Es una skill, no una CLI ni un bus de eventos propio: usa lo que Orca ya trae (runs, mensajes,
-  resumen de worktrees, búsqueda en sesiones). Excepción: `intent/supervisar-orca` suma un vigía sin
-  IA dentro de un plugin de Orca. El vigía puede despertar una pestaña por su cuenta: no actúa
-  solo, solo revisa que estén haciendo las cosas.
+- Primero lo que Orca ya trae (runs, mensajes, resumen de worktrees, búsqueda en sesiones, bots,
+  plugins). Código propio (CLI, scripts, plugin) solo donde Orca no llega, y sin duplicar su
+  estado: lo que Orca ya guarda se relee de ahí, no se copia. El vigía sin IA de
+  `intent/supervisar-orca` puede despertar una pestaña por su cuenta: no actúa solo, solo revisa
+  que estén haciendo las cosas.
 - No se necesita compartir todo el historial: alcanza con mensajes, checkpoints y resúmenes, y
   recuperar más contexto cuando haga falta.
 - El estado durable sigue en `intent/` de cada proyecto.
@@ -72,3 +73,7 @@ Orca, porque las pestañas quedan abandonadas y los supervisores se pisan sin qu
 `intent/bot-supervisores` a "vigía sin IA dentro de un plugin de Orca" en
 `intent/supervisar-orca`, como decidió ese intent el 2026-12-01 (sin bot, con el evento de
 estado de Orca en vez de un timer). Aprobado por Denis.
+2026-12-07: se levanta "Es una skill, no una CLI ni un bus de eventos propio", porque el conjunto
+ya es "un entorno entero" y pasa al monorepo `project-supervisor`. Queda el criterio: primero lo
+que Orca trae, código propio solo donde no llega y sin duplicar su estado (por eso se descartó una
+SQLite propia a favor de un script que relee las fuentes de Orca). Aprobado por Denis.
