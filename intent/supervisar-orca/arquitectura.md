@@ -394,3 +394,23 @@ Pedido al Home Chat: `msg_bd406aa29055`.
   no se sabe si la CLI lo habría rechazado. Le pidió permiso a Denis en su Home Chat.
 - Consecuencia: ni el bot por su cuenta ni un supervisor pueden rotarlo como traspaso automático;
   cada rotación necesita que Denis la pida en el chat del bot.
+- La rotación quedó sin correr: Denis no le había respondido al bot cuando llegó el criterio de
+  abajo.
+
+### Criterio de Denis: el supervisor sigue en Claude Code (2026-12-07, `msg_e40ef3ebf359`)
+"Parte de la ventaja de esto es que lo corro con control remoto desde Claude y el bot de Orca no
+tiene eso porque es otra función. Y la forma remota, por ejemplo, si quiero usar el dictado de voz,
+es sí o sí utilizando Parakeet. Y la verdad que funciona muchísimo mejor el dictado de voz de
+Claude."
+
+**Conclusión de las pruebas 1–6:** el supervisor sigue siendo una sesión de Claude Code por
+proyecto, en una pestaña, que Denis maneja con el Remote Control (intent raíz, cambio del
+2026-11-26). El bot no sirve como supervisor por tres razones:
+- no tiene Remote Control ni el dictado de Claude;
+- no rota su chat sin que Denis se lo pida (prueba 6);
+- su contexto se llena en pocos despertares (prueba 4).
+
+Queda el plan del plugin según la spec, más el registro en el alta y el script que relee las
+fuentes. Lo único que el bot da y nada más da es "Te necesita": sobrevive al apagado, cuando no
+queda ninguna pestaña viva para el Remote Control (prueba 5). Usarlo como relé choca con "Fuera de
+alcance" del intent.
