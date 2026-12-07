@@ -368,3 +368,18 @@ documentación no lo dice.
 
 Corrección: la respuesta del bot del 2026-12-05 ya decía "solo `bot new-chat` arranca de cero",
 y la conclusión del 2026-12-07 la pasó por alto.
+
+### Decisión de Denis: script que relee las fuentes de Orca (2026-12-07, `msg_0b5558a2ca5a`)
+Denis descartó guardar el historial de sesiones en una SQLite propia, porque duplica lo que Orca
+ya guarda. En su lugar, un script relee las fuentes de Orca y arma el estado o el resumen, para que
+el supervisor (pestaña o bot) no gaste tokens en recordar: "me iría con el script que relea esa
+base de datos. Más que nada para evitar que consuma tokens en el recordarlo. No importa si lo
+tiene que relear."
+- Lee solo por la CLI de Orca en JSON (`orchestration inbox`, `task-list`, `worktree ps`,
+  `terminal list`, `bot chats`), no los archivos internos de Orca, que no son API pública.
+- Va junto con el registro en el alta (sesión y perfil): el script toma de ahí qué sesión es cada
+  una y cómo retomarla.
+- Mantiene el paso 6 de `supervisar`: no hay estado propio, solo una lectura repetible.
+- Choca con la restricción raíz "Es una skill, no una CLI"; el supervisor está pidiendo a Denis
+  el OK para levantarla.
+- Entra en el plan; antes hay que sumarlo a la spec aceptada, con OK de Denis.
