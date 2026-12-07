@@ -271,9 +271,14 @@ requisito. Chat del experimento: `chat:c83970f3-6047-43f8-916e-0021c71ca3f3`.
   quedan 40k, de 4 a 8 despertares. El Home Chat ya lo pasó.
 - Rotar el contexto (solo por `--help`, sin probar): el bot puede abrirse un chat nuevo con
   `send --to bot:Supervisor --chat new --type handoff` ("All three work for your own bot too").
-  Pero el correo sin `--chat` sigue cayendo en el Home Chat, y no hay comando para empezar un Home
-  Chat nuevo ("Earlier Home Chats, closed when a new one started"); por lo visto, eso lo hace el
-  dueño desde la UI.
+  Pero el correo sin `--chat` sigue cayendo en el Home Chat.
+- Rotar el Home Chat (corregido 2026-12-07, verificado por el supervisor en `msg_03a8cc983260`):
+  `orca bot new-chat [--bot <name>]` arranca un Home Chat nuevo. El bot olvida la conversación,
+  conserva `SOUL.md` y `MEMORY.md`, y el chat viejo queda en el historial. No figura en la lista
+  de `orca bot --help`; solo sale con `orca bot new-chat --help`. Su nota: "Run from a bot's Home
+  Chat it starts that bot's, once its owner asks". Sin probar: si "once its owner asks" exige
+  que Denis lo pida cada vez o alcanza un permiso dado una vez, y si `--bot <name>` desde la
+  pestaña de un supervisor lo rota sin preguntar.
 
 ### Registro de sesiones (propuesta de Denis, evaluada con Fable 5.2, `msg_ad9203e1e01f`)
 Denis propone que el bot o el supervisor lleve un registro (json, md o similar) de qué sesión es
@@ -298,9 +303,11 @@ cada una y qué hace. Choca con el paso 6 de `supervisar` ("no guardes notas pro
 
 ### Conclusión del experimento
 - **Supervisor de supervisores con contexto propio: no.** Tiene 400k de ventana, ~80k de arranque
-  y 5–10k por despertar; el Home Chat ya va en 52 %, no se rota por CLI y compacta solo. Además
-  `contexto` fija la ventana en 1M (`VENTANA = 1_000_000`): en el bot su "30 %" son 300k, el 75 %
-  real, y el traspaso no saltaría. Sigue un supervisor por proyecto.
+  y 5–10k por despertar; el Home Chat ya va en 52 %. Además `contexto` fija la ventana en 1M
+  (`VENTANA = 1_000_000`): en el bot su "30 %" son 300k, el 75 % real, y el traspaso no saltaría.
+  Sigue un supervisor por proyecto. **Corregido:** el Home Chat sí se rota con `orca bot
+  new-chat` (ver arriba), así que el contexto deja de ser un impedimento si el bot puede rotarlo
+  solo; ver "Supervisor por proyecto como bot".
 - **Relé sin memoria hacia el celular: posible.** Es lo único que el experimento mostró que nada
   más da: "Te necesita" se ve y se responde en el celular, sobrevive al apagado y vuelve con
   `reply` al run. Tiene que cumplir las tres condiciones:
@@ -310,3 +317,21 @@ cada una y qué hace. Choca con el paso 6 de `supervisar` ("no guardes notas pro
      recortado y volver a medir. Si no baja, el bot queda afuera.
 - Usar el bot como relé contradice "Fuera de alcance" del intent (bot en el uso diario): necesita
   enmienda con OK de Denis.
+
+### Supervisor por proyecto como bot (revisión 2026-12-07, `msg_03a8cc983260`)
+- **Rotación como traspaso:** `new-chat` haría para un bot lo que `handoff-clear` hace para una
+  pestaña, y encaja con el paso 6: el supervisor reconstruye todo de las fuentes, así que olvidar
+  la conversación no pierde nada. La dirección (`bot:<nombre>`) no cambia al rotar, que es lo que
+  pide el intent raíz para el traspaso del supervisor. Falta saber si el bot o el supervisor lo
+  pueden correr sin que Denis lo pida cada vez (ver la nota de la ayuda arriba).
+- **Cada cuánto rotaría** (400k de ventana, ~80k de arranque, 5–10k por despertar):
+  - con traspaso al 30 % (120k): cada 4–8 despertares;
+  - con traspaso al 50 % (200k): cada 12–24.
+  Con 5–21 mensajes por día por intent y uno o dos intents vivos por proyecto, serían de 1 a 10
+  rotaciones por día, y cada una paga de nuevo los ~80k de arranque.
+- **Para usarlo hace falta:** un bot por proyecto (`orca bot create`, que Denis acepta una vez
+  por bot); que `contexto` acepte la ventana de 400k; que los orquestadores escriban a
+  `bot:<nombre>` en vez de `run:<id>` y que la `reply` del bot llegue a su run (ya probado en la
+  prueba 2); y una enmienda de "Fuera de alcance" (bot en el uso diario).
+- **Registro:** el bot ya trae `MEMORY.md`, que sobrevive a la rotación. Es estado propio y puede
+  desincronizarse como el archivo `terminal`; sigue valiendo que el registro esté en el alta.
