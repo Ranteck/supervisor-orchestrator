@@ -251,3 +251,62 @@ requisito. Chat del experimento: `chat:c83970f3-6047-43f8-916e-0021c71ca3f3`.
    Estimación con ~90 mensajes por día: un chat único sumaría 450k–900k por día y llegaría al
    30 % del supervisor con 25–45 mensajes. Un chat por intent (5–21 por día) sumaría 105k–290k
    por día, más los ~80k de arranque. Sin medir: un día real de uso.
+5. **"Te necesita":** el item #2 tenía dos preguntas (PC y celular) con un solo Enviar. Denis
+   respondió "Sí, PC" a las 00:41 y Orca omitió la otra ("they skipped the rest of that set"):
+   un item con varias preguntas se responde de una vez, no una parte en cada dispositivo
+   (`msg_61e2e6bb13dd`). El bot repuso la del celular sola (evento e9). Denis la respondió desde
+   el celular a las 12:10, después de apagar y prender la PC. En los dos casos la respuesta
+   despertó al bot (mail de `orca:items`) y llegó con `reply` al inbox del run del orquestador
+   (`msg_b9aaf9997fd8`, `msg_4428319e3b2e`). Ni el mail ni `bot item show` dicen desde qué
+   dispositivo vino. La del celular despertó al bot con la sesión reanudada, en el mismo chat.
+
+### Después de apagar la PC (2026-12-07, visto por Denis)
+- Sobrevivieron: el item "Te necesita", que se vio y se respondió en el celular; el chat del bot;
+  su revisión (a las 12:01 su "Sugerencias" listó las decisiones pendientes de todos los
+  proyectos); los runs y sus inbox, con las preguntas pendientes.
+- No sobrevivieron: las pestañas. Cada orquestador se relanzó con un prompt armado a mano
+  (`run-use --id`, run del supervisor, estado), en una sesión nueva, sin la conversación previa.
+- La ventana del bot es de 400k, no de 1M: el Home Chat está en 208k (52 %). Con eso cambia la
+  estimación de la prueba 4: si vale el mismo umbral del 30 %, son 120k; con ~80k de arranque
+  quedan 40k, de 4 a 8 despertares. El Home Chat ya lo pasó.
+- Rotar el contexto (solo por `--help`, sin probar): el bot puede abrirse un chat nuevo con
+  `send --to bot:Supervisor --chat new --type handoff` ("All three work for your own bot too").
+  Pero el correo sin `--chat` sigue cayendo en el Home Chat, y no hay comando para empezar un Home
+  Chat nuevo ("Earlier Home Chats, closed when a new one started"); por lo visto, eso lo hace el
+  dueño desde la UI.
+
+### Registro de sesiones (propuesta de Denis, evaluada con Fable 5.2, `msg_ad9203e1e01f`)
+Denis propone que el bot o el supervisor lleve un registro (json, md o similar) de qué sesión es
+cada una y qué hace. Choca con el paso 6 de `supervisar` ("no guardes notas propias").
+- A favor del paso 6: al reiniciar sobrevivió lo que vive en Orca (runs, inbox, items, chats) y
+  falló el único estado propio sobre sesiones, el archivo `terminal`, que quedó apuntando a una
+  pestaña muerta. Un registro propio habría listado las mismas pestañas muertas.
+- A favor de Denis: faltó un dato. El `alta:` trae intent, proyecto, rama y run, pero no con qué
+  sesión de Claude ni con qué perfil se retoma; por eso los prompts se armaron a mano y nadie
+  retomó su conversación.
+- Recomendación: que el inbox sea el registro, sin archivo propio.
+  - El `alta:` suma `· sesión: $CLAUDE_CODE_SESSION_ID · perfil: <binario>`.
+  - Toda sesión nueva manda alta, también tras un traspaso (hoy solo en la mudanza), y el paso 4
+    ya toma el alta más reciente del run en vez de adivinar «posible traspaso».
+  - El resumen suma "Sesiones", que se arma al pedirlo: por alta sin `cierre:`, su intent, avance,
+    si la pestaña vive y el comando para relanzarla (`<perfil> --resume <sesión>` en su carpeta;
+    si falla, sesión nueva con `run-use --id <run>`).
+- Verificado: `handoff-clear/scripts/contexto` ya lee `CLAUDE_CODE_SESSION_ID`, y existe
+  `claude --resume <id>`. Sin probar: `--resume` de una sesión que murió al apagar, y que el
+  alta tras un traspaso no dé duplicados u orquestadores huérfanos falsos. Costo: un mensaje más
+  por traspaso.
+
+### Conclusión del experimento
+- **Supervisor de supervisores con contexto propio: no.** Tiene 400k de ventana, ~80k de arranque
+  y 5–10k por despertar; el Home Chat ya va en 52 %, no se rota por CLI y compacta solo. Además
+  `contexto` fija la ventana en 1M (`VENTANA = 1_000_000`): en el bot su "30 %" son 300k, el 75 %
+  real, y el traspaso no saltaría. Sigue un supervisor por proyecto.
+- **Relé sin memoria hacia el celular: posible.** Es lo único que el experimento mostró que nada
+  más da: "Te necesita" se ve y se responde en el celular, sobrevive al apagado y vuelve con
+  `reply` al run. Tiene que cumplir las tres condiciones:
+  1. nada cae en el Home Chat: todo envío al bot lleva `--chat <id|new>` o `--item <n>`;
+  2. el bot no guarda nada entre despertares (`pregunta:` → item → `reply --id`);
+  3. baja el arranque: con ~80k, un chat por pregunta son ~90k; hace falta un perfil del bot
+     recortado y volver a medir. Si no baja, el bot queda afuera.
+- Usar el bot como relé contradice "Fuera de alcance" del intent (bot en el uso diario): necesita
+  enmienda con OK de Denis.
