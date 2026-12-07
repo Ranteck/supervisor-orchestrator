@@ -403,14 +403,8 @@ tiene eso porque es otra función. Y la forma remota, por ejemplo, si quiero usa
 es sí o sí utilizando Parakeet. Y la verdad que funciona muchísimo mejor el dictado de voz de
 Claude."
 
-**Conclusión de las pruebas 1–6:** el supervisor sigue siendo una sesión de Claude Code por
-proyecto, en una pestaña, que Denis maneja con el Remote Control (intent raíz, cambio del
-2026-11-26). El bot no sirve como supervisor por tres razones:
-- no tiene Remote Control ni el dictado de Claude;
-- no rota su chat sin que Denis se lo pida (prueba 6);
-- su contexto se llena en pocos despertares (prueba 4).
-
-Queda el plan del plugin según la spec, más el registro en el alta y el script que relee las
-fuentes. Lo único que el bot da y nada más da es "Te necesita": sobrevive al apagado, cuando no
-queda ninguna pestaña viva para el Remote Control (prueba 5). Usarlo como relé choca con "Fuera de
-alcance" del intent.
+**Corrección de Denis (`msg_bf4f119e3510`), que reemplaza a la conclusión que se sacaba de esa
+cita:** "también es una limitación porque ver las tareas es muchísimo más cómodo hacerlo de la PC y
+no del celular. Así que creo que esa limitación se podría aceptar." Que el chat del bot no tenga
+Remote Control ni el dictado de Claude queda como **limitación aceptada** y no descarta al bot
+supervisor. La prueba 6 sigue: Denis le responde que sí en el Home Chat del bot.
