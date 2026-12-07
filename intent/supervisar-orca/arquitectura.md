@@ -394,10 +394,9 @@ Pedido al Home Chat: `msg_bd406aa29055`.
   no se sabe si la CLI lo habría rechazado. Le pidió permiso a Denis en su Home Chat.
 - Consecuencia: ni el bot por su cuenta ni un supervisor pueden rotarlo como traspaso automático;
   cada rotación necesita que Denis la pida en el chat del bot.
-- La rotación quedó sin correr: Denis no le había respondido al bot cuando llegó el criterio de
-  abajo.
+- La rotación está pendiente de que Denis le responda que sí en el Home Chat.
 
-### Criterio de Denis: el supervisor sigue en Claude Code (2026-12-07, `msg_e40ef3ebf359`)
+### Criterio de Denis: Remote Control y dictado (2026-12-07, `msg_e40ef3ebf359`)
 "Parte de la ventaja de esto es que lo corro con control remoto desde Claude y el bot de Orca no
 tiene eso porque es otra función. Y la forma remota, por ejemplo, si quiero usar el dictado de voz,
 es sí o sí utilizando Parakeet. Y la verdad que funciona muchísimo mejor el dictado de voz de
