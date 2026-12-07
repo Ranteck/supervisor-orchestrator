@@ -217,3 +217,37 @@ su pestaña; cada prueba anota qué se vio, sin inferir.
 
 No se mide un día real de uso (habría que mandar al bot el tráfico de los orquestadores); la
 prueba 4 lo estima.
+
+### Resultados (2026-12-07)
+Denis aprobó las 5 pruebas en `msg_c6d0dd90aa23`, con el bot en la cuenta claude-personal como
+requisito. Chat del experimento: `chat:c83970f3-6047-43f8-916e-0021c71ca3f3`.
+
+1. **Chat por intent:** `send --chat new` devuelve solo el `messageId` (`msg_eb51360987bc`), sin el
+   id del chat. El chat aparece en `orca bot chats --bot Supervisor` como "your owner's agent: exp
+   supervisar-orca", y de ahí sale el id. Un segundo envío con `--chat <id>` (`msg_95db356a0f2b`)
+   cayó en el mismo chat: el bot vio la conversación previa. El Home Chat no se tocó.
+2. **La vuelta:** la `reply` del bot despertó la pestaña del orquestador ("You have 1
+   orchestration message") y quedó en el inbox del run del orquestador (`run:run_58bdc7cc5cb5`),
+   que es donde el supervisor lee los `Re:`. El remitente figura como
+   `orca_session_id:c83970f3-…`, no como pestaña, y el payload trae `botAnswer` con la indicación
+   de que Denis ya ve la respuesta en la tarjeta del bot.
+3. **Skills, hooks y cuenta:** la cuenta es la de claude-personal (max_5x; `accountUuid` y org
+   iguales a `~/.claude-personal/.claude.json`): **cumple el requisito**. Pero el config dir no es
+   `~/.claude-personal`, sino un perfil de Orca
+   (`~/.config/orca/claude-profiles/b3b285b3-…/home`):
+   - skills, hooks, plugins, agents y projects son symlinks a `~/.claude`; tiene `supervisar` y
+     `handoff-clear`;
+   - su `CLAUDE.md` importa `~/.claude/CLAUDE.md`, igual al de `~/.claude-personal` (mismas
+     reglas);
+   - su `settings.json` es propio y difiere del de claude-personal: no tiene `claude-mem` ni
+     `testing-handbook-skills`, suma hooks de otros eventos (Stop, UserPromptSubmit,
+     PostToolUse, etc.), corre Opus en effort `xhigh` (claude-personal: `high`) y tiene
+     `permissions.defaultMode: auto`.
+   - En SessionStart recibe: REMEMBER (`.remember/`), Ponytail, los output styles y
+     `using-superpowers`, y la instrucción de Serena.
+4. **Tokens por despertar:** el chat nuevo arrancó en 8 % y quedó en 9 % tras el primer mensaje,
+   que tuvo varias herramientas. El segundo (un alta simulado, sin acción) llegó en 10 % y terminó
+   en 10 %. El script redondea a 1 %, así que cada despertar cuesta entre 5k y 10k tokens.
+   Estimación con ~90 mensajes por día: un chat único sumaría 450k–900k por día y llegaría al
+   30 % del supervisor con 25–45 mensajes. Un chat por intent (5–21 por día) sumaría 105k–290k
+   por día, más los ~80k de arranque. Sin medir: un día real de uso.
