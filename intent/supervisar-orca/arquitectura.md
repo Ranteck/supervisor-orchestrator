@@ -144,9 +144,9 @@ Pedido por Denis vía supervisor (`msg_ecd13596c1fb`), con el análisis de Fable
 | Parte del intent | Con un bot por proyecto como supervisor |
 | --- | --- |
 | Panel de preguntas | Activity inbox (1.4.288, experimental) junta los "Needs you" de los bots, también en el celular. Sin probar si una `question` de un orquestador aparece ahí. |
-| Vigía (a): pestaña que espera 15–20 min | No lo cubre: "Look around" corre como mucho cada 2 h y gasta tokens. Sigue haciendo falta el plugin. |
+| Vigía (a): pestaña que espera 15–20 min | No lo cubre: "Look around" corre "a few times a day", por defecto cada 4 h de 8 a 20 en días hábiles, y usa el plan del agente (docs, `bots/index.mdx`). Sigue haciendo falta el plugin. |
 | Vigía (b)–(e): supervisores que se pisan | Los evita la dirección fija `bot:<nombre>`: no hay dos vivos ni traspaso de supervisor. |
-| Restricción raíz "no compacto" | Choca: el chat del bot se compacta solo y no tiene traspaso al 40 %. |
+| Restricción raíz "no compacto" | Que el chat del bot se compacte solo lo dijo el bot (2026-12-05), sin fuente oficial. Se rota con `orca bot new-chat` (`--help`), que haría de traspaso. |
 | Cuenta por sesión (`claude`/`claude-personal`) | Se pierde: el bot usa la cuenta elegida en Orca. |
 | Skills y hooks de `supervisar` en el bot | Sin probar (Fable: deberían cargar, por el código de la app). |
 
@@ -335,3 +335,36 @@ cada una y qué hace. Choca con el paso 6 de `supervisar` ("no guardes notas pro
   prueba 2); y una enmienda de "Fuera de alcance" (bot en el uso diario).
 - **Registro:** el bot ya trae `MEMORY.md`, que sobrevive a la rotación. Es estado propio y puede
   desincronizarse como el archivo `terminal`; sigue valiendo que el registro esté en el alta.
+
+### Fuentes de lo dicho sobre bots (contraste 2026-12-07, `msg_5ab042cd371a`)
+Pedido por Denis vía supervisor. Fuentes: docs oficiales de Orca en
+`stablyai/orca/docs/site/content/docs/` (`bots/index.mdx`, `bots/security.mdx`, `activity.mdx`),
+`orca skills get orca-cli --reference bots`, el `--help` de cada comando (Orca 1.4.292) y las
+notas de versión. "Observado" es lo que vimos en el experimento; "sin fuente" es que la
+documentación no lo dice.
+
+| Afirmación | Fuente |
+| --- | --- |
+| `new-chat` arranca un Home Chat nuevo; el bot olvida la conversación y conserva `SOUL.md` y `MEMORY.md`; el viejo queda en el historial | `orca bot new-chat --help`, `orca bot chats --help` |
+| "once its owner asks": si hace falta un pedido cada vez | Sin fuente |
+| `new-chat` y `item` no salen en `orca bot --help` | `orca bot --help` |
+| Los chats son por trabajo y la memoria pasa de uno a otro ("start a new chat for each job without repeating yourself") | `bots/index.mdx:42` |
+| El chat del bot se compacta solo | Sin fuente (lo dijo el bot el 2026-12-05) |
+| Ventana de 400k | Captura de Denis (UI del bot); sin fuente en docs |
+| ~80k de arranque y 5–10k por despertar | Observado (prueba 4), con `contexto` fijado en 1M |
+| La cuenta es la del agente con sesión iniciada en esa PC y gasta su plan | `bots/index.mdx:18`, `bots/security.mdx:16`; observado (prueba 3) |
+| Perfil propio en `~/.config/orca/claude-profiles/` con `settings.json` distinto | Observado (prueba 3); sin fuente en docs |
+| `--type status` no despierta a un bot; `question` y `handoff` sí | `orca orchestration send --help` |
+| `--chat new` abre un chat titulado con `--subject`; sin `--chat` cae en el Home Chat | `orca orchestration send --help`, referencia `bots` |
+| Varias `--ask` en un set: "each waits for its own answer" | `orca bot item set --help`. **Contradice lo observado** en la prueba 5: un solo Enviar y la segunda omitida ("they skipped the rest of that set", en el mail de `orca:items`) |
+| Un set nuevo reemplaza las preguntas sin responder | `orca bot item set --help` |
+| No se ve desde qué dispositivo vino la respuesta | Observado; sin fuente |
+| Activity Center junta los Needs you de todos los bots y se sincroniza entre dispositivos | `activity.mdx`; notas de 1.4.288 y 1.4.291 |
+| Los chats sobreviven a un reinicio de Orca en macOS y Linux | `bots/index.mdx:52`; observado tras apagar la PC |
+| Look around: "a few times a day", por defecto cada 4 h de 8 a 20 en días hábiles; usa el plan; deja Sugerencias | `bots/index.mdx:123-125` |
+| Memory upkeep: tras un día con chats nuevos, ordena `MEMORY.md` de noche, con Undo | `bots/index.mdx:126` |
+| Un bot trabaja solo mientras su PC está prendida; Orca Cloud retiene pedidos de Slack, GitHub o Linear hasta un día | `bots/index.mdx:90`, `bots/security.mdx:17` |
+| Reasignar un item a otro bot lo despierta; asignárselo a uno mismo no | `bots/index.mdx:66` |
+
+Corrección: la respuesta del bot del 2026-12-05 ya decía "solo `bot new-chat` arranca de cero",
+y la conclusión del 2026-12-07 la pasó por alto.
