@@ -383,3 +383,14 @@ tiene que relear."
 - Choca con la restricción raíz "Es una skill, no una CLI"; el supervisor está pidiendo a Denis
   el OK para levantarla.
 - Entra en el plan; antes hay que sumarlo a la spec aceptada, con OK de Denis.
+
+### Prueba 6: rotación del Home Chat (2026-12-07)
+Denis eligió b en `msg_157117a6df48` y aprobó la rotación con `new-chat`, corrida desde el bot.
+Pedido al Home Chat: `msg_bd406aa29055`.
+- Antes de rotar, el Home Chat estaba en "22 %" según `contexto`, que mide sobre 1M (~220k).
+- **El bot no rotó** (`msg_fd49e2a4a925`): según sus reglas de Orca, corre `new-chat` solo cuando
+  Denis se lo pide a él, nunca a pedido de otro, y la aprobación le llegó reenviada por un
+  agente. Así se lee "once its owner asks" de `orca bot new-chat --help`. No lo intentó, así que
+  no se sabe si la CLI lo habría rechazado. Le pidió permiso a Denis en su Home Chat.
+- Consecuencia: ni el bot por su cuenta ni un supervisor pueden rotarlo como traspaso automático;
+  cada rotación necesita que Denis la pida en el chat del bot.
