@@ -407,3 +407,33 @@ cita:** "también es una limitación porque ver las tareas es muchísimo más c�
 no del celular. Así que creo que esa limitación se podría aceptar." Que el chat del bot no tenga
 Remote Control ni el dictado de Claude queda como **limitación aceptada** y no descarta al bot
 supervisor. La prueba 6 sigue: Denis le responde que sí en el Home Chat del bot.
+
+### Configuración del bot frente a la de Denis (2026-12-09, `msg_d64e16e8ff10`)
+Pedido por Denis vía supervisor. Criterio (`msg_44c4fba02eb1`): si el bot no puede cargar sus
+reglas de forma confiable, sin que Orca las pise al actualizarse, se descarta el bot y se vuelve a
+la pestaña + plugin de la spec aceptada, con el registro en el alta y el script que relee las
+fuentes. Comparado con Orca 1.4.300. Fuentes: los perfiles en `~/.config/orca/claude-profiles/`
+(observado), el código de Orca (`resources/app.asar`, función de armado del perfil: copia, desde
+`CLAUDE_CONFIG_DIR` del proceso de Orca o desde `~/.claude`, los archivos de primer nivel y fusiona
+`settings.json` y `.claude.json`) y `bots/security.mdx`. La documentación no describe los perfiles.
+
+| Qué | Denis (`claude-personal`) | Bot (perfil de Orca) | Fuente |
+| --- | --- | --- | --- |
+| `CLAUDE.md` e imports (`RTK.md`, `HOUSE-RULES.md`, `AI-NATIVE-SDLC.md`) | dotfile | `@~/.claude/CLAUDE.md`: mismo contenido, porque los dos `CLAUDE.md` son el mismo dotfile | código (`CLAUDE.md` se reemplaza por ese import si el origen es `~/.claude`); observado |
+| `rules/` (`context7.md`) | sí | no: `~/.claude` no tiene `rules/` | observado |
+| `settings.json` | propio | copia fusionada de `~/.claude/settings.json`: sin `claude-mem` ni `testing-handbook-skills`, Opus en `xhigh` (Denis: `high`), hooks de Orca en 16 eventos | código; observado |
+| Skills, agents, plugins | `~/.claude/skills` | symlinks a `~/.claude`: iguales | observado |
+| Memoria | `~/.claude-personal/projects/` | symlink a `~/.claude/projects/`: no ve la memoria de `claude-personal` | observado |
+| Reglas del bot | — | su carpeta trae `AGENTS.md` y `CLAUDE.md` (`@AGENTS.md`), que Orca reescribe ("Orca writes this file, CLAUDE.md and bot.json; edits to them are replaced"); de ahí sale la regla que frenó la rotación (prueba 6) | código; `bots/security.mdx:48-66` ("rules every bot is given") |
+| Cuenta | `claude-personal` | el `oauthAccount` del perfil hoy coincide con el de `~/.claude` (principal); en la prueba 3 coincidía con `claude-personal`. Las credenciales del perfil se reescribieron el 2026-12-08 00:29. Sin verificar qué cuenta usa hoy | observado |
+
+- **Cómo igualarlo:** el código trata como "user-owned", y no pisa, un `settings.json`,
+  `.claude.json` o archivo de primer nivel que sea symlink en el perfil. Podrían apuntar a
+  `~/.claude-personal` (`settings.json`) y sumarse `rules/`. No está documentado: sale de código
+  minificado y puede cambiar en cualquier versión. Tampoco se sabe si Orca escribe sus hooks a
+  través del symlink, en el `settings.json` de Denis. La memoria y las reglas del bot no tienen
+  forma de igualarse.
+- **Según el criterio de Denis, el bot no cumple:** `CLAUDE.md` coincide por diseño, pero
+  `rules/`, `settings.json`, la memoria y quizá la cuenta no. El único arreglo es no documentado, y
+  Orca reescribe las reglas propias del bot. Recomendación: descartar el bot y volver a la pestaña
+  + plugin de la spec aceptada.
