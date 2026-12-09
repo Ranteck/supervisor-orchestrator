@@ -51,12 +51,13 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    `orca orchestration inbox --terminal run:<id> --limit 100` de tu run y del run de cada alta (ahí
    quedan los `Re:` que mandaste), `orca worktree ps` y el `intent/` de tu proyecto. Una fila por
    run, o en "Duplicados y bloqueos" si mezcla intents: si un mismo run tiene más de un alta del
-   mismo intent, vale solo la de `created_at` más reciente para carpeta, rama, pestaña y "Para
-   cerrar" (dos runs distintos del mismo intent siguen yendo a duplicados). Un orquestador con
-   `cierre:` está cerrado; si no, está vivo si la pestaña de su último mensaje sigue en
-   `orca terminal list`. Si esa pestaña ya no está y su carpeta tiene sesiones vivas en
-   `orca worktree ps`, poné «posible traspaso» en Estado de "Orquestadores" y su línea en "Avisos"
-   (la nueva pestaña no avisa hasta su próximo mensaje). Si tampoco tiene sesiones vivas ahí,
+   mismo intent (p. ej. tras un traspaso), no es duplicado ni huérfano y vale solo la de
+   `created_at` más reciente para carpeta, rama, pestaña, sesión y "Para cerrar" (dos runs
+   distintos del mismo intent siguen yendo a duplicados). Un orquestador con `cierre:` está
+   cerrado; si no, está vivo si la pestaña de su último mensaje sigue en `orca terminal list` (un
+   alta nuevo en el mismo run reemplaza a «posible traspaso» cuando ya llegó). Si esa pestaña ya
+   no está y su carpeta tiene sesiones vivas en `orca worktree ps`, poné «posible traspaso» en
+   Estado de "Orquestadores" y su línea en "Avisos". Si tampoco tiene sesiones vivas ahí,
    figura «sin sesiones y sin cierre». Una pregunta con `Re:` o `decisión:` no está abierta; si no, buscala con
    `orca search "<texto>"`:
    - si el usuario la respondió en la pestaña del orquestador, no está abierta;
@@ -143,15 +144,17 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
 
    | Cuándo | `--subject` | `--body` |
    | --- | --- | --- |
-   | al arrancar, o al retomar sin traspaso, aunque tu memoria diga que otra sesión ya lo dio de alta | `alta: <ruta del intent>` | `proyecto: <ruta> · rama: <rama> · run: <tu run>` |
+   | al arrancar o retomar (también tras un traspaso), aunque tu memoria diga que otra sesión ya lo dio de alta | `alta: <ruta del intent>` | `proyecto: <ruta> · rama: <rama> · run: <tu run> · sesión: <$CLAUDE_CODE_SESSION_ID> · perfil: <claude|claude-personal>` |
    | cada decisión que le pedís al usuario (todo pedido de OK o confirmación, incluso al arrancar o al elegir cómo seguir si algo te frena a mitad del trabajo: permiso negado, cuota agotada o error), una por mensaje, antes de preguntar en tu pestaña. Si no hace falta una decisión, no preguntes | `pregunta: <la pregunta, en una línea>` | `opciones: <a, b, …> · contexto: <archivo donde se decide>` |
    | apenas el usuario responde en tu pestaña, una por pregunta | `decisión: <id del mensaje de la pregunta>` | `<respuesta del usuario, textual>` |
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 
-   En tu pestaña, preguntá con texto y terminá el turno, sin AskUserQuestion: bloquea la pestaña y
-   no deja entrar la respuesta del supervisor.
+   En el alta, el perfil sale de `CLAUDE_CONFIG_DIR`: si termina en `.claude-personal` es
+   `claude-personal`; si no está o es `~/.claude`, `claude`. En tu pestaña, preguntá con texto y
+   terminá el turno, sin AskUserQuestion: bloquea la pestaña y no deja entrar la respuesta del
+   supervisor.
 3. Si un envío da `run_not_found`, avisale al usuario y seguí sin supervisor. Con el alta enviada
-   sin ese error, o al retomar tu run en un traspaso, renombrá tu pestaña con
+   sin ese error, renombrá tu pestaña con
    `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-<slug>"` (si falla, avisá
    y seguí), con `<slug>` la ruta entre `intent/` y `/intent.md` cambiando `/` por `-` (`<repo>`
    para el intent raíz). Si seguís con supervisor y tu prompt no trae `run-use --id` ni
@@ -186,8 +189,7 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    - El prompt lleva `run-use --id <tu run>`, "Supervisor: run `<id>`; cargá `supervisar`" y los ids de preguntas sin respuesta.
    - Si hubo avisos charlados, incluí solo esos (sin leer el archivo del mod), en texto propio, sin `✦` ni secretos y con su pestaña (su título, `orq-<slug>`, no el handle) e intent de origen (los heredados conservan el suyo), completos aunque acortes el resto, para que la nueva los muestre con su origen junto a sus tres líneas (si no hubo, nada).
    - Al supervisor le mandás solo la `pregunta:` y, si el usuario la responde en tu pestaña, su `decisión:` (paso 2). Si responde el supervisor, ninguna.
-   - No mandás alta ni aviso del traspaso.
-   - La nueva solo manda alta en la mudanza y renombra su pestaña (paso 3).
+   - Al retomar el run, la nueva manda el alta al supervisor y renombra su pestaña (pasos 2 y 3).
 6. **Al terminar o abandonar el intent:**
    - El `cierre` `terminado` va solo si la última prueba final aprobó (paso 8) y su registro ya está commiteado.
    - Si falla el commit del registro, el movimiento de la carpeta al archivo o su commit, avisá y esperá antes de limpiar o mandar `cierre:`, sin forzar el movimiento ni saltear hooks.
