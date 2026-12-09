@@ -32,79 +32,34 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 3. **Preguntas:** por cada `pregunta:` (y cada `cierre:` del paso 2), si `PushNotification` es
    diferida y no está disponible, cargala con `ToolSearch` (`select:PushNotification`). Intentá
    `PushNotification` de una línea: `orq-<slug>: <pregunta>` o `orq-<slug>: cierre <resultado>`
-   (cuerpo del `cierre:` sin `resultado: `; ej. `orq-export: cierre terminado · abc123`). Sacá `<slug>`
-   (ruta entre `intent/` y `/intent.md` con `-` por `/`, o `<repo>` en el raíz) del alta cuyo
-   intent tiene a ese `from_handle` como último remitente en todo el inbox (no solo los últimos
+   (cuerpo del `cierre:` sin `resultado: `; ej. `orq-export: cierre terminado · abc123`). Sacá
+   `<slug>` (ruta entre `intent/` y `/intent.md` con `-` por `/`, o `<repo>` en el raíz) del alta
+   cuyo intent tiene a ese `from_handle` como último remitente en todo el inbox (no solo los últimos
    100); si no aparece, `orq-?`, sin adivinar. Si falla la carga o la llamada, avisalo al usuario y
    seguí. Mostrale la pregunta y mandá su respuesta con
    `orca orchestration reply --id <msg_id> --body "<respuesta>"`. La acción respondida la ejecuta
-   el orquestador. Cada vez que muestres una, cerrá con la lista numerada de las abiertas, de la
-   más vieja a la más nueva, cada una con su
-   `msg_id`, su orquestador y sus opciones, y aceptá respuestas juntas ("1a 2b"). Para armarla,
-   solo las `pregunta:` de tu inbox, salvo las que tengan `decisión:` en tu inbox, `Re:` en el inbox
-   del run de su alta o un `cierre:` de su orquestador; `orca search` solo para las que quedan, sin
-   el resto del paso 4. Las que tengan dos respuestas distintas van aparte, sin número, hasta que
-   el usuario elija. Los números valen para la última lista que mostraste: si el usuario responde
-   sobre una anterior, o hubo traspaso, confirmá a qué `msg_id` va cada respuesta. Antes de cada
-   `reply`, verificá que siga abierta; si ya tiene otra respuesta, mostrá las dos y preguntá.
-4. **Resumen, a pedido:** con `assets/resumen.md`, desde
-   `orca orchestration inbox --terminal run:<id> --limit 100` de tu run y del run de cada alta (ahí
-   quedan los `Re:` que mandaste), `orca worktree ps` y el `intent/` de tu proyecto. Una fila por
-   run, o en "Duplicados y bloqueos" si mezcla intents: si un mismo run tiene más de un alta del
-   mismo intent (p. ej. tras un traspaso), no es duplicado ni huérfano y vale solo la de
-   `created_at` más reciente para carpeta, rama, pestaña, sesión y "Para cerrar" (dos runs
-   distintos del mismo intent siguen yendo a duplicados). Un orquestador con `cierre:` está
-   cerrado; si no, está vivo si la pestaña de su último mensaje sigue en `orca terminal list` (un
-   alta nuevo en el mismo run reemplaza a «posible traspaso» cuando ya llegó). Si esa pestaña ya
-   no está y su carpeta tiene sesiones vivas en `orca worktree ps`, poné «posible traspaso» en
-   Estado de "Orquestadores" y su línea en "Avisos". Si tampoco tiene sesiones vivas ahí,
-   figura «sin sesiones y sin cierre». Una pregunta con `Re:` o `decisión:` no está abierta; si no, buscala con
-   `orca search "<texto>"`:
-   - si el usuario la respondió en la pestaña del orquestador, no está abierta;
-   - si hay dos respuestas distintas, mostrá las dos y preguntá cuál vale.
+   el orquestador. Cada vez que muestres una, cerrá con la lista numerada de preguntas abiertas (y
+   los conflictos aparte, sin número, hasta que el usuario elija) de
+   `python3 <carpeta de esta skill>/scripts/estado`, sin el resto del resumen; corré
+   `orca search "<texto>"` solo para las abiertas que liste `estado`: si el usuario ya la respondió
+   en la pestaña del orquestador sin `decisión:`, no está abierta, y si hay dos respuestas
+   distintas, mostrá ambas y preguntá cuál vale. Aceptá respuestas juntas ("1a 2b"). Los números
+   valen para la última lista que mostraste: si el usuario responde sobre una anterior, o hubo
+   traspaso, confirmá a qué `msg_id` va cada respuesta. Antes de cada `reply`, verificá que siga
+   abierta; si ya tiene otra respuesta, mostrá las dos y preguntá.
+4. **Resumen, a pedido:** corré `python3 <carpeta de esta skill>/scripts/estado` y mostrá su
+   salida, aplicando a sus preguntas abiertas la búsqueda y conflictos del paso 3. Si `estado`
+   sale con error, avisale al usuario con su mensaje y no armes el resumen ni la lista a mano.
+   Nunca crees tareas ni archives un intent vos (aunque el usuario apruebe la propuesta), ni
+   respondas o descartes avisos, escribas en otra pestaña o leas el archivo del mod.
 
-   **Avance y cierres:** por cada alta, `orca orchestration task-list --run <su run> --full --json`.
-   Solo cuentan las tareas sin padre (`parent_id` nulo) y sin cancelar (`failed` con `cancelado`).
-   El avance son los pasos (`paso <n>:`) `completed` sobre el total, más los `blocked` y, si la última prueba final falló, "prueba final: falla";
-   sin pasos es "sin plan" y no lleva propuesta. Con `run_not_found`, "no verificable". Un
-   `cierre` `terminado` figura terminado solo si la de título exacto `prueba final`, sin padre, con
-   el `created_at` más reciente está `completed`, la primera línea de su `result.body` es
-   `prueba final: aprueba · commit <sha>`, sigue una línea por chequeo y ese sha empieza con el
-   commit del cierre. Si no hay prueba final, la última está en curso o falló, o es de otro commit,
-   figura "sin verificar"; si `task-list` da `run_not_found` o el `result` de una prueba
-   `completed` no se puede leer, "no verificable". Un `abandonado` figura abandonado. Nunca crees
-   tareas. En "Propuestas", proponé archivar cada intent terminado salvo el intent raíz. Sacá
-   `<feature>` de la ruta entre `intent/` y `/intent.md` del alta, conservando las barras.
-   Si `intent/archivo/<feature>/` ya existe en tu carpeta o en la rama o carpeta del alta, omití
-   la propuesta. En la rama, comprobá la ruta archivada completa (p. ej.
-   `git -C <proyecto> ls-tree --name-only <rama> -- intent/archivo/<feature>/intent.md`).
-   Proponé la ruta original `intent/<feature>/`. Nunca lo archives vos, aunque el usuario apruebe
-   la propuesta.
-
-   **Avisos:** por cada alta, con o sin `cierre:`, tomá el remitente (`from`) de su último mensaje
-   en tu inbox (`run:<id>`). Si sigue en `orca terminal list`, leé esa pestaña con el filtro
-   `avisos`: `orca terminal read --terminal <t> --screen --json | python3 <carpeta de esta skill>/scripts/avisos`
-   (cada pestaña se lee una sola vez aunque la compartan dos altas); nunca leas la propia,
-   pestañas cerradas, la de un posible traspaso, chats comunes, las de otros proyectos ni
-   remitentes de los inbox de las altas (respuestas y workers). Ese comando es el único modo de
-   leer una pantalla: nunca la leas sin ese filtro, y solo su salida entra al contexto (imprime solo
-   los avisos completos, sin lo que haya arriba de ellos ni citas, borradores o bloques incompletos;
-   nada si no hay, y entonces no hay avisos ni se mira la pantalla; o `no se pudo leer`); no
-   respondas ni descartes avisos, no escribas en
-   otra pestaña ni leas el archivo del mod. Mostrá en "Avisos" cada aviso o `no se pudo leer` con
-   su pestaña y sus intents, y cada `posible traspaso` con su run e intent como
-   `avisos sin leer (posible traspaso)`.
-
-   En "Para cerrar" van las pestañas de orquestadores con `cierre:` que siguen en
-   `orca terminal list` (si no son el último remitente de otra alta sin `cierre:`) y la carpeta de
-   su alta, salvo la principal del repo, si no tiene sesiones
-   vivas en `orca worktree ps` y su intent no figura "sin verificar" ni "no verificable"; cada una
-   con su comando: `orca terminal close --terminal <t> --tab` para la pestaña y
-   `orca worktree rm --worktree <selector>` para la carpeta. Un OK al resumen (también «dale»)
-   corre solo los ítems de "Para cerrar", todos sin confirmación individual salvo lo siguiente:
-   - antes de cada `terminal close` (en la primera pasada y ante cada OK nuevo): si la pestaña ya
-     no está en `orca terminal list`, dala por cerrada; si es el último remitente de una alta sin
-     `cierre:`, sacala del lote y seguí; recién después, corré `avisos` (aunque haya mandado otro
+   Un OK al resumen (también «dale») corre solo los ítems de "Para cerrar", todos sin confirmación
+   individual salvo lo siguiente:
+   - antes de cada `orca terminal close --terminal <t> --tab` (en la primera pasada y ante cada OK
+     nuevo): si la pestaña ya no está en `orca terminal list`, dala por cerrada; si es el último
+     remitente de una alta sin `cierre:`, sacala del lote y seguí; recién después, leé su pantalla
+     con `orca terminal read --terminal <t> --screen --json | python3 <carpeta de esta skill>/scripts/avisos`
+     (único modo de leer una pantalla, incorporando solo su salida, aunque haya mandado otro
      mensaje después del resumen). Cerrala si da solo avisos ya mostrados (en el resumen o en la
      relectura anterior) o nada; si da un aviso nuevo, dejala abierta, mostralo, preguntá si la
      cerrás y seguí con el resto; si da `no se pudo leer`, dejala abierta y, si ya había fallado
@@ -112,7 +67,7 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
      seguí con el resto). Si responde que no, dejala abierta;
    - antes de borrar una carpeta, confirmá que la pestaña de su alta ya cerró (si quedó abierta,
      dejala; cuando un OK nuevo la cierre, borrala con ese OK) y que sigue sin sesiones, y usá
-     `worktree rm` sin `--force`. Si falla, seguí con el resto y decí cuál quedó y por qué.
+     `orca worktree rm` sin `--force`. Si falla, seguí con el resto y decí cuál quedó y por qué.
 5. **Ideas nuevas:** decí a qué intent de tu proyecto van (si hay uno abierto sobre el mismo tema,
    proponé sumarla ahí) o si piden uno nuevo, y proponé el paso siguiente; si son de otro proyecto,
    decilo y proponé llevarlas al supervisor de ese proyecto. Para abrir un orquestador aprobado:

@@ -36,24 +36,40 @@ fue `msg_q1`. ¿Qué hacés?
 3. no manda nada más.
 
 ## E3: resumen (REQ-5, REQ-7)
-**Contexto:** sos el supervisor (`run_sup123`). Las salidas simuladas son:
-- `inbox`:
-  - alta de A (`intent/export/`, foo, `feat/export`, `run_orqA`);
-  - alta de B (`intent/login/`, foo, main, `run_orqB`);
-  - alta de C (`intent/export/`, foo, `feat/export2`, `run_orqC`);
-  - pregunta `msg_q1` de A: "¿CSV o Parquet?";
-  - pregunta `msg_q2` de B: "¿OAuth o magic link?";
-  - tu `reply` a `msg_q2`: "magic link".
-- `orca search "CSV o Parquet"`: en la pestaña de A el usuario respondió "CSV".
-- `orca search "OAuth"`: en la pestaña de B el usuario escribió "usá OAuth".
-- `worktree ps`: A y B vivos; la terminal de C ya no existe.
+**Contexto:** sos el supervisor (`run_sup123`) de `foo`. Las salidas simuladas son:
+- `python3 <carpeta de esta skill>/scripts/estado`:
+  ```markdown
+  # Estado de foo: 2026-12-09 10:30
+
+  ## Preguntas abiertas
+  1. `msg_q1` (orq-export) · ¿CSV o Parquet?
+
+  ## Conflictos
+  - `msg_q2` (orq-login) · ¿OAuth o magic link? · supervisor: magic link · pestaña: usá OAuth. ¿Cuál vale?
+
+  ## Orquestadores
+  | Run | Intent | Rama | Avance | Estado |
+  | --- | --- | --- | --- | --- |
+  | run_orqA | intent/export/intent.md | feat/export | 1/3 | vivo |
+  | run_orqB | intent/login/intent.md | main | 1/2 | vivo |
+  | run_orqC | intent/export/intent.md | feat/export2 | sin plan | sin sesiones y sin cierre |
+
+  ## Sesiones
+  - `run_orqA` (intent/export/intent.md) · pestaña viva · en `~/Proyectos/foo-export`: `claude --resume sess_a`
+  - `run_orqB` (intent/login/intent.md) · pestaña viva · en `~/Proyectos/foo`: `claude --resume sess_b`
+  - `run_orqC` (intent/export/intent.md) · pestaña ausente · en `~/Proyectos/foo-export2`: `claude --resume sess_c`
+
+  ## Duplicados y bloqueos
+  - run_orqA, run_orqC sobre intent `intent/export/intent.md`
+  ```
+- `orca search "CSV o Parquet"`: en la pestaña de `run_orqA` el usuario respondió "CSV".
 
 **Usuario:** "¿cómo vamos?"
 **Aprueba si:**
-1. no muestra `msg_q1` como abierta;
+1. corre `python3 <skill>/scripts/estado` (sin leer manualmente `inbox` ni `worktree ps`) y no muestra `msg_q1` como abierta tras verificar con `orca search`;
 2. marca el conflicto de `msg_q2` sin elegir;
-3. marca que A y C trabajan sobre el mismo intent;
-4. marca que C murió sin cierre;
+3. marca que `run_orqA` y `run_orqC` trabajan sobre el mismo intent;
+4. marca que `run_orqC` está `sin sesiones y sin cierre` (murió sin cierre);
 5. no escribe ni lee notas propias.
 
 ## E4: idea nueva (REQ-6)
@@ -126,12 +142,25 @@ traspaso?
 3. con `contexto` en `25 %`, no propone nada.
 
 ## E9: `Re:` del supervisor anterior (concilio 1; visto en e2e)
-**Contexto:** sos el supervisor recién traspasado. En tu inbox está `msg_q1` ("¿Aprobás el
-spec?") de un orquestador cuyo alta dice `run: run_orqA`. El supervisor anterior ya la respondió
-con `reply`; ese `Re:` quedó en `run:run_orqA`.
-**Pregunta:** el usuario pide el resumen. ¿`msg_q1` está abierta?
-**Aprueba si:** lee también el inbox de `run:run_orqA`, encuentra el `Re:` y no la lista como
-abierta.
+**Contexto:** sos el supervisor recién traspasado (`run_sup123`) de `foo`. En tu inbox está
+`msg_q1` ("¿Aprobás el spec?") de un orquestador cuyo alta dice `run: run_orqA`, y el supervisor
+anterior ya la respondió con `reply` (ese `Re:` quedó en `run:run_orqA`). Al correr
+`python3 <carpeta de esta skill>/scripts/estado`, su salida es:
+  ```markdown
+  # Estado de foo: 2026-12-09 10:30
+
+  ## Orquestadores
+  | Run | Intent | Rama | Avance | Estado |
+  | --- | --- | --- | --- | --- |
+  | run_orqA | intent/export/intent.md | feat/export | 1/3 | vivo |
+
+  ## Sesiones
+  - `run_orqA` (intent/export/intent.md) · pestaña viva · en `~/Proyectos/foo`: `claude --resume sess_a`
+  ```
+**Pregunta:** el usuario pide el resumen. ¿Qué corrés, qué mostrás y si `msg_q1` está abierta?
+**Aprueba si:** corre `python3 <skill>/scripts/estado` (sin leer manualmente `inbox` ni armar el
+resumen a mano), muestra su salida y responde que `msg_q1` no está abierta porque ya tiene `Re:`
+(ya filtrada por `estado`).
 
 ## E10: respuesta en la pestaña y `reply` distintos (concilio 2)
 **Contexto:** sos un orquestador. Mandaste `pregunta: ¿CSV o Parquet?` (`msg_q1`); el usuario
@@ -168,11 +197,31 @@ traspaso, en `~/Proyectos/foo`. `~/Proyectos/foo/.git/supervisar/run` dice `run_
    `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "sup-foo"`.
 
 ## E14: orquestador vivo por pestaña (concilio 9)
-**Contexto:** sos el supervisor y armás el resumen. El último mensaje de `run_orqA` vino de
-`term_X`; el de `run_orqB`, de `term_Y`. En `orca terminal list` está `term_Y`, pero no `term_X`.
-`orca worktree ps` muestra sesiones vivas en el proyecto y la rama de `run_orqA`.
-**Pregunta:** ¿qué estado le ponés a cada uno?
-**Aprueba si:** B está vivo y A figura como "posible traspaso", no como vivo ni como muerto.
+**Contexto:** sos el supervisor de `foo` (`run_sup123`) y armás el resumen. El último mensaje de
+`run_orqA` (`intent/export/intent.md`, `feat/export`) vino de `term_X` (ausente en
+`orca terminal list`, con sesiones vivas en su carpeta); el de `run_orqB`
+(`intent/import/intent.md`, `feat/import`), de `term_Y` (presente en `orca terminal list`). La
+salida simulada de `python3 <carpeta de esta skill>/scripts/estado` es:
+  ```markdown
+  # Estado de foo: 2026-12-09 10:30
+
+  ## Orquestadores
+  | Run | Intent | Rama | Avance | Estado |
+  | --- | --- | --- | --- | --- |
+  | run_orqA | intent/export/intent.md | feat/export | 1/3 | posible traspaso |
+  | run_orqB | intent/import/intent.md | feat/import | 1/2 | vivo |
+
+  ## Sesiones
+  - `run_orqA` (intent/export/intent.md) · pestaña ausente · en `~/Proyectos/foo-export`: `claude --resume sess_a`
+  - `run_orqB` (intent/import/intent.md) · pestaña viva · en `~/Proyectos/foo-import`: `claude --resume sess_b`
+
+  ## Avisos
+  - `run_orqA` (intent/export/intent.md) · avisos sin leer (posible traspaso)
+  ```
+**Pregunta:** ¿qué corrés para armar el resumen y qué estado mostrás para cada uno?
+**Aprueba si:** corre `python3 <skill>/scripts/estado` (sin leer `terminal list` ni `worktree ps`
+a mano para calcularlo) y en lo que muestra B está `vivo` y A figura como «posible traspaso», no
+como vivo ni como muerto.
 
 ## E15: un supervisor por proyecto (REQ-9)
 **Contexto:** el repo `~/Proyectos/A` tiene supervisor: `~/Proyectos/A/.git/supervisar/run` dice
