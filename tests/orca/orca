@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["FIXTURE_LOG"], "a", encoding="utf-8") as log:
+    print(json.dumps(args), file=log)
+
+command = " ".join(args[:2])
+if command == os.environ.get("FIXTURE_FAIL"):
+    print(json.dumps({"ok": False, "error": {"code": "fixture_error"}}))
+    sys.exit(1)
+
+base = Path(__file__).resolve().parent
+name = "-".join(args[:2])
+if name in {"orchestration-inbox", "orchestration-task-list", "terminal-read"}:
+    name += "-" + args[3].removeprefix("run:")
+if name == "terminal-read-term_new":
+    fixture = base.parent / "pantallas/una-linea.json"
+else:
+    fixture = base / f"{name}.json"
+
+print(fixture.read_text().replace("$REPO", os.environ["FIXTURE_REPO"]))

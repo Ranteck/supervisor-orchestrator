@@ -1,0 +1,107 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+TESTS = Path(__file__).resolve().parent
+ESTADO = TESTS.parent / "skills/supervisar/scripts/estado"
+
+
+class EstadoTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.repo = Path(temp.name)
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                        "commit", "--allow-empty", "-qm", "fixture"], cwd=self.repo, check=True)
+        for name in ("export", "closed", "legacy"):
+            subprocess.run(["git", "worktree", "add", "-qb", f"feat/{name}", self.repo / name],
+                           cwd=self.repo, check=True)
+        self.run_file = self.repo / ".git/supervisar/run"
+        self.run_file.parent.mkdir()
+        self.run_file.write_text("run_sup\n")
+        self.log = self.repo / "calls"
+        fake = self.repo / "orca"
+        fake.symlink_to(TESTS / "orca/orca")
+        self.env = dict(os.environ, PATH=f"{self.repo}:{os.environ['PATH']}",
+                        FIXTURE_REPO=str(self.repo), FIXTURE_LOG=str(self.log),
+                        ORCA_TERMINAL_HANDLE="term_sup")
+
+    def estado(self, *args, cwd=None):
+        return subprocess.run([sys.executable, ESTADO, *args], cwd=cwd or self.repo,
+                              env=self.env, capture_output=True, text=True)
+
+    def test_snapshot_and_read_only_commands(self):
+        first = self.estado("--json")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(first.stdout, self.estado("--json").stdout)
+        result = json.loads(first.stdout)
+        self.assertEqual([(q["number"], q["msg_id"]) for q in result["questions"]],
+                         [(1, "msg_oldest"), (2, "msg_open")])
+        self.assertEqual(result["questions"][0]["orchestrator"], "orq-export")
+        self.assertEqual(result["questions"][0]["options"], "a) CSV, b) JSON")
+        self.assertEqual(result["conflicts"][0]["msg_id"], "msg_conflict")
+        self.assertNotIn("number", result["conflicts"][0])
+        self.assertFalse(result["duplicates_and_blocks"])
+        sessions = {row["run"]: row for row in result["sessions"]}
+        self.assertEqual(set(sessions), {"run_export", "run_legacy"})
+        self.assertEqual(sessions["run_export"]["command"], "claude-personal --resume session-new")
+        self.assertTrue(sessions["run_export"]["live"])
+        self.assertFalse(sessions["run_legacy"]["live"])
+        self.assertTrue(sessions["run_legacy"]["new_session"])
+        self.assertEqual(sessions["run_legacy"]["command"],
+                         "orca orchestration run-use --id run_legacy")
+        rows = {row["run"]: row for row in result["orchestrators"]}
+        self.assertEqual(rows["run_closed"]["status"], "terminado")
+        self.assertEqual(rows["run_export"]["progress"], "1/2")
+        self.assertIn("avisos sin leer (posible traspaso)", str(result["notices"]))
+        self.assertIn("Revisá el índice.", str(result["notices"]))
+        self.assertIn('"outcome":"success"', first.stderr)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        allowed = {("orchestration", "inbox"), ("orchestration", "task-list"),
+                   ("worktree", "ps"), ("terminal", "list"), ("terminal", "read")}
+        self.assertEqual({tuple(call[:2]) for call in calls}, allowed)
+        screens = [call[3] for call in calls if call[:2] == ["terminal", "read"]]
+        self.assertEqual(screens, ["term_closed", "term_new"] * 2)
+
+    def test_text_report(self):
+        output = self.estado()
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertIn("1. `msg_oldest`", output.stdout)
+        self.assertIn("## Conflictos\n- `msg_conflict`", output.stdout)
+        self.assertIn("## Sesiones", output.stdout)
+        self.assertIn("## Para cerrar", output.stdout)
+        self.assertIn("Proponer archivar `intent/closed/`", output.stdout)
+
+    def test_missing_run(self):
+        self.run_file.unlink()
+        output = self.estado()
+        self.assertNotEqual(output.returncode, 0)
+        self.assertIn("falta el archivo", output.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_failed_orca_command(self):
+        self.env["FIXTURE_FAIL"] = "terminal list"
+        output = self.estado()
+        self.assertNotEqual(output.returncode, 0)
+        self.assertIn("orca terminal list", output.stderr)
+        self.assertIn("fixture_error", output.stderr)
+        self.assertEqual(output.stdout, "")
+
+    def test_linked_worktree_uses_common_run(self):
+        root = self.estado("--json")
+        linked = self.estado("--json", cwd=self.repo / "export")
+        self.assertEqual(linked.returncode, 0, linked.stderr)
+        self.assertEqual(linked.stdout, root.stdout)
+
+    def test_failed_screen_read_reports_unreadable(self):
+        self.env["FIXTURE_FAIL"] = "terminal read"
+        output = self.estado("--json")
+        self.assertNotEqual(output.returncode, 0)
+        self.assertIn("orca terminal read", output.stderr)
+        self.assertIn("no se pudo leer", str(json.loads(output.stdout)["notices"]))

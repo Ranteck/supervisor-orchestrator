@@ -1,0 +1,26 @@
+{
+  "id": "fixture",
+  "ok": true,
+  "result": {
+    "worktrees": [
+      {
+        "path": "$REPO/export",
+        "displayName": "export",
+        "liveTerminalCount": 1,
+        "isMainWorktree": false
+      },
+      {
+        "path": "$REPO/legacy",
+        "displayName": "legacy",
+        "liveTerminalCount": 1,
+        "isMainWorktree": false
+      },
+      {
+        "path": "$REPO/closed",
+        "displayName": "closed",
+        "liveTerminalCount": 1,
+        "isMainWorktree": false
+      }
+    ]
+  }
+}

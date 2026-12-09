@@ -1,0 +1,20 @@
+{
+  "id": "fixture",
+  "ok": true,
+  "result": {
+    "terminals": [
+      {
+        "handle": "term_new",
+        "worktreePath": "$REPO/export"
+      },
+      {
+        "handle": "term_replacement",
+        "worktreePath": "$REPO/legacy"
+      },
+      {
+        "handle": "term_closed",
+        "worktreePath": "$REPO/closed"
+      }
+    ]
+  }
+}
