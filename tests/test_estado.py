@@ -128,13 +128,32 @@ class EstadoTest(unittest.TestCase):
                           for q in json.loads(output.stdout)["questions"]],
                          [("msg_oldest", "orq-export"), ("msg_open", "orq-legacy")])
 
-    def test_replacements_only_close_earlier_questions_by_same_run_or_sender(self):
+    def test_live_own_tab_is_skipped_without_handover_notice(self):
+        self.env["ORCA_TERMINAL_HANDLE"] = "term_new"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        runs = {row["run"]: row["status"] for row in report["orchestrators"]}
+        self.assertEqual(runs["run_export"], "vivo")
+        self.assertNotIn("`run_export`", str(report["notices"]))
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual([call[3] for call in calls if call[:2] == ["terminal", "read"]],
+                         ["term_closed"])
+
+    def test_replacements_close_earlier_questions_across_runs(self):
         self.env["FIXTURE_INBOX"] = "replacements"
         output = self.estado("--json")
         self.assertEqual(output.returncode, 0, output.stderr)
         self.assertEqual([q["msg_id"] for q in json.loads(output.stdout)["questions"]],
-                         ["msg_open", "msg_registered_replacement",
+                         ["msg_registered_replacement",
                           "msg_unknown_replacement", "msg_future"])
+
+    def test_global_inbox_at_limit_fails_without_truncated_flag(self):
+        self.env["FIXTURE_INBOX"] = "at_limit"
+        output = self.estado()
+        self.assertNotEqual(output.returncode, 0)
+        self.assertEqual(output.stdout, "")
+        self.assertEqual(json.loads(output.stderr)["code"], "truncated")
 
     def test_truncated_global_inbox_fails_without_summary(self):
         self.env["FIXTURE_INBOX"] = "truncated"
