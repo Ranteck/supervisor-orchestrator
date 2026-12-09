@@ -15,8 +15,35 @@ if command == os.environ.get("FIXTURE_FAIL"):
 
 base = Path(__file__).resolve().parent
 name = "-".join(args[:2])
-if name in {"orchestration-inbox", "orchestration-task-list", "terminal-read"}:
+if name in {"orchestration-task-list", "terminal-read"}:
     name += "-" + args[3].removeprefix("run:")
+if name == "orchestration-inbox":
+    messages = []
+    for source in base.glob("orchestration-inbox-run_*.json"):
+        recipient = "run:" + source.stem.removeprefix("orchestration-inbox-")
+        rows = json.loads(source.read_text())["result"]["messages"]
+        messages.extend(dict(row, to_handle=recipient) for row in rows)
+    scenario = os.environ.get("FIXTURE_INBOX")
+    if scenario == "old_registration":
+        messages.extend(
+            dict(id=f"msg_noise_{n}", created_at="2026-01-02T12:15:00Z",
+                 subject="nota", body="", from_handle="term_sup", to_handle="run:run_sup")
+            for n in range(100)
+        )
+    elif scenario in {"threads", "replacements", "invalid_registration"}:
+        messages.extend(json.loads((base / f"{scenario}.json").read_text()))
+    if "--terminal" in args:
+        recipient = args[args.index("--terminal") + 1]
+        messages = [row for row in messages if row["to_handle"] == recipient]
+    limit = int(args[args.index("--limit") + 1])
+    messages.sort(key=lambda row: (row["created_at"], row["id"]), reverse=True)
+    result = {"messages": messages[:limit]}
+    if scenario == "truncated" and "--terminal" not in args:
+        result["truncated"] = True
+    print(json.dumps({"id": "fixture", "ok": True, "result": result})
+          .replace("$REPO", os.environ["FIXTURE_REPO"]))
+    sys.exit(0)
+
 if name == "terminal-read-term_new":
     fixture = base.parent / "pantallas/una-linea.json"
 else:

@@ -36,7 +36,7 @@ def git(*args):
     return result.stdout
 
 
-def orca_rows(*args, key, missing_run=False):
+def orca_rows(*args, key, missing_run=False, limit=None):
     operation = "orca " + " ".join(args[:2])
     result = run(["orca", *args, "--json"])
     try:
@@ -58,7 +58,7 @@ def orca_rows(*args, key, missing_run=False):
     rows = data.get(key) if isinstance(data, dict) else None
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ReadError(operation, "invalid_rows", f"falta una lista válida en result.{key}", request_id)
-    if data.get("truncated"):
+    if data.get("truncated") or (limit is not None and len(rows) >= limit):
         raise ReadError(operation, "truncated", "Orca devolvió una lista incompleta", request_id)
     return rows
 
@@ -67,15 +67,16 @@ def order(row):
     return row["created_at"], row["id"]
 
 
-def inbox(run_id):
-    # El modo conciso recorta los cuerpos de las preguntas.
-    rows = orca_rows("orchestration", "inbox", "--terminal", f"run:{run_id}",
-                     "--limit", "100", "--full", key="messages")
+def inbox():
+    # Orca puede alcanzar el límite sin indicar truncamiento.
+    limit = 10_000
+    rows = orca_rows("orchestration", "inbox", "--limit", str(limit), "--full",
+                     key="messages", limit=limit)
     for row in rows:
         if any(not isinstance(row.get(field), str) for field in
-               ("id", "created_at", "subject", "body", "from_handle")):
+               ("id", "created_at", "subject", "body", "from_handle", "to_handle")):
             raise ReadError("orca orchestration inbox", "invalid_message",
-                            "mensaje sin id, fecha, asunto, cuerpo o remitente válido")
+                            "mensaje sin id, fecha, asunto, cuerpo, remitente o destinatario válido")
     return sorted(rows, key=order)
 
 
@@ -92,6 +93,7 @@ def identify(messages):
     last_message = {}
     mixed = defaultdict(set)
     senders = {}
+    invalid = []
     for msg in messages:
         kind, _, value = msg["subject"].partition(": ")
         handle = msg["from_handle"]
@@ -104,10 +106,11 @@ def identify(messages):
                     or not path.is_absolute()
                     or intent.parts[:1] != ("intent",) or intent.name != "intent.md"
                     or ".." in intent.parts):
-                raise ReadError("leer alta", "invalid_registration",
-                                "alta sin run, proyecto absoluto, rama o intent válido")
+                invalid.append(dict(msg_id=msg["id"], code="invalid_registration"))
+                continue
             if data.get("sesión") and data.get("perfil") not in {"claude", "claude-personal"}:
-                raise ReadError("leer alta", "invalid_profile", "alta con perfil de Claude inválido")
+                invalid.append(dict(msg_id=msg["id"], code="invalid_profile"))
+                continue
             mixed[run_id].add(value)
             by_handle[handle] = run_id
             registrations[run_id] = (value, path.resolve(), data)
@@ -117,7 +120,7 @@ def identify(messages):
             last_message[run_id] = handle
             if kind == "cierre" and value == registrations[run_id][0]:
                 closures[run_id] = msg
-    return registrations, closures, last_message, senders, mixed
+    return registrations, closures, last_message, senders, mixed, invalid
 
 
 def questions(messages, replies, registrations, closures, senders, project):
@@ -126,13 +129,38 @@ def questions(messages, replies, registrations, closures, senders, project):
         if msg["subject"].startswith("decisión: "):
             decisions[msg["subject"].removeprefix("decisión: ")].add(msg["body"].strip())
 
+    answers_by_thread = defaultdict(set)
+    for reply in replies:
+        thread = reply.get("thread_id")
+        if isinstance(thread, str) and reply["subject"].startswith("Re:"):
+            answers_by_thread[thread].add(reply["body"].strip())
+
+    previous = {}
+    replaced = set()
+    for msg in messages:
+        subject = msg["subject"]
+        if not subject.startswith("pregunta: "):
+            continue
+        msg_id = msg["id"].casefold()
+        owner = (senders.get(msg["id"]), None)
+        if owner[0] is None:
+            owner = (None, msg["from_handle"])
+        for group in re.findall(
+            r"\breemplaza a\s+(msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*)", subject.casefold()
+        ):
+            for target in re.findall(r"msg_[\w-]+", group):
+                earlier = previous.get(target)
+                if earlier and earlier[0] == owner and earlier[1] < msg["created_at"]:
+                    replaced.add(target)
+        previous[msg_id] = (owner, msg["created_at"])
+
     opened, conflicts = [], []
     for msg in messages:
         if not msg["subject"].startswith("pregunta: "):
             continue
         msg_id = msg["id"]
         run_id = senders.get(msg_id)
-        if run_id in closures:
+        if run_id in closures or msg_id.casefold() in replaced:
             continue
         intent = registrations[run_id][0] if run_id else None
         slug = (str(PurePosixPath(intent).parent.relative_to("intent")).replace("/", "-")
@@ -143,8 +171,7 @@ def questions(messages, replies, registrations, closures, senders, project):
             "question": msg["subject"].removeprefix("pregunta: "),
             "options": fields(msg["body"]).get("opciones", ""),
         }
-        answers = {reply["body"].strip() for reply in replies.get(run_id, [])
-                   if reply["subject"].startswith("Re:") and reply.get("thread_id") == msg_id}
+        answers = answers_by_thread[msg_id]
         from_tab = decisions[msg_id]
         if len(answers | from_tab) > 1:
             conflicts.append(dict(question, supervisor_answers=sorted(answers),
@@ -240,10 +267,10 @@ def snapshot():
         raise ReadError("leer run", "missing_run", "falta el archivo supervisar/run") from error
     if not supervisor or not re.fullmatch(r"run_[\w-]+", supervisor):
         raise ReadError("leer run", "invalid_run", "supervisar/run no contiene un run válido")
-    messages = inbox(supervisor)
-    registered, closed, latest, senders, mixed = identify(messages)
-    replies = {run_id: inbox(run_id) for run_id in sorted(registered)}
-    opened, conflicts = questions(messages, replies, registered, closed, senders, root.name)
+    mail = inbox()
+    messages = [msg for msg in mail if msg["to_handle"] == f"run:{supervisor}"]
+    registered, closed, latest, senders, mixed, invalid = identify(messages)
+    opened, conflicts = questions(messages, mail, registered, closed, senders, root.name)
     worktrees = orca_rows("worktree", "ps", "--limit", "10000", key="worktrees")
     terminals = orca_rows("terminal", "list", "--limit", "10000", key="terminals")
     paths = {Path(line).resolve() for field in git("worktree", "list", "--porcelain", "-z").split("\0")
@@ -324,7 +351,7 @@ def snapshot():
         dict(label=label, command=command) for command, label in close_candidates.items()
     ]
     report["proposals"] = sorted(set(report["proposals"]))
-    return report, unreadable
+    return report, unreadable, invalid
 
 
 def markdown(report):
@@ -371,15 +398,17 @@ def markdown(report):
 def main():
     parser = argparse.ArgumentParser(
         description="Lista las preguntas abiertas y el estado del supervisor de este repositorio.",
-        epilog="Relee hasta 100 mensajes por bandeja. Las respuestas en pestañas solo cuentan "
-               "cuando hay un mensaje decisión: registrado. La fecha corresponde al último mensaje.",
+        epilog="Busca Re: en todos los buzones y altas y decisiones en el del supervisor. "
+               "Una pregunta posterior del mismo run (o remitente, si carece de alta) cierra "
+               "las que nombra con «reemplaza a <msg_id>», sin distinguir mayúsculas. "
+               "Puede nombrar varios IDs. La fecha corresponde al último mensaje del supervisor.",
     )
     parser.add_argument("--json", action="store_true", help="emite el resumen como JSON")
     args = parser.parse_args()
     logging.basicConfig(format="%(message)s", level=logging.INFO)
     event = {"event": "estado", "pid": os.getpid()}
     try:
-        report, unreadable = snapshot()
+        report, unreadable, invalid = snapshot()
     except (ReadError, OSError, UnicodeError, KeyError, TypeError, ValueError,
             subprocess.TimeoutExpired) as error:
         event.update(outcome="error")
@@ -393,14 +422,17 @@ def main():
         logging.error(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else markdown(report))
-    event.update(outcome="degraded" if unreadable else "success",
+    degraded = bool(unreadable or invalid)
+    event.update(outcome="degraded" if degraded else "success",
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
                  conflicts=len(report["conflicts"]), unreadable_notices=unreadable)
     if unreadable:
         event.update(operation="orca terminal read", code="unreadable_notice")
-    logging.log(logging.WARNING if unreadable else logging.INFO,
+    if invalid:
+        event["invalid_registrations"] = invalid
+    logging.log(logging.WARNING if degraded else logging.INFO,
                 json.dumps(event, separators=(",", ":")))
-    return int(bool(unreadable))
+    return 0
 
 
 if __name__ == "__main__":

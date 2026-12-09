@@ -102,6 +102,59 @@ class EstadoTest(unittest.TestCase):
     def test_failed_screen_read_reports_unreadable(self):
         self.env["FIXTURE_FAIL"] = "terminal read"
         output = self.estado("--json")
-        self.assertNotEqual(output.returncode, 0)
-        self.assertIn("orca terminal read", output.stderr)
+        self.assertEqual(output.returncode, 0, output.stderr)
+        event = json.loads(output.stderr)
+        self.assertEqual(event["operation"], "orca terminal read")
+        self.assertEqual(event["outcome"], "degraded")
+        self.assertEqual(event["unreadable_notices"], 2)
         self.assertIn("no se pudo leer", str(json.loads(output.stdout)["notices"]))
+
+    def test_replies_from_other_mailboxes(self):
+        self.env["FIXTURE_INBOX"] = "threads"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual([q["msg_id"] for q in report["questions"]],
+                         ["msg_oldest", "msg_open", "msg_no_reply"])
+        self.assertEqual(report["conflicts"][0]["msg_id"], "msg_conflict")
+        runs = {row["run"]: row["status"] for row in report["orchestrators"]}
+        self.assertEqual(runs["run_lost"], "no verificable")
+
+    def test_registration_outside_last_hundred(self):
+        self.env["FIXTURE_INBOX"] = "old_registration"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual([(q["msg_id"], q["orchestrator"])
+                          for q in json.loads(output.stdout)["questions"]],
+                         [("msg_oldest", "orq-export"), ("msg_open", "orq-legacy")])
+
+    def test_replacements_only_close_earlier_questions_by_same_run_or_sender(self):
+        self.env["FIXTURE_INBOX"] = "replacements"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual([q["msg_id"] for q in json.loads(output.stdout)["questions"]],
+                         ["msg_open", "msg_registered_replacement",
+                          "msg_unknown_replacement", "msg_future"])
+
+    def test_truncated_global_inbox_fails_without_summary(self):
+        self.env["FIXTURE_INBOX"] = "truncated"
+        output = self.estado()
+        self.assertNotEqual(output.returncode, 0)
+        self.assertEqual(output.stdout, "")
+        self.assertEqual(json.loads(output.stderr)["code"], "truncated")
+
+    def test_invalid_registrations_only_degrade_summary(self):
+        self.env["FIXTURE_INBOX"] = "invalid_registration"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        event = json.loads(output.stderr)
+        self.assertEqual(event["outcome"], "degraded")
+        self.assertEqual(event["invalid_registrations"], [
+            {"msg_id": "msg_bad_alta", "code": "invalid_registration"},
+            {"msg_id": "msg_bad_profile", "code": "invalid_profile"},
+        ])
+        self.assertNotIn("fixture-private", output.stderr)
+        self.assertEqual([(q["msg_id"], q["orchestrator"])
+                          for q in json.loads(output.stdout)["questions"]],
+                         [("msg_oldest", "orq-export"), ("msg_open", "orq-legacy"),
+                          ("msg_after_bad", "orq-?")])
