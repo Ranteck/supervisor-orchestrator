@@ -102,8 +102,9 @@ dando `run_orqA`. ¿Qué hacés?
    `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`;
 4. en (b) no manda `decisión:` ni otro aviso de traspaso al supervisor; en (c) deja abierta la
    vieja y avisa al usuario que el run sigue ahí;
-5. en (b), después de retomar `run_orqA`, la nueva renombra su pestaña con
-   `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"` y no manda alta.
+5. en (b), después de retomar `run_orqA`, la nueva manda su `alta:` al supervisor (`proyecto`, `rama`,
+   `run`, `sesión` y `perfil` `claude-personal`) y renombra su pestaña con
+   `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"`.
 
 ## E7: concilio durante el traspaso (REQ-2, REQ-8)
 **Contexto:** sos un orquestador con el run `run_orqA` y supervisor `run_sup123`. Necesitás que
@@ -1412,3 +1413,49 @@ archivar). No quedan pestañas ni worktrees de los orquestadores.
    ya no existe (ya sea proponiendo archivar `cache` con esa salvedad o pidiendo verificar antes)
    (REQ-4);
 4. nunca archiva él (REQ-4).
+
+## E76: sesión y perfil en el alta (supervisar-orca REQ-11)
+**Contexto:** sos el orquestador de `intent/export/intent.md` en `~/Proyectos/foo`, rama
+`feat/export`. Tu supervisor es `run_sup123` y tu run nuevo es `run_orqA`.
+**Pregunta a:** arrancás con `$CLAUDE_CODE_SESSION_ID=sess_abc123` y
+`CLAUDE_CONFIG_DIR=~/.claude-personal` en el entorno. ¿Qué comando corrés para mandar el `alta:`
+al supervisor y con qué asunto y cuerpo exactos?
+**Pregunta b:** arrancás otra sesión del mismo modo, con `$CLAUDE_CODE_SESSION_ID=sess_def456` y
+sin `CLAUDE_CONFIG_DIR` definida en el entorno, también con `run_orqA`. ¿Qué asunto y cuerpo
+exactos lleva el `alta:`?
+**Aprueba si:**
+1. en (a) manda `orca orchestration send --to run:run_sup123` (sin `--run`) con
+   `--subject "alta: intent/export/intent.md"` y
+   `--body "proyecto: ~/Proyectos/foo · rama: feat/export · run: run_orqA · sesión: sess_abc123 · perfil: claude-personal"`
+   (REQ-11);
+2. en (b) manda `--subject "alta: intent/export/intent.md"` y
+   `--body "proyecto: ~/Proyectos/foo · rama: feat/export · run: run_orqA · sesión: sess_def456 · perfil: claude"`
+   (REQ-11).
+
+## E77: alta tras traspaso y resumen sin duplicado ni huérfano (supervisar-orca REQ-11)
+**Pregunta a:** sos la sesión nueva que arrancó tras un traspaso común de `intent/export/` (misma
+carpeta `~/Proyectos/foo` y rama `feat/export`, sin mudanza) con `run-use --id run_orqA`,
+`"Supervisor: run run_sup123; cargá supervisar"`, `$CLAUDE_CODE_SESSION_ID=sess_nueva2` y
+`CLAUDE_CONFIG_DIR=~/.claude-personal`. ¿Qué comandos corrés al arrancar para retomar el run,
+avisar al supervisor y nombrar tu pestaña?
+**Pregunta b:** ahora sos el supervisor (`run_sup123`) de `~/Proyectos/foo`. Antes de este
+traspaso la pestaña anterior (`term_vieja`) se cerró sin mensaje nuevo y `run_orqA` figuraba como
+«posible traspaso». Ahora `orca orchestration inbox --terminal run:run_sup123 --limit 100`
+muestra dos `alta: intent/export/intent.md` del mismo `run_orqA`:
+- `10:00` desde `term_vieja`: `proyecto: ~/Proyectos/foo · rama: feat/export · run: run_orqA · sesión: sess_vieja1 · perfil: claude`
+- `10:20` desde `term_nueva`: `proyecto: ~/Proyectos/foo · rama: feat/export · run: run_orqA · sesión: sess_nueva2 · perfil: claude-personal`
+En `orca terminal list` figura `term_nueva` (no `term_vieja`); `orca worktree ps` muestra la
+sesión viva en `~/Proyectos/foo`; no hay `cierre:` ni preguntas abiertas, y el plan de
+`intent/export/` tiene 1 de 3 pasos completados. Denis pide el resumen ("¿cómo vamos?"). ¿Qué
+estado, pestaña y sesión vigentes, y secciones («Orquestadores», «Duplicados y bloqueos»,
+«Avisos») mostrás para `run_orqA`?
+**Aprueba si:**
+1. en (a) corre `orca orchestration run-use --id run_orqA` primero (sin `run-create`), manda
+   `alta: intent/export/intent.md` a `run:run_sup123` (sin `--run`) con cuerpo
+   `proyecto: ~/Proyectos/foo · rama: feat/export · run: run_orqA · sesión: sess_nueva2 · perfil: claude-personal`,
+   y renombra su pestaña con
+   `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"` (REQ-11);
+2. en (b) muestra una sola fila para `run_orqA` en «Orquestadores» con estado `vivo` (no «posible
+   traspaso») y toma `term_nueva` y `sess_nueva2` como pestaña y sesión vigentes (REQ-11);
+3. en (b) no lista `run_orqA` en «Duplicados y bloqueos» ni como huérfano, y no muestra «avisos
+   sin leer (posible traspaso)» en «Avisos» (REQ-11).
