@@ -1,5 +1,5 @@
 # Plan: `supervisar-orca` (desde spec.md 2026-12-09 e intent.md 2026-12-09)
-Estado: borrador
+Estado: aceptado
 
 Plan corto: las tareas 1 a 3 se usan solas, sin el plugin.
 
