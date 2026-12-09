@@ -40,6 +40,18 @@ Los orígenes son puntos de "Resultado esperado" salvo que se diga otra cosa. In
   Claude Code y un catálogo de Orca, sin submódulos, y cada versión del catálogo nombra una
   versión compatible de cada pieza. Origen: "Cierre del proyecto".
 
+- REQ-11 MUST: Cada alta de orquestador trae su sesión de Claude Code y su perfil (`claude` o
+  `claude-personal`). Toda sesión nueva de orquestador manda alta, también tras un traspaso, y vale
+  la más reciente del run. Origen: "el alta de cada orquestador dice con qué sesión y perfil se
+  retoma".
+- REQ-12 MUST: Un script sin IA ni estado propio arma, desde la CLI de Orca en JSON, el resumen y la
+  lista de preguntas abiertas del supervisor. Con las mismas fuentes da la misma salida, y el
+  supervisor lee solo esa salida. Origen: "un script sin IA arma el resumen y las preguntas
+  abiertas"; intent raíz, Restricciones, "lo que Orca ya guarda se relee de ahí".
+- REQ-13 SHOULD: El resumen suma "Sesiones": por alta sin `cierre:`, su intent, si la pestaña vive
+  y el comando para retomarla (`<perfil> --resume <sesión>` en su carpeta; si falla, sesión nueva
+  con `run-use --id <run>`). Origen: el mismo de REQ-11.
+
 ## Capacidades y escenarios
 ### Panel (REQ-1–4)
 - GIVEN `pregunta:` sin respuesta en los supervisores de dos proyectos · WHEN abro el panel ·
@@ -63,9 +75,25 @@ Los orígenes son puntos de "Resultado esperado" salvo que se diga otra cosa. In
 - GIVEN un supervisor que manda a un run de otro repo · THEN se detecta (e).
 - Rechazo: GIVEN una pestaña trabajando 40 min · THEN no hay despertar.
 
+### Registro y relectura (REQ-11–13)
+- GIVEN un orquestador que arranca · WHEN manda el alta · THEN trae sesión y perfil.
+- GIVEN Orca reiniciado, con dos orquestadores sin cierre y sus pestañas muertas · WHEN pido el
+  resumen · THEN "Sesiones" da el comando para retomar cada uno.
+- GIVEN las mismas bandejas · WHEN corro el script dos veces · THEN da la misma salida y no escribe
+  nada.
+- Rechazo: GIVEN un traspaso con alta nuevo en el mismo run · THEN no figura como duplicado ni
+  como huérfano.
+
 ### Distribución (REQ-9–10)
 - GIVEN una versión del catálogo · WHEN instalo desde el marketplace y desde el catálogo de Orca ·
   THEN obtengo versiones compatibles de las tres piezas.
+
+## Prueba en rama aparte (`feat/supervisar-orca-bot`; solo local, sin push ni merge sin OK)
+- REQ-14 MAY: Los orquestadores escriben a `bot:Supervisor`, y cada `pregunta:` queda como item
+  "Te necesita". Respondido desde la PC o el celular, vuelve con `reply` al run del orquestador.
+  Origen: En revisión (2026-12-09).
+- GIVEN una `pregunta:` de un orquestador · WHEN la respondo en "Te necesita" desde el celular ·
+  THEN la respuesta llega al run del orquestador.
 
 ## Decisiones para aprobar (recomendación de Fable en la opción a)
 - D1 Marca de "ya desperté": a) guardada por el plugin (solo esas claves; roza "sin estado
@@ -90,3 +118,9 @@ Los orígenes son puntos de "Resultado esperado" salvo que se diga otra cosa. In
   `orca-catalog.json`; versión mínima de Orca para `project.list` y `terminal.list`; si
   `terminal.create` dispara eventos de agente.
 - Las fixtures de bandejas reales deben quedar sin datos sensibles.
+- El alta tras un traspaso no tiene que disparar el huérfano de REQ-5(c): el vigía toma el alta más
+  reciente del run.
+- Sin probar: `--resume` de una sesión que murió al apagar la PC.
+- En la rama del bot: ~80k de arranque, rotación solo a pedido de Denis (prueba 6) y nada debe caer
+  en el Home Chat. Arranca sin symlinks: `CLAUDE.md` y skills ya coinciden; si una prueba muestra
+  que faltan, se pide OK.

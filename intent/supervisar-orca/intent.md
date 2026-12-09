@@ -29,6 +29,9 @@ algo "que me vaya avisando como un supervisor de supervisores", de todos mis pro
 - Si la pestaña tiene que moverse, la despierta una vez. Si me espera a mí, despierta al
   supervisor de ese proyecto, que me avisa por el Remote Control desde Claude Code. Sin bot de
   Orca (2026-12-01, aprobado por Denis).
+- El supervisor relee el estado en vez de recordarlo: un script sin IA arma el resumen y las
+  preguntas abiertas desde las fuentes de Orca, y el alta de cada orquestador dice con qué sesión y
+  perfil se retoma.
 - El plugin de Orca vive en su propio repo, `supervisar-orca` (código, tests y README); su intent y su spec quedan
   acá.
 - Cierre del proyecto: `supervisar`, `handoff-clear` y sus hooks en un plugin de
@@ -57,6 +60,10 @@ de cada proyecto.
   supervisores; o ir a uno en particular y "decirle que lance un supervisor en el proyecto tal".
   Falta ver cómo le hablo desde el celular, cuántos tokens gasta y cómo reenvía mis respuestas
   al supervisor de cada proyecto.
+  Se prueba en paralelo, en vez de después del plugin, en la rama `feat/supervisar-orca-bot`: los
+  mensajes de los orquestadores le llegan a `bot:Supervisor` y cada pregunta queda como "Te
+  necesita". La rama es solo local: nunca se pushea, ni con un OK de push de la línea principal,
+  "dado que es algo que puede regresar". No se mergea sin otro OK.
 
 ## Cambios
 2026-12-01: plugin solo, sin bot de Orca: el bot gasta tokens por cada despertar y el aviso al
@@ -80,3 +87,10 @@ restricción "solo este borrador; no se abre orquestador". El intent pasa de
 `intent/bot-supervisores/` a `intent/supervisar-orca/` porque desde el 2026-12-01 describe el
 plugin y no un bot. El supervisor de supervisores fuera de la PC sigue en revisión, para después
 del plugin. Aprobado por Denis.
+2026-12-09: se suman el script que relee las fuentes de Orca y el registro de sesión y perfil en el
+alta, porque tras reiniciar Orca nadie retomó su conversación y recordar le gasta tokens al
+supervisor ("me iría con el script que relea esa base de datos"). El bot como supervisor queda
+fuera de esta rama porque su perfil no carga `rules/`, `settings.json` ni la memoria de
+`claude-personal` (`arquitectura.md`), y se prueba aparte: "si existe y anda como bot, pero como
+supervisor estaría bueno que le lleguen los mensajes. Igual eso en otra branch por las dudas".
+Aprobado por Denis.
