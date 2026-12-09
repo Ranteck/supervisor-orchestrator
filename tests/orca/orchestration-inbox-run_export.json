@@ -1,0 +1,24 @@
+{
+  "id": "fixture",
+  "ok": true,
+  "result": {
+    "messages": [
+      {
+        "id": "msg_re_a",
+        "created_at": "2026-01-02T12:15:00Z",
+        "subject": "Re: pregunta: ¿Se publica?",
+        "body": "Sí",
+        "from_handle": "term_sup",
+        "thread_id": "msg_reply"
+      },
+      {
+        "id": "msg_re_b",
+        "created_at": "2026-01-02T12:16:00Z",
+        "subject": "Re: pregunta: ¿Lo aprobás?",
+        "body": "Sí",
+        "from_handle": "term_sup",
+        "thread_id": "msg_conflict"
+      }
+    ]
+  }
+}

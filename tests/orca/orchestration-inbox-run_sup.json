@@ -1,0 +1,120 @@
+{
+  "id": "fixture",
+  "ok": true,
+  "result": {
+    "messages": [
+      {
+        "id": "msg_ignore",
+        "created_at": "2026-01-02T12:14:00Z",
+        "subject": "idea de ejecución",
+        "body": "sin pregunta",
+        "from_handle": "term_sup",
+        "thread_id": null
+      },
+      {
+        "id": "msg_decision_b",
+        "created_at": "2026-01-02T12:13:00Z",
+        "subject": "decisión: msg_conflict",
+        "body": "No",
+        "from_handle": "term_new",
+        "thread_id": null
+      },
+      {
+        "id": "msg_decision_a",
+        "created_at": "2026-01-02T12:12:00Z",
+        "subject": "decisión: msg_decided",
+        "body": "Sí",
+        "from_handle": "term_new",
+        "thread_id": null
+      },
+      {
+        "id": "msg_alta_11",
+        "created_at": "2026-01-02T12:11:00Z",
+        "subject": "alta: intent/export/intent.md",
+        "body": "proyecto: $REPO/export · rama: feat/export · run: run_export · sesión: session-new · perfil: claude-personal",
+        "from_handle": "term_new",
+        "thread_id": null
+      },
+      {
+        "id": "msg_closed",
+        "created_at": "2026-01-02T12:10:00Z",
+        "subject": "cierre: intent/closed/intent.md",
+        "body": "resultado: terminado · abc123",
+        "from_handle": "term_closed",
+        "thread_id": null
+      },
+      {
+        "id": "msg_closed_q",
+        "created_at": "2026-01-02T12:09:00Z",
+        "subject": "pregunta: ¿Se cierra?",
+        "body": "",
+        "from_handle": "term_closed",
+        "thread_id": null
+      },
+      {
+        "id": "msg_alta_8",
+        "created_at": "2026-01-02T12:08:00Z",
+        "subject": "alta: intent/closed/intent.md",
+        "body": "proyecto: $REPO/closed · rama: feat/closed · run: run_closed",
+        "from_handle": "term_closed",
+        "thread_id": null
+      },
+      {
+        "id": "msg_open",
+        "created_at": "2026-01-02T12:07:00Z",
+        "subject": "pregunta: ¿Qué sigue?",
+        "body": "opciones: a) esperar",
+        "from_handle": "term_legacy",
+        "thread_id": null
+      },
+      {
+        "id": "msg_alta_6",
+        "created_at": "2026-01-02T12:06:00Z",
+        "subject": "alta: intent/legacy/intent.md",
+        "body": "proyecto: $REPO/legacy · rama: feat/legacy · run: run_legacy",
+        "from_handle": "term_legacy",
+        "thread_id": null
+      },
+      {
+        "id": "msg_conflict",
+        "created_at": "2026-01-02T12:05:00Z",
+        "subject": "pregunta: ¿Lo aprobás?",
+        "body": "",
+        "from_handle": "term_old",
+        "thread_id": null
+      },
+      {
+        "id": "msg_decided",
+        "created_at": "2026-01-02T12:04:00Z",
+        "subject": "pregunta: ¿Se archiva?",
+        "body": "",
+        "from_handle": "term_old",
+        "thread_id": null
+      },
+      {
+        "id": "msg_reply",
+        "created_at": "2026-01-02T12:03:00Z",
+        "subject": "pregunta: ¿Se publica?",
+        "body": "",
+        "from_handle": "term_old",
+        "thread_id": null
+      },
+      {
+        "id": "msg_oldest",
+        "created_at": "2026-01-02T12:02:00Z",
+        "subject": "pregunta: ¿Qué formato?",
+        "body": "opciones: a) CSV, b) JSON · contexto: intent",
+        "from_handle": "term_old",
+        "thread_id": null
+      },
+      {
+        "id": "msg_alta_1",
+        "created_at": "2026-01-02T12:01:00Z",
+        "subject": "alta: intent/export/intent.md",
+        "body": "proyecto: $REPO/export · rama: feat/export · run: run_export · sesión: session-old · perfil: claude",
+        "from_handle": "term_old",
+        "thread_id": null
+      }
+    ]
+  }
+}

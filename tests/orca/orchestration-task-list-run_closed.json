@@ -1,0 +1,32 @@
+{
+  "id": "fixture",
+  "ok": true,
+  "result": {
+    "tasks": [
+      {
+        "id": "task_1",
+        "created_at": "2026-01-02T13:01:00Z",
+        "task_title": "paso 1: diseño",
+        "status": "completed",
+        "parent_id": null,
+        "result": null
+      },
+      {
+        "id": "task_2",
+        "created_at": "2026-01-02T13:02:00Z",
+        "task_title": "prueba final",
+        "status": "failed",
+        "parent_id": null,
+        "result": null
+      },
+      {
+        "id": "task_3",
+        "created_at": "2026-01-02T13:03:00Z",
+        "task_title": "prueba final",
+        "status": "completed",
+        "parent_id": null,
+        "result": "{\"body\":\"prueba final: aprueba · commit abc123def\\n- unittest: OK\"}"
+      }
+    ]
+  }
+}

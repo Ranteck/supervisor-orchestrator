@@ -1,15 +1,19 @@
 # Estado de <proyecto>: <AAAA-MM-DD HH:MM>
 
+## Preguntas abiertas
+1. `<msg_id>` (<orquestador>) · <pregunta> · <opciones>
+
+## Conflictos
+- `<msg_id>` (<orquestador>) · <pregunta> · supervisor: <a> · pestaña: <b>. ¿Cuál vale?
+
 ## Orquestadores
 | Run | Intent | Rama | Avance | Estado |
 | --- | --- | --- | --- | --- |
 | <run> | <ruta> | <rama> | <aceptados>/<total> · <n> bloqueados · prueba final: falla · sin plan · no verificable | vivo · posible traspaso · sin sesiones y sin cierre · terminado · sin verificar · no verificable · abandonado |
 
-## Preguntas abiertas
-- `<msg_id>` (<run>): <pregunta>
-
-## Conflictos
-- `<msg_id>` (<run>): en el supervisor "<a>", en la pestaña "<b>". ¿Cuál vale?
+## Sesiones
+- `<run>` (<intent>) · pestaña <viva o ausente> · en `<carpeta>`: `<perfil> --resume <sesión>`
+- `<run>` (<intent>) · pestaña <viva o ausente> · en `<carpeta>`: `orca orchestration run-use --id <run>` en sesión nueva
 
 ## Duplicados y bloqueos
 - <runs> sobre <el mismo intent, o la misma rama>

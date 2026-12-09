@@ -1,0 +1,10 @@
+[
+  {"id": "msg_no_alta", "created_at": "2026-01-02T12:20:00Z", "subject": "pregunta: ¿Sin alta?", "from_handle": "term_unknown", "to_handle": "run:run_sup", "body": "", "thread_id": null},
+  {"id": "msg_lost_alta", "created_at": "2026-01-02T12:21:00Z", "subject": "alta: intent/lost/intent.md", "from_handle": "term_lost", "to_handle": "run:run_sup", "body": "proyecto: $REPO/lost · rama: feat/lost · run: run_lost", "thread_id": null},
+  {"id": "msg_lost_question", "created_at": "2026-01-02T12:22:00Z", "subject": "pregunta: ¿Run perdido?", "from_handle": "term_lost", "to_handle": "run:run_sup", "body": "", "thread_id": null},
+  {"id": "msg_no_reply", "created_at": "2026-01-02T12:23:00Z", "subject": "pregunta: ¿Sigue abierta?", "from_handle": "term_unknown", "to_handle": "run:run_sup", "body": "", "thread_id": null},
+  {"id": "msg_global_reply", "created_at": "2026-01-02T12:24:00Z", "subject": "Re: ¿Sin alta?", "from_handle": "term_sup", "to_handle": "run:run_other", "body": "Sí", "thread_id": "msg_no_alta"},
+  {"id": "msg_lost_reply", "created_at": "2026-01-02T12:25:00Z", "subject": "Re: ¿Run perdido?", "from_handle": "term_sup", "to_handle": "term_gone", "body": "Sí", "thread_id": "msg_lost_question"},
+  {"id": "msg_unrelated", "created_at": "2026-01-02T12:26:00Z", "subject": "nota", "from_handle": "term_sup", "to_handle": "term_gone", "body": "Sí", "thread_id": "msg_no_reply"},
+  {"id": "msg_foreign_question", "created_at": "2026-01-02T12:27:00Z", "subject": "pregunta: ¿De otro proyecto?", "from_handle": "term_unknown", "to_handle": "run:run_other", "body": "", "thread_id": null}
+]
