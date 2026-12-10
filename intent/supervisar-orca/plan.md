@@ -73,6 +73,14 @@ local: nunca se pushea ni se mergea sin OK. El supervisor del repo pasa a ser `b
 cada `pregunta:` se vuelve un item "Te necesita" con `reply` al run. Sin symlinks de configuración
 salvo con OK.
 
+### Tarea 9: orquestador caído e instalación (REQ-5(f), REQ-6, REQ-11; enmienda 2026-12-10)
+- (a) `caidos` en `estado --json` con sus tests; lectura en `fuentes.ts`, `protocol.ts`, panel y
+  vigía, con un test sin eventos ni pedidos del panel. En `SKILL.md`, ante un caído el supervisor
+  propone `orca terminal create --worktree path:<worktree> --command "<perfil> --resume
+  <sesión>"` y espera el OK de Denis.
+- (b) Instalar el plugin en la Orca de Denis desde `~/Proyectos/supervisar-orca` con `dryRun`
+  activado y verificarlo con `orca plugin list`.
+
 ## Riesgos
 - Cambiar `SKILL.md` puede romper escenarios que hoy pasan: la tarea 3 los vuelve a correr.
 - La API de plugins de Orca cambia seguido: la tarea 4 va antes de escribir código del plugin.

@@ -7,7 +7,8 @@ Los orígenes son puntos de "Resultado esperado" salvo que se diga otra cosa. In
 ## Requisitos
 - REQ-1 MUST: Un panel en la barra lateral de Orca lista las preguntas sin respuesta de los
   supervisores de todos los proyectos, con proyecto, orquestador, pregunta, opciones y desde
-  cuándo espera. Origen: "Panel en la barra lateral de Orca con las preguntas sin respuesta de
+  cuándo espera, y los orquestadores caídos de REQ-5(f) como «pestaña registrada ausente», con
+  run, sesión, perfil y antigüedad. Origen: "Panel en la barra lateral de Orca con las preguntas sin respuesta de
   todos los supervisores".
 - REQ-2 MUST: Una pregunta deja el panel cuando la bandeja tiene su respuesta (`reply` del
   supervisor o `decisión:` del orquestador) o un `cierre:` posterior de su orquestador. Dos
@@ -22,11 +23,18 @@ Los orígenes son puntos de "Resultado esperado" salvo que se diga otra cosa. In
   reacciona a `agent.status.changed` y programa solo el aviso del próximo vencimiento. Detecta: (a) pestaña en espera ≥ umbral (15 min por defecto);
   (b) dos supervisores vivos en un repo; (c) orquestador huérfano; (d) supervisor que tras un
   traspaso no recibe lo del anterior, o dos que responden lo mismo; (e) supervisores de distintos
-  proyectos que se escriben. Origen: "Vigía sin IA … escucha `agent.status.changed` … en vez de un
+  proyectos que se escriben; (f) orquestador caído: el alta más reciente de un run dirigida al
+  supervisor vigente, sin `cierre:` posterior de ese run, cuyo remitente no está en
+  `terminal.list` y sin otra sesión viva en el worktree del alta. (f) se calcula solo en
+  `estado --json` (lista `caidos`: run, id y fecha del alta, sesión, perfil, worktree y último
+  estado de `worktree ps`); el panel y el vigía la leen de ahí, y (a) y (c) siguen exigiendo
+  pestaña viva. Origen: "Vigía sin IA … escucha `agent.status.changed` … en vez de un
   timer".
 - REQ-6 MUST: Si la pestaña tiene que moverse, el vigía la despierta una vez por causa. Si me
   espera a mí, despierta una vez al supervisor de ese proyecto. El texto dice la condición y su
-  evidencia, y nada más. Origen: "la despierta una vez. Si me espera a mí, despierta al
+  evidencia, y nada más. Para (f) despierta una vez al supervisor si está vivo, con clave
+  `(f, run, id del alta)` y texto con run, sesión y perfil; si el supervisor también cayó, queda
+  solo el aviso del panel. Origen: "la despierta una vez. Si me espera a mí, despierta al
   supervisor".
 - REQ-7 MUST: El vigía no responde preguntas ni ejecuta acciones, y nunca escribe en una pestaña
   que trabaja o muestra un diálogo; en ese caso despierta al supervisor. Origen: intent raíz,
@@ -42,7 +50,9 @@ Los orígenes son puntos de "Resultado esperado" salvo que se diga otra cosa. In
 
 - REQ-11 MUST: Cada alta de orquestador trae su sesión de Claude Code y su perfil (`claude` o
   `claude-personal`). Toda sesión nueva de orquestador manda alta, también tras un traspaso, y vale
-  la más reciente del run. Origen: "el alta de cada orquestador dice con qué sesión y perfil se
+  la más reciente del run. `estado` y el plugin validan la sesión (`^[A-Za-z0-9_-]{1,110}$`) y el
+  perfil antes de usarlos en un texto o un comando; un alta sin esos datos se muestra «sin
+  sesión» y la skill propone `orca orchestration run-use --id <run>`. Origen: "el alta de cada orquestador dice con qué sesión y perfil se
   retoma".
 - REQ-12 MUST: Un script sin IA ni estado propio arma, desde la CLI de Orca en JSON, el resumen y la
   lista de preguntas abiertas del supervisor. Con las mismas fuentes da la misma salida, y el
@@ -74,6 +84,14 @@ Los orígenes son puntos de "Resultado esperado" salvo que se diga otra cosa. In
   THEN se marca como huérfano.
 - GIVEN un supervisor que manda a un run de otro repo · THEN se detecta (e).
 - Rechazo: GIVEN una pestaña trabajando 40 min · THEN no hay despertar.
+- GIVEN un alta sin `cierre:`, sin su pestaña y sin otra sesión en su worktree, con el supervisor
+  vivo · THEN el panel la muestra y el supervisor recibe un despertar con run, sesión y perfil; a
+  los 30 min no recibe otro. Con el supervisor también caído · THEN solo el panel.
+- GIVEN Orca recién abierto tras un reinicio, sin eventos de agente · THEN el aviso de (f)
+  aparece en la primera lectura.
+- Rechazo: GIVEN un run con un alta más reciente desde una pestaña viva (traspaso o `--resume`),
+  o con `cierre:` · THEN no hay aviso de (f).
+- GIVEN una sesión con caracteres fuera del formato · THEN no se copia a ningún texto.
 
 ### Registro y relectura (REQ-11–13)
 - GIVEN un orquestador que arranca · WHEN manda el alta · THEN trae sesión y perfil.
@@ -120,7 +138,10 @@ Los orígenes son puntos de "Resultado esperado" salvo que se diga otra cosa. In
 - Las fixtures de bandejas reales deben quedar sin datos sensibles.
 - El alta tras un traspaso no tiene que disparar el huérfano de REQ-5(c): el vigía toma el alta más
   reciente del run.
-- Sin probar: `--resume` de una sesión que murió al apagar la PC.
+- `--resume` de una sesión que murió al reiniciar la PC funciona (2026-12-10, con otro handle).
+- Riesgos aceptados de (f): una pestaña cerrada a mano sin `cierre:` figura como caída hasta el
+  cierre; un traspaso lento entre worktrees puede dar un aviso único; con lecturas truncadas al
+  arrancar, el vigía reintenta en la próxima lectura.
 - En la rama del bot: ~80k de arranque, rotación solo a pedido de Denis (prueba 6) y nada debe caer
   en el Home Chat. Arranca sin symlinks: `CLAUDE.md` y skills ya coinciden; si una prueba muestra
   que faltan, se pide OK.

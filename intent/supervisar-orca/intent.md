@@ -25,7 +25,10 @@ algo "que me vaya avisando como un supervisor de supervisores", de todos mis pro
     - un orquestador huérfano (la pestaña vieja sigue viva o reporta al supervisor viejo);
     - tras un traspaso, un supervisor que no recibe lo del anterior, o dos que responden lo
       mismo;
-    - supervisores de distintos proyectos que se escriben entre sí.
+    - supervisores de distintos proyectos que se escriben entre sí;
+    - un orquestador caído: su última alta no tiene cierre y no queda ni su pestaña ni otra
+      sesión viva en su worktree (por ejemplo, tras reiniciar la PC). El supervisor propone
+      retomarlo con `--resume` y yo apruebo.
 - Si la pestaña tiene que moverse, la despierta una vez. Si me espera a mí, despierta al
   supervisor de ese proyecto, que me avisa por el Remote Control desde Claude Code. Sin bot de
   Orca (2026-12-01, aprobado por Denis).
@@ -94,3 +97,5 @@ fuera de esta rama porque su perfil no carga `rules/`, `settings.json` ni la mem
 `claude-personal` (`arquitectura.md`), y se prueba aparte: "si existe y anda como bot, pero como
 supervisor estaría bueno que le lleguen los mensajes. Igual eso en otra branch por las dudas".
 Aprobado por Denis.
+2026-12-10: el vigía detecta orquestadores caídos, porque tras un reinicio de la PC murieron tres
+y nadie lo vio. Aprobado por Denis.
