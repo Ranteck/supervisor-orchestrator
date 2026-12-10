@@ -211,8 +211,11 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
 
 ## Contexto
 
-Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré
-`python3 ~/.claude/skills/handoff-clear/scripts/contexto`. Mientras esperás el OK de «¿Cierro esta
+Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré `python3` con el
+script `skills/handoff-clear/scripts/contexto` dentro del `installPath` del plugin habilitado
+`handoff-clear@supervisar`. Consultá `claude plugin list --json` con el mismo perfil de esta
+sesión. Si todavía usás la instalación por symlink, la ruta es
+`~/.claude/skills/handoff-clear/scripts/contexto`. Mientras esperás el OK de «¿Cierro esta
 pestaña?» del paso 6, no propongas el traspaso. Desde 40 %, el orquestador propone el traspaso
 (con supervisor, según el paso 5; sin él, con `handoff-clear`). Desde 30 %, el supervisor propone
 el traspaso con `handoff-clear`, pasa nombre de sesión `sup-<repo>`, su run como la orquestación

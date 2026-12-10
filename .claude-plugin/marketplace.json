@@ -1,0 +1,23 @@
+{
+  "name": "supervisar",
+  "description": "Claude Code skills for Orca supervision and handoffs.",
+  "owner": {
+    "name": "Ranteck"
+  },
+  "plugins": [
+    {
+      "name": "supervisar",
+      "version": "0.1.0",
+      "source": "./"
+    },
+    {
+      "name": "handoff-clear",
+      "version": "0.1.0",
+      "source": {
+        "source": "github",
+        "repo": "Ranteck/handoff-clear",
+        "sha": "b9f922f48ac78e4a8feb4454c44014e2d9f30c64"
+      }
+    }
+  ]
+}

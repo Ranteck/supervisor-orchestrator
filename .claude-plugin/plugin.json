@@ -1,0 +1,6 @@
+{
+  "name": "supervisar",
+  "version": "0.1.0",
+  "description": "Supervise project orchestration in Orca.",
+  "author": { "name": "Ranteck" }
+}

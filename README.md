@@ -125,21 +125,54 @@ Two skills complete the scheme:
   mechanical changes and checks to cheaper subagents.
 - [ai-native-sdlc](https://github.com/Ranteck/ai-native-sdlc): the `intent` → `spec` → `plan`
   chain and the closing review against the intent.
-- `supervisar-orca` *(planned)*: an Orca plugin for the supervisor workflow.
+- `supervisar-orca`: an Orca plugin for the supervisor workflow.
 
 ## Installation
 
-Requirements: Claude Code, Orca, [handoff-clear](https://github.com/Ranteck/handoff-clear)
-installed at `~/.claude/skills/handoff-clear` (supervisar uses its `contexto` script), and
-projects in git repos. [ai-native-sdlc](https://github.com/Ranteck/ai-native-sdlc) is
-recommended.
+Use Claude Code and Orca in a Git project. [ai-native-sdlc](https://github.com/Ranteck/ai-native-sdlc)
+is recommended for the intent workflow.
+
+After publication, run these commands with the Claude Code executable for each profile you
+use, for example `claude` or `claude-personal`.
 
 ```bash
-git clone https://github.com/Ranteck/supervisor-orchestrator.git ~/Proyectos/skills/supervisar
-ln -s ~/Proyectos/skills/supervisar/skills/supervisar ~/.claude/skills/supervisar
+claude plugin marketplace add Ranteck/supervisor-orchestrator
+claude plugin install supervisar@supervisar
+claude plugin install handoff-clear@supervisar
 ```
 
-To check it, the skill list of a new Claude Code session must show `supervisar`.
+Open a new session and check for `/supervisar:supervisar` and `/handoff-clear:handoff-clear`.
+These plugins replace the per-profile skill symlinks. Remove those links when you're ready
+to migrate.
+
+Add the Orca catalog and install its qualified plugin ID.
+
+```bash
+orca plugin catalog add Ranteck/supervisor-orchestrator --json
+orca plugin install ranteck.supervisar-orca --json
+```
+
+Review the source and access Orca reports for each command. To approve, rerun the exact
+command Orca returns with its fingerprint. If more than one catalog lists the plugin, use
+`--catalog` with the registered catalog ID from `orca plugin catalog list --json`.
+
+In Orca's plugin settings, set **Ruta de la skill supervisar** to the installed
+`supervisar@supervisar` plugin's `installPath` plus `/skills/supervisar`. Get the path with
+`claude plugin list --json` using the same profile you installed into. Update this path
+after an upgrade that changes the install directory.
+
+### Release compatibility
+
+The three pieces share one version for each coordinated release. The initial set is
+`supervisar` **0.1.0**, `handoff-clear` **0.1.0**, and `supervisar-orca` **0.1.0**.
+The first ships inside the marketplace checkout, the second is pinned by Git SHA in
+`.claude-plugin/marketplace.json`, and the third is pinned by Git SHA and content hash in
+`orca-catalog.json`. Update both catalogs together when shipping a new set.
+
+`python3 -m unittest discover tests` checks the pins against local Git objects. By
+default it uses the sibling projects `~/Proyectos/handoff-clear` and
+`~/Proyectos/supervisar-orca`. Set `HANDOFF_CLEAR_REPO` and `SUPERVISAR_ORCA_REPO`
+to use other checkouts containing the pinned commits.
 
 ## Usage
 
