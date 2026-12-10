@@ -2,7 +2,7 @@
 """Relee el estado del supervisor desde Orca."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 import logging
 import os
@@ -94,12 +94,15 @@ def identify(messages):
     mixed = defaultdict(set)
     senders = {}
     invalid = []
+    latest_alta = {}
     for msg in messages:
         kind, _, value = msg["subject"].partition(": ")
         handle = msg["from_handle"]
         if kind == "alta":
             data = fields(msg["body"])
             run_id = data.get("run", "")
+            if re.fullmatch(r"run_[\w-]+", run_id):
+                latest_alta[run_id] = msg
             path = Path(data.get("proyecto", ""))
             intent = PurePosixPath(value)
             if (not re.fullmatch(r"run_[\w-]+", run_id) or not data.get("rama")
@@ -108,19 +111,22 @@ def identify(messages):
                     or ".." in intent.parts):
                 invalid.append(dict(msg_id=msg["id"], code="invalid_registration"))
                 continue
-            if data.get("sesión") and data.get("perfil") not in {"claude", "claude-personal"}:
+            if "perfil" in data and data["perfil"] not in {"claude", "claude-personal"}:
                 invalid.append(dict(msg_id=msg["id"], code="invalid_profile"))
-                continue
+                data.pop("perfil")
+            if "sesión" in data and not re.fullmatch(r"[A-Za-z0-9_-]{1,110}", data["sesión"]):
+                invalid.append(dict(msg_id=msg["id"], code="invalid_session"))
+                data.pop("sesión")
             mixed[run_id].add(value)
             by_handle[handle] = run_id
-            registrations[run_id] = (value, path.resolve(), data)
+            registrations[run_id] = (value, path.resolve(), data, msg)
         run_id = by_handle.get(handle)
         if run_id:
             senders[msg["id"]] = run_id
             last_message[run_id] = handle
             if kind == "cierre" and value == registrations[run_id][0]:
                 closures[run_id] = msg
-    return registrations, closures, last_message, senders, mixed, invalid
+    return registrations, closures, last_message, senders, mixed, invalid, latest_alta
 
 
 def questions(messages, replies, registrations, closures, senders, project):
@@ -178,6 +184,10 @@ def questions(messages, replies, registrations, closures, senders, project):
     return opened, conflicts
 
 
+def open_status(live, has_sessions):
+    return "vivo" if live else "posible traspaso" if has_sessions else "sin sesiones y sin cierre"
+
+
 def task_status(tasks, closure, live, has_sessions):
     if tasks is None:
         state = ("abandonado" if closure and closure["body"].startswith("resultado: abandonado")
@@ -203,9 +213,7 @@ def task_status(tasks, closure, live, has_sessions):
     if final and final["status"] == "failed":
         progress += " · prueba final: falla"
     if not closure:
-        status = ("vivo" if live else "posible traspaso" if has_sessions
-                  else "sin sesiones y sin cierre")
-        return progress, status, blocked
+        return progress, open_status(live, has_sessions), blocked
     outcome, _, commit = closure["body"].removeprefix("resultado: ").partition(" · ")
     if outcome == "abandonado":
         return progress, "abandonado", blocked
@@ -266,15 +274,23 @@ def snapshot():
         raise ReadError("leer run", "invalid_run", "supervisar/run no contiene un run válido")
     mail = inbox()
     messages = [msg for msg in mail if msg["to_handle"] == f"run:{supervisor}"]
-    registered, closed, latest, senders, mixed, invalid = identify(messages)
+    registered, closed, latest, senders, mixed, invalid, _ = identify(messages)
+    _, global_closures, _, global_senders, _, _, latest_alta = identify(mail)
+    historical_closures = defaultdict(list)
+    for msg in messages:
+        kind, _, intent = msg["subject"].partition(": ")
+        if (kind == "cierre" and msg["id"] not in global_senders and
+                re.fullmatch(r"resultado: terminado · (?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", msg["body"])):
+            historical_closures[intent].append(msg)
     opened, conflicts = questions(messages, mail, registered, closed, senders, root.name)
     worktrees = orca_rows("worktree", "ps", "--limit", "10000", key="worktrees")
-    terminals = orca_rows("terminal", "list", "--limit", "10000", key="terminals")
+    terminal_rows = orca_rows("terminal", "list", "--limit", "10000", key="terminals")
+    live_handles = {row["handle"] for row in terminal_rows}
     paths = {Path(line).resolve() for field in git("worktree", "list", "--porcelain", "-z").split("\0")
              if (line := field.removeprefix("worktree ")) != field}
     worktrees = {Path(row["path"]).resolve(): row for row in worktrees}
     terminals = {row["handle"]: Path(row["worktreePath"]).resolve()
-                 for row in terminals if row.get("worktreePath")}
+                 for row in terminal_rows if row.get("worktreePath")}
     registered_terminal = common / "supervisar/terminal"
     supervisor_handle = (registered_terminal.read_text(encoding="utf-8").strip()
                          if registered_terminal.exists() else "")
@@ -282,7 +298,7 @@ def snapshot():
     stamp = messages[-1]["created_at"] if messages else None
     report = {
         "project": root.name, "as_of": stamp, "questions": opened, "conflicts": conflicts,
-        "orchestrators": [], "sessions": [], "duplicates_and_blocks": [],
+        "orchestrators": [], "sessions": [], "caidos": [], "duplicates_and_blocks": [],
         "notices": [], "close_candidates": [], "proposals": [],
     }
     groups = defaultdict(list)
@@ -290,8 +306,9 @@ def snapshot():
     close_candidates = {}
     active = {latest[run_id] for run_id in registered.keys() - closed.keys()}
     active_paths = {registered[run_id][1] for run_id in registered.keys() - closed.keys()}
+    intent_counts = Counter(value[0] for value in registered.values())
     unreadable = 0
-    for run_id, (intent, path, data) in sorted(registered.items()):
+    for run_id, (intent, path, data, alta) in sorted(registered.items()):
         groups["intent", intent].append(run_id)
         groups["rama", data["rama"]].append(run_id)
         tasks = orca_rows("orchestration", "task-list", "--run", run_id, "--full",
@@ -300,6 +317,21 @@ def snapshot():
         live = path in paths and terminals.get(terminal) == path
         tree = worktrees.get(path)
         has_sessions = bool(tree and tree["liveTerminalCount"]) or path in terminals.values()
+        session, profile = data.get("sesión"), data.get("perfil")
+        closure = global_closures.get(run_id)
+        # A newer malformed alta may be a resume; only its own registration can diagnose a fall.
+        if (latest_alta[run_id] == alta and
+                (closure is None or order(closure) <= order(alta)) and
+                open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"):
+            # Legacy handoffs could close without registering the new handle.
+            verified_close = intent_counts[intent] == 1 and any(
+                order(msg) > order(alta) and task_status(tasks, msg, False, False)[1] == "terminado"
+                for msg in historical_closures[intent]
+            )
+            if not verified_close:
+                report["caidos"].append(dict(run=run_id, msg_id=alta["id"], created_at=alta["created_at"],
+                                             session=session, profile=profile, worktree=str(path),
+                                             status=tree.get("status") if tree else None))
         progress, status, blocks = task_status(tasks, closed.get(run_id), live, has_sessions)
         report["duplicates_and_blocks"].extend(f"{run_id} · {title}" for title in blocks)
         mixed_intents = mixed[run_id]
@@ -312,12 +344,12 @@ def snapshot():
                 "progress": progress, "status": status,
             })
         if run_id not in closed:
-            session = data.get("sesión")
-            command = (shlex.join([data["perfil"], "--resume", session]) if session
+            resumable = bool(session and profile)
+            command = (shlex.join([profile, "--resume", session]) if resumable
                        else shlex.join(["orca", "orchestration", "run-use", "--id", run_id]))
             report["sessions"].append(dict(run=run_id, intent=intent, live=live,
                                            directory=str(path), command=command,
-                                           new_session=not bool(session)))
+                                           new_session=not resumable))
         if live and terminal not in own_handles:
             notice_targets[terminal].add(intent)
         elif not live and run_id not in closed and has_sessions:
@@ -380,8 +412,13 @@ def markdown(report):
     section("Sesiones", [
         f"- `{row['run']}` ({row['intent']}) · pestaña {'viva' if row['live'] else 'ausente'}"
         f" · en `{row['directory']}`: `{row['command']}`"
-        f"{' en sesión nueva' if row['new_session'] else ''}"
+        f"{' · sin sesión' if row['new_session'] else ''}"
         for row in report["sessions"]
+    ])
+    section("Orquestadores caídos", [
+        f"- `{row['run']}` · pestaña registrada ausente · en `{row['worktree']}`"
+        f" · {row['profile'] + ' ' + row['session'] if row['session'] and row['profile'] else 'sin sesión'}"
+        for row in report["caidos"]
     ])
     section("Duplicados y bloqueos", [f"- {item}" for item in report["duplicates_and_blocks"]])
     section("Avisos", [f"- {item}" for item in report["notices"]])
@@ -422,7 +459,7 @@ def main():
     degraded = bool(unreadable or invalid)
     event.update(outcome="degraded" if degraded else "success",
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
-                 conflicts=len(report["conflicts"]), unreadable_notices=unreadable)
+                 conflicts=len(report["conflicts"]), caidos=len(report["caidos"]), unreadable_notices=unreadable)
     if unreadable:
         event.update(operation="orca terminal read", code="unreadable_notice")
     if invalid:

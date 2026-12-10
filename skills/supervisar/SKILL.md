@@ -47,6 +47,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    valen para la última lista que mostraste: si el usuario responde sobre una anterior, o hubo
    traspaso, confirmá a qué `msg_id` va cada respuesta. Antes de cada `reply`, verificá que siga
    abierta; si ya tiene otra respuesta, mostrá las dos y preguntá.
+   Si `estado` lista un caído (releelo si llega `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<perfil> --resume <sesión>"`
+   (o `orca orchestration run-use --id <run>` en una sesión nueva si dice «sin sesión»). Esperá el OK explícito de Denis para retomarlo.
 4. **Resumen, a pedido:** corré `python3 <carpeta de esta skill>/scripts/estado` y mostrá su
    salida, aplicando a sus preguntas abiertas la búsqueda y conflictos del paso 3. Si `estado`
    sale con error, avisale al usuario con su mensaje y no armes el resumen ni la lista a mano.

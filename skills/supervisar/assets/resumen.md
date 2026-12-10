@@ -13,7 +13,10 @@
 
 ## Sesiones
 - `<run>` (<intent>) · pestaña <viva o ausente> · en `<carpeta>`: `<perfil> --resume <sesión>`
-- `<run>` (<intent>) · pestaña <viva o ausente> · en `<carpeta>`: `orca orchestration run-use --id <run>` en sesión nueva
+- `<run>` (<intent>) · pestaña <viva o ausente> · en `<carpeta>`: `orca orchestration run-use --id <run>` · sin sesión
+
+## Orquestadores caídos
+- `<run>` · pestaña registrada ausente · en `<worktree>` · <perfil y sesión, o sin sesión>
 
 ## Duplicados y bloqueos
 - <runs> sobre <el mismo intent, o la misma rama>

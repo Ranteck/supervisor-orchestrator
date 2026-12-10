@@ -33,6 +33,22 @@ if name == "orchestration-inbox":
         )
     elif scenario in {"threads", "replacements", "invalid_registration"}:
         messages.extend(json.loads((base / f"{scenario}.json").read_text()))
+    elif scenario and scenario.startswith("caidos"):
+        for row in messages:
+            if row["id"] == "msg_alta_11":
+                alta = row
+                alta["body"] += " · sesión: bad/session"
+        if scenario == "caidos_other_supervisor":
+            messages.append(dict(alta, id="msg_other", created_at="2026-01-02T12:18:00Z",
+                                 to_handle="run:run_other"))
+        if scenario == "caidos_invalid_latest":
+            messages.append(dict(alta, id="msg_invalid", created_at="2026-01-02T12:18:00Z",
+                                 subject="alta: export"))
+        if scenario in {"caidos_verified_closure", "caidos_mismatched_closure"}:
+            commit = ("a" if scenario == "caidos_verified_closure" else "b") * 40
+            messages.append(dict(id="msg_historical_close", created_at="2026-01-02T12:18:00Z",
+                                 subject="cierre: intent/export/intent.md", from_handle="term_handoff",
+                                 to_handle="run:run_sup", body=f"resultado: terminado · {commit}"))
     if "--terminal" in args:
         recipient = args[args.index("--terminal") + 1]
         messages = [row for row in messages if row["to_handle"] == recipient]
@@ -50,4 +66,20 @@ if name == "terminal-read-term_new":
 else:
     fixture = base / f"{name}.json"
 
-print(fixture.read_text().replace("$REPO", os.environ["FIXTURE_REPO"]))
+payload = fixture.read_text().replace("$REPO", os.environ["FIXTURE_REPO"])
+scenario = os.environ.get("FIXTURE_INBOX", "")
+if scenario in {"caidos_verified_closure", "caidos_mismatched_closure"} and name == "orchestration-task-list-run_export":
+    data = json.loads(payload)
+    data["result"]["tasks"].append(dict(id="task_final", created_at="2026-01-02T12:17:00Z",
+                                        task_title="prueba final", status="completed", parent_id=None,
+                                        result={"body": f"prueba final: aprueba · commit {'a' * 40}\n- tests: OK"}))
+    payload = json.dumps(data)
+if scenario.startswith("caidos") and name in {"terminal-list", "worktree-ps"}:
+    data = json.loads(payload)
+    if name == "terminal-list":
+        data["result"]["terminals"] = [{"handle": "term_new"}] if scenario == "caidos_handle_only" else []
+    else:
+        for row in data["result"]["worktrees"]:
+            row.update(liveTerminalCount=0, status="inactive")
+    payload = json.dumps(data)
+print(payload)

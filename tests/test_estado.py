@@ -78,6 +78,40 @@ class EstadoTest(unittest.TestCase):
         self.assertIn("## Para cerrar", output.stdout)
         self.assertIn("Proponer archivar `intent/closed/`", output.stdout)
 
+    def test_caidos_uses_latest_registration_and_excludes_live_and_closed_runs(self):
+        self.assertEqual(json.loads(self.estado("--json").stdout)["caidos"], [])
+        self.env["FIXTURE_INBOX"] = "caidos"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual(json.loads(output.stdout)["caidos"], [
+            dict(run="run_export", msg_id="msg_alta_11", created_at="2026-01-02T12:11:00Z",
+                 session=None, profile="claude-personal", worktree=str(self.repo / "export"),
+                 status="inactive"),
+            dict(run="run_legacy", msg_id="msg_alta_6", created_at="2026-01-02T12:06:00Z",
+                 session=None, profile=None, worktree=str(self.repo / "legacy"), status="inactive"),
+        ])
+        report = self.estado().stdout
+        self.assertIn("sin sesión", report)
+        self.assertNotIn("bad/session", report)
+        self.assertEqual(json.loads(output.stderr)["caidos"], 2)
+
+    def test_caidos_ignores_superseded_registrations_and_live_handles_without_a_path(self):
+        for scenario in ("caidos_other_supervisor", "caidos_invalid_latest", "caidos_handle_only"):
+            with self.subTest(scenario=scenario):
+                self.env["FIXTURE_INBOX"] = scenario
+                output = self.estado("--json")
+                self.assertEqual(output.returncode, 0, output.stderr)
+                self.assertEqual([row["run"] for row in json.loads(output.stdout)["caidos"]], ["run_legacy"])
+
+    def test_caidos_accepts_historical_closure_only_when_the_run_verifies_its_commit(self):
+        for scenario, expected in (("caidos_verified_closure", ["run_legacy"]),
+                                   ("caidos_mismatched_closure", ["run_export", "run_legacy"])):
+            with self.subTest(scenario=scenario):
+                self.env["FIXTURE_INBOX"] = scenario
+                output = self.estado("--json")
+                self.assertEqual(output.returncode, 0, output.stderr)
+                self.assertEqual([row["run"] for row in json.loads(output.stdout)["caidos"]], expected)
+
     def test_missing_run(self):
         self.run_file.unlink()
         output = self.estado()
