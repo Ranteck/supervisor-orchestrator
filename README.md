@@ -1,5 +1,7 @@
 # supervisar
 
+> **Mirror:** this repository is a mirror of the `supervisar/` folder in [Ranteck/project-supervisor](https://github.com/Ranteck/project-supervisor). Edits and pull requests belong there; the rest of this README still applies for standalone installation.
+
 A Claude Code skill to manage, from a single session (the **supervisor**), the orchestrators
 working in parallel on one project. It runs on [Orca](https://onorca.dev). The skill text and its
 prompts are in Spanish.
