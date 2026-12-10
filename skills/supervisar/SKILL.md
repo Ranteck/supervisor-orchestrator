@@ -188,8 +188,10 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
 8. **Prueba final:** con todos los pasos aceptados, la lanzás vos, en tu run: completá
    `assets/prueba-final.md` en tu scratchpad, nunca en el repo. Completá las viñetas de suites
    completas y revisión de cierre también para el intent raíz. Si el intent toca varios repos,
-   completá la carpeta y el SHA integrado completo de cada repo adicional. Resolvé la ruta de
-   `ai-native-sdlc/SKILL.md` con `readlink -f` sobre el symlink de la skill en tu perfil.
+   completá la carpeta y el SHA integrado completo de cada repo adicional. Usá
+   `${CLAUDE_PLUGIN_ROOT}/ai-native-sdlc/skills/ai-native-sdlc/SKILL.md` como ruta de
+   `ai-native-sdlc/SKILL.md` (o, si no existe porque instalaste `supervisar` sin el plugin,
+   resolvé la ruta con `readlink -f` sobre el symlink de la skill en tu perfil).
    Corré `worker-start` con
    `--task-title "prueba final"`, esa copia como spec y `--worktree new-child --base-branch <sha>`,
    para un worker nuevo que no trabajó en el intent, en una carpeta limpia donde vos no corrés
@@ -213,11 +215,7 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
 
 ## Contexto
 
-Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré `python3` con el
-script `skills/handoff-clear/scripts/contexto` dentro del `installPath` del plugin habilitado
-`handoff-clear@supervisar`. Consultá `claude plugin list --json` con el mismo perfil de esta
-sesión. Si todavía usás la instalación por symlink, la ruta es
-`~/.claude/skills/handoff-clear/scripts/contexto`. Mientras esperás el OK de «¿Cierro esta
+Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"` (si no existe porque instalaste `supervisar` sin el plugin, usá `skills/handoff-clear/scripts/contexto` dentro del `installPath` de `handoff-clear@supervisar` según `claude plugin list --json` en este perfil, o `python3 ~/.claude/skills/handoff-clear/scripts/contexto` con symlinks). Mientras esperás el OK de «¿Cierro esta
 pestaña?» del paso 6, no propongas el traspaso. Desde 40 %, el orquestador propone el traspaso
 (con supervisor, según el paso 5; sin él, con `handoff-clear`). Desde 30 %, el supervisor propone
 el traspaso con `handoff-clear`, pasa nombre de sesión `sup-<repo>`, su run como la orquestación
