@@ -112,6 +112,50 @@ class EstadoTest(unittest.TestCase):
                 self.assertEqual(output.returncode, 0, output.stderr)
                 self.assertEqual([row["run"] for row in json.loads(output.stdout)["caidos"]], expected)
 
+    def test_caidos_ignores_plugin_temporary_terminals(self):
+        self.env["FIXTURE_INBOX"] = "caidos_temporary"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual([row["run"] for row in report["caidos"]], ["run_export", "run_legacy"])
+        self.assertEqual(json.loads(output.stderr)["caidos"], 2)
+
+    def test_closed_run_with_deleted_branch_still_reports(self):
+        subprocess.run(["git", "worktree", "remove", "closed"], cwd=self.repo, check=True)
+        subprocess.run(["git", "branch", "-d", "feat/closed"], cwd=self.repo, check=True,
+                       capture_output=True)
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        runs = {row["run"]: row["status"] for row in report["orchestrators"]}
+        self.assertEqual(runs["run_closed"], "terminado")
+        self.assertIn("Proponer archivar `intent/closed/`", report["proposals"])
+        self.assertEqual(json.loads(output.stderr)["outcome"], "success")
+
+    def test_new_registration_reopens_closed_run(self):
+        self.env["FIXTURE_INBOX"] = "reopened"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertIn("msg_reopened_q", [q["msg_id"] for q in report["questions"]])
+        self.assertIn("run_closed", [row["run"] for row in report["sessions"] if row["live"]])
+        self.assertFalse(report["close_candidates"])
+
+    def test_late_mail_from_old_handle_does_not_hide_live_session(self):
+        self.env["FIXTURE_INBOX"] = "late_mail"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertIn("run_export", [row["run"] for row in report["sessions"] if row["live"]])
+        self.assertIn("Revisá el índice.", str(report["notices"]))
+
+    def test_replacement_at_same_timestamp_closes_earlier_id(self):
+        self.env["FIXTURE_INBOX"] = "same_stamp"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual([q["msg_id"] for q in json.loads(output.stdout)["questions"]],
+                         ["msg_oldest", "msg_open", "msg_same_b"])
+
     def test_missing_run(self):
         self.run_file.unlink()
         output = self.estado()

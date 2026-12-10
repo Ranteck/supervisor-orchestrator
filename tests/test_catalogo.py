@@ -15,6 +15,22 @@ def manifest_at(repo, commit, path):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_orca_release_pins_main_with_fallen_orchestrator_support(self):
+        catalog = json.loads((ROOT / "orca-catalog.json").read_text())
+        plugin, = catalog["plugins"]
+        release = plugin["releases"][-1]
+        repo = Path(os.environ.get("SUPERVISAR_ORCA_REPO", "~/Proyectos/supervisar-orca")).expanduser()
+        main = subprocess.check_output(
+            ["git", "-C", str(repo), "rev-parse", "refs/heads/main"], text=True,
+        ).strip()
+        with self.subTest(requirement="main HEAD"):
+            self.assertEqual(release["commit"], main)
+        with self.subTest(requirement="caidos protocol"):
+            protocol = subprocess.check_output(
+                ["git", "-C", str(repo), "show", f"{release['commit']}:src/protocol.ts"], text=True,
+            )
+            self.assertRegex(protocol, r"\bcaidos\b")
+
     def test_catalogs_pin_matching_plugin_versions(self):
         manifest_path = ".claude-plugin/plugin.json"
         marketplace = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text())

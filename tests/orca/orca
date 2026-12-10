@@ -33,6 +33,18 @@ if name == "orchestration-inbox":
         )
     elif scenario in {"threads", "replacements", "invalid_registration"}:
         messages.extend(json.loads((base / f"{scenario}.json").read_text()))
+    elif scenario in {"reopened", "late_mail", "same_stamp"}:
+        by_id = {row["id"]: row for row in messages}
+        stamp = "2026-01-02T12:18:00Z"
+        if scenario == "reopened":
+            alta = dict(by_id["msg_alta_8"], id="msg_reopened_alta", created_at=stamp)
+            messages.extend([alta, dict(alta, id="msg_reopened_q", subject="pregunta: ¿Seguimos?", body="")])
+        elif scenario == "late_mail":
+            messages.append(dict(by_id["msg_oldest"], id="msg_late", created_at=stamp,
+                                 subject="aviso: salió la pestaña", body=""))
+        else:
+            first = dict(by_id["msg_oldest"], id="msg_same_a", created_at=stamp, subject="pregunta: Uno")
+            messages.extend([first, dict(first, id="msg_same_b", subject="pregunta: Dos reemplaza a msg_same_a")])
     elif scenario and scenario.startswith("caidos"):
         for row in messages:
             if row["id"] == "msg_alta_11":
@@ -81,5 +93,15 @@ if scenario.startswith("caidos") and name in {"terminal-list", "worktree-ps"}:
     else:
         for row in data["result"]["worktrees"]:
             row.update(liveTerminalCount=0, status="inactive")
+    if scenario == "caidos_temporary":
+        if name == "terminal-list":
+            data["result"]["terminals"] = [
+                dict(handle=f"term_{index}", title=title, worktreePath=str(Path(os.environ["FIXTURE_REPO"]) / "export"))
+                for index, title in enumerate(("Supervisar · lectura", "Supervisar · vigía"))
+            ]
+        else:
+            for row in data["result"]["worktrees"]:
+                if Path(row["path"]).name == "export":
+                    row["liveTerminalCount"] = 2
     payload = json.dumps(data)
 print(payload)

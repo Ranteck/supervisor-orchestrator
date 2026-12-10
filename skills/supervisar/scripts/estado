@@ -119,11 +119,13 @@ def identify(messages):
                 data.pop("sesión")
             mixed[run_id].add(value)
             by_handle[handle] = run_id
+            closures.pop(run_id, None)
             registrations[run_id] = (value, path.resolve(), data, msg)
         run_id = by_handle.get(handle)
         if run_id:
             senders[msg["id"]] = run_id
-            last_message[run_id] = handle
+            if handle == registrations[run_id][3]["from_handle"]:
+                last_message[run_id] = handle
             if kind == "cierre" and value == registrations[run_id][0]:
                 closures[run_id] = msg
     return registrations, closures, last_message, senders, mixed, invalid, latest_alta
@@ -153,9 +155,9 @@ def questions(messages, replies, registrations, closures, senders, project):
         ):
             for target in re.findall(r"msg_[\w-]+", group):
                 earlier = previous.get(target)
-                if earlier is not None and earlier < msg["created_at"]:
+                if earlier is not None and earlier < order(msg):
                     replaced.add(target)
-        previous[msg_id] = msg["created_at"]
+        previous[msg_id] = order(msg)
 
     opened, conflicts = [], []
     for msg in messages:
@@ -255,10 +257,15 @@ def read_notice(handle):
 def proposal(intent, path, data, root):
     feature = PurePosixPath(intent).parent.relative_to("intent")
     archived = Path("intent/archivo") / feature / "intent.md"
-    if ((root / archived.parent).exists() or (path / archived.parent).exists()
-            or git("-C", str(root), "ls-tree", "--name-only",
-                   f"refs/heads/{data['rama']}", "--", str(archived)).strip()):
+    if (root / archived.parent).exists() or (path / archived.parent).exists():
         return None
+    branch = f"refs/heads/{data['rama']}"
+    refs = git("-C", str(root), "for-each-ref", "--format=%(refname) %(objectname)", "--", branch)
+    # A closed run may outlive its branch. The object ID also survives deletion during the check.
+    for line in refs.splitlines():
+        ref, _, commit = line.partition(" ")
+        if ref == branch and git("-C", str(root), "ls-tree", "--name-only", commit, "--", str(archived)).strip():
+            return None
     return f"Proponer archivar `intent/{feature}/`"
 
 
@@ -285,12 +292,20 @@ def snapshot():
     opened, conflicts = questions(messages, mail, registered, closed, senders, root.name)
     worktrees = orca_rows("worktree", "ps", "--limit", "10000", key="worktrees")
     terminal_rows = orca_rows("terminal", "list", "--limit", "10000", key="terminals")
-    live_handles = {row["handle"] for row in terminal_rows}
+    live_handles, terminals = set(), {}
+    temporary = Counter()
+    for row in terminal_rows:
+        path = Path(row["worktreePath"]).resolve() if row.get("worktreePath") else None
+        if row.get("title") in {"Supervisar · lectura", "Supervisar · vigía"}:
+            if path:
+                temporary[path] += 1
+            continue
+        live_handles.add(row["handle"])
+        if path:
+            terminals[row["handle"]] = path
     paths = {Path(line).resolve() for field in git("worktree", "list", "--porcelain", "-z").split("\0")
              if (line := field.removeprefix("worktree ")) != field}
     worktrees = {Path(row["path"]).resolve(): row for row in worktrees}
-    terminals = {row["handle"]: Path(row["worktreePath"]).resolve()
-                 for row in terminal_rows if row.get("worktreePath")}
     registered_terminal = common / "supervisar/terminal"
     supervisor_handle = (registered_terminal.read_text(encoding="utf-8").strip()
                          if registered_terminal.exists() else "")
@@ -316,7 +331,7 @@ def snapshot():
         terminal = latest[run_id]
         live = path in paths and terminals.get(terminal) == path
         tree = worktrees.get(path)
-        has_sessions = bool(tree and tree["liveTerminalCount"]) or path in terminals.values()
+        has_sessions = bool(tree and tree["liveTerminalCount"] > temporary[path]) or path in terminals.values()
         session, profile = data.get("sesión"), data.get("perfil")
         closure = global_closures.get(run_id)
         # A newer malformed alta may be a resume; only its own registration can diagnose a fall.
