@@ -95,6 +95,26 @@ class EstadoTest(unittest.TestCase):
         self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"]})
         self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["conflicts"]})
 
+    def test_question_options_with_parentheses_and_trailing_fields(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        question = next(row for row in payload["result"]["messages"] if row["id"] == "msg_oldest")
+        question["body"] = "opciones: a) columnas (A, B) juntas · b) separadas · nota: urgente · contexto: intent/x/plan.md"
+        open_q = next(row for row in payload["result"]["messages"] if row["id"] == "msg_open")
+        open_q["body"] = "contexto: intent/y/plan.md · nota: revisar"
+        inbox.write_text(json.dumps(payload))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        questions = {row["msg_id"]: row for row in json.loads(output.stdout)["questions"]}
+        with self.subTest("parentheses_and_trailing_field_in_options"):
+            self.assertEqual(questions["msg_oldest"]["options"], ["a) columnas (A, B) juntas", "b) separadas"])
+        with self.subTest("context_alongside_trailing_field"):
+            self.assertEqual(questions["msg_oldest"]["context"], "intent/x/plan.md")
+        with self.subTest("trailing_field_after_context"):
+            self.assertEqual(questions["msg_open"]["context"], "intent/y/plan.md")
+
     def test_questions_from_replaced_runs_and_unregistered_tabs(self):
         fixtures = self.local_fixtures()
         inbox = fixtures / "orchestration-inbox-run_sup.json"
