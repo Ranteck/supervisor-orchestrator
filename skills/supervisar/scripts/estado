@@ -187,7 +187,7 @@ def questions(messages, replies, registrations, excluded_runs, senders, live_han
                     replaced.add(target)
         previous[msg_id] = order(msg)
 
-    opened, conflicts = [], []
+    opened, conflicts, closed_questions = [], [], {}
     for msg in messages:
         if not msg["subject"].startswith("pregunta: "):
             continue
@@ -199,7 +199,21 @@ def questions(messages, replies, registrations, excluded_runs, senders, live_han
             latest_handle = registrations[run_id][3]["from_handle"]
             if latest_handle in live_handles:
                 terminal = latest_handle
-        if run_id in excluded_runs or msg_id.casefold() in replaced or (run_id is None and terminal is None):
+        answers = answers_by_thread.get(msg_id, set())
+        from_tab = decisions.get(msg_id, set())
+        all_answers = answers | from_tab
+        reason = excluded_runs.get(run_id)
+        if reason is None and msg_id.casefold() in replaced:
+            reason = "replaced"
+        if reason is None and run_id is None and terminal is None:
+            reason = "missing_tab"
+        if reason is not None or len(all_answers) <= 1:
+            if all_answers:
+                reason = "answered"
+            elif msg_id in resolved_in_panel:
+                reason = "resolved"
+        if reason is not None:
+            closed_questions[msg_id] = dict(reason=reason, answers=sorted(all_answers))
             continue
         intent = registrations[run_id][0] if run_id else None
         slug = (str(PurePosixPath(intent).parent.relative_to("intent")).replace("/", "-")
@@ -211,14 +225,12 @@ def questions(messages, replies, registrations, excluded_runs, senders, live_han
             "question": msg["subject"].removeprefix("pregunta: "),
             "options": options, "context": context, "terminal": terminal,
         }
-        answers = answers_by_thread[msg_id]
-        from_tab = decisions[msg_id]
-        if len(answers | from_tab) > 1:
+        if len(all_answers) > 1:
             conflicts.append(dict(question, supervisor_answers=sorted(answers),
                                   tab_answers=sorted(from_tab)))
-        elif not (answers or from_tab or msg_id in resolved_in_panel):
+        else:
             opened.append(dict(question, number=len(opened) + 1))
-    return opened, conflicts
+    return opened, conflicts, closed_questions
 
 
 def open_status(live, has_sessions):
@@ -339,7 +351,7 @@ def snapshot():
             terminals[row["handle"]] = path
     superseded = {run_id for run_id, (intent, _, _, alta) in registered.items()
                   if order(alta) < order(latest_intent[intent])}
-    excluded_runs = closed.keys() | superseded
+    excluded_runs = dict.fromkeys(superseded, "superseded") | dict.fromkeys(closed, "closed")
     paths = {Path(line).resolve() for field in git("worktree", "list", "--porcelain", "-z").split("\0")
              if (line := field.removeprefix("worktree ")) != field}
     worktrees = {Path(row["path"]).resolve(): row for row in worktrees}
@@ -382,7 +394,7 @@ def snapshot():
                 for msg in historical_closures[intent]
             )
             if verified_close:
-                excluded_runs.add(run_id)
+                excluded_runs[run_id] = "closed"
             else:
                 report["caidos"].append(dict(run=run_id, msg_id=alta["id"], created_at=alta["created_at"],
                                              session=session, profile=profile, worktree=str(path),
@@ -435,7 +447,7 @@ def snapshot():
         dict(label=label, command=command) for command, label in close_candidates.items()
     ]
     report["proposals"] = sorted(set(report["proposals"]))
-    report["questions"], report["conflicts"] = questions(
+    report["questions"], report["conflicts"], report["closed_questions"] = questions(
         messages, mail, registered, excluded_runs, senders, live_handles, root.name
     )
     return report, unreadable, invalid
