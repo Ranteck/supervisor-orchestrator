@@ -61,6 +61,40 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         self.assertIn("a) sí · b) no · contexto: intent/x/plan.md", output.stdout)
 
+    def test_question_keeps_punctuation_inside_option_with_explicit_separators(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        question = next(row for row in payload["result"]["messages"] if row["id"] == "msg_oldest")
+        option = "a) Enviar el acta (secciones a) alcance; b) pruebas)"
+        question["body"] = f"contexto: intent/x/plan.md · opciones: {option} · b) Esperar"
+        inbox.write_text(json.dumps(payload))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        row = json.loads(output.stdout)["questions"][0]
+        self.assertEqual(row["context"], "intent/x/plan.md")
+        self.assertEqual(row["options"], [option, "b) Esperar"])
+
+    def test_panel_resolution_does_not_conflict_with_actual_reply(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        payload["result"]["messages"].extend([
+            dict(id="msg_actual_reply", created_at="2026-01-02T12:20:00Z",
+                 subject="Re: ¿Qué sigue?", body="a) CSV", from_handle="term_sup",
+                 thread_id="msg_oldest"),
+            dict(id="msg_panel_resolution", created_at="2026-01-02T12:20:01Z",
+                 subject="decisión: msg_oldest", body="ya resuelta (panel)", from_handle="term_panel"),
+        ])
+        inbox.write_text(json.dumps(payload))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"]})
+        self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["conflicts"]})
+
     def test_questions_from_replaced_runs_and_unregistered_tabs(self):
         fixtures = self.local_fixtures()
         inbox = fixtures / "orchestration-inbox-run_sup.json"
@@ -255,6 +289,14 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         self.assertEqual([q["msg_id"] for q in json.loads(output.stdout)["questions"]],
                          ["msg_oldest", "msg_open", "msg_same_b"])
+
+    def test_verified_legacy_handoff_close_also_hides_old_questions(self):
+        self.env["FIXTURE_INBOX"] = "caidos_verified_closure"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertNotIn("run_export", {row["run"] for row in report["caidos"]})
+        self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"]})
 
     def test_missing_run(self):
         self.run_file.unlink()
