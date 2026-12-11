@@ -339,8 +339,7 @@ def snapshot():
             terminals[row["handle"]] = path
     superseded = {run_id for run_id, (intent, _, _, alta) in registered.items()
                   if order(alta) < order(latest_intent[intent])}
-    opened, conflicts = questions(messages, mail, registered, closed.keys() | superseded,
-                                  senders, live_handles, root.name)
+    excluded_runs = closed.keys() | superseded
     paths = {Path(line).resolve() for field in git("worktree", "list", "--porcelain", "-z").split("\0")
              if (line := field.removeprefix("worktree ")) != field}
     worktrees = {Path(row["path"]).resolve(): row for row in worktrees}
@@ -350,7 +349,7 @@ def snapshot():
     own_handles = {supervisor_handle, os.environ.get("ORCA_TERMINAL_HANDLE")}
     stamp = messages[-1]["created_at"] if messages else None
     report = {
-        "project": root.name, "as_of": stamp, "questions": opened, "conflicts": conflicts,
+        "project": root.name, "as_of": stamp,
         "orchestrators": [], "sessions": [], "caidos": [], "duplicates_and_blocks": [],
         "notices": [], "close_candidates": [], "proposals": [],
     }
@@ -382,7 +381,9 @@ def snapshot():
                 order(msg) > order(alta) and task_status(tasks, msg, False, False)[1] == "terminado"
                 for msg in historical_closures[intent]
             )
-            if not verified_close:
+            if verified_close:
+                excluded_runs.add(run_id)
+            else:
                 report["caidos"].append(dict(run=run_id, msg_id=alta["id"], created_at=alta["created_at"],
                                              session=session, profile=profile, worktree=str(path),
                                              status=tree.get("status") if tree else None))
@@ -434,6 +435,9 @@ def snapshot():
         dict(label=label, command=command) for command, label in close_candidates.items()
     ]
     report["proposals"] = sorted(set(report["proposals"]))
+    report["questions"], report["conflicts"] = questions(
+        messages, mail, registered, excluded_runs, senders, live_handles, root.name
+    )
     return report, unreadable, invalid
 
 
