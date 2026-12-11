@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,29 @@ class EstadoTest(unittest.TestCase):
     def estado(self, *args, cwd=None):
         return subprocess.run([sys.executable, ESTADO, *args], cwd=cwd or self.repo,
                               env=self.env, capture_output=True, text=True)
+
+    def local_fixtures(self):
+        fixtures = self.repo / "fixtures"
+        shutil.copytree(TESTS / "orca", fixtures)
+        self.env["PATH"] = f"{fixtures}:{self.env['PATH']}"
+        return fixtures
+
+    def test_question_preserves_options_and_context(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        question = next(row for row in payload["result"]["messages"] if row["id"] == "msg_oldest")
+        question["body"] = "opciones: a) sí · b) no · contexto: intent/x/plan.md"
+        inbox.write_text(json.dumps(payload))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        row = json.loads(output.stdout)["questions"][0]
+        self.assertEqual(row["options"], ["a) sí", "b) no"])
+        self.assertEqual(row["context"], "intent/x/plan.md")
+        output = self.estado()
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertIn("a) sí · b) no · contexto: intent/x/plan.md", output.stdout)
 
     def test_snapshot_and_read_only_commands(self):
         first = self.estado("--json")
