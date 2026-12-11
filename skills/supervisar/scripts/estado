@@ -177,6 +177,10 @@ def questions(messages, replies, registrations, excluded_runs, senders, live_han
         run_id = senders.get(msg_id)
         handle = msg["from_handle"]
         terminal = handle if handle in live_handles else None
+        if run_id:
+            latest_handle = registrations[run_id][3]["from_handle"]
+            if latest_handle in live_handles:
+                terminal = latest_handle
         if run_id in excluded_runs or msg_id.casefold() in replaced or (run_id is None and terminal is None):
             continue
         intent = registrations[run_id][0] if run_id else None
