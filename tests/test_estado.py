@@ -126,7 +126,7 @@ class EstadoTest(unittest.TestCase):
                          [(1, "msg_oldest"), (2, "msg_open")])
         self.assertEqual(result["questions"][0]["orchestrator"], "orq-export")
         self.assertEqual(result["questions"][0]["options"], ["a) CSV", "b) JSON"])
-        self.assertIsNone(result["questions"][0]["terminal"])
+        self.assertEqual(result["questions"][0]["terminal"], "term_new")
         self.assertEqual(result["conflicts"][0]["msg_id"], "msg_conflict")
         self.assertNotIn("number", result["conflicts"][0])
         self.assertFalse(result["duplicates_and_blocks"])
