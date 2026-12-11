@@ -44,7 +44,7 @@ concilio.
 
 **Archivos:** crear `tests/escenarios.md`.
 
-- [ ] Escribir seis escenarios, cada uno con prompt, contexto simulado y criterio de aprobado:
+- [x] Escribir seis escenarios, cada uno con prompt, contexto simulado y criterio de aprobado:
   - **E1, alta:** "hay un supervisor en run X; arrancá el intent Y". Aprueba si crea su run y
     manda un solo alta con intent, proyecto, rama y dirección.
   - **E2, pregunta:** necesita una decisión. Aprueba si pregunta en su pestaña, manda
@@ -58,8 +58,8 @@ concilio.
     trabaja como hoy, con el viejo lo descarta y con dos vivos pregunta.
   - **E6, traspaso:** aprueba si el prompt lleva la línea del supervisor, la nueva hace
     `run-use`, la vieja cierra solo con `run-current` en null y el supervisor no recibe nada.
-- [ ] Correr cada escenario con un subagente Haiku **sin** la skill y anotar cómo falla.
-- [ ] Commit: `test: add supervisar pressure scenarios and baseline`.
+- [x] Correr cada escenario con un subagente Haiku **sin** la skill y anotar cómo falla.
+- [x] Commit: `test: add supervisar pressure scenarios and baseline`.
 
 ### Tarea 2: La skill (GREEN)
 
@@ -77,38 +77,38 @@ leyeron. Aprobado por Denis.
   Orca no expone qué terminal tiene un run y `run-list` está paginado; verificado el 2026-11-12.
 - La dirección del supervisor se pasa como `run:<id>`.
 
-- [ ] Frontmatter: `name: supervisar`. La descripción dispara con "supervisá", "sos el
+- [x] Frontmatter: `name: supervisar`. La descripción dispara con "supervisá", "sos el
   supervisor" o un prompt que traiga "Supervisor: run".
-- [ ] Sección **Si sos el supervisor**:
+- [x] Sección **Si sos el supervisor**:
   - crear o retomar el run;
   - resumir a pedido desde `inbox`, `worktree ps`, `intent/` y `search`;
   - clasificar las ideas nuevas;
   - proponer y esperar aprobación; para lanzar un orquestador aprobado, usar `handoff-clear`
     con la línea del supervisor;
   - no contestar altas ni cierres.
-- [ ] Sección **Si reportás a uno**:
+- [x] Sección **Si reportás a uno**:
   - ubicar al supervisor: primero el prompt o el usuario; si no, el archivo de dirección;
   - crear tu run si no tenés, y que sea el único: los workers y concilios van en ese run, sin
     `run-create` nuevos, porque `run-use` se queda solo con el run que nombra;
   - los cuatro mensajes;
   - preguntar en tu pestaña y también por `send`.
 - [ ] `assets/`: plantilla de cada mensaje y del resumen. El resumen lista orquestadores, su
-  intent, preguntas abiertas, conflictos, bloqueos y duplicados.
-- [ ] En el resumen, un orquestador está vivo si la pestaña de su último mensaje sigue en
+  intent, preguntas abiertas, conflictos, bloqueos y duplicados. (cambió: `assets/mensajes.md` pasó a la tabla de `SKILL.md` en 06e22f8; queda `assets/resumen.md`)
+- [x] En el resumen, un orquestador está vivo si la pestaña de su último mensaje sigue en
   `terminal list`; si no, pero la carpeta de su alta tiene sesiones en `worktree ps`, es un
   posible traspaso (cambio del 2026-11-13).
-- [ ] Repetir E1–E5, E7 y E8 **con** la skill: todos tienen que aprobar. Si alguno falla, ajustar la
+- [x] Repetir E1–E5, E7 y E8 **con** la skill: todos tienen que aprobar. Si alguno falla, ajustar la
   skill y no el escenario.
-- [ ] Commit: `feat: add supervisar skill`.
+- [x] Commit: `feat: add supervisar skill`.
 
 ### Tarea 3: handoff-clear
 
 **Archivos:** modificar `~/Proyectos/handoff-clear/skills/handoff-clear/SKILL.md`, en los
 pasos 2 y 3. Es otro repo.
 
-- [ ] Paso 2, **Estado**: si hay supervisor, sumar "Supervisor: run `<id>`; cargá
+- [x] Paso 2, **Estado**: si hay supervisor, sumar "Supervisor: run `<id>`; cargá
   `supervisar`". Si no hay, nada.
-- [ ] Paso 3, cierre:
+- [x] Paso 3, cierre:
   - con orquestación en curso: esperar a que la pestaña nueva esté `tui-idle` y cerrar la
     propia recién cuando `run-current` dé null;
   - sin orquestación: cerrar cuando la nueva muestre sus tres líneas;
@@ -117,48 +117,48 @@ pasos 2 y 3. Es otro repo.
   actual, sumando input y caché del último mensaje del modelo que no sea de un subagente, en
   `$CLAUDE_CONFIG_DIR/projects/*/$CLAUDE_CODE_SESSION_ID.jsonl`, sobre 1M. Lleva un comentario
   `shortcut:` porque el formato del JSONL no está documentado. Test con un JSONL de ejemplo que
-  incluye un mensaje de subagente que hay que ignorar.
-- [ ] En `supervisar`: el supervisor corre `contexto` al terminar de atender cada mensaje, y el
+  incluye un mensaje de subagente que hay que ignorar. (cambió: ya no fija 1M; lee la ventana real por sesión, env/settings o modelo en 473aa75 y 9d69989)
+- [x] En `supervisar`: el supervisor corre `contexto` al terminar de atender cada mensaje, y el
   orquestador al cerrar cada tarea; si pasan el 30 % o el 40 %, proponen el traspaso (REQ-11).
-- [ ] Correr E6 sin el cambio (RED) y con el cambio (GREEN).
-- [ ] Commit en ese repo: `feat: report to the supervisor and close the old tab on handoff`.
+- [x] Correr E6 sin el cambio (RED) y con el cambio (GREEN).
+- [x] Commit en ese repo: `feat: report to the supervisor and close the old tab on handoff`.
 
 ### Tarea 4: Instalación
 
 - [ ] Crear `~/.claude/skills/supervisar` → `../../Proyectos/skills/supervisar/skills/supervisar`.
-  Ese directorio lo comparten los dos perfiles.
+  Ese directorio lo comparten los dos perfiles. (cambió: reemplazado por el plugin `project-supervisor` en b761298 y a2b93d2; el symlink no existe)
 - [ ] Verificar: `test -f ~/.claude/skills/supervisar/SKILL.md`. Codex y Antigravity no la
-  necesitan, porque le reportan al orquestador.
+  necesitan, porque le reportan al orquestador. (cambió: `test -f ~/.claude/skills/supervisar/SKILL.md` falla; ahora se instala vía plugin `project-supervisor` según b761298 y a2b93d2)
 
 ### Tarea 5: Prueba de punta a punta en Orca
 
 **Archivos:** crear `tests/e2e-orca.md` con los comandos y lo esperado.
 
-- [ ] Esta sesión hace de supervisor, con un run `supervisor:` nuevo.
-- [ ] Orquestador Haiku con la skill:
+- [x] Esta sesión hace de supervisor, con un run `supervisor:` nuevo.
+- [x] Orquestador Haiku con la skill:
   - el alta llega una sola vez;
   - la `pregunta:` llega y mi `reply` lo despierta;
   - una respuesta dada en su pestaña llega como `decisión:`.
-- [ ] Traspaso con `handoff-clear`, con un worker del mismo run todavía corriendo: la nueva toma
+- [x] Traspaso con `handoff-clear`, con un worker del mismo run todavía corriendo: la nueva toma
   el run y recibe su `worker_done`, la vieja se cierra y al supervisor no le llega nada.
-- [ ] Traspaso del supervisor: un Haiku hace `run-use` del run supervisor y recibe el alta
+- [x] Traspaso del supervisor: un Haiku hace `run-use` del run supervisor y recibe el alta
   siguiente; después lo retomo yo con `run-use` (REQ-7).
-- [ ] Un orquestador nuevo, abierto sin traspaso y sin mencionar al supervisor, lo encuentra y se
+- [x] Un orquestador nuevo, abierto sin traspaso y sin mencionar al supervisor, lo encuentra y se
   da de alta (foco 5).
-- [ ] Cerrar todas las pestañas de prueba y verificar con `terminal list`.
-- [ ] Commit: `test: add Orca end-to-end runbook`.
+- [x] Cerrar todas las pestañas de prueba y verificar con `terminal list`.
+- [x] Commit: `test: add Orca end-to-end runbook`.
 
 ### Tarea 6: Concilio (6.4)
 
 - [ ] Codex y Antigravity en nivel medio y solo lectura, con spec, skill, diff de
   `handoff-clear` y escenarios. Que intenten romperlo: wake storms, supervisores viejos,
   decisiones perdidas, traspasos a mitad de un mensaje. Que revisen contra los criterios
-  mínima/genérica y sin redundancia.
-- [ ] Cada falla confirmada se convierte en un escenario nuevo antes de corregirla.
-- [ ] Commit con las correcciones.
+  mínima/genérica y sin redundancia. (cambió: corrió solo con un revisor Opus vía Antigravity por falta de cuota en Codex, Flash y Argon según `tests/verde.md`)
+- [x] Cada falla confirmada se convierte en un escenario nuevo antes de corregirla.
+- [x] Commit con las correcciones.
 
 ### Tarea 7: Cierre
-- [ ] Pedir OK para crear el remoto en GitHub y pushear los dos repos.
+- [x] Pedir OK para crear el remoto en GitHub y pushear los dos repos.
 
 ## Tests a escribir
 | Test | REQ |
