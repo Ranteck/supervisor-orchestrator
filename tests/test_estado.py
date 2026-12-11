@@ -38,8 +38,9 @@ class EstadoTest(unittest.TestCase):
                               env=self.env, capture_output=True, text=True)
 
     def local_fixtures(self):
-        fixtures = self.repo / "fixtures"
+        fixtures = self.repo / "fixtures/orca"
         shutil.copytree(TESTS / "orca", fixtures)
+        shutil.copytree(TESTS / "pantallas", fixtures.parent / "pantallas")
         self.env["PATH"] = f"{fixtures}:{self.env['PATH']}"
         return fixtures
 
@@ -60,6 +61,62 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         self.assertIn("a) sí · b) no · contexto: intent/x/plan.md", output.stdout)
 
+    def test_questions_from_replaced_runs_and_unregistered_tabs(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        rows = payload["result"]["messages"]
+        message = dict(created_at="2026-01-02T12:20:00Z", from_handle="term_export_new",
+                       subject="pregunta: ¿Qué exportamos?",
+                       body="opciones: a) sí, con notas; b) no, c) después")
+        rows.extend([
+            dict(message, id="msg_new_alta", created_at="2026-01-02T12:19:00Z",
+                 subject="alta: intent/export/intent.md",
+                 body="proyecto: $REPO/export · rama: feat/export · run: run_export_new"),
+            dict(message, id="msg_new_question"),
+            dict(message, id="msg_unknown_dead", from_handle="term_unknown", body=""),
+            dict(message, id="msg_unknown_live", from_handle="term_unknown_live", body=""),
+        ])
+        inbox.write_text(json.dumps(payload))
+        self.add_live_tab(fixtures, "term_export_new")
+        self.add_live_tab(fixtures, "term_unknown_live")
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        questions = {row["msg_id"]: row for row in json.loads(output.stdout)["questions"]}
+        self.assertEqual(set(questions), {"msg_open", "msg_new_question", "msg_unknown_live"})
+        self.assertEqual(questions["msg_new_question"]["options"], ["a) sí, con notas", "b) no", "c) después"])
+        self.assertEqual(questions["msg_new_question"]["terminal"], "term_export_new")
+        self.assertEqual(questions["msg_unknown_live"]["orchestrator"], "orq-?")
+        self.assertEqual(questions["msg_unknown_live"]["terminal"], "term_unknown_live")
+        self.assertEqual(questions["msg_unknown_live"]["context"], "")
+        self.assertEqual(questions["msg_unknown_live"]["options"], [])
+
+    def test_decision_from_another_sender_closes_question(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        payload["result"]["messages"].append(dict(
+            id="msg_panel_decision", created_at="2026-01-02T12:20:00Z",
+            subject="decisión: msg_oldest", body="ya resuelta (panel)", from_handle="term_panel",
+        ))
+        self.assertIn("`msg_oldest`", self.estado().stdout)
+        inbox.write_text(json.dumps(payload))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual([row["msg_id"] for row in json.loads(output.stdout)["questions"]], ["msg_open"])
+        output = self.estado()
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertNotIn("`msg_oldest`", output.stdout)
+        self.assertIn("`msg_open`", output.stdout)
+
+    def add_live_tab(self, fixtures, handle):
+        path = fixtures / "terminal-list.json"
+        payload = json.loads(path.read_text())
+        payload["result"]["terminals"].append({"handle": handle})
+        path.write_text(json.dumps(payload))
+
     def test_snapshot_and_read_only_commands(self):
         first = self.estado("--json")
         self.assertEqual(first.returncode, 0, first.stderr)
@@ -68,7 +125,8 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual([(q["number"], q["msg_id"]) for q in result["questions"]],
                          [(1, "msg_oldest"), (2, "msg_open")])
         self.assertEqual(result["questions"][0]["orchestrator"], "orq-export")
-        self.assertEqual(result["questions"][0]["options"], "a) CSV, b) JSON")
+        self.assertEqual(result["questions"][0]["options"], ["a) CSV", "b) JSON"])
+        self.assertIsNone(result["questions"][0]["terminal"])
         self.assertEqual(result["conflicts"][0]["msg_id"], "msg_conflict")
         self.assertNotIn("number", result["conflicts"][0])
         self.assertFalse(result["duplicates_and_blocks"])
@@ -230,6 +288,7 @@ class EstadoTest(unittest.TestCase):
         self.assertIn("no se pudo leer", str(json.loads(output.stdout)["notices"]))
 
     def test_replies_from_other_mailboxes(self):
+        self.add_live_tab(self.local_fixtures(), "term_unknown")
         self.env["FIXTURE_INBOX"] = "threads"
         output = self.estado("--json")
         self.assertEqual(output.returncode, 0, output.stderr)
@@ -261,6 +320,7 @@ class EstadoTest(unittest.TestCase):
                          ["term_closed"])
 
     def test_replacements_close_earlier_questions_across_runs(self):
+        self.add_live_tab(self.local_fixtures(), "term_unknown")
         self.env["FIXTURE_INBOX"] = "replacements"
         output = self.estado("--json")
         self.assertEqual(output.returncode, 0, output.stderr)
@@ -283,6 +343,7 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(json.loads(output.stderr)["code"], "truncated")
 
     def test_invalid_registrations_only_degrade_summary(self):
+        self.add_live_tab(self.local_fixtures(), "term_bad")
         self.env["FIXTURE_INBOX"] = "invalid_registration"
         output = self.estado("--json")
         self.assertEqual(output.returncode, 0, output.stderr)

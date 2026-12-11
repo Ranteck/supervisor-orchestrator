@@ -134,7 +134,14 @@ def identify(messages):
     return registrations, closures, last_message, senders, mixed, invalid, latest_alta, latest_intent
 
 
-def questions(messages, replies, registrations, closures, senders, project):
+def question_fields(body):
+    parts = re.split(r"(?:^| · )\s*(opciones|contexto)\s*:", body)
+    data = dict(zip(parts[1::2], parts[2::2]))
+    options = re.split(r" · |[,;]\s*(?=[a-zA-Z0-9]+\)\s)", data.get("opciones", ""))
+    return [option.strip() for option in options if option.strip()], data.get("contexto", "").strip()
+
+
+def questions(messages, replies, registrations, excluded_runs, senders, live_handles, project):
     decisions = defaultdict(set)
     for msg in messages:
         if msg["subject"].startswith("decisión: "):
@@ -168,16 +175,19 @@ def questions(messages, replies, registrations, closures, senders, project):
             continue
         msg_id = msg["id"]
         run_id = senders.get(msg_id)
-        if run_id in closures or msg_id.casefold() in replaced:
+        handle = msg["from_handle"]
+        terminal = handle if handle in live_handles else None
+        if run_id in excluded_runs or msg_id.casefold() in replaced or (run_id is None and terminal is None):
             continue
         intent = registrations[run_id][0] if run_id else None
         slug = (str(PurePosixPath(intent).parent.relative_to("intent")).replace("/", "-")
                 if intent and intent != "intent/intent.md" else project if intent else "?")
+        options, context = question_fields(msg["body"])
         question = {
             "msg_id": msg_id, "run": run_id, "intent": intent,
             "orchestrator": f"orq-{slug}", "created_at": msg["created_at"],
             "question": msg["subject"].removeprefix("pregunta: "),
-            "options": fields(msg["body"]).get("opciones", ""),
+            "options": options, "context": context, "terminal": terminal,
         }
         answers = answers_by_thread[msg_id]
         from_tab = decisions[msg_id]
@@ -292,7 +302,6 @@ def snapshot():
         if (kind == "cierre" and msg["id"] not in global_senders and
                 re.fullmatch(r"resultado: terminado · (?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", msg["body"])):
             historical_closures[intent].append(msg)
-    opened, conflicts = questions(messages, mail, registered, closed, senders, root.name)
     worktrees = orca_rows("worktree", "ps", "--limit", "10000", key="worktrees")
     terminal_rows = orca_rows("terminal", "list", "--limit", "10000", key="terminals")
     live_handles, terminals = set(), {}
@@ -306,6 +315,10 @@ def snapshot():
         live_handles.add(row["handle"])
         if path:
             terminals[row["handle"]] = path
+    superseded = {run_id for run_id, (intent, _, _, alta) in registered.items()
+                  if order(alta) < order(latest_intent[intent])}
+    opened, conflicts = questions(messages, mail, registered, closed.keys() | superseded,
+                                  senders, live_handles, root.name)
     paths = {Path(line).resolve() for field in git("worktree", "list", "--porcelain", "-z").split("\0")
              if (line := field.removeprefix("worktree ")) != field}
     worktrees = {Path(row["path"]).resolve(): row for row in worktrees}
@@ -339,7 +352,7 @@ def snapshot():
         closure = global_closures.get(run_id)
         # A newer malformed alta may be a resume; only its own registration can diagnose a fall.
         if (latest_alta[run_id] == alta and
-                order(alta) >= order(latest_intent[intent]) and
+                run_id not in superseded and
                 (closure is None or order(closure) <= order(alta)) and
                 open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"):
             # Legacy handoffs could close without registering the new handle.
@@ -412,8 +425,10 @@ def markdown(report):
             lines.extend(["", f"## {title}", *rows])
 
     def question(row):
-        options = f" · {row['options']}" if row["options"] else ""
-        return f"`{row['msg_id']}` ({row['orchestrator']}) · {row['question']}{options}"
+        parts = [f"`{row['msg_id']}` ({row['orchestrator']})", row["question"], *row["options"]]
+        if row["context"]:
+            parts.append(f"contexto: {row['context']}")
+        return " · ".join(parts)
 
     section("Preguntas abiertas", [f"{row['number']}. {question(row)}" for row in report["questions"]])
     section("Conflictos", [
