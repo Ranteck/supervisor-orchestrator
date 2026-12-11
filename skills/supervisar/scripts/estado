@@ -135,9 +135,22 @@ def identify(messages):
 
 
 def question_fields(body):
-    parts = re.split(r"(?:^| · )\s*(opciones|contexto)\s*:", body)
+    parts = re.split(r"(?:^| · )\s*([^\W\d][\w-]*)\s*:", body)
     data = dict(zip(parts[1::2], parts[2::2]))
-    options = re.split(r" · |[,;]\s*(?=[a-zA-Z0-9]+\)\s)", data.get("opciones", ""))
+    raw_options = data.get("opciones", "")
+    options = raw_options.split(" · ")
+    if len(options) == 1:
+        options = []
+        start = depth = 0
+        for token in re.finditer(r"[()]|[,;](?=\s*[a-zA-Z0-9]+\)\s)", raw_options):
+            if token[0] == "(":
+                depth += 1
+            elif token[0] == ")":
+                depth = max(0, depth - 1)
+            elif depth == 0:
+                options.append(raw_options[start:token.start()])
+                start = token.end()
+        options.append(raw_options[start:])
     return [option.strip() for option in options if option.strip()], data.get("contexto", "").strip()
 
 
