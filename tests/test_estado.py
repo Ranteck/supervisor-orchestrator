@@ -103,6 +103,24 @@ class EstadoTest(unittest.TestCase):
                 self.assertEqual(output.returncode, 0, output.stderr)
                 self.assertEqual([row["run"] for row in json.loads(output.stdout)["caidos"]], ["run_legacy"])
 
+    def test_caidos_excludes_run_superseded_by_newer_alta_for_same_intent(self):
+        self.env["FIXTURE_INBOX"] = "caidos_superseded_intent"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual([row["run"] for row in json.loads(output.stdout)["caidos"]], ["run_legacy"])
+
+    def test_caidos_keeps_latest_fallen_run_and_respects_order_and_supervisor_scope(self):
+        for scenario, expected in (
+            ("caidos_superseded_intent_latest_fallen", ["run_export_new", "run_legacy"]),
+            ("caidos_superseded_intent_same_stamp", ["run_export_new", "run_legacy"]),
+            ("caidos_intent_other_supervisor", ["run_export", "run_legacy"]),
+        ):
+            with self.subTest(scenario=scenario):
+                self.env["FIXTURE_INBOX"] = scenario
+                output = self.estado("--json")
+                self.assertEqual(output.returncode, 0, output.stderr)
+                self.assertEqual([row["run"] for row in json.loads(output.stdout)["caidos"]], expected)
+
     def test_caidos_accepts_historical_closure_only_when_the_run_verifies_its_commit(self):
         for scenario, expected in (("caidos_verified_closure", ["run_legacy"]),
                                    ("caidos_mismatched_closure", ["run_export", "run_legacy"])):

@@ -61,6 +61,31 @@ if name == "orchestration-inbox":
             messages.append(dict(id="msg_historical_close", created_at="2026-01-02T12:18:00Z",
                                  subject="cierre: intent/export/intent.md", from_handle="term_handoff",
                                  to_handle="run:run_sup", body=f"resultado: terminado · {commit}"))
+        if scenario in {
+            "caidos_superseded_intent",
+            "caidos_superseded_intent_latest_fallen",
+            "caidos_superseded_intent_same_stamp",
+            "caidos_intent_other_supervisor",
+        }:
+            same_stamp = scenario == "caidos_superseded_intent_same_stamp"
+            other_sup = scenario == "caidos_intent_other_supervisor"
+            messages.append(dict(
+                id="msg_alta_12" if same_stamp else "msg_alta_new",
+                created_at="2026-01-02T12:11:00Z" if same_stamp else "2026-01-02T12:18:00Z",
+                subject="alta: intent/export/intent.md",
+                body="proyecto: $REPO/export · rama: feat/export · run: run_export_new",
+                from_handle="term_export_new",
+                to_handle="run:run_other" if other_sup else "run:run_sup",
+            ))
+            if scenario == "caidos_superseded_intent":
+                messages.append(dict(
+                    id="msg_close_new",
+                    created_at="2026-01-02T12:19:00Z",
+                    subject="cierre: intent/export/intent.md",
+                    body="resultado: abandonado · reemplazado",
+                    from_handle="term_export_new",
+                    to_handle="run:run_sup",
+                ))
     if "--terminal" in args:
         recipient = args[args.index("--terminal") + 1]
         messages = [row for row in messages if row["to_handle"] == recipient]

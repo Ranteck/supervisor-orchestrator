@@ -95,6 +95,7 @@ def identify(messages):
     senders = {}
     invalid = []
     latest_alta = {}
+    latest_intent = {}
     for msg in messages:
         kind, _, value = msg["subject"].partition(": ")
         handle = msg["from_handle"]
@@ -121,6 +122,8 @@ def identify(messages):
             by_handle[handle] = run_id
             closures.pop(run_id, None)
             registrations[run_id] = (value, path.resolve(), data, msg)
+            if value not in latest_intent or order(msg) > order(latest_intent[value]):
+                latest_intent[value] = msg
         run_id = by_handle.get(handle)
         if run_id:
             senders[msg["id"]] = run_id
@@ -128,7 +131,7 @@ def identify(messages):
                 last_message[run_id] = handle
             if kind == "cierre" and value == registrations[run_id][0]:
                 closures[run_id] = msg
-    return registrations, closures, last_message, senders, mixed, invalid, latest_alta
+    return registrations, closures, last_message, senders, mixed, invalid, latest_alta, latest_intent
 
 
 def questions(messages, replies, registrations, closures, senders, project):
@@ -281,8 +284,8 @@ def snapshot():
         raise ReadError("leer run", "invalid_run", "supervisar/run no contiene un run válido")
     mail = inbox()
     messages = [msg for msg in mail if msg["to_handle"] == f"run:{supervisor}"]
-    registered, closed, latest, senders, mixed, invalid, _ = identify(messages)
-    _, global_closures, _, global_senders, _, _, latest_alta = identify(mail)
+    registered, closed, latest, senders, mixed, invalid, _, latest_intent = identify(messages)
+    _, global_closures, _, global_senders, _, _, latest_alta, _ = identify(mail)
     historical_closures = defaultdict(list)
     for msg in messages:
         kind, _, intent = msg["subject"].partition(": ")
@@ -336,6 +339,7 @@ def snapshot():
         closure = global_closures.get(run_id)
         # A newer malformed alta may be a resume; only its own registration can diagnose a fall.
         if (latest_alta[run_id] == alta and
+                order(alta) >= order(latest_intent[intent]) and
                 (closure is None or order(closure) <= order(alta)) and
                 open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"):
             # Legacy handoffs could close without registering the new handle.
