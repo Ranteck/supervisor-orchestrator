@@ -61,6 +61,28 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         self.assertIn("a) sí · b) no · contexto: intent/x/plan.md", output.stdout)
 
+    def test_json_keeps_details_for_questions_that_are_no_longer_open(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        payload["result"]["messages"].append(dict(
+            id="msg_panel_decision", created_at="2026-01-02T12:20:00Z",
+            subject="decisión: msg_oldest", body="ya resuelta (panel)", from_handle="term_panel",
+        ))
+        inbox.write_text(json.dumps(payload))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        closed = report["closed_questions"]
+        self.assertEqual(closed["msg_reply"], {"reason": "answered", "answers": ["Sí"]})
+        self.assertEqual(closed["msg_decided"], {"reason": "answered", "answers": ["Sí"]})
+        self.assertEqual(closed["msg_oldest"], {"reason": "resolved", "answers": []})
+        self.assertEqual(closed["msg_closed_q"], {"reason": "closed", "answers": []})
+        self.assertNotIn("msg_open", closed)
+        self.assertNotIn("msg_conflict", closed)
+        self.assertNotIn("Sí", output.stderr)
+
     def test_question_keeps_punctuation_inside_option_with_explicit_separators(self):
         fixtures = self.local_fixtures()
         inbox = fixtures / "orchestration-inbox-run_sup.json"
@@ -137,7 +159,8 @@ class EstadoTest(unittest.TestCase):
 
         output = self.estado("--json")
         self.assertEqual(output.returncode, 0, output.stderr)
-        questions = {row["msg_id"]: row for row in json.loads(output.stdout)["questions"]}
+        report = json.loads(output.stdout)
+        questions = {row["msg_id"]: row for row in report["questions"]}
         self.assertEqual(set(questions), {"msg_open", "msg_new_question", "msg_unknown_live"})
         self.assertEqual(questions["msg_new_question"]["options"], ["a) sí, con notas", "b) no", "c) después"])
         self.assertEqual(questions["msg_new_question"]["terminal"], "term_export_new")
@@ -145,6 +168,7 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(questions["msg_unknown_live"]["terminal"], "term_unknown_live")
         self.assertEqual(questions["msg_unknown_live"]["context"], "")
         self.assertEqual(questions["msg_unknown_live"]["options"], [])
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "superseded", "answers": []})
 
     def test_decision_from_another_sender_closes_question(self):
         fixtures = self.local_fixtures()
