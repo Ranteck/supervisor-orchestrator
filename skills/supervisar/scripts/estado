@@ -156,9 +156,14 @@ def question_fields(body):
 
 def questions(messages, replies, registrations, excluded_runs, senders, live_handles, project):
     decisions = defaultdict(set)
+    resolved_in_panel = set()
     for msg in messages:
         if msg["subject"].startswith("decisión: "):
-            decisions[msg["subject"].removeprefix("decisión: ")].add(msg["body"].strip())
+            target = msg["subject"].removeprefix("decisión: ")
+            if msg["body"] == "ya resuelta (panel)":
+                resolved_in_panel.add(target)
+            else:
+                decisions[target].add(msg["body"].strip())
 
     answers_by_thread = defaultdict(set)
     for reply in replies:
@@ -211,7 +216,7 @@ def questions(messages, replies, registrations, excluded_runs, senders, live_han
         if len(answers | from_tab) > 1:
             conflicts.append(dict(question, supervisor_answers=sorted(answers),
                                   tab_answers=sorted(from_tab)))
-        elif not (answers or from_tab):
+        elif not (answers or from_tab or msg_id in resolved_in_panel):
             opened.append(dict(question, number=len(opened) + 1))
     return opened, conflicts
 
