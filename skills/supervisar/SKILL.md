@@ -43,8 +43,9 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    `python3 <carpeta de esta skill>/scripts/estado`, sin el resto del resumen; corré
    `orca search "<texto>"` solo para las abiertas que liste `estado`: si el usuario ya la respondió
    en la pestaña del orquestador sin `decisión:`, mandá a tu propio run
-   `orca orchestration send --to run:<tu run> --subject "decisión: <msg_id>" --body "<respuesta textual>"`
-   y no la vuelvas a mostrar. Si hay dos respuestas distintas, mostrá ambas y preguntá cuál vale.
+   `orca orchestration send --to run:<tu run> --subject "decisión: <msg_id>" --body '<respuesta textual>'`.
+   En el cuerpo, escapá cada comilla simple `'` como `'\''` para preservar la respuesta textual.
+   No la vuelvas a mostrar. Si hay dos respuestas distintas, mostrá ambas y preguntá cuál vale.
    Aceptá respuestas juntas ("1a 2b"). Los números
    valen para la última lista que mostraste: si el usuario responde sobre una anterior, o hubo
    traspaso, confirmá a qué `msg_id` va cada respuesta. Antes de cada `reply`, verificá que siga
