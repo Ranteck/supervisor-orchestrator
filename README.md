@@ -193,8 +193,8 @@ to use other checkouts containing the pinned commits.
 
    Each one loads the skill, finds the supervisor, sends its `alta`, renames its tab to
    `orq-<slug>` (starting with that Remote Control session name when opened by the supervisor or a
-   handoff, or giving `/rename orq-<slug>` if started by hand), and asks to move to `feat/<slug>`
-   if it started on the main worktree.
+   handoff, or giving `/rename orq-<slug>` if started by hand), and moves to `feat/<slug>`
+   after verifying the destination if it started on the main worktree.
 
 3. When an orchestrator needs a decision, the question shows up in the supervisor and in its tab.
    Answer on either side.

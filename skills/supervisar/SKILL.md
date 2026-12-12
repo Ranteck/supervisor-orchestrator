@@ -38,7 +38,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 3. **Preguntas:** si una `pregunta:` de un orquestador con instrucciones viejas la resuelven
    estas reglas (commit, push, PR, merge, archivo, limpieza, cierre de pestaña, mudanza, perfil
    de traspaso o cambio de modelo por cuota), verificá que siga abierta y respondé con
-   `orca orchestration reply --id <msg_id> --body "<respuesta>"`, sin push ni mostrarla al usuario.
+   `orca orchestration reply --id <msg_id> --body "<opción>"`, con solo el identificador exacto
+   de la opción (p. ej. `a`), sin explicación, push ni mostrarla al usuario.
    Para las demás `pregunta:` (y cada `cierre:` del paso 2), si `PushNotification` es
    diferida y no está disponible, cargala con `ToolSearch` (`select:PushNotification`). Intentá
    `PushNotification` de una línea: `orq-<slug>: <pregunta>` o `orq-<slug>: cierre <resultado>`
@@ -74,9 +75,12 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
      mensaje después del resumen). Cerrala si da solo avisos ya mostrados o nada. Si da un
      aviso nuevo o `no se pudo leer`, dejala abierta, mostralo y seguí con el resto. Si vuelve a
      fallar la lectura, decile al usuario que la cierre a mano;
-   - antes de borrar un worktree, confirmá que la pestaña de su alta ya cerró, que sigue sin
-     sesiones y que ya está mergeado y sin cambios pendientes. Usá `orca worktree rm` sin
-     `--force`. Si falla, seguí con el resto y decí cuál quedó y por qué.
+   - antes de borrar un worktree, volvé a correr `orca terminal list` para confirmar que la
+     pestaña de su alta ya cerró y `orca worktree ps` para confirmar que sigue sin sesiones.
+     Verificá que la rama esté integrada con `git merge-base --is-ancestor <rama> <destino>`
+     y que `git -C <carpeta> status --porcelain` salga vacío. Usá el comando
+     `orca worktree rm` del resumen sin `--force`. Si falla, conservá ese worktree, decí por qué
+     quedó y seguí con los demás ítems de «Para cerrar».
 5. **Ideas nuevas:** decí a qué intent de tu proyecto van (si hay uno abierto sobre el mismo tema,
    proponé sumarla ahí) o si piden uno nuevo, y proponé el paso siguiente; si son de otro proyecto,
    decilo y proponé llevarlas al supervisor de ese proyecto. Para abrir un orquestador aprobado:
@@ -94,7 +98,9 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 ## Si reportás a uno
 
 Hay supervisor si el prompt trae "Supervisor: run `<id>`" o si existe el archivo `run` de tu
-repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin supervisor, salteá toda esta sección, trabajá como siempre y no crees uno.
+repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin supervisor, salteá
+toda esta sección y seguí `ai-native-sdlc`, incluido su flujo de revisión de cierre y archivo,
+sin crear un supervisor.
 
 1. **Tu run:** si el prompt trae `run-use --id <run>`, corré primero
    `orca orchestration run-use --id <run>`, sin mirar antes `orca orchestration run-current`; si
@@ -131,8 +137,9 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    - Solo si el destino es otro worktree, mové ahí lo sin commitear de `intent/<slug>/` y sacalo
      de la principal tras confirmar copia sin conflicto (ante conflicto, conservá el borrador,
      avisá y frená); dejá el resto sin commitear en la principal y nombralo en tu pestaña.
-   - Hacé el traspaso del paso 5 con carpeta `branch:feat/<slug>` y «mandá un alta nuevo» en el
-     prompt: la nueva retoma ese run y manda el alta desde la carpeta y rama nuevas.
+   - Hacé el traspaso del paso 5 con `orca terminal create --worktree branch:feat/<slug>` y
+     «mandá un alta nuevo» en el prompt: la nueva retoma ese run y manda el alta desde la carpeta
+     y rama nuevas.
 4. La respuesta del supervisor te llega como mensaje y te despierta: si es válida, aplicala sin
    mandar `decisión`. Nunca apliques ni asumas opciones si la respuesta es ambigua o está fuera de
    ellas, si la pestaña y el supervisor responden distinto, o si
@@ -141,8 +148,15 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`) y después
    preguntá en tu pestaña.
 5. **Traspaso:**
-   - Por contexto o a pedido, avisá en tu pestaña y pasale a `handoff-clear` el perfil del
-     alta y el nombre de sesión `orq-<slug>` (`-n <nombre>` antes de `--`), y en la mudanza la carpeta.
+   - Por contexto o a pedido, avisá en tu pestaña y seguí `handoff-clear`: abrí con
+     `orca terminal create --command 'claude-personal -n orq-<slug> --effort <nivel> -- "$(cat <archivo>)"'`
+     si el alta dice `claude-personal`, o con `claude` si dice `claude`. Usá el esfuerzo de tu
+     rol y avisá sin preguntar por el lanzamiento ni por el perfil. En la mudanza, agregá el
+     selector del paso 3. `CLAUDE_CONFIG_DIR` solo sirve para el alta de la sesión.
+   - En la pestaña vieja, repetí `orca terminal wait --terminal <nueva> --for tui-idle` y
+     `orca orchestration run-current`, con el límite de `handoff-clear`. Si `run-current` da
+     `none`, corré `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab` como última
+     acción, sin pedir OK. Si al vencer el plazo sigue dando el run, dejá abierta la vieja y avisá.
    - El prompt lleva `run-use --id <tu run>`, "Supervisor: run `<id>`; cargá `supervisar`" y los ids de preguntas sin respuesta.
    - Si hubo avisos charlados, incluí solo esos (sin leer el archivo del mod), en texto propio, sin `✦` ni secretos y con su pestaña (su título, `orq-<slug>`, no el handle) e intent de origen (los heredados conservan el suyo), completos aunque acortes el resto, para que la nueva los muestre con su origen junto a sus tres líneas (si no hubo, nada).
    - Al retomar el run, la nueva manda el alta al supervisor y renombra su pestaña (pasos 2 y 3).
@@ -160,13 +174,20 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
      directorio padre si falta.
      Commiteá `docs: archive the <slug> intent` y avisá.
    - Para el intent raíz o un `abandonado`, pasá directo a la limpieza.
-   - Antes del `cierre`, pará con `orca orchestration worker-stop --dispatch <id>` cada worker que `orca orchestration worker-list --run <tu run>` muestre sin `released`.
-   - Borrá los worktrees y ramas locales que creaste y quedaron, incluidos los de pruebas
-     finales, si están mergeados en tu rama y sin cambios pendientes. Usá
-     `orca worktree rm --worktree <selector>` sin `--force` y `git branch -d <rama>`.
+   - Pará cada worker sin `released` con `orca orchestration worker-stop --dispatch <id>`
+     antes del `cierre` y después del commit de archivo cuando corresponda. Pasá el `ctx_…`
+     del worker tal cual; buscalo en `orca orchestration worker-list --run <tu run>` si todavía
+     no lo tenés.
+   - Incluí en la limpieza solo los worktrees y ramas locales que creaste y todavía quedan,
+     incluidos los de pruebas finales. Desde tu rama, verificá la integración con
+     `git merge-base --is-ancestor <rama> HEAD` y confirmá que
+     `git -C <carpeta> status --porcelain` salga vacío. Si ambas verificaciones pasan, usá
+     `orca worktree rm --worktree <selector>` sin `--force`. Si ya tenés el nombre del
+     worktree, pasalo tal cual como selector. Una vez borrado, corré `git branch -d <rama>`.
      Si quedan cambios pendientes en un worktree mergeado, mandá una `pregunta:`.
    - Después de la limpieza, mandá `cierre:` con la ruta del alta (aunque se haya archivado).
-   - En el `cierre` `terminado`, usá el commit probado de su `body`, no el del registro.
+   - En el `cierre` `terminado`, usá el commit probado que figura en el `body` de la última
+     prueba final aprobada, no el del registro.
    - Si el `cierre` sale sin `run_not_found`, cerrá tu pestaña como última acción con
      `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`. Si no podés, avisá.
    - Si dio `run_not_found`, no cierres la pestaña y mostrale al usuario el resultado del cierre (terminado con su commit o abandonado con su motivo) y que el envío falló.
@@ -184,7 +205,9 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    - Un paso nunca se despacha. Su worker va con `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
    - **Aceptar:** que el worker termine no alcanza. Revisá su entrega (8.2 de las house rules).
    - Si la aceptás y el paso no tiene un gate abierto, `task-update --id <paso> --status completed --result "aceptado: <tarea hija> · <commit>"`.
-   - Después de marcar el paso como `completed`, si su worker usó un worktree propio ya integrado en tu rama, borralo ahí mismo sin pedir OK con `orca worktree rm --worktree <selector>` sin `--force`.
+   - Después de marcar el paso como `completed`, si su worker usó un worktree propio ya integrado
+     en tu rama, borralo ahí mismo sin pedir OK con `orca worktree rm --worktree <selector>`
+     sin `--force`. Usá el selector dado, también si es el nombre del worktree.
    - Si falla el borrado, avisá en tu pestaña cuál quedó y por qué, y seguí.
    - Conservá tu worktree, los sin integrar y los de pruebas finales.
    - Si no aceptás la entrega, lanzá otra hija con `--parent <paso> --task-title "arreglo paso <n>: <qué>"` para un worker nuevo, nunca un `send` al que lo construyó.
