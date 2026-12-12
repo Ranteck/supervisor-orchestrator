@@ -539,6 +539,30 @@ class EstadoTest(unittest.TestCase):
                 self.assertEqual("msg_open" in shown, "run_legacy" in expected)
                 self.assertEqual("msg_oldest" in shown, "run_export" in expected)
 
+    def test_unknown_run_questions_are_hidden_even_with_a_worktree_tab(self):
+        fixtures = self.local_fixtures()
+        terminals = fixtures / "terminal-list.json"
+        payload = json.loads(terminals.read_text())
+        payload["result"]["terminals"] = [
+            tab for tab in payload["result"]["terminals"] if tab["handle"] == "term_replacement"
+        ]
+        terminals.write_text(json.dumps(payload))
+        self.env["FIXTURE_UNKNOWN_RUN"] = "run_legacy"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertNotIn("run_legacy", [row["run"] for row in report["caidos"]])
+        self.assertNotIn("msg_open", [row["msg_id"] for row in report["questions"] + report["conflicts"]])
+
+    def test_newline_separates_options_in_a_series(self):
+        raw = "a) cambiar formato\nb) esperar"
+        self.set_body(self.local_fixtures(), "msg_oldest", f"opciones: {raw}")
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        row = json.loads(output.stdout)["questions"][0]
+        self.assertEqual(row["options_text"], raw)
+        self.assertEqual(row["options"], ["a) cambiar formato", "b) esperar"])
+
     def test_recommended_option_is_marked_and_stripped(self):
         fixtures = self.local_fixtures()
         cases = (
