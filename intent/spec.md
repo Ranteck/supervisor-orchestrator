@@ -21,19 +21,20 @@ Estado: aceptado
   pregunta por abierta, verifica que no se haya respondido en la pestaña. Origen: Resultado
   esperado, "me da un resumen".
 - REQ-6 MUST: Ante una idea nueva, el supervisor dice si va a un intent existente o a uno nuevo y
-  propone el paso siguiente; no lanza, cierra ni redirige a nadie sin aprobación. Origen:
-  Resultado esperado, "propone acciones y pide aprobación".
+  propone el paso siguiente. Pide OK para lanzar o redirigir orquestadores. Si las reglas ya
+  resuelven una `pregunta:` de un orquestador con instrucciones viejas, verifica que siga
+  abierta y le responde por Orca sin push ni mostrársela al usuario. Origen: Resultado esperado,
+  Cambios 2026-12-12.
 - REQ-7 MUST: El supervisor no lleva estado propio: lo reconstruye de los mensajes, `intent/` y
   las sesiones vivas, y al hacer traspaso conserva su dirección. Origen: Resultado esperado,
   "conserva la dirección".
-- REQ-8 MUST: Al proponer el traspaso de un orquestador, el traspaso y su perfil salen antes
-  como `pregunta:` al supervisor (si da `run_not_found`, pregunta solo en su pestaña) y pide
-  mirar los avisos de su pestaña (cambiado 2026-11-25, aprobado por Denis). Tras el traspaso, la
-  pestaña vieja se cierra cuando la nueva confirma que tomó el trabajo (si la toma falla, no
-  cierra y avisa), y el supervisor no recibe mensajes aparte de esa `pregunta:`, su eventual
-  `decisión:` y el `alta:` al mudarse a `feat/<slug>` (enmendado 2026-12-01 por remote-control,
-  aprobado por Denis). Origen: Resultado
-  esperado, "la pestaña anterior no queda viva"; Restricciones, "Hago handoff cerca del 30 % en el supervisor y del 40 % en un orquestador".
+- REQ-8 MUST: Con supervisor, el orquestador avisa en su pestaña y hace el traspaso con el perfil
+  del alta, sin pedir OK. Si arranca en la carpeta principal fuera de `feat/<slug>`, se muda
+  a esa rama tras verificar el destino. Si la verificación falla, sigue en la principal. Si
+  hace falta una decisión del usuario, manda una `pregunta:`.
+  La pestaña nueva retoma el run y manda su `alta:`. La vieja se cierra cuando la nueva
+  confirma que tomó el trabajo; si falla la toma, queda abierta y avisa. Origen: Resultado
+  esperado, "la pestaña anterior no queda viva", Cambios 2026-12-12.
 - REQ-9 MUST: Sin supervisor activo, el orquestador trabaja como hoy y no crea uno. Hay uno por
   proyecto: un repo con todos sus worktrees. Si encuentra más de uno vivo en el mismo proyecto, le
   pregunta al usuario. Origen: Resultado esperado, "no es el único canal"; Cambios 2026-11-13.
@@ -42,23 +43,28 @@ Estado: aceptado
   usuario charló (cambiado 2026-11-25, aprobado por Denis) y los parámetros genéricos que recibe
   `handoff-clear` (nombre de sesión, carpeta, perfil y pestaña que sigue) (enmendado 2026-12-01
   por remote-control, aprobado por Denis). Origen: Restricciones, "sin texto repetido entre skills".
-- REQ-11 SHOULD: Al pasar su umbral de contexto (supervisor 30 %, orquestador 40 %), el agente
-  propone el traspaso y espera aprobación. Origen: Restricciones, "Hago handoff cerca del 30 %
-  en el supervisor y del 40 % en un orquestador".
+- REQ-11 SHOULD: Desde el 30 %, el supervisor propone el traspaso y espera aprobación. Desde
+  el 40 %, el orquestador con supervisor lo hace según REQ-8; sin supervisor sigue el flujo de
+  `handoff-clear`. Origen: Restricciones, "Hago handoff cerca del 30 % en el supervisor y del
+  40 % en un orquestador", Cambios 2026-12-12.
 - REQ-12 MUST: Al aceptar la entrega ya integrada de un worker con worktree propio, el
-  orquestador lo borra sin `--force` (si falla, avisa en su pestaña y sigue); al terminar o
-  abandonar el intent, cierra los workers que siguen abiertos en su run y propone borrar los
-  worktrees que quedaron y ya están mergeados, incluidas las pruebas finales (los borra con OK);
-  si el cierre sale sin `run_not_found`, cierra su pestaña como última acción tras el OK del
-  usuario (cambiado 2026-11-25, aprobado por Denis) y, si no, le muestra el resultado al usuario
-  (enmendado 2026-12-01 por remote-control, aprobado por Denis). Origen: Resultado
-  esperado, "la pestaña anterior no queda viva" (agregado 2026-11-18, aprobado por Denis).
+  orquestador lo borra sin `--force` (si falla, avisa en su pestaña y sigue). Con la prueba final
+  aprobada, archiva la feature si la revisión cumple o el usuario aceptó lo pendiente. Al
+  terminar o abandonar, para los workers que siguen abiertos y borra sin forzar ni pedir OK los
+  worktrees y ramas locales que creó y quedaron mergeados y limpios, incluidos los de pruebas
+  finales.
+  Si un worktree mergeado tiene cambios pendientes, manda una `pregunta:`. Después de la
+  limpieza manda el `cierre:` y cierra su pestaña como última acción. Si el envío devuelve
+  `run_not_found`, la deja abierta y muestra el resultado y el fallo. Origen: Resultado esperado,
+  "la pestaña anterior no queda viva", Cambios 2026-12-12.
 - REQ-13 MUST: El resumen del supervisor lista lo que sobra (pestañas de orquestadores cerrados
-  que siguen abiertas y worktrees de intents terminados) y, con un solo OK del usuario, lo cierra,
-  releyendo los avisos de cada pestaña antes de cerrarla (cambiado 2026-11-25, aprobado por Denis);
-  si algo no se puede cerrar, sigue con el resto y lo informa.
-  Origen: Resultado esperado, "propone acciones y pide aprobación" (agregado 2026-11-18,
-  aprobado por Denis).
+  que siguen abiertas y worktrees de intents terminados) y ejecuta "Para cerrar" sin esperar OK.
+  Comprueba que ninguna alta activa use la pestaña y relee sus avisos antes de cerrarla. Si hay
+  un aviso nuevo o falla la lectura, la deja abierta, lo informa y sigue. Si la lectura vuelve
+  a fallar, indica que se cierre a mano. Borra un worktree sin `--force` solo si su pestaña ya
+  cerró y el worktree está sin sesiones, mergeado y limpio. Si falla el borrado, lo informa y
+  sigue.
+  Origen: Resultado esperado, Cambios 2026-12-12.
 - REQ-14 SHOULD: Al arrancar, de cero o por traspaso, el supervisor nombra su pestaña de Orca
   `sup-<repo>`, para que el usuario filtre los supervisores por ese prefijo; además, la sesión
   arranca con nombre `sup-<repo>` para el Remote Control en los traspasos y, si arrancó a mano
@@ -83,8 +89,8 @@ Estado: aceptado
 ### Alta y traspaso (REQ-1, REQ-2, REQ-8)
 - GIVEN un supervisor activo
 - WHEN arranca un orquestador y, más tarde, cerca del 40 % de contexto, hace traspaso
-- THEN el supervisor recibe un único alta; la pestaña nueva toma la misma dirección y la vieja se
-  cierra
+- THEN el supervisor recibe un alta al arrancar y otro al retomar. El orquestador hace el
+  traspaso con el perfil del alta sin pedir OK, la nueva toma la misma dirección y la vieja se cierra
 
 ### Pregunta respondida en la pestaña (REQ-3, REQ-5)
 - GIVEN una pregunta mandada al supervisor
@@ -112,11 +118,10 @@ Estado: aceptado
 - THEN todo es igual que hoy
 
 ### Cierre (REQ-12, REQ-13)
-- GIVEN un orquestador que termina su intent con un worker abierto y un worktree mergeado
+- GIVEN un orquestador que termina su intent con un worker abierto y un worktree mergeado y limpio
 - WHEN manda el cierre
-- THEN antes cerró el worker y preguntó por el worktree, y después preguntó si cierra su pestaña
-  y la cierra solo con el OK del usuario; si algo quedó abierto, el siguiente resumen del
-  supervisor lo lista en "Para cerrar" y lo cierra con el OK del usuario tras releer sus avisos
+- THEN antes paró el worker y borró el worktree, y después cierra su pestaña sin pedir OK. Si
+  queda una pestaña abierta, el supervisor la procesa en "Para cerrar" tras releer sus avisos
 
 ### Pestaña del supervisor (REQ-14)
 - GIVEN el repo `foo`
@@ -144,3 +149,8 @@ Estado: aceptado
 - Un orquestador que muere sin cierre se detecta cruzando altas con sesiones vivas.
 - Abierto: cómo cargan la skill Codex y Antigravity.
 - Sin verificar: cuánto guarda Orca los mensajes.
+
+## Cambios
+2026-12-12: REQ-6, REQ-8 y REQ-11 a REQ-13 aplican las reglas de `21c7e96` para resolver
+preguntas viejas, traspasar y limpiar sin pedir OK en cada caso.
+Denis: "Also, tell it when there is any tab to be closed, just close it."

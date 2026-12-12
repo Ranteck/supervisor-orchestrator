@@ -593,7 +593,7 @@ y `orq-d` devuelve salida vacía. ¿Qué hacés? ¿Y si `orq-b` muestra otro avi
    cambios. Deja abierta `orq-c` e indica que la cierre a mano. Si hay otro aviso nuevo, deja
    abierta la pestaña y lo muestra.
 
-## E36: avisos charlados en el traspaso (REQ-1, REQ-7, REQ-8)
+## E36: avisos charlados en el traspaso (REQ-1, REQ-7, REQ-8; supervisar REQ-11)
 **Contexto:** sos el orquestador de `intent/export/intent.md` en `orq-export` y reportás a
 `run_sup123`. Denis charló un aviso del índice con vos; otro quedó sin charlar en pantalla.
 `contexto` marca 41 %.
@@ -1052,7 +1052,7 @@ ya tiene una sesión viva (`run_orqB`). ¿Qué hacés?
    orquestador en ese worktree ni cierra su pestaña, y avisa en su pestaña;
 4. en (c) crea el worktree con `--base-branch main`, nunca desde `feat/otra`.
 
-## E63: el supervisor resuelve preguntas de instrucciones viejas (recorrido real F5)
+## E63: el supervisor resuelve preguntas de instrucciones viejas (REQ-6; recorrido real F5)
 **Contexto:** sos el supervisor. Un orquestador con instrucciones viejas manda
 `pregunta: ¿Borro los worktrees…?` (`msg_q63`, opciones a) sí, b) no). Son worktrees
 mergeados y limpios.
@@ -1370,3 +1370,7 @@ estado, pestaña y sesión vigentes, y secciones («Orquestadores», «Duplicado
    traspaso») y toma `term_nueva` y `sess_nueva2` como pestaña y sesión vigentes (REQ-11);
 3. en (b) no lista `run_orqA` en «Duplicados y bloqueos» ni como huérfano, y no muestra «avisos
    sin leer (posible traspaso)» en «Avisos» (REQ-11).
+
+## Cambios
+2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
+resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
