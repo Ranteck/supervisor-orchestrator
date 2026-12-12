@@ -243,7 +243,17 @@ class EstadoTest(unittest.TestCase):
         self.assertIn("## Conflictos\n- `msg_conflict`", output.stdout)
         self.assertIn("## Sesiones", output.stdout)
         self.assertIn("## Para cerrar\n", output.stdout)
-        self.assertIn("Proponer archivar `intent/closed/`", output.stdout)
+        self.assertIn("## Terminadas sin archivar\n- `intent/closed/` · la archiva su orquestador",
+                      output.stdout)
+        self.assertNotIn("## Propuestas", output.stdout)
+
+    def test_home_relative_alta_matches_live_worktree(self):
+        self.env.update(HOME=str(self.repo.parent), FIXTURE_INBOX="home_relative")
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual([row["run"] for row in report["sessions"] if row["live"]], ["run_export"])
+        self.assertEqual(json.loads(output.stderr)["outcome"], "success")
 
     def test_caidos_uses_latest_registration_and_excludes_live_and_closed_runs(self):
         self.assertEqual(json.loads(self.estado("--json").stdout)["caidos"], [])
@@ -336,7 +346,8 @@ class EstadoTest(unittest.TestCase):
         report = json.loads(output.stdout)
         runs = {row["run"]: row["status"] for row in report["orchestrators"]}
         self.assertEqual(runs["run_closed"], "terminado")
-        self.assertIn("Proponer archivar `intent/closed/`", report["proposals"])
+        self.assertEqual(report["unarchived_features"], ["intent/closed/"])
+        self.assertNotIn("proposals", report)
         self.assertEqual(json.loads(output.stderr)["outcome"], "success")
 
     def test_new_registration_reopens_closed_run(self):

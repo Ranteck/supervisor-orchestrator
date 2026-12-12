@@ -37,15 +37,16 @@ Estado: aceptado
 - REQ-9 MUST: Sin supervisor activo, el orquestador trabaja como hoy y no crea uno. Hay uno por
   proyecto: un repo con todos sus worktrees. Si encuentra más de uno vivo en el mismo proyecto, le
   pregunta al usuario. Origen: Resultado esperado, "no es el único canal"; Cambios 2026-11-13.
-- REQ-10 MUST: El traspaso actual sigue igual sin supervisor (salvo que la toma fallida no cierra
-  la vieja y avisa) y solo suma la dirección del supervisor cuando hay uno, los avisos que el
-  usuario charló (cambiado 2026-11-25, aprobado por Denis) y los parámetros genéricos que recibe
-  `handoff-clear` (nombre de sesión, carpeta, perfil y pestaña que sigue) (enmendado 2026-12-01
-  por remote-control, aprobado por Denis). Origen: Restricciones, "sin texto repetido entre skills".
+- REQ-10 MUST: Si el alta o quien pide el traspaso fija el perfil, `handoff-clear` lo usa tal cual.
+  Si falta, usa el de la sesión actual (`claude-personal` si `CLAUDE_CONFIG_DIR` termina en
+  `.claude-personal`, si no `claude`) y avisa cuál usa sin preguntar. Si falla la toma, deja la
+  pestaña vieja abierta y avisa. Conserva los avisos charlados y, si hay supervisor, su dirección.
+  Aplica los parámetros genéricos que recibe (nombre de sesión, carpeta y pestaña que sigue).
+  Origen: Restricciones, "sin texto repetido entre skills", Cambios 2026-12-12.
 - REQ-11 SHOULD: Desde el 30 %, el supervisor propone el traspaso y espera aprobación. Desde
   el 40 %, el orquestador con supervisor lo hace según REQ-8; sin supervisor sigue el flujo de
-  `handoff-clear`. Origen: Restricciones, "Hago handoff cerca del 30 % en el supervisor y del
-  40 % en un orquestador", Cambios 2026-12-12.
+  `handoff-clear` con el perfil de REQ-10. Origen: Restricciones, "Hago handoff cerca del 30 % en el
+  supervisor y del 40 % en un orquestador", Cambios 2026-12-12.
 - REQ-12 MUST: Al aceptar la entrega ya integrada de un worker con worktree propio, el
   orquestador lo borra sin `--force` (si falla, avisa en su pestaña y sigue). Con la prueba final
   aprobada, archiva la feature si la revisión cumple o el usuario aceptó lo pendiente. Al
@@ -58,6 +59,7 @@ Estado: aceptado
   "la pestaña anterior no queda viva", Cambios 2026-12-12.
 - REQ-13 MUST: El resumen del supervisor lista lo que sobra (pestañas de orquestadores cerrados
   que siguen abiertas y worktrees de intents terminados) y ejecuta "Para cerrar" sin esperar OK.
+  Muestra como dato las features terminadas sin archivar; las archiva su orquestador.
   Comprueba que ninguna alta activa use la pestaña y relee sus avisos antes de cerrarla. Si hay
   un aviso nuevo o falla la lectura, la deja abierta, lo informa y sigue. Si la lectura vuelve
   a fallar, indica que se cierre a mano. Borra un worktree sin `--force` solo si su pestaña ya
@@ -153,3 +155,6 @@ Estado: aceptado
 2026-12-12: REQ-3, REQ-6, REQ-8 y REQ-11 a REQ-13 aplican las reglas de `21c7e96` para resolver
 preguntas viejas, traspasar y limpiar sin pedir OK en cada caso.
 Denis: "Also, tell it when there is any tab to be closed, just close it."
+
+2026-12-12: REQ-10 y REQ-11 usan el perfil de la sesión si no hay uno fijado. REQ-13 informa las
+features terminadas sin archivar sin pedir OK. Denis: "Just do it by yourself. Don't ask me."

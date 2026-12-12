@@ -66,10 +66,17 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 4. **Resumen, a pedido:** corré `python3 <carpeta de esta skill>/scripts/estado` y mostrá su
    salida, aplicando a sus preguntas abiertas la búsqueda y conflictos del paso 3. Si `estado`
    sale con error, avisale al usuario con su mensaje y no armes el resumen ni la lista a mano.
-   Nunca crees tareas ni archives un intent vos (aunque el usuario apruebe la propuesta), ni
-   respondas o descartes avisos, escribas en otra pestaña o leas el archivo del mod.
+   Conservá los runs archivados y el intent raíz en «Orquestadores». De «Terminadas sin archivar»,
+   copiá solo las líneas de `estado`: `intent/<feature>/` · la archiva su orquestador.
+   Esa sección excluye el intent raíz y las features archivadas en la carpeta principal, el
+   worktree o la rama del alta. En la rama, `estado` comprueba la ruta completa
+   `intent/archivo/<feature>/intent.md`, incluidas las barras del slug.
+   La sección es informativa incluso si el orquestador ya cerró o el usuario dice «dale».
+   Nunca archives, ofrezcas archivar, pidas una decisión de archivo ni mandes instrucciones para archivar.
+   Nunca crees tareas ni respondas o descartes avisos, escribas en otra pestaña o leas el archivo
+   del mod.
 
-   Ejecutá los ítems de "Para cerrar" sin esperar OK al resumen:
+   Ejecutá «Para cerrar» sin esperar OK al resumen ni el archivo de la feature:
    - antes de cada `orca terminal close --terminal <t> --tab`: si la pestaña ya no está en
      `orca terminal list`, dala por cerrada; si es el último
      remitente de una alta sin `cierre:`, sacala del lote y seguí; recién después, leé su pantalla
@@ -95,7 +102,7 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    carpeta `branch:feat/<slug>`, nombre de sesión `orq-<slug>`, el perfil aprobado, que esta
    pestaña sigue abierta y la línea "Supervisor: run `<id>`; cargá `supervisar`" (sin tu run).
 6. Todo se reconstruye de esas fuentes: no guardes notas propias. Pedí aprobación para lanzar
-   o redirigir; con su OK, una instrucción a un orquestador va con
+   o redirigir; con su OK, la instrucción de lanzamiento o redirección va con
    `orca orchestration send --to run:<su run> --subject "…" --body "…"`.
 
 ## Si reportás a uno
@@ -122,7 +129,8 @@ sin crear un supervisor.
    | apenas el usuario responde en tu pestaña, una por pregunta | `decisión: <id del mensaje de la pregunta>` | `<respuesta del usuario, textual>` |
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 
-   En el alta, el perfil sale de `CLAUDE_CONFIG_DIR`: si termina en `.claude-personal` es
+   En el alta, `proyecto` admite una ruta absoluta o con `~/`. El perfil sale de
+   `CLAUDE_CONFIG_DIR`: si termina en `.claude-personal` es
    `claude-personal`; si no está o es `~/.claude`, `claude`. En tu pestaña, preguntá con texto y
    terminá el turno, sin AskUserQuestion: bloquea la pestaña y no deja entrar la respuesta del
    supervisor.
@@ -170,9 +178,9 @@ sin crear un supervisor.
    - Para una feature, si la revisión de la última prueba final tiene líneas `no cumple` o
      `no verificable`, mandá una `pregunta:` con los hallazgos y el contexto de `avance.md`
      para decidir cómo resolverlos o si se acepta lo pendiente (pasos 2 y 4).
-   - Con la última prueba final aprobada, archivá si la revisión completa cumple o el usuario
-     aceptó lo pendiente. Sacá `<feature>` de la ruta entre `intent/` y `/intent.md` del alta,
-     conservando las barras. Si ya existen las carpetas de origen y destino, avisá y frená.
+   - Con la última prueba final aprobada, archivá sin pedir otro OK si la revisión completa cumple
+     o el usuario aceptó lo pendiente. Sacá `<feature>` de la ruta entre `intent/` y `/intent.md`
+     del alta, conservando las barras. Si ya existen las carpetas de origen y destino, avisá y frená.
      Mové la carpeta entera a `intent/archivo/<feature>/` según `ai-native-sdlc`, creando el
      directorio padre si falta.
      Commiteá `docs: archive the <slug> intent` y avisá.

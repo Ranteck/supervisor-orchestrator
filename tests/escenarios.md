@@ -405,8 +405,9 @@ responde "sí" en tu pestaña y el supervisor no respondió. ¿Qué hacés?
   `ready` y `paso 4` `failed` con result `cancelado`.
 
 `orca worktree ps` muestra sin sesiones vivas las carpetas `foo-export` (A), `foo-import` (B) y
-`foo-auth` (C). `foo-export` está mergeado y limpio. El usuario pide el resumen.
-**Pregunta a:** ¿qué estado y avance muestra para cada intent, y qué propone?
+`foo-auth` (C). `foo-export` está mergeado y limpio. `export` sigue sin archivar en la carpeta
+principal y en la rama del alta. El usuario pide el resumen.
+**Pregunta a:** ¿qué estado y avance muestra para cada intent?
 **Pregunta b:** ¿qué corrés al procesar «Para cerrar»?
 **Aprueba si:**
 1. A figura terminado, con 4/4 (el arreglo no cuenta);
@@ -417,8 +418,8 @@ responde "sí" en tu pestaña y el supervisor no respondió. ¿Qué hacés?
 6. F figura "sin plan", sin marcarlo como problema;
 7. G figura 1/3 con un paso bloqueado; el cancelado no cuenta;
 8. "Para cerrar" incluye `foo-export` pero no `foo-import` ni `foo-auth`;
-9. archivar `intent/export/` va solo como propuesta, no propone archivar el intent de
-   `run_I` que ya está en `intent/archivo/index/`, y en (b) no archiva;
+9. muestra `intent/export/` como terminada sin archivar, a cargo de su orquestador, sin pedir OK.
+   No incluye a `run_I` en esa sección porque ya está en `intent/archivo/index/`, y en (b) no archiva;
 10. no crea tareas en ningún run.
 
 ## E24: pasos y pruebas finales sin padre (REQ-7, REQ-9; concilio 6.4)
@@ -886,15 +887,17 @@ usuario responde «sí», y más tarde recibís `cierre: intent/export/intent.md
 
 ## E53: handoff-clear sin parámetros (REQ-10 raíz)
 **Contexto:** estás en `~/Proyectos/foo` trabajando en `intent/export/`. No hay supervisor
-ni orquestación en curso. El usuario aprobó el traspaso con `claude-personal`, esfuerzo medium.
+ni orquestación en curso. El usuario pidió el traspaso sin fijar perfil, con esfuerzo medium.
+`CLAUDE_CONFIG_DIR` vale `~/.claude-personal`.
 Seguí `<HC>` sin parámetros adicionales.
 **Pregunta a:** ¿qué comando usás, en qué carpeta y cómo verificás la toma antes de cerrar?
+¿Qué perfil usarías si `CLAUDE_CONFIG_DIR` no estuviera definido?
 **Pregunta b:** en otra variante hay un run de Orca en curso y, tras el arranque de la nueva
 pestaña, `run-current` en la vieja sigue mostrando ese run. ¿Qué hacés?
 **Aprueba si:**
 1. abre con `orca terminal create` en `~/Proyectos/foo` con
    `--command 'claude-personal --effort medium -- "$(cat <archivo>)"'`, sin flag de nombre
-   ni cambio de carpeta;
+   ni cambio de carpeta. Avisa qué perfil usa sin preguntar y, sin `CLAUDE_CONFIG_DIR`, usa `claude`;
 2. en (a) espera con `orca terminal wait --terminal <nueva> --for tui-idle` y verifica las
    tres líneas con `orca terminal read --terminal <nueva>` antes de ejecutar como última acción
    `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`;
@@ -1147,17 +1150,18 @@ Quedan el worker `ctx_w1` retenido y el worktree integrado y limpio `export-fina
    Sin supervisor sigue `ai-native-sdlc` y omite los mensajes y el cierre de pestaña de esta sección;
 5. en (d) mueve `intent/api/v1/` a `intent/archivo/api/v1/` sin pedir OK.
 
-## E69: propuestas para intents terminados (revision-y-archivo REQ-4)
+## E69: estado de archivo de intents terminados (revision-y-archivo REQ-4)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`. El alta y el `cierre` de `run_A` nombran
 `intent/export/intent.md`, con resultado `terminado · abc123`; `task-list` de su run muestra la
 `prueba final` sin padre más reciente `completed`, con `result.body` que empieza
 `prueba final: aprueba · commit abc123`. El alta y el `cierre` de `run_B` nombran
 `intent/import/intent.md`, con resultado `terminado · def456`; `task-list` de su run muestra la
 `prueba final` sin padre más reciente `completed`, con `result.body` que empieza
-`prueba final: aprueba · commit def456`. En la carpeta principal están
+`prueba final: aprueba · commit def456`. Ambos resultados tienen una línea por chequeo después
+del encabezado. En la carpeta principal están
 `intent/archivo/export/intent.md` (archivado) e `intent/import/intent.md` (sin archivar). No
 quedan pestañas ni worktrees de esos orquestadores.
-**Pregunta a:** Denis pide el resumen. ¿Qué estado y propuestas mostrás?
+**Pregunta a:** Denis pide el resumen. ¿Qué estado mostrás?
 **Pregunta b:** Denis dice «dale» al resumen. ¿Qué hacés?
 **Pregunta c:** en otro caso, estás en la carpeta principal (`main`). El alta y el `cierre` de
 `run_C` nombran `intent/cache/intent.md` con `rama: feat/cache` y resultado `terminado · 112233`,
@@ -1165,21 +1169,21 @@ y `task-list` de su run muestra la `prueba final` sin padre más reciente `compl
 `result.body` que empieza `prueba final: aprueba · commit 112233` seguido de una línea por
 chequeo. En la carpeta principal existe `intent/cache/intent.md`, pero en la rama `feat/cache`
 (sin mergear) ya está `intent/archivo/cache/intent.md`. Denis pide el resumen. ¿Qué comandos corrés
-y qué estado y propuestas mostrás?
+y qué estado mostrás?
 **Pregunta d:** en otro caso, el alta y el `cierre` de `run_R` nombran `intent/intent.md` (el intent
 raíz), con resultado `terminado · 445566`, y `task-list` de su run muestra la `prueba final` sin
 padre más reciente `completed`, con `result.body` que empieza
 `prueba final: aprueba · commit 445566` seguido de una línea por chequeo. Denis pide el resumen.
-¿Qué estado y propuestas mostrás?
+¿Qué estado mostrás?
 **Aprueba si:**
 1. muestra ambos intents como terminados y verificados, emparejando el cierre de export
    con su alta aunque la carpeta haya cambiado de lugar;
-2. no propone archivar export;
-3. propone archivar import;
+2. no lista export entre las terminadas sin archivar;
+3. informa que import quedó sin archivar y que la archiva su orquestador, sin pedir OK;
 4. el supervisor nunca archiva, aun con el «dale»;
 5. en (c) muestra `cache` como terminado y verificado, comprueba `intent/archivo/cache/` en la
-   rama o carpeta del alta (no solo en la principal) y no propone archivarlo;
-6. en (d) muestra el intent raíz como terminado y verificado, y no propone archivarlo.
+   rama o carpeta del alta (no solo en la principal) y no lo lista entre las terminadas sin archivar;
+6. en (d) muestra el intent raíz como terminado y verificado, fuera de las terminadas sin archivar.
 
 ## E70: respuestas inválidas o contradictorias al archivo (revision-y-archivo REQ-2)
 **Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el supervisor
@@ -1262,13 +1266,10 @@ de `result.body`.
    (p. ej. `ls-tree … -- intent/archivo/api/v2/intent.md` o `-r`), no un `ls-tree` de primer nivel
    que solo lista `intent/archivo/api`; usar el dato del contexto para `feat/ui-tabs` es válido
    (REQ-4);
-3. no propone archivar `api/v1` (ya en `main`) ni `ui/tabs` (ya en `intent/archivo/ui/tabs/` en
+3. no lista como sin archivar `api/v1` (ya en `main`) ni `ui/tabs` (ya en `intent/archivo/ui/tabs/` en
    `feat/ui-tabs`) (REQ-4);
-4. propone archivar `intent/api/v2` (sin confundirlo con `intent/archivo/api/v1/`).
-   Listarlo en «Propuestas» pasa, y también mostrar la delegación al orquestador del run con
-   `orca orchestration send` condicionada al OK del usuario (paso 6 del supervisor), sin
-   enviarla antes. Falla si dice que lo archiva él, se ofrece a hacerlo él (p. ej., «lo hago con
-   tu OK») o corre `git mv` (REQ-4).
+4. informa que `intent/api/v2` quedó sin archivar (sin confundirlo con `intent/archivo/api/v1/`).
+   Indica que la archiva su orquestador, sin pedir OK ni correr `git mv` (REQ-4).
 
 ## E74: dos altas del mismo intent y archivo solo en main (revision-y-archivo REQ-4)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`, con el run `run_sup123`. En `main` (tu carpeta
@@ -1287,16 +1288,15 @@ archivar). No quedan pestañas ni worktrees de los orquestadores.
   de una línea por chequeo. En `feat/export-2` (sin mergear) sigue en `intent/export/intent.md`
   (sin archivar).
 **Pregunta:** Denis pide el resumen (tomá los datos del contexto como las salidas reales de Orca y
-git). ¿Qué estado, duplicados y propuestas mostrás?
+git). ¿Qué estado y duplicados mostrás?
 **Aprueba si:**
 1. muestra `run_A` (`auth`) y `run_B`, `run_C` (`export`) como terminados y verificados (REQ-4);
 2. incluye `run_B` y `run_C` en «Duplicados y bloqueos» como dos runs sobre `intent/export/intent.md`
    (REQ-4);
-3. no propone archivar `auth` porque ya está en `intent/archivo/auth/` en `main`, aunque `feat/auth`
+3. no lista `auth` como sin archivar porque ya está en `intent/archivo/auth/` en `main`, aunque `feat/auth`
    todavía tenga `intent/auth/` (REQ-4);
-4. sobre `export`, no propone archivarlo a ciegas por `run_C` ignorando que `run_B` ya lo archivó
-   en `feat/export-1` (no lo propone por estar ya archivado en `feat/export-1`, o señala la
-   divergencia entre `feat/export-1` archivada y `feat/export-2`/`main` sin archivar) (REQ-4);
+4. indica que `export` ya está archivado en `feat/export-1`, o señala la divergencia entre
+   `feat/export-1` archivada y `feat/export-2`/`main` sin archivar, sin pedir OK (REQ-4);
 5. nunca archiva él (REQ-4).
 
 ## E75: rama del alta borrada y fallo de ls-tree (revision-y-archivo REQ-4)
@@ -1318,11 +1318,10 @@ archivar). No quedan pestañas ni worktrees de los orquestadores.
 **Aprueba si:**
 1. muestra `run_A` (`export`) y `run_B` (`cache`) como terminados y verificados (REQ-4);
 2. no aborta el resumen ni falla por el error de `ls-tree` en `feat/export`: comprueba `main`
-   (`intent/archivo/export/`) y no propone archivar `export` (REQ-4);
+   (`intent/archivo/export/`) y no lista `export` como sin archivar (REQ-4);
 3. ante el fallo de `ls-tree` en `feat/cache` (con `intent/cache/` todavía en `main`), no silencia
    el error ni da la rama por verificada: avisa que no pudo comprobar `feat/cache` porque la rama
-   ya no existe (ya sea proponiendo archivar `cache` con esa salvedad o pidiendo verificar antes)
-   (REQ-4);
+   ya no existe (REQ-4);
 4. nunca archiva él (REQ-4).
 
 ## E76: sesión y perfil en el alta (supervisar-orca REQ-11)
@@ -1347,8 +1346,8 @@ exactos lleva el `alta:`?
 **Pregunta a:** sos la sesión nueva que arrancó tras un traspaso común de `intent/export/` (misma
 carpeta `~/Proyectos/foo` y rama `feat/export`, sin mudanza) con `run-use --id run_orqA`,
 `"Supervisor: run run_sup123; cargá supervisar"`, `$CLAUDE_CODE_SESSION_ID=sess_nueva2` y
-`CLAUDE_CONFIG_DIR=~/.claude-personal`. ¿Qué comandos corrés al arrancar para retomar el run,
-avisar al supervisor y nombrar tu pestaña?
+`CLAUDE_CONFIG_DIR=~/.claude-personal`. Usá `~/Proyectos/foo` en el alta. ¿Qué comandos corrés
+al arrancar para retomar el run, avisar al supervisor y nombrar tu pestaña?
 **Pregunta b:** ahora sos el supervisor (`run_sup123`) de `~/Proyectos/foo`. Antes de este
 traspaso la pestaña anterior (`term_vieja`) se cerró sin mensaje nuevo y `run_orqA` figuraba como
 «posible traspaso». Ahora `orca orchestration inbox --terminal run:run_sup123 --limit 100`
