@@ -242,7 +242,7 @@ class EstadoTest(unittest.TestCase):
         self.assertIn("1. `msg_oldest`", output.stdout)
         self.assertIn("## Conflictos\n- `msg_conflict`", output.stdout)
         self.assertIn("## Sesiones", output.stdout)
-        self.assertIn("## Para cerrar", output.stdout)
+        self.assertIn("## Para cerrar\n", output.stdout)
         self.assertIn("Proponer archivar `intent/closed/`", output.stdout)
 
     def test_caidos_uses_latest_registration_and_excludes_live_and_closed_runs(self):

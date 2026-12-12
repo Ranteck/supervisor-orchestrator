@@ -28,8 +28,7 @@ tasks, questions and pending decisions. The supervisor:
   duplicated or blocked;
 - collects the questions that need your decision and sends your answer back to the orchestrator;
 - tells you whether a new idea belongs to an existing intent or needs a new one;
-- proposes actions and asks for your OK: it never launches, closes or redirects anything on its
-  own.
+- asks for your OK before launching or redirecting orchestrators and handles routine cleanup.
 
 You can answer from the supervisor or from the orchestrator's tab: either way, the decision
 reaches the other side.
@@ -85,35 +84,33 @@ that keep it light:
   counts only once the orchestrator accepts its result, and `cierre` says `terminado` only after a
   fresh worker's final test passes on the integrated commit, running the full suites of every
   package in the repo and the closing review against the intent (failing on any `no cumple`).
-  Before `cierre`, the orchestrator asks whether to archive a finished feature and, with your OK,
-  moves it to `intent/archivo/`; the supervisor does not propose archiving intents already there.
+  Before `cierre`, the orchestrator archives the feature in `intent/archivo/` once the review
+  passes or you accept the outstanding findings.
   The summary shows accepted and blocked steps, and marks a closure "sin verificar" (unverified)
   when the run lacks that test.
 - **No private notes.** The supervisor rebuilds everything from Orca and `intent/`.
 - **Own branch per intent.** With a supervisor, each orchestrator works on `feat/<slug>`. The
   supervisor opens approved orchestrators there, and an orchestrator started on the main worktree
-  asks before moving.
-- **Push on questions and closures.** For each `pregunta:` or `cierre:`, the supervisor sends a
+  moves there after checking the destination.
+- **Push on decisions and closures.** For each `pregunta:` that needs your decision or `cierre:`, the supervisor sends a
   one-line push notification with `orq-<slug>` and the question or outcome.
 - **Clean exit.** An orchestrator removes a worker's own merged worktree when it accepts the
-  delivery; when it finishes, it stops any live workers, offers to remove the remaining merged
-  worktrees, and asks before closing its own tab. The summary lists leftover tabs and worktrees
-  under "Para cerrar"; one OK runs the batch after rechecking each tab, and any tab with a new or
-  unreadable alert stays open and asks for another OK.
+  delivery. At the end it stops any live workers, removes clean, merged worktrees and local
+  branches, and closes its tab after reporting the closure. The supervisor processes "Para cerrar"
+  during the summary and reports any tabs or worktrees it had to leave open.
 - **Side-agent alerts are surfaced across summary, close and handoff.** The "✦ Heads up" alerts of
   Claude Code's "You should know" mod live only on screen and are cleared by any new turn. The
   summary shows those visible in orchestrator tabs, read through `scripts/avisos`, which passes
-  nothing else from the screen. Each tab is rechecked right before it closes (asking for another
-  OK if a new alert appeared), and a handoff reminds you to check them and carries the alerts you
-  discussed.
+  nothing else from the screen. The supervisor rechecks each tab before closing it and leaves it
+  open if a new alert appeared or the screen is unreadable. A handoff carries the alerts you discussed.
 
 Two skills complete the scheme:
 
 - [handoff-clear](https://github.com/Ranteck/handoff-clear) does the handoffs. It opens the new tab
   with the line "Supervisor: run `<id>`" and the session name (`sup-<repo>` or `orq-<slug>`) for
   Remote Control, closes the old one once the new one has taken the run, and measures context.
-  Supervisar proposes a handoff at 30 % (supervisor) or 40 % (orchestrator); an orchestrator sends
-  that proposal as a `pregunta:` with profile options first.
+  The supervisor proposes a handoff at 30 %. An orchestrator hands off at 40 % using the profile
+  from its registration.
 - [ai-native-sdlc](https://github.com/Ranteck/ai-native-sdlc) defines `intent/`, the durable state
   of each project. The supervisor reads it for the summary and to classify new ideas.
 
@@ -196,8 +193,8 @@ to use other checkouts containing the pinned commits.
 
    Each one loads the skill, finds the supervisor, sends its `alta`, renames its tab to
    `orq-<slug>` (starting with that Remote Control session name when opened by the supervisor or a
-   handoff, or giving `/rename orq-<slug>` if started by hand), and asks to move to `feat/<slug>`
-   if it started on the main worktree.
+   handoff, or giving `/rename orq-<slug>` if started by hand), and moves to `feat/<slug>`
+   after verifying the destination if it started on the main worktree.
 
 3. When an orchestrator needs a decision, the question shows up in the supervisor and in its tab.
    Answer on either side.

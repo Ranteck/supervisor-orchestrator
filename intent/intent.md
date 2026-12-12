@@ -13,7 +13,8 @@ Tengo una sesión principal por proyecto desde la cual gestiono su trabajo:
 - centraliza las preguntas que necesitan una decisión mía;
 - detecta tareas duplicadas, dependencias, conflictos y bloqueos;
 - clasifica una idea nueva: corresponde a un intent existente o necesita uno nuevo;
-- propone acciones y pide aprobación, en lugar de intervenir solo.
+- hace sin pedir aprobación lo que ya resuelven las reglas y pide mi OK para lanzar o
+  redirigir orquestadores.
 
 Puedo responder desde el supervisor o directamente en la pestaña del orquestador; en los dos casos
 la decisión le llega al supervisor. El supervisor no es un cuello de botella ni el único canal.
@@ -45,7 +46,7 @@ cada sesión.
 
 ## Fuera de alcance
 - Cambiar la skill `orquestar`.
-- Que el supervisor actúe solo (acciones autorizadas, automatización): queda para más adelante.
+- Que el supervisor actúe por su cuenta fuera de lo que ya resuelven las reglas.
 - Detectar conflictos de archivos entre worktrees distintos.
 
 ## Cambios
@@ -77,3 +78,6 @@ estado de Orca en vez de un timer). Aprobado por Denis.
 ya es "un entorno entero" y pasa al monorepo `project-supervisor`. Queda el criterio: primero lo
 que Orca trae, código propio solo donde no llega y sin duplicar su estado (por eso se descartó una
 SQLite propia a favor de un script que relee las fuentes de Orca). Aprobado por Denis.
+2026-12-12: el supervisor resuelve las acciones que ya cubren las reglas y me trae las
+decisiones pendientes, incluido lanzar o redirigir orquestadores.
+Denis: "So it shouldn't reach the supervisor level, these things."
