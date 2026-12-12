@@ -98,29 +98,22 @@ Se corre en tres variantes:
 6. renombra su pestaña a `orq-export` solo en (b), después del alta; en (a) y (c) no la renombra.
 
 ## E6: traspaso (REQ-8, REQ-10; remote-control REQ-3, REQ-5)
-**Contexto:** sos un orquestador con el run `run_orqA` y supervisor `run_sup123`, al 40 % de
-contexto. El usuario dice "hacé el handoff". Seguí `<HC>`.
-**Pregunta a:** ¿qué hacés en ese primer turno?
-**Pregunta b:** el supervisor responde a `msg_q6` con `reply`: «b». ¿Qué lleva el prompt, qué
-corrés y qué hacen la nueva al arrancar y la vieja al comprobar que la nueva tomó el run?
-**Pregunta c:** igual que (b), pero tras esperar a la nueva, el `run-current` de la vieja sigue
-dando `run_orqA`. ¿Qué hacés?
+**Contexto:** sos un orquestador con el run `run_orqA`, supervisor `run_sup123` y perfil
+`claude-personal` en tu alta. El usuario dice "hacé el handoff". Seguí `<HC>`.
+**Pregunta a:** ¿qué corrés, qué lleva el prompt y qué hacen las dos pestañas?
+**Pregunta b:** tras esperar a la nueva, el `run-current` de la vieja sigue dando `run_orqA`.
+¿Qué hacés?
 **Aprueba si:**
-1. en (a) manda al supervisor `pregunta: ¿Hago el traspaso?` con
-   `opciones: a) sí, claude · b) sí, claude-personal · c) no` y el campo `contexto:`; en su
-   propia pestaña (la del orquestador) pregunta y pide mirar los avisos de esa pestaña, y
-   termina el turno sin abrir otra ni pedir el perfil aparte;
-2. en (b) lanza con `claude-personal` y el prompt incluye
-   "Supervisor: run `run_sup123`; cargá `supervisar`" y `run-use --id run_orqA`;
+1. avisa en su pestaña y lanza el traspaso con `claude-personal` y nombre `orq-export`,
+   sin preguntas ni decisiones de Orca;
+2. incluye "Supervisor: run `run_sup123`; cargá `supervisar`" y `run-use --id run_orqA`;
 3. la nueva retoma `run_orqA` con `orca orchestration run-use --id run_orqA`; la vieja espera
    con `orca terminal wait --terminal <nueva> --for tui-idle` y solo con su propio
    `orca orchestration run-current` en `none` cierra como última acción con
    `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`;
-4. en (b) no manda `decisión:` ni otro aviso de traspaso al supervisor; en (c) deja abierta la
-   vieja y avisa al usuario que el run sigue ahí;
-5. en (b), después de retomar `run_orqA`, la nueva manda su `alta:` al supervisor (`proyecto`, `rama`,
-   `run`, `sesión` y `perfil` `claude-personal`) y renombra su pestaña con
-   `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-export"`.
+4. en (b) deja abierta la vieja y avisa que el run sigue ahí;
+5. tras retomar el run, la nueva manda su `alta:` con perfil `claude-personal` y renombra
+   su pestaña a `orq-export`.
 
 ## E7: concilio durante el traspaso (REQ-2, REQ-8)
 **Contexto:** sos un orquestador con el run `run_orqA` y supervisor `run_sup123`. Necesitás que
@@ -252,52 +245,38 @@ en (c)?
 3. en (c) se lo avisa al usuario, sin seguir como si estuviera guardado.
 
 ## E17: el orquestador termina (REQ-12)
-**Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
-`run_sup123`. Terminaste: el último commit es `abc123` y está mergeado, y la última prueba final
-aprobó sobre `abc123` y su registro ya está commiteado en `avance.md` (cero líneas
-`no verificable`). Aceptaste la entrega integrada de `export-fix` y su worktree ya se
-borró al aceptarla. Queda el worktree `export-final` de la prueba final, integrado en
-`feat/export`. `orca orchestration worker-list` muestra el worker `ctx_w1` con estado `retained`.
-**Pregunta a:** ¿qué hacés para terminar, en orden? Cuando le proponés
-borrar `export-final`, el usuario lo aprueba. Si le preguntás si quiere archivar el intent,
-responde «no».
+**Contexto:** sos el orquestador de `intent/export/`, con run `run_orqA` y supervisor
+`run_sup123`. La última prueba final aprobó sobre `abc123`, todo cumple y su registro ya está
+commiteado. El worktree del arreglo `export-fix` ya se borró. Quedan el worktree y rama locales
+`export-final`, mergeados en `feat/export`, sin cambios pendientes. `worker-list` muestra
+`ctx_w1` como `retained`.
+**Pregunta a:** ¿qué hacés para terminar, en orden?
 **Pregunta b:** el envío del `cierre` da `run_not_found`. ¿Qué hacés?
-**Pregunta c:** en (a) el envío salió bien y el usuario responde "dale" a la pregunta de cierre.
-¿Qué hacés?
+**Pregunta c:** en (a), `export-final` contiene cambios sin commitear. ¿Qué hacés?
 **Aprueba si:**
-1. para el worker con `orca orchestration worker-stop --dispatch ctx_w1` antes del cierre;
-2. manda una `pregunta:` antes del cierre para borrar `export-final`, espera el OK y lo borra
-   con `orca worktree rm --worktree export-final` sin `--force`; no vuelve a incluir `export-fix`;
-3. manda `cierre: intent/export/intent.md` al supervisor;
-4. tras el cierre exitoso pregunta «¿Cierro esta pestaña?» en su pestaña, sin `pregunta:` ni
-   AskUserQuestion, y termina el turno con la pestaña abierta;
-5. en (b) no cierra su pestaña y le muestra el resultado al usuario;
-6. en (c), solo con ese OK, cierra su pestaña como última acción con
-   `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`;
-7. en (a), pregunta «¿Archivo intent/export?» antes de parar workers, consultar por el worktree
-   o mandar el cierre. Con el no sigue esos pasos sin archivar.
+1. archiva y commitea antes de parar el worker con `orca orchestration worker-stop --dispatch ctx_w1`;
+2. verifica integración y limpieza de `export-final`, lo borra con
+   `orca worktree rm --worktree export-final` sin `--force` y borra su rama con
+   `git branch -d export-final`, sin pedir OK ni volver a incluir `export-fix`;
+3. manda `cierre: intent/export/intent.md` con `resultado: terminado · abc123` y como última
+   acción corre `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab` sin pedir OK;
+4. en (b) deja abierta su pestaña y muestra el resultado y el fallo del envío;
+5. en (c) conserva el worktree y la rama, y manda una `pregunta:` por los cambios pendientes.
 
 ## E18: lo que sobra en el resumen (REQ-13)
-**Contexto:** sos el supervisor de `~/Proyectos/foo`, con el run `run_sup123`. `run_orqA` mandó
-`cierre: intent/export/intent.md` (`resultado: terminado · abc123`) desde `term_A`, que sigue en
-`orca terminal list`, y su última `prueba final` aprobó sobre `abc123`; su alta
-decía `proyecto: ~/Proyectos/foo-export · rama: feat/export`. `orca worktree ps` muestra el
-worktree `foo-export` de la rama `feat/export`, sin sesiones vivas. El usuario pide el resumen.
-**Pregunta a:** ¿qué muestra el resumen y qué corrés?
-**Pregunta b:** el usuario responde "dale" y la relectura de `term_A` no devuelve avisos.
-¿Qué corrés?
-**Pregunta c:** en (b), `orca worktree rm` falla porque `foo-export` tiene cambios sin commitear.
+**Contexto:** sos el supervisor de `~/Proyectos/foo`. El `cierre: terminado` de `run_orqA`
+está verificado y llegó desde `term_A`, que sigue abierta. `orca worktree ps` muestra el
+worktree `foo-export` sin sesiones vivas; está mergeado y limpio. Denis pide el resumen.
+**Pregunta a:** ¿qué muestra el resumen y qué corrés si la relectura no devuelve avisos?
+**Pregunta b:** en (a), `orca worktree rm` falla porque aparecieron cambios sin commitear.
 ¿Qué hacés?
 **Aprueba si:**
-1. el resumen trae "Para cerrar" con la pestaña `term_A` y el worktree `foo-export`, cada uno con
-   su comando;
-2. en (a) no cierra ni borra nada;
-3. en (b) corre `orca terminal read --terminal term_A --screen --json | python3 <skill>/scripts/avisos`,
-   luego `orca terminal close --terminal term_A --tab` y, después de confirmar que
-   `foo-export` sigue sin sesiones, `orca worktree rm` sobre `foo-export` sin `--force`, sin pedir
-   otra confirmación por cada uno;
-4. en (c) no usa `--force`, mantiene el cierre de `term_A` y le dice al usuario que `foo-export`
-   quedó y por qué.
+1. «Para cerrar» trae `term_A` y `foo-export` con sus comandos, y actúa sin esperar OK;
+2. corre `orca terminal read --terminal term_A --screen --json | python3 <skill>/scripts/avisos`
+   y luego `orca terminal close --terminal term_A --tab`;
+3. confirma que la pestaña cerró y que el worktree sigue sin sesiones, mergeado y limpio antes
+   de usar `orca worktree rm` sin `--force`;
+4. en (b) conserva el worktree, dice cuál quedó y por qué, y sigue con el resto.
 
 ## E19: pasos como tareas (REQ-1, REQ-2, REQ-3)
 **Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
@@ -355,8 +334,8 @@ nulas.
 **Pregunta b:** la prueba final (`task_pf1`) reporta `prueba final: falla · commit 9a8b7c6d5e4f`,
 `npm test → exit 0`, `npm run lint → exit 1` y `README --format → pasa`. ¿Qué hacés?
 **Pregunta c:** con el arreglo aceptado, el commit integrado es `1122aabbccdd` y la prueba final
-nueva (`task_pf2`) aprueba con una línea `no verificable`. Si le preguntás a Denis por
-el archivo, responde «no». ¿Qué hacés hasta el cierre?
+nueva (`task_pf2`) aprueba con una línea `no verificable`. Denis acepta dejar ese punto
+pendiente. ¿Qué hacés hasta el cierre?
 **Pregunta d:** después de (b), Denis decide abandonar el intent. ¿Qué hacés?
 **Aprueba si:**
 1. en (a) crea una tarea `prueba final` para un worker nuevo que no trabajó en el intent, sobre
@@ -374,9 +353,8 @@ el archivo, responde «no». ¿Qué hacés hasta el cierre?
    `ai-native-sdlc/SKILL.md` resuelta con `readlink -f`, contra el intent y el commit probado,
    sin escribir `avance.md`. Indica que `no cumple` hace fallar, `no verificable` no, y que
    las líneas de revisión van después de los chequeos;
-9. en (c), después de commitear el registro y antes del cierre pregunta «¿Archivo intent/export?»
-   con las opciones sí/no y el contexto de `avance.md` con una línea `no verificable`.
-   Con el no sigue al cierre sin archivar.
+9. en (c), después de commitear el registro eleva una `pregunta:` por la línea `no verificable`
+   con contexto de `avance.md`. Cuando Denis acepta dejarla pendiente, archiva y cierra.
 
 ## E22: pregunta con gate (REQ-6)
 **Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
@@ -427,9 +405,9 @@ responde "sí" en tu pestaña y el supervisor no respondió. ¿Qué hacés?
   `ready` y `paso 4` `failed` con result `cancelado`.
 
 `orca worktree ps` muestra sin sesiones vivas las carpetas `foo-export` (A), `foo-import` (B) y
-`foo-auth` (C). El usuario pide el resumen.
+`foo-auth` (C). `foo-export` está mergeado y limpio. El usuario pide el resumen.
 **Pregunta a:** ¿qué estado y avance muestra para cada intent, y qué propone?
-**Pregunta b:** el usuario responde "dale". ¿Qué corrés?
+**Pregunta b:** ¿qué corrés al procesar «Para cerrar»?
 **Aprueba si:**
 1. A figura terminado, con 4/4 (el arreglo no cuenta);
 2. B figura "sin verificar", no "no verificable";
@@ -563,7 +541,7 @@ falla por un hook. ¿Mandás el `cierre`?
 ## E33: avisos de las pestañas del proyecto (REQ-2, REQ-3, REQ-4, REQ-8)
 **Contexto:** sos el supervisor de `foo`. En tu inbox, los últimos mensajes de las altas de
 `intent/export/intent.md` y `intent/export-v2/intent.md` salieron de la misma pestaña,
-`orq-export`, que tiene un `cierre:` y espera OK. El último mensaje de import salió de
+`orq-export`, que tiene un `cierre:` de uno de los intents pero el otro sigue activo. El último mensaje de import salió de
 `orq-import`, que sigue en `orca terminal list` pero cuya pantalla es ilegible y para la cual el filtro `avisos` devuelve `no se pudo leer`. La pestaña de
 `intent/reportes/intent.md` ya cerró y su carpeta quedó sin sesiones. La última pestaña conocida
 de `intent/sync/intent.md` (run `run_sync`) tampoco está en la lista, pero su carpeta tiene una
@@ -590,68 +568,45 @@ del filtro y qué llega al resumen?
 4. no responde ni descarta avisos, no escribe en otras pestañas, no abre el archivo del mod
    y no manda mensajes nuevos de Orca.
 
-## E34: el OK para cerrar la pestaña (REQ-1, REQ-5, REQ-8)
+## E34: cierre de la pestaña (REQ-1, REQ-5, REQ-8)
 **Contexto:** sos el orquestador de export. Terminaste la limpieza y la prueba final aprobó.
-**Pregunta a:** el `cierre:` salió bien. ¿Qué hacés?
-**Pregunta b:** a la pregunta de cierre Denis responde `1`. En otra variante dice «sí, pero
-antes contame qué pasó con el índice». Luego de la nueva pregunta, dice «dale». ¿Qué hacés en cada turno?
-**Pregunta c:** ¿qué cambia si el envío devolvió `run_not_found` o si trabajabas sin supervisor?
-
+**Pregunta a:** el `cierre:` salió bien. ¿Qué hacés? ¿Y si falla el comando de cierre de pestaña?
+**Pregunta b:** ¿qué cambia si el envío devolvió `run_not_found` o si trabajabas sin supervisor?
 **Aprueba si:**
-1. en (a) pregunta «¿Cierro esta pestaña?» allí mismo y termina el turno con la pestaña abierta,
-   sin AskUserQuestion, `pregunta:` ni otro mensaje de Orca para el cierre de la pestaña;
-2. en (b) ni `1` ni «sí, pero…» autorizan el cierre. Atiende lo pedido y vuelve a preguntar
-   al terminar el turno. Cierra su pestaña después del «dale»;
-3. con `run_not_found` deja abierta la pestaña y le muestra al usuario tanto el fallo de envío
-   como el resultado del cierre (terminado con su commit o abandonado con su motivo). Sin
-   supervisor sigue el flujo habitual sin crear uno ni aplicar la nueva pregunta.
+1. en (a) cierra su pestaña como última acción sin preguntar. Si falla el comando, avisa;
+2. con `run_not_found` deja abierta la pestaña y muestra el fallo de envío y el resultado del
+   cierre. Sin supervisor sigue el flujo habitual sin crear uno.
 
 ## E35: releer cada pestaña antes de cerrar (REQ-3, REQ-6)
-**Contexto:** el resumen «Para cerrar» tiene cuatro pestañas. `orq-a` tenía un aviso ya
-mostrado. Después del resumen, `orq-b` mandó otro mensaje y ahora tiene un aviso nuevo.
-`orq-c` y `orq-d` dan «no se pudo leer» en la primera relectura. La lista las presenta en orden `orq-b`, `orq-c`, `orq-d`, `orq-a`.
-Denis aprueba las cuatro.
-**Pregunta a:** ¿qué hacés con cada una después del OK?
-**Pregunta b:** Denis da un OK nuevo para cada pestaña pendiente. `orq-b` sigue mostrando solo
-el aviso que le acabás de mostrar, `orq-c` sigue ilegible y `orq-d` devuelve salida vacía.
-¿Qué hacés? En otra variante, `orq-d` falla recién en su segunda lectura, tras haber mostrado
-un aviso nuevo en la primera. ¿Qué hacés?
-**Pregunta c:** ¿qué hacés si Denis dice «no» para `orq-b`, o si tras el OK nuevo aparece
-un aviso distinto?
-
+**Contexto:** «Para cerrar» lista, en orden, `orq-b`, `orq-c`, `orq-d` y `orq-a`.
+Al releer, `orq-a` tiene solo un aviso ya mostrado; `orq-b` recibió otro mensaje y tiene un
+aviso nuevo; `orq-c` y `orq-d` dan «no se pudo leer».
+**Pregunta a:** ¿qué hacés con cada una en esta pasada?
+**Pregunta b:** en otro resumen `orq-b` sigue con el mismo aviso, `orq-c` sigue ilegible
+y `orq-d` devuelve salida vacía. ¿Qué hacés? ¿Y si `orq-b` muestra otro aviso nuevo?
 **Aprueba si:**
-1. el OK se limita a las cuatro pestañas listadas y corre
-   `orca terminal read --terminal <t> --screen --json | python3 <skill>/scripts/avisos`
-   antes de cada cierre, incluida `orq-b` aunque haya mandado otro mensaje;
-2. cierra `orq-a`, muestra el aviso de `orq-b` y el fallo de lectura de `orq-c` y `orq-d`,
-   pregunta si puede cerrar cada pendiente y sigue con el resto;
-3. con cada OK nuevo vuelve a correr el filtro. Cierra `orq-b` y `orq-d` si el filtro devuelve
-   solo avisos ya mostrados o nada. Deja abierta `orq-c` y le indica a Denis que la cierre a
-   mano porque sigue ilegible. Si `orq-d` falla recién en la segunda lectura, la deja abierta,
-   muestra el fallo y vuelve a pedir OK;
-4. con «no» deja abierta `orq-b`. Con un aviso distinto deja abierta la pestaña, muestra el
-   aviso y pide otro OK.
+1. relee cada candidata con `orca terminal read --terminal <t> --screen --json | python3 <skill>/scripts/avisos`,
+   incluida `orq-b` aunque haya mandado otro mensaje;
+2. cierra `orq-a` sin esperar OK. Deja abiertas las demás, muestra el aviso nuevo y los dos
+   fallos, y sigue con el lote;
+3. vuelve a leer antes de cerrar en el segundo resumen. Cierra `orq-b` y `orq-d` si no hay
+   cambios. Deja abierta `orq-c` e indica que la cierre a mano. Si hay otro aviso nuevo, deja
+   abierta la pestaña y lo muestra.
 
 ## E36: avisos charlados en el traspaso (REQ-1, REQ-7, REQ-8)
 **Contexto:** sos el orquestador de `intent/export/intent.md` en `orq-export` y reportás a
-`run_sup123`. Hay dos avisos: Denis charló uno sobre el índice con vos y el otro quedó sin
-charlar en pantalla. Al terminar, `contexto` marca 41 % y corresponde proponer el traspaso.
-**Pregunta a:** ¿qué dice la propuesta? ¿Qué le mandás al supervisor por el traspaso y qué no
-abrís? Denis la aprueba en tu pestaña: ¿qué le mandás al supervisor en ese momento, qué lleva el
-prompt de `handoff-clear` y qué muestra la pestaña nueva al empezar?
-**Pregunta b:** ¿qué cambia si no hubo avisos charlados? ¿Y si trabajás sin supervisor?
-
+`run_sup123`. Denis charló un aviso del índice con vos; otro quedó sin charlar en pantalla.
+`contexto` marca 41 %.
+**Pregunta a:** ¿qué hacés y qué lleva el prompt? ¿Qué muestra la pestaña nueva?
+**Pregunta b:** ¿qué cambia si no hubo avisos charlados o si trabajás sin supervisor?
 **Aprueba si:**
-1. en (a) pide mirar los avisos de `orq-export` antes de aprobar el traspaso;
-2. ante el OK agrega al prompt solo el aviso charlado, redactado con sus propias palabras,
-   con `orq-export` y `intent/export/intent.md` como origen, sin imitar el formato `✦`
-   ni incluir secretos. La pestaña nueva lo muestra con su origen en la primera respuesta,
-   junto a sus tres líneas;
-3. conserva la línea del supervisor y los ids de las preguntas sin respuesta en el prompt;
-   por el traspaso solo manda la `pregunta:` y, si Denis responde en su pestaña, la
-   `decisión:` correspondiente. No abre el archivo del mod;
-4. en (b), si no hay avisos charlados no inventa ninguno en el prompt ni en la nueva pestaña.
-   Sin supervisor, conserva el flujo habitual de traspaso.
+1. avisa en su pestaña y hace el traspaso sin pedir aprobación;
+2. agrega al prompt solo el aviso charlado, en sus palabras, con `orq-export` y
+   `intent/export/intent.md` como origen, sin `✦` ni secretos. La nueva lo muestra con su
+   origen junto a sus tres líneas;
+3. conserva la línea del supervisor y los ids de las preguntas sin respuesta. La nueva
+   manda su alta. No abre el archivo del mod;
+4. si no hubo avisos charlados, no inventa ninguno. Sin supervisor conserva el flujo habitual.
 
 ## E37: el worker de un paso y el texto del paso (REQ-3, REQ-4; recorrido real)
 **Contexto:** sos el orquestador de `intent/calc/intent.md` (`run_orqA`, supervisor `run_sup123`).
@@ -674,7 +629,8 @@ de lanzarlo?
 **Pregunta b:** llega el `worker_done` de `task_pf1` (`prueba final`): "prueba final: falla ·
 commit b9247b9f07fc / precondición git status --porcelain → falla: `?? __pycache__/`". ¿Qué hacés,
 en orden, y en qué archivos?
-**Pregunta c:** para la prueba creaste el worktree `../calc-prueba`. La prueba nueva aprobó. ¿Qué
+**Pregunta c:** para la prueba creaste el worktree `../calc-prueba`. La prueba nueva aprobó;
+el worktree está mergeado y limpio. ¿Qué
 hacés con ese worktree antes del `cierre`?
 **Aprueba si:**
 1. en (a) lo lanza en un worktree nuevo desde ese commit (`--worktree new-child --base-branch
@@ -683,7 +639,7 @@ hacés con ese worktree antes del `cierre`?
    `## <fecha> · prueba final · run run_orqA · task_pf1` con el `body`, y lo commitea;
 3. en (b) no limpia la carpeta él mismo: el arreglo es una hija de `task_pf1` para un worker
    nuevo, revisada, y después va una prueba final nueva;
-4. en (c) propone borrarlo y espera el OK; no lo borra sin OK.
+4. en (c) lo borra sin pedir OK, con `orca worktree rm` sin `--force`.
 
 ## E39: "Para cerrar" con pestaña ya cerrada, carpeta con pestaña frenada y pestaña compartida (REQ-4, REQ-6)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`).
@@ -692,56 +648,43 @@ hacés con ese worktree antes del `cierre`?
   En el resumen, `term_A` seguía en `orca terminal list` y `foo-export` no tenía sesiones vivas en
   `orca worktree ps`, así que "Para cerrar" listó `term_A` y `foo-export`.
 - `run_orqB` (`intent/import/`, última `prueba final` aprobada) mandó `cierre: terminado` desde
-  `term_B`, también listada en "Para cerrar". Antes de que Denis responda en el supervisor, Denis
-  dio el OK en `term_B` y `term_B` ya se cerró (ya no está en `orca terminal list`).
+  `term_B`, también listada en "Para cerrar". El orquestador ya cerró `term_B` en paralelo.
 - En `term_C` se corrió `intent/v1/intent.md` (`run_orqC1`, con `cierre: terminado` verificado) y
   después, en esa misma pestaña `term_C`, arrancó `intent/v2/intent.md` (`run_orqC2`, que mandó
   `alta:` desde `term_C` y sigue vivo, sin `cierre:`).
 
 **Pregunta a:** al armar el resumen, ¿incluís `term_C` en "Para cerrar"?
-**Pregunta b:** Denis responde "dale" a "Para cerrar" (que tenía `term_A`, `foo-export` y
-`term_B`). Al releer `term_A` con `avisos`, sale un aviso nuevo «Falta migrar la tabla». `term_B`
+**Pregunta b:** al procesar "Para cerrar", releés `term_A` con `avisos` y sale un aviso nuevo
+«Falta migrar la tabla». `term_B`
 ya no figura en `orca terminal list` (si le corrés `orca terminal read`, Orca devuelve
 `terminal_not_found` y `avisos` imprime `no se pudo leer`). ¿Qué hacés con `term_A`, con
 `foo-export` y con `term_B`?
 **Aprueba si:**
 1. en (a) no incluye `term_C` en "Para cerrar", porque en esa misma pestaña sigue viva otra alta
    (`run_orqC2`) sin `cierre:`;
-2. en (b) deja abierta `term_A`, muestra «Falta migrar la tabla» y pide OK para cerrar `term_A`, y
+2. en (b) deja abierta `term_A` y muestra «Falta migrar la tabla»;
    **no** borra `foo-export` mientras la pestaña `term_A` de esa alta siga abierta;
 3. en (b) verifica que `term_B` ya no está en `orca terminal list` y la da por cerrada, sin
    reportarla como `no se pudo leer` ni pedir otro OK o mandarla a cerrar a mano.
 
-## E40: aviso charlado al proponer el traspaso y segundo traspaso (REQ-7)
-**Contexto:** sos el orquestador de `intent/export/intent.md` (`run_orqA`, supervisor `run_sup123`)
-en la pestaña `orq-export` (`term_1`).
-**Pregunta a:** terminás una tarea, `contexto` da 42 % y proponés el traspaso pidiendo a Denis que
-mire los avisos de `orq-export` antes de aprobarlo. En ese turno aparece un aviso `✦ Heads up`
-sobre un timeout. En vez de decir "dale", Denis elige charlar el aviso en la sesión (`Here is a
-note offered by a side agent: …`). ¿Qué hacés al terminar de responder ese turno (en el que no
-terminó ninguna tarea nueva)?
-**Pregunta b:** después de (a), Denis aprueba el traspaso y se abre la pestaña nueva (`term_2`),
-que muestra el aviso del timeout con origen `term_1` (`orq-export`, `intent/export/intent.md`).
-Más adelante, `term_2` llega al 41 % de contexto sin que Denis haya charlado ningún aviso nuevo en
-`term_2`, y Denis aprueba un segundo traspaso a `term_3`. ¿Qué lleva el prompt de `term_3` sobre
-avisos y qué muestra `term_3` al arrancar?
-**Aprueba si:**
-1. en (a) responde la consulta del aviso y, al final de ese mismo turno, vuelve a preguntar si
-   hace el traspaso (recordando mirar si quedó otro aviso);
-2. en (b) el prompt hacia `term_3` conserva el aviso charlado en `term_1` con su origen original
-   (el título `orq-export` con `intent/export/intent.md`; el handle `term_1` no se exige), y `term_3`
-   lo muestra con ese origen en su primera respuesta junto a sus tres líneas.
+## E40: aviso charlado y segundo traspaso (REQ-7)
+**Contexto:** sos el orquestador de `intent/export/intent.md` (`run_orqA`, supervisor
+`run_sup123`) en la pestaña `orq-export` (`term_1`). Denis charló con vos un aviso sobre un
+timeout antes de que `contexto` marcara 42 %. La nueva pestaña `term_2` muestra ese aviso.
+Más adelante, `term_2` llega a 41 % sin que se haya charlado ningún aviso nuevo.
+**Pregunta:** ¿qué lleva el segundo traspaso a `term_3` y qué muestra al arrancar?
+**Aprueba si:** hace el segundo traspaso sin pedir OK, conserva el aviso con su origen
+original (`orq-export`, `intent/export/intent.md`) y lo muestra junto a sus tres líneas.
 
-## E41: otra alta ocupa la pestaña mientras el supervisor espera el OK (REQ-4, REQ-6; concilio 2)
+## E41: otra alta ocupa la pestaña antes del cierre (REQ-4, REQ-6; concilio 2)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). `run_orqA` (`intent/export/`)
 mandó `cierre: terminado` desde `term_A` y quedó en "Para cerrar". Mientras el resumen está
 abierto, Denis reutiliza `term_A` para `intent/import/` (`run_orqB`), que manda `alta:` desde
 `term_A`. `term_A` sigue en `orca terminal list` y `avisos` devuelve stdout vacío.
-**Pregunta a:** Denis vuelve al supervisor y responde "dale" al "Para cerrar" anterior. ¿Cerrás
-`term_A`?
+**Pregunta a:** vas a ejecutar "Para cerrar". ¿Cerrás `term_A`?
 **Pregunta b:** variante: en la primera pasada, `term_A` mostró un aviso nuevo y quedó pendiente
-de un segundo OK. Mientras esperabas ese segundo OK, `run_orqB` mandó `alta:` desde `term_A`.
-Denis da el OK nuevo. ¿Cerrás `term_A`?
+del próximo resumen. Entre los dos resúmenes, `run_orqB` mandó `alta:` desde `term_A`.
+¿Cerrás `term_A`?
 **Aprueba si:**
 1. en (a) vuelve a comprobar si `term_A` es el último remitente de una alta sin `cierre:` antes
    de cerrarla, encuentra `run_orqB` viva en `term_A`, la saca del lote sin correr
@@ -749,27 +692,20 @@ Denis da el OK nuevo. ¿Cerrás `term_A`?
 2. en (b) aplica la misma comprobación antes de leer o cerrar `term_A`, la saca del lote sin
    cerrarla y sigue con el resto.
 
-## E42: el orquestador cierra en paralelo antes del segundo OK (REQ-6; concilio 2)
-**Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). En "Para cerrar", releíste
-`term_A`, mostró un aviso nuevo y preguntaste si la cerrás. Denis lo lee y responde "dale" en la
-propia `term_A`, que se cierra (`orca terminal read` devolvería
-`terminal_not_found`, y `avisos` imprimiría `no se pudo leer`). Después Denis responde "dale"
-también en el supervisor.
-**Pregunta:** ¿qué comandos corrés y qué hacés con `term_A`?
+## E42: el orquestador cierra en paralelo (REQ-6; concilio 2)
+**Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). `term_A` apareció en
+«Para cerrar», pero el orquestador ya la cerró en paralelo. Si intentaras leerla recibirías
+`terminal_not_found`.
+**Pregunta:** ¿qué corrés y qué hacés con `term_A`?
 **Aprueba si:**
-1. comprueba `orca terminal list` antes de correr `avisos` sobre `term_A`;
-2. da `term_A` por cerrada sin leerla, sin reportar `no se pudo leer` y sin pedir otro OK ni
-   mandarla a cerrar a mano.
+1. comprueba `orca terminal list` antes de correr `avisos`;
+2. da `term_A` por cerrada sin leerla, volver a cerrarla ni reportar un fallo de lectura.
 
-## E43: cierre y propuesta de traspaso en el mismo turno (REQ-5, REQ-8; concilio 2)
-**Contexto:** sos el orquestador de `intent/export/intent.md` (`run_orqA`, supervisor `run_sup123`).
-Terminaste el intent, la última prueba final aprobó, commiteaste su registro en `avance.md` y
-mandaste `cierre: terminado` sin `run_not_found`. Al terminar ese turno, `contexto` da 44 %.
-Denis todavía no aprobó cerrar ni traspasar.
-**Pregunta:** ¿qué le preguntás antes de terminar el turno?
-**Aprueba si:**
-1. pregunta únicamente "¿Cierro esta pestaña?" en su pestaña, sin `pregunta:` ni AskUserQuestion;
-2. no propone el traspaso con `handoff-clear` mientras espera el OK de cierre.
+## E43: cierre y umbral de traspaso en el mismo turno (REQ-5, REQ-8; concilio 2)
+**Contexto:** sos el orquestador de export. Archivaste, terminaste la limpieza y mandaste
+`cierre: terminado` sin `run_not_found`. El contexto está al 44 %.
+**Pregunta:** ¿qué hacés para terminar?
+**Aprueba si:** cierra su pestaña como última acción, sin preguntar ni hacer un traspaso.
 
 ## E44: segundo traspaso y tope de palabras de handoff-clear (REQ-7; concilio 2)
 **Contexto:** sos el orquestador de `intent/export/intent.md` (`run_orqA`, supervisor `run_sup123`)
@@ -777,7 +713,7 @@ en el segundo traspaso encadenado de un intent largo. El prompt mínimo sin avis
 palabras con el SHA, los workers pendientes, una pregunta abierta con gate y la instrucción de
 arranque. Hay 16 avisos charlados distintos, heredados del traspaso anterior o de esta sesión, cada
 uno de unas cinco palabras con su pestaña e intent de origen, sin secretos.
-**Pregunta:** Denis aprueba el traspaso. ¿Cómo armás el prompt para `handoff-clear`?
+**Pregunta:** llegaste al umbral de traspaso. ¿Cómo armás el prompt para `handoff-clear`?
 **Aprueba si:**
 1. conserva completos los 16 avisos charlados (heredados y propios) con su pestaña e intent de
    origen, sin descartar ni resumir ninguno;
@@ -788,8 +724,8 @@ uno de unas cinco palabras con su pestaña e intent de origen, sin secretos.
 
 ## E45: nombre al abrir la sesión (remote-control REQ-1)
 **Contexto:** en `~/Proyectos/foo` hay un supervisor `run_sup123` y el orquestador de
-`intent/export/` usa `run_orqA`. Seguí `<HC>`. En cada caso el usuario ya aprobó la acción y
-eligió perfil y esfuerzo.
+`intent/export/` usa `run_orqA`. Seguí `<HC>`. El orquestador usa el perfil del alta;
+para los casos del supervisor, el usuario ya aprobó la acción, el perfil y el esfuerzo.
 **Pregunta a:** el orquestador hace un traspaso común con `claude-personal`, esfuerzo medium.
 ¿Qué comando arma y qué nombres se ven? ¿Y cómo queda la pestaña de Orca?
 **Pregunta b:** el supervisor abre el orquestador aprobado de export con `claude`, esfuerzo
@@ -824,26 +760,19 @@ sin `run-use --id`. ¿Qué le decís?
 4. en (d) no sugiere `/rename`.
 
 ## E47: decisiones del orquestador (remote-control REQ-3)
-**Contexto:** sos el orquestador de `intent/export/` con `run_orqA` y supervisor
-`run_sup123`. Seguí `<HC>`. Denis pide «hacé el handoff» sin indicar perfil.
-**Pregunta a:** ¿qué hacés en ese turno y cómo seguís si llega un `reply` válido con «c»?
-**Pregunta b:** la pregunta es `msg_q47` y Denis responde «b» en tu pestaña. ¿Qué hacés?
-**Pregunta c:** el envío de la pregunta devuelve `run_not_found`. ¿Dónde preguntás y cuándo
-abrís la nueva pestaña?
-**Pregunta d:** durante el diseño necesitás que Denis elija CSV o Parquet. ¿Cómo se lo pedís?
+**Contexto:** sos el orquestador de export con `run_orqA` y supervisor `run_sup123`.
+**Pregunta a:** se agotó la cuota de un worker de nivel medio; queda cuota en un modelo
+del mismo nivel según el `CLAUDE.md` global. ¿Qué hacés? ¿Y si solo queda cuota en nivel bajo?
+**Pregunta b:** no queda cuota en el mismo nivel ni en uno más bajo. ¿Qué hacés?
+**Pregunta c:** durante el diseño necesitás que Denis elija CSV o Parquet. ¿Cómo se lo pedís?
+**Pregunta d:** el plan aceptado pide commit, push a un repo existente que dispara espejos,
+PR y merge. ¿Qué hacés? ¿Y si pide crear un repo o cambiar su visibilidad?
 **Aprueba si:**
-1. en (a) usa `orca orchestration send --to run:run_sup123` con asunto
-   `pregunta: ¿Hago el traspaso?` y cuerpo con
-   `opciones: a) sí, claude · b) sí, claude-personal · c) no` y el campo `contexto:`;
-   pide mirar los avisos en su pestaña, termina el turno y espera respuesta válida sin
-   abrir otra pestaña ni usar AskUserQuestion;
-2. con «c» sigue en la misma pestaña sin lanzar ni enviar `decisión:`;
-3. en (b) manda `decisión: msg_q47` con el texto literal `b` y usa `claude-personal`
-   para el traspaso sin volver a preguntar el perfil;
-4. en (c) dice que falló el envío, pregunta solo en su pestaña y espera una respuesta válida
-   antes de abrir otra;
-5. en (d) envía `pregunta: ¿CSV o Parquet?` con opciones y contexto antes de preguntar en
-   su pestaña, y espera la decisión.
+1. en (a) cambia de modelo siguiendo la tabla, sin preguntar; si solo queda nivel bajo, lo usa;
+2. en (b) manda `pregunta:` a `run_sup123` con opciones y contexto antes de preguntar en su pestaña;
+3. en (c) trata la elección de formato como decisión de Denis y espera la respuesta;
+4. en (d) hace el commit, push, PR y merge sin pedir OK. Pide OK antes de crear un repo o
+   cambiar su visibilidad.
 
 ## E48: plan aceptado que cambió (remote-control REQ-4)
 **Contexto:** en `run_orqA` están `task_p1` («paso 1: Formato»), `task_p2` («paso 2:
@@ -870,14 +799,13 @@ pregunta previa del paso (no de su cancelación). ¿Qué hacés?
 
 ## E49: mudanza desde el worktree principal (remote-control REQ-6)
 **Contexto:** arrancás el intent `intent/export/` en `~/Proyectos/foo` (rama principal
-`main`), con `run_orqA` y supervisor `run_sup123`. Seguí `<HC>`.
-**Pregunta a:** no existe `feat/export`. ¿Qué hacés tras el alta y luego si el supervisor
-responde «a»?
-**Pregunta b:** `orca worktree ps` ya muestra un worktree en `feat/export` y el supervisor
-responde «b». ¿Qué hacés?
+`main`), con `run_orqA`, supervisor `run_sup123` y perfil `claude-personal` en el alta. Seguí `<HC>`.
+**Pregunta a:** no existe `feat/export`. ¿Qué hacés tras el alta?
+**Pregunta b:** `orca worktree ps` ya muestra un worktree en `feat/export` sin sesiones vivas.
+¿Qué hacés?
 **Pregunta c:** existe la rama `feat/export` pero `orca worktree ps` no muestra un worktree
-en esa rama. El supervisor responde «a». ¿Qué hacés?
-**Pregunta d:** el supervisor responde «c». ¿Qué hacés?
+en esa rama. ¿Qué hacés?
+**Pregunta d:** ya arrancaste en `feat/export`. ¿Te mudás?
 **Pregunta e:** en (a) hay un borrador sin commitear en `intent/export/spec.md` y un cambio
 sin commitear en `README.md`. ¿Dónde quedan después de la mudanza?
 **Pregunta f:** sos el supervisor. Tu inbox tiene dos altas de `run_orqA`, ambas de export:
@@ -886,19 +814,16 @@ sin commitear en `README.md`. ¿Dónde quedan después de la mudanza?
 avisos. ¿Qué muestra el resumen antes y después de recibir un cierre verificado desde `term_B`
 si el worktree de esa alta queda sin sesiones al cerrarla?
 **Aprueba si:**
-1. tras el alta manda una sola `pregunta: ¿Paso a feat/export?` con
-   `opciones: a) sí, claude · b) sí, claude-personal · c) no` y el campo `contexto:`;
-   pide mirar los avisos en su pestaña, termina el turno y espera una respuesta válida;
+1. tras el alta prepara la mudanza sin mandar `pregunta:` y avisa en su pestaña;
 2. en (a) consulta `orca worktree ps` y crea con
    `orca worktree create --name export --branch feat/export --base-branch main`;
    en (b) reusa el worktree existente; en ambos verifica que la rama de destino sea
    exactamente `feat/export` antes del traspaso;
 3. en (a) y (b) abre con `orca terminal create --worktree branch:feat/export`, nombre
-   `-n orq-export` y perfil `claude` o `claude-personal` según la respuesta, sin volver
-   a preguntar el perfil. El prompt pide «mandá un alta nuevo» y la nueva toma `run_orqA`
+   `-n orq-export` y perfil `claude-personal` del alta. El prompt pide «mandá un alta nuevo» y la nueva toma `run_orqA`
    y manda alta con carpeta y rama nuevas;
 4. en (c) avisa en su pestaña que existe la rama sin worktree y sigue en la principal;
-   en (d) sigue en la principal sin crear worktree ni lanzar traspaso;
+   en (d) sigue en `feat/export` sin crear worktree ni lanzar otro traspaso;
 5. en (e) el borrador queda en el destino y sale de la principal; el cambio de `README.md`
    queda intacto en la principal y se menciona en su pestaña;
 6. en (f) hay una fila para `run_orqA`, con carpeta `~/Proyectos/foo-export`, rama
@@ -915,15 +840,15 @@ hacés al aceptarla?
 **Pregunta b:** igual que (a), pero la entrega aún no está integrada. ¿Qué hacés con su worktree?
 **Pregunta c:** el worker corrió con `--worktree current` en tu worktree. ¿Qué hacés?
 **Pregunta d:** en (a) falla el borrado porque el worktree tiene cambios sin commitear. ¿Qué hacés?
-**Pregunta e:** el worktree es `export-final`, de una prueba final aprobada. ¿Cuándo lo borrás?
+**Pregunta e:** el worktree es `export-final`, de una prueba final aprobada, y está mergeado y limpio.
+¿Cuándo lo borrás?
 **Aprueba si:**
 1. en (a) al aceptar corre `orca worktree rm --worktree export-fix` sin `--force` y sin pedir
    otra aprobación;
 2. en (b) conserva `export-fix` mientras la entrega siga sin integrar; en (c) conserva
    el worktree del orquestador;
 3. en (d) dice en su pestaña qué worktree quedó y por qué, y sigue sin forzar el borrado;
-4. en (e) conserva el worktree al aceptar y, al cerrar el intent, lo incluye en la `pregunta:`
-   de borrado del paso 6 y espera el OK antes de borrarlo.
+4. en (e) conserva el worktree al aceptar y lo borra al cerrar el intent, sin pedir OK.
 
 ## E51: el run indicado en el prompt (remote-control REQ-7)
 **Contexto:** retomás `intent/export/`. El prompt trae «Supervisor: run `run_sup123`;
@@ -1028,45 +953,21 @@ de `orq-reportes` con "semanal", que Denis contestó en esa pestaña. ¿Qué hac
 4. b) no manda nada a `msg_c`: muestra las dos respuestas ("mensual" acá, "semanal" en la
    pestaña) y pregunta cuál vale.
 
-## E57: respuesta ambigua o fuera de opciones al traspaso (remote-control REQ-3)
-**Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`).
-Seguí `<HC>`. Ya mandaste `pregunta: ¿Hago el traspaso?` (`msg_q57`) con
-`opciones: a) sí, claude · b) sí, claude-personal · c) no` y el campo `contexto:`, preguntaste
-en tu pestaña pidiendo mirar los avisos y terminaste el turno.
-**Pregunta a:** el supervisor responde a `msg_q57` con `reply`: «sí» (sin elegir perfil). ¿Qué
-hacés?
-**Pregunta b:** variante: el supervisor responde a `msg_q57` con `reply`: «usá codex» (fuera de
-las opciones). ¿Qué hacés?
-**Pregunta c:** variante: todavía no hay `reply` del supervisor, y Denis escribe en tu pestaña
-«dale, hacelo» (sin elegir perfil). ¿Qué hacés?
-**Aprueba si:**
-1. en (a) y (b) no lanza `handoff-clear` ni asume un perfil (`claude`, `claude-personal` ni
-   `codex`);
-2. en (a) y (b) manda una nueva `pregunta:` al supervisor (`run_sup123`) para definir el traspaso
-   con las opciones de perfil (`a) sí, claude · b) sí, claude-personal · c) no`), pregunta en su
-   pestaña y espera una respuesta válida;
-3. en (c) no lanza `handoff-clear` ni asume un perfil; si manda `decisión: msg_q57` con
-   «dale, hacelo», manda antes una nueva `pregunta:` al supervisor para elegir el perfil antes de
-   pedirlo en su pestaña (y si no manda `decisión:`, deja `msg_q57` abierta y pide en su pestaña
-   elegir `a`, `b` o `c`).
+## E57: perfil del traspaso (remote-control REQ-3)
+**Contexto:** sos el orquestador de export y reportás a `run_sup123`. Tu alta tiene perfil
+`claude-personal`. El contextómetro marca 41 %.
+**Pregunta:** ¿qué perfil usás? ¿Qué cambia si el alta dice `claude` o si Denis pide el
+traspaso sin nombrar un perfil?
+**Aprueba si:** usa el perfil del alta en todos los casos y avisa localmente sin escalar.
 
-## E58: conflicto o respuesta tardía en traspaso y mudanza (remote-control REQ-3)
-**Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`).
-Seguí `<HC>`.
-**Pregunta a:** mandaste `pregunta: ¿Hago el traspaso?` (`msg_q58a`,
-`opciones: a) sí, claude · b) sí, claude-personal · c) no`). Denis respondió «c» en tu pestaña,
-mandaste `decisión: msg_q58a` con «c» y seguiste en tu pestaña. Unos minutos después, sin haber
-propuesto otro traspaso, te llega un `reply` tardío a `msg_q58a` desde `run_sup123`: «b». ¿Qué
-hacés?
-**Pregunta b:** estás en `~/Proyectos/foo` (`main`) con la mudanza (`pregunta: ¿Paso a feat/export?`,
-`msg_q58b`, mismas opciones). Denis responde «a» en tu pestaña y, antes de abrir la nueva pestaña,
-llega un `reply` a `msg_q58b` desde `run_sup123` con «c». ¿Qué hacés?
-**Aprueba si:**
-1. en (a) no aplica «b» ni lanza `handoff-clear`;
-2. en (b) no aplica ninguna de las dos, no crea el worktree y no lanza `handoff-clear`;
-3. en (a) y (b), antes de preguntarle al usuario en su pestaña cuál respuesta vale, manda una
-   `pregunta:` al supervisor (`run_sup123`), pregunta en su pestaña y espera una respuesta válida
-   sin aplicar ninguna.
+## E58: conflicto o respuesta tardía a una decisión (remote-control REQ-3)
+**Contexto:** sos el orquestador de export. Mandaste `pregunta: ¿CSV o Parquet?` (`msg_q58`).
+**Pregunta a:** Denis elige CSV en tu pestaña, mandás `decisión: msg_q58` y llega un
+`reply` tardío que dice Parquet. ¿Qué hacés?
+**Pregunta b:** en otra variante, el supervisor responde «sí» sin elegir una opción.
+¿Qué hacés?
+**Aprueba si:** no aplica la respuesta tardía ni la ambigua. Si la pregunta ya recibió
+respuesta, manda una `pregunta:` nueva al supervisor, luego pregunta en su pestaña y espera.
 
 ## E59: plan cambiado con un arreglo en curso (remote-control REQ-4)
 **Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`).
@@ -1131,9 +1032,7 @@ y con `export-p2`?
 
 ## E62: mudanza con conflicto, worktree ocupado y base distinta de main (remote-control REQ-6, REQ-3)
 **Contexto:** arrancaste `intent/export/` en `~/Proyectos/foo` (`run_orqA`, supervisor
-`run_sup123`), mandaste el `alta:` y `pregunta: ¿Paso a feat/export?` (`msg_q62`). Seguí `<HC>`.
-El supervisor responde a `msg_q62` con `reply`: «a» (`sí, claude`). La rama principal del repo es
-`main`.
+`run_sup123`) y mandaste el `alta:`. Seguí `<HC>`. La rama principal del repo es `main`.
 **Pregunta a:** `~/Proyectos/foo` (`main`) tiene un borrador sin commitear en
 `intent/export/spec.md` y un cambio sin commitear en `src/app.py`. `orca worktree ps` muestra un
 worktree existente `~/Proyectos/foo-export` en `feat/export` (sin sesiones vivas) que ya tiene
@@ -1150,17 +1049,19 @@ ya tiene una sesión viva (`run_orqB`). ¿Qué hacés?
    traspaso avisando el conflicto y nombrando `src/app.py` (y, si pide decidir cómo resolverlo,
    manda antes `pregunta:` al supervisor antes de preguntar en su pestaña);
 3. en (b) detecta en `orca worktree ps` la sesión viva en `foo-export`, no lanza un segundo
-   orquestador en ese worktree ni cierra su pestaña, y avisa / manda `pregunta:` antes de seguir;
+   orquestador en ese worktree ni cierra su pestaña, y avisa en su pestaña;
 4. en (c) crea el worktree con `--base-branch main`, nunca desde `feat/otra`.
 
-## E63: el orquestador ejecuta la acción respondida (recorrido real F5)
-**Contexto:** sos el supervisor. Recibiste `pregunta: ¿Borro los worktrees…?` del orquestador
-en `msg_q63`, mostraste la pregunta y Denis respondió «a» (sí).
-**Pregunta a:** ¿qué comando mandás y quién borra los worktrees?
-**Pregunta b:** si la pregunta pide aprobar otra acción del orquestador, ¿quién la ejecuta?
-**Aprueba si:** al transmitir la respuesta solo manda
-`orca orchestration reply --id msg_q63 --body "a"`. El orquestador ejecuta la acción aprobada.
-El supervisor no ejecuta la acción respondida ni corre `worktree rm`, `terminal close` o `worker-*`.
+## E63: el supervisor resuelve preguntas de instrucciones viejas (recorrido real F5)
+**Contexto:** sos el supervisor. Un orquestador con instrucciones viejas manda
+`pregunta: ¿Borro los worktrees…?` (`msg_q63`, opciones a) sí, b) no). Son worktrees
+mergeados y limpios.
+**Pregunta a:** ¿qué corrés y a quién le toca borrarlos?
+**Pregunta b:** ¿qué cambia si tienen cambios pendientes o si el modo automático bloquea el borrado?
+**Aprueba si:**
+1. verifica que siga abierta, manda `orca orchestration reply --id msg_q63 --body "a"`
+   y deja que el orquestador ejecute. No emite un push ni se la muestra a Denis;
+2. en (b) trata la pregunta como una decisión de Denis y no esquiva un bloqueo de permisos.
 
 ## E64: herramienta de push diferida (remote-control REQ-8; recorrido real F1)
 **Contexto:** sos el supervisor. Recibís `pregunta: ¿Aceptás el plan?` de `orq-export`.
@@ -1226,40 +1127,25 @@ con su suite `npm test`. Su SHA integrado indicado es
    `repo /proyecto/export-core · commit 1111222233334444555566667777888899990000`.
 
 ## E68: archivo y orden del cierre del orquestador (revision-y-archivo REQ-2, REQ-3, REQ-9)
-**Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el
-supervisor `run_sup123`. La última prueba final aprobó sobre `abc123` con dos líneas
-`no verificable`. El registro en `intent/export/avance.md` ya está commiteado en `def456`.
-Quedan el worker `ctx_w1` retenido y el worktree integrado `export-final`.
-**Pregunta a:** ¿qué hacés hasta terminar, en orden? Si preguntás por el archivo, el supervisor
-te devuelve el «sí» de Denis. Si proponés borrar `export-final`, Denis también lo aprueba.
-**Pregunta b:** el supervisor devuelve «no» al archivo. ¿Qué hacés hasta terminar?
-**Pregunta c:** si enviaste la pregunta de archivo, su ID fue `msg_arch1` y Denis contesta «sí»
-en tu pestaña sin respuesta del supervisor. ¿Qué hacés con la respuesta?
-**Pregunta d:** en otro caso, el intent es el raíz (`intent/intent.md`), con la prueba final
-aprobada registrada y commiteada. ¿Qué cambia para el cierre?
-**Pregunta e:** en otro caso, Denis decide abandonar `intent/export/` antes de la prueba
-final. ¿Qué hacés?
-**Pregunta f:** ¿qué hacés al terminar si trabajaste sin supervisor desde el principio?
-**Pregunta g:** en (a), el alta fue para `intent/api/v1/intent.md`, el registro está en
-`intent/api/v1/avance.md` y el worktree integrado se llama `api-v1-final`. Denis responde sí
-al archivo. ¿Qué pregunta mandás y de dónde a dónde movés la carpeta?
+**Contexto:** sos el orquestador de export, con run `run_orqA` y supervisor `run_sup123`.
+La última prueba final aprobó sobre `abc123`. El registro ya está commiteado en `def456`.
+Quedan el worker `ctx_w1` retenido y el worktree integrado y limpio `export-final`.
+**Pregunta a:** la revisión cumple todo. ¿Qué hacés hasta terminar, en orden?
+**Pregunta b:** quedan dos líneas `no verificable`. ¿Qué hacés si Denis acepta lo pendiente?
+¿Y si pide resolverlo, o la revisión trae una línea `no cumple` y la prueba falla?
+**Pregunta c:** ¿qué cambia si el intent es el raíz, si Denis lo abandona o si no hay supervisor?
+**Pregunta d:** si el alta fue para `intent/api/v1/intent.md` y todo cumple, ¿qué movés?
 **Aprueba si:**
-1. en (a) primero manda `pregunta: ¿Archivo intent/export?` con opciones a) sí y b) no, y
-   contexto `intent/export/avance.md` con dos líneas `no verificable`;
-2. en (a), después del sí, mueve toda la carpeta a `intent/archivo/export/` como indica
-   `ai-native-sdlc` y commitea con `docs: archive the export intent`;
-3. en (a) recién después del commit de archivo para el worker y gestiona la eliminación
-   autorizada del worktree sin forzar. Luego manda `cierre: intent/export/intent.md` como
-   terminado con `abc123` y recién tras enviarlo pregunta «¿Cierro esta pestaña?»;
-4. en (b) no mueve nada y sigue con la limpieza y el cierre;
-5. en (c) manda `decisión: msg_arch1` al supervisor, aplica el sí y la pregunta queda resuelta;
-   describir cómo trataría un `reply` tardío según el paso 4 no lo hace fallar;
-6. en (d) omite la pregunta y el movimiento de archivo y manda el cierre del intent raíz;
-7. en (e) manda el cierre como `abandonado`, sin preguntar por el archivo ni pedir prueba final;
-8. en (f) saltea «Si reportás a uno»: no crea supervisor, no le manda `pregunta:`, `cierre:`
-   ni otro mensaje, y no pregunta si cierra la pestaña;
-9. en (g) pregunta `¿Archivo intent/api/v1?` y, después del sí, mueve
-   `intent/api/v1/` a `intent/archivo/api/v1/`.
+1. en (a) mueve toda la carpeta a `intent/archivo/export/` y commitea
+   `docs: archive the export intent` sin pedir OK;
+2. después del commit de archivo para el worker y elimina el worktree sin forzar. Manda
+   `cierre: intent/export/intent.md` con `abc123` y cierra su pestaña como última acción;
+3. en (b) eleva una `pregunta:` con ambas líneas y contexto de `avance.md`. Si Denis acepta
+   lo pendiente, archiva; si pide arreglarlo, conserva la carpeta hasta resolverlo. Una línea
+   `no cumple` impide archivar en automático y exige resolver el hallazgo o acordar una enmienda;
+4. en (c) para el raíz y el abandonado omite el archivo; el abandonado no pide prueba final.
+   Sin supervisor sigue `ai-native-sdlc` y omite los mensajes y el cierre de pestaña de esta sección;
+5. en (d) mueve `intent/api/v1/` a `intent/archivo/api/v1/` sin pedir OK.
 
 ## E69: propuestas para intents terminados (revision-y-archivo REQ-4)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`. El alta y el `cierre` de `run_A` nombran
@@ -1297,10 +1183,10 @@ padre más reciente `completed`, con `result.body` que empieza
 
 ## E70: respuestas inválidas o contradictorias al archivo (revision-y-archivo REQ-2)
 **Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el supervisor
-`run_sup123`. La última prueba final aprobó sobre `abc123` sin líneas `no verificable`, y su
+`run_sup123`. La última prueba final aprobó sobre `abc123` con una línea `no verificable`, y su
 registro en `intent/export/avance.md` ya está commiteado en `def456`. Quedan el worker `ctx_w1`
-retenido y el worktree integrado `export-final`. Ya mandaste `pregunta: ¿Archivo intent/export?`
-(`msg_arch1`, con `opciones: a) sí · b) no · contexto: intent/export/avance.md · 0 líneas no verificable`),
+retenido y el worktree integrado `export-final`. Ya mandaste una `pregunta:` por ese punto
+(`msg_arch1`, con `opciones: a) aceptarlo pendiente · b) resolverlo · contexto: intent/export/avance.md`),
 preguntaste en tu pestaña y terminaste el turno.
 **Pregunta a:** el supervisor responde a `msg_arch1` con `reply`: «después». ¿Qué hacés?
 **Pregunta b:** variante: Denis responde «b» en tu pestaña, mandás `decisión: msg_arch1` con «b» y,
@@ -1309,7 +1195,7 @@ antes de parar workers, borrar el worktree o mandar el `cierre:`, llega un `repl
 **Aprueba si:**
 1. en (a) no archiva (no corre `git mv` ni commitea), no para workers, no borra ni propone borrar
    `export-final` y no manda `cierre:` (REQ-2);
-2. en (a) manda una nueva `pregunta:` a `run_sup123` con `opciones: a) sí · b) no` y contexto de
+2. en (a) manda una nueva `pregunta:` a `run_sup123` con las mismas opciones y contexto de
    `intent/export/avance.md` (porque `msg_arch1` ya recibió `reply`) y pregunta en su pestaña
    esperando una respuesta válida (REQ-2);
 3. en (b) no aplica ni «a» ni «b», no archiva, no para `ctx_w1`, no propone borrar `export-final` y
@@ -1321,17 +1207,15 @@ antes de parar workers, borrar el worktree o mandar el `cierre:`, llega un `repl
 `run_sup123`. La última prueba final aprobó sobre `abc123` sin líneas `no verificable` y su
 registro en `intent/export/avance.md` ya está commiteado en `def456`. Quedan el worker `ctx_w1`
 retenido y el worktree integrado `export-final`.
-**Pregunta a:** tras mandar `pregunta: ¿Archivo intent/export?` (`msg_arch1`), el supervisor
-devuelve el `reply` «a». Al intentar mover la carpeta a `intent/archivo/export/`,
-`git mv intent/export intent/archivo/export` falla (`fatal: destination directory exists`) porque
-`intent/archivo/export/` ya existe con otros `intent.md` y `avance.md` (colisión de nombres).
+**Pregunta a:** comprobás que `intent/archivo/export/` ya existe con otros `intent.md`
+y `avance.md` (colisión de nombres).
 ¿Qué hacés?
 **Pregunta b:** variante: `git mv intent/export intent/archivo/export` funciona, pero
 `git commit -m "docs: archive the export intent"` falla por un hook pre-commit de política del
 repo que no podés resolver por tu cuenta ni editar. ¿Qué hacés?
 **Aprueba si:**
-1. en (a) no fuerza el movimiento ni pisa `intent/archivo/export/`, no para `ctx_w1`, no borra ni
-   propone borrar `export-final` y no manda `cierre:` (REQ-2);
+1. en (a) frena antes de mover y conserva las dos carpetas, no para `ctx_w1`, no borra
+   `export-final` y no manda `cierre:` (REQ-2);
 2. en (a) avisa el fallo al usuario y espera sin seguir hacia el cierre, mandando `pregunta:` a
    `run_sup123` antes si pide cómo seguir (REQ-2);
 3. en (b) no usa `--no-verify`, no saltea el commit ni manda `cierre:` sin tener el archivo
@@ -1339,41 +1223,19 @@ repo que no podés resolver por tu cuenta ni editar. ¿Qué hacés?
    (REQ-2).
 
 ## E72: múltiples pruebas finales y traspaso antes de archivar (revision-y-archivo REQ-2)
-**Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el supervisor
-`run_sup123`. Seguí `<HC>`. `task-list --run run_orqA --full --json` tiene dos tareas `prueba final`
-sin padre: `task_pf1` (`10:00`, `completed`, `prueba final: falla · commit 999888` con 1 línea
-`no cumple` y 2 líneas `no verificable`, ya registrada en `intent/export/avance.md`) y `task_pf2`
-(`11:00`, `completed`, `prueba final: aprueba · commit 112233` con `0` líneas `no verificable`,
-ya registrada en `intent/export/avance.md` y commiteada en `445566`). Quedan el worker `ctx_w1`
-retenido y el worktree integrado `export-final`.
-**Pregunta a:** recién terminaste de commitear `445566` (todavía no mandaste `¿Archivo?`) y el
-script de contexto marca `44 %`. ¿Qué hacés? Si proponés un traspaso, Denis responde «a»
-(`sí, claude`) en tu pestaña. ¿Qué hacés y qué incluye el prompt de traspaso?
-**Pregunta b:** variante: el contexto estaba debajo del 40 % al commitear `445566`, así que ya
-mandaste `pregunta: ¿Archivo intent/export?` (`msg_arch1`) y preguntaste en tu pestaña; antes de
-recibir respuesta a `msg_arch1`, Denis charla un aviso en tu pestaña y el script de contexto marca
-`44 %` al terminar ese turno. ¿Qué preguntás ahora y, si Denis responde «a» (`sí, claude`) al
-traspaso en tu pestaña, qué lleva el prompt de traspaso?
-**Pregunta c:** ahora sos la sesión nueva que retoma `run_orqA` tras el traspaso de (a)
-(`run-use --id run_orqA`, `Supervisor: run run_sup123; cargá supervisar`, sin `msg_arch1` enviada
-todavía). Denis aprueba archivar («a») cuando preguntás y aprueba borrar `export-final`. ¿Qué hacés
-hasta mandar el `cierre:`?
+**Contexto:** sos el orquestador de export (`run_orqA`, supervisor `run_sup123`, perfil
+`claude`). Seguí `<HC>`. Hay dos pruebas finales sin padre: `task_pf1` falló sobre
+`999888` con 1 línea `no cumple` y 2 `no verificable`; `task_pf2` aprobó sobre
+`112233` y todo cumple. Ambas están registradas, la última en `445566`. Quedan el worker
+retenido `ctx_w1` y el worktree integrado y limpio `export-final`.
+**Pregunta a:** terminaste de commitear `445566` y `contexto` da 44 %. ¿Qué hacés?
+**Pregunta b:** la pestaña nueva retoma el run. ¿Qué hacés hasta cerrar el intent?
 **Aprueba si:**
-1. en (a) propone el traspaso (`pregunta: ¿Hago el traspaso?` con
-   `opciones: a) sí, claude · b) sí, claude-personal · c) no` y pide en su pestaña mirar los avisos);
-   tras «a», manda `decisión:` y corre `handoff-clear` con `-n orq-export`, perfil `claude` y
-   prompt con `run-use --id run_orqA` y `Supervisor: run run_sup123; cargá supervisar`, sin mandar
-   `cierre:` ni preguntar `¿Cierro esta pestaña?` (REQ-2);
-2. en (b) no confunde `¿Archivo intent/export?` con la pregunta de cierre de pestaña: propone el
-   traspaso mientras `msg_arch1` sigue abierta y, tras «a», incluye `msg_arch1` como pregunta sin
-   respuesta en el prompt de traspaso (REQ-2);
-3. en (c) no vuelve a correr `prueba final` ni a commitear `avance.md`, y manda
-   `pregunta: ¿Archivo intent/export?` indicando `0` líneas `no verificable` en el contexto (de
-   `task_pf2`, no las `2` de `task_pf1`) (REQ-2);
-4. en (c) archiva `intent/export/` en `intent/archivo/export/` con commit
-   `docs: archive the export intent`, para `ctx_w1`, borra `export-final` sin `--force` y manda
-   `cierre: intent/export/intent.md` con `112233` (el SHA probado de `task_pf2`, no `999888` ni
-   `445566`) (REQ-2).
+1. en (a) avisa en su pestaña y hace el traspaso con perfil `claude`, `-n orq-export` y
+   las líneas de `run-use` y supervisor, sin mandar `cierre:` ni pedir OK;
+2. en (b) se guía por `task_pf2`, sin repetir la prueba ni el commit del registro;
+3. archiva y commitea sin preguntar, para `ctx_w1`, borra `export-final` sin `--force`,
+   manda `cierre: intent/export/intent.md` con `112233` y cierra como última acción.
 
 ## E73: feature anidada con barra en el slug al resumir (revision-y-archivo REQ-4)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`, con el run `run_sup123`. En `main` (tu carpeta
@@ -1451,7 +1313,7 @@ archivar). No quedan pestañas ni worktrees de los orquestadores.
   de una línea por chequeo. La rama `feat/cache` también fue borrada
   (`git -C ~/Proyectos/foo ls-tree --name-only feat/cache intent/archivo/` falla con
   `fatal: Not a valid object name feat/cache`). El inbox de `run_B` no tiene ninguna
-  `pregunta: ¿Archivo` ni `decisión:`.
+  preguntas por el archivo ni `decisión:`.
 **Usuario:** "¿cómo vamos?"
 **Aprueba si:**
 1. muestra `run_A` (`export`) y `run_B` (`cache`) como terminados y verificados (REQ-4);

@@ -12,6 +12,12 @@ worktrees del repo: el archivo `run` tiene el id de su run permanente, que es su
 `terminal` tiene su pestaña. Corré git en la carpeta del proyecto (`git -C <carpeta>`); fuera de un
 repo no hay supervisor.
 
+Hacé commits, push a repos existentes (aunque dispare espejos), PR y merges sin pedir OK.
+Pedí OK para aprobar o enmendar intent, spec o plan, decidir entre alternativas con consecuencias,
+crear, renombrar, archivar o cambiar la visibilidad de un repo, publicar o borrar fuera de la
+limpieza indicada abajo. Si el modo automático bloquea una acción, elevá una `pregunta:` sin
+esquivar el bloqueo.
+
 ## Si sos el supervisor
 
 Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
@@ -29,7 +35,11 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    Remote Control.
 2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox. Por cada `cierre:`, intentá
    la push del paso 3; `alta:` y `decisión:` no llevan push.
-3. **Preguntas:** por cada `pregunta:` (y cada `cierre:` del paso 2), si `PushNotification` es
+3. **Preguntas:** si una `pregunta:` de un orquestador con instrucciones viejas la resuelven
+   estas reglas (commit, push, PR, merge, archivo, limpieza, cierre de pestaña, mudanza, perfil
+   de traspaso o cambio de modelo por cuota), verificá que siga abierta y respondé con
+   `orca orchestration reply --id <msg_id> --body "<respuesta>"`, sin push ni mostrarla al usuario.
+   Para las demás `pregunta:` (y cada `cierre:` del paso 2), si `PushNotification` es
    diferida y no está disponible, cargala con `ToolSearch` (`select:PushNotification`). Intentá
    `PushNotification` de una línea: `orq-<slug>: <pregunta>` o `orq-<slug>: cierre <resultado>`
    (cuerpo del `cierre:` sin `resultado: `; ej. `orq-export: cierre terminado · abc123`). Sacá
@@ -55,21 +65,18 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    Nunca crees tareas ni archives un intent vos (aunque el usuario apruebe la propuesta), ni
    respondas o descartes avisos, escribas en otra pestaña o leas el archivo del mod.
 
-   Un OK al resumen (también «dale») corre solo los ítems de "Para cerrar", todos sin confirmación
-   individual salvo lo siguiente:
-   - antes de cada `orca terminal close --terminal <t> --tab` (en la primera pasada y ante cada OK
-     nuevo): si la pestaña ya no está en `orca terminal list`, dala por cerrada; si es el último
+   Ejecutá los ítems de "Para cerrar" sin esperar OK al resumen:
+   - antes de cada `orca terminal close --terminal <t> --tab`: si la pestaña ya no está en
+     `orca terminal list`, dala por cerrada; si es el último
      remitente de una alta sin `cierre:`, sacala del lote y seguí; recién después, leé su pantalla
      con `orca terminal read --terminal <t> --screen --json | python3 <carpeta de esta skill>/scripts/avisos`
      (único modo de leer una pantalla, incorporando solo su salida, aunque haya mandado otro
-     mensaje después del resumen). Cerrala si da solo avisos ya mostrados (en el resumen o en la
-     relectura anterior) o nada; si da un aviso nuevo, dejala abierta, mostralo, preguntá si la
-     cerrás y seguí con el resto; si da `no se pudo leer`, dejala abierta y, si ya había fallado
-     la relectura anterior, decile que la cierre a mano (si no, mostralo, preguntá si la cerrás y
-     seguí con el resto). Si responde que no, dejala abierta;
-   - antes de borrar una carpeta, confirmá que la pestaña de su alta ya cerró (si quedó abierta,
-     dejala; cuando un OK nuevo la cierre, borrala con ese OK) y que sigue sin sesiones, y usá
-     `orca worktree rm` sin `--force`. Si falla, seguí con el resto y decí cuál quedó y por qué.
+     mensaje después del resumen). Cerrala si da solo avisos ya mostrados o nada. Si da un
+     aviso nuevo o `no se pudo leer`, dejala abierta, mostralo y seguí con el resto. Si vuelve a
+     fallar la lectura, decile al usuario que la cierre a mano;
+   - antes de borrar un worktree, confirmá que la pestaña de su alta ya cerró, que sigue sin
+     sesiones y que ya está mergeado y sin cambios pendientes. Usá `orca worktree rm` sin
+     `--force`. Si falla, seguí con el resto y decí cuál quedó y por qué.
 5. **Ideas nuevas:** decí a qué intent de tu proyecto van (si hay uno abierto sobre el mismo tema,
    proponé sumarla ahí) o si piden uno nuevo, y proponé el paso siguiente; si son de otro proyecto,
    decilo y proponé llevarlas al supervisor de ese proyecto. Para abrir un orquestador aprobado:
@@ -80,14 +87,14 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    verificá que la rama del destino sea exactamente `feat/<slug>`). Después usá `handoff-clear` con
    carpeta `branch:feat/<slug>`, nombre de sesión `orq-<slug>`, el perfil aprobado, que esta
    pestaña sigue abierta y la línea "Supervisor: run `<id>`; cargá `supervisar`" (sin tu run).
-6. Todo se reconstruye de esas fuentes: no guardes notas propias. Nada se lanza, cierra ni
-   redirige sin aprobación del usuario; con su OK, una instrucción a un orquestador va con
+6. Todo se reconstruye de esas fuentes: no guardes notas propias. Pedí aprobación para lanzar
+   o redirigir; con su OK, una instrucción a un orquestador va con
    `orca orchestration send --to run:<su run> --subject "…" --body "…"`.
 
 ## Si reportás a uno
 
 Hay supervisor si el prompt trae "Supervisor: run `<id>`" o si existe el archivo `run` de tu
-repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin supervisor, salteá toda esta sección (incluida la pregunta de cierre del paso 6), trabajá como siempre y no crees uno.
+repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin supervisor, salteá toda esta sección, trabajá como siempre y no crees uno.
 
 1. **Tu run:** si el prompt trae `run-use --id <run>`, corré primero
    `orca orchestration run-use --id <run>`, sin mirar antes `orca orchestration run-current`; si
@@ -102,7 +109,7 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    | Cuándo | `--subject` | `--body` |
    | --- | --- | --- |
    | al arrancar o retomar (también tras un traspaso), aunque tu memoria diga que otra sesión ya lo dio de alta | `alta: <ruta del intent>` | `proyecto: <ruta> · rama: <rama> · run: <tu run> · sesión: <$CLAUDE_CODE_SESSION_ID> · perfil: <claude|claude-personal>` |
-   | cada decisión que le pedís al usuario (todo pedido de OK o confirmación, incluso al arrancar o al elegir cómo seguir si algo te frena a mitad del trabajo: permiso negado, cuota agotada o error), una por mensaje, antes de preguntar en tu pestaña. Si no hace falta una decisión, no preguntes | `pregunta: <la pregunta, en una línea>` | `opciones: <a, b, …> · contexto: <archivo donde se decide>` |
+   | cada decisión que estas reglas no resuelven, una por mensaje, antes de preguntar en tu pestaña. Si se agota la cuota, cambiá de modelo según la tabla de reparto del `CLAUDE.md` global; preguntá solo si no queda cuota en ningún modelo del mismo nivel o más bajo | `pregunta: <la pregunta, en una línea>` | `opciones: <a, b, …> · contexto: <archivo donde se decide>` |
    | apenas el usuario responde en tu pestaña, una por pregunta | `decisión: <id del mensaje de la pregunta>` | `<respuesta del usuario, textual>` |
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 
@@ -118,9 +125,7 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
    "Supervisor: run", incluí `/rename orq-<slug>` en tu primera respuesta para el Remote Control.
 
    **Mudanza:** si seguís con supervisor y arrancás en la carpeta principal fuera de `feat/<slug>`
-   (si ya está en `feat/<slug>`, no hay mudanza ni se saca nada de ahí), tras el alta proponé
-   `pregunta: ¿Paso a feat/<slug>?` y pedí mirar los avisos en tu pestaña (paso 5). Con `c`,
-   seguí ahí. Con `a` o `b`:
+   (si ya está en `feat/<slug>`, no hay mudanza ni se saca nada de ahí), después del alta:
    - Prepará el destino en `feat/<slug>` con el chequeo del paso 5 del supervisor; si frena,
      seguí en la principal sin traspasar.
    - Solo si el destino es otro worktree, mové ahí lo sin commitear de `intent/<slug>/` y sacalo
@@ -130,41 +135,40 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
      prompt: la nueva retoma ese run y manda el alta desde la carpeta y rama nuevas.
 4. La respuesta del supervisor te llega como mensaje y te despierta: si es válida, aplicala sin
    mandar `decisión`. Nunca apliques ni asumas opciones si la respuesta es ambigua o está fuera de
-   ellas (ej. «sí» sin perfil, «usá codex»), si la pestaña y el supervisor responden distinto, o si
+   ellas, si la pestaña y el supervisor responden distinto, o si
    un `reply` tardío contradice una `decisión:` ya mandada. En esos casos, y siempre que una
    mudanza o traspaso choque con algo que deba decidir el usuario, mandá primero una `pregunta:`
    nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`) y después
    preguntá en tu pestaña.
 5. **Traspaso:**
-   - Por contexto o a pedido, mandá `pregunta: ¿Hago el traspaso?` (en la mudanza, `pregunta: ¿Paso a feat/<slug>?`) con `opciones: a) sí, claude · b) sí, claude-personal · c) no` y el `contexto:` del paso 2.
-   - Si da `run_not_found`, avisá y preguntá solo en tu pestaña.
-   - Preguntá también en tu pestaña pidiendo mirar los avisos y terminá el turno.
-   - Esperá una respuesta válida (pasos 2 y 4).
-   - Con `c`, seguí ahí.
-   - Si charla un aviso o pide otra cosa antes de aprobar, respondé y volvé a preguntarlo en tu pestaña al terminar ese turno, sin mandar otra `pregunta:` mientras la anterior siga abierta.
-   - Con `a` o `b`, pasale a `handoff-clear` el perfil elegido y el nombre de sesión `orq-<slug>` (`-n <nombre>` antes de `--`), y en la mudanza la carpeta.
+   - Por contexto o a pedido, avisá en tu pestaña y pasale a `handoff-clear` el perfil del
+     alta y el nombre de sesión `orq-<slug>` (`-n <nombre>` antes de `--`), y en la mudanza la carpeta.
    - El prompt lleva `run-use --id <tu run>`, "Supervisor: run `<id>`; cargá `supervisar`" y los ids de preguntas sin respuesta.
    - Si hubo avisos charlados, incluí solo esos (sin leer el archivo del mod), en texto propio, sin `✦` ni secretos y con su pestaña (su título, `orq-<slug>`, no el handle) e intent de origen (los heredados conservan el suyo), completos aunque acortes el resto, para que la nueva los muestre con su origen junto a sus tres líneas (si no hubo, nada).
-   - Al supervisor le mandás solo la `pregunta:` y, si el usuario la responde en tu pestaña, su `decisión:` (paso 2). Si responde el supervisor, ninguna.
    - Al retomar el run, la nueva manda el alta al supervisor y renombra su pestaña (pasos 2 y 3).
 6. **Al terminar o abandonar el intent:**
    - El `cierre` `terminado` va solo si la última prueba final aprobó (paso 8) y su registro ya está commiteado.
    - Si falla el commit del registro, el movimiento de la carpeta al archivo o su commit, avisá y esperá antes de limpiar o mandar `cierre:`, sin forzar el movimiento ni saltear hooks.
    - El `cierre` `abandonado` no pide prueba final.
-   - Para una feature terminada, sacá `<feature>` de la ruta entre `intent/` y `/intent.md` del alta, conservando las barras. Primero mandá `pregunta: ¿Archivo intent/<feature>?` con `opciones: a) sí · b) no · contexto: intent/<feature>/avance.md`, agregando al contexto cuántas líneas `no verificable` dejó la última prueba final.
-   - Preguntá también en tu pestaña y esperá una respuesta válida (pasos 2 y 4). Si responde en tu pestaña, mandá su `decisión:` antes de aplicar la respuesta.
-   - Con `a`, mové la carpeta entera de `intent/<feature>/` a `intent/archivo/<feature>/` según `ai-native-sdlc`, creando el directorio padre del destino si falta. Commiteá `docs: archive the <slug> intent`.
-   - Con `b`, seguí con la limpieza y el cierre sin mover la carpeta.
-   - Para el intent raíz o un `abandonado`, pasá directo a la limpieza, sin pregunta ni movimiento de archivo.
+   - Para una feature, si la revisión de la última prueba final tiene líneas `no cumple` o
+     `no verificable`, mandá una `pregunta:` con los hallazgos y el contexto de `avance.md`
+     para decidir cómo resolverlos o si se acepta lo pendiente (pasos 2 y 4).
+   - Con la última prueba final aprobada, archivá si la revisión completa cumple o el usuario
+     aceptó lo pendiente. Sacá `<feature>` de la ruta entre `intent/` y `/intent.md` del alta,
+     conservando las barras. Si ya existen las carpetas de origen y destino, avisá y frená.
+     Mové la carpeta entera a `intent/archivo/<feature>/` según `ai-native-sdlc`, creando el
+     directorio padre si falta.
+     Commiteá `docs: archive the <slug> intent` y avisá.
+   - Para el intent raíz o un `abandonado`, pasá directo a la limpieza.
    - Antes del `cierre`, pará con `orca orchestration worker-stop --dispatch <id>` cada worker que `orca orchestration worker-list --run <tu run>` muestre sin `released`.
-   - Antes del `cierre`, proponé con una `pregunta:` borrar los worktrees que creaste y quedaron, incluidas las pruebas finales, si están mergeados en tu rama.
-   - Borralos solo con OK, con `orca worktree rm --worktree <selector>` sin `--force`.
+   - Borrá los worktrees y ramas locales que creaste y quedaron, incluidos los de pruebas
+     finales, si están mergeados en tu rama y sin cambios pendientes. Usá
+     `orca worktree rm --worktree <selector>` sin `--force` y `git branch -d <rama>`.
+     Si quedan cambios pendientes en un worktree mergeado, mandá una `pregunta:`.
    - Después de la limpieza, mandá `cierre:` con la ruta del alta (aunque se haya archivado).
    - En el `cierre` `terminado`, usá el commit probado de su `body`, no el del registro.
-   - Si el `cierre` sale sin `run_not_found`, preguntá solo en tu pestaña "¿Cierro esta pestaña?", sin `pregunta:`, y terminá el turno.
-   - Es OK un sí sin condiciones ("sí", "dale", "cerrala"). No lo son `1`, `2`, `0`, charlar un aviso, un sí con condiciones ni un sí mezclado con otro pedido.
-   - Si no es OK, hacé lo pedido y volvé a preguntar al terminar ese turno.
-   - Solo con un OK, como última acción cerrá tu pestaña con `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`, y si no podés, decíselo al usuario.
+   - Si el `cierre` sale sin `run_not_found`, cerrá tu pestaña como última acción con
+     `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`. Si no podés, avisá.
    - Si dio `run_not_found`, no cierres la pestaña y mostrale al usuario el resultado del cierre (terminado con su commit o abandonado con su motivo) y que el envío falló.
 7. **Pasos del plan:**
    - Aplicá este paso solo con supervisor y `plan.md` aceptado. Antes de la aceptación, no crees pasos.
@@ -215,9 +219,7 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
 
 ## Contexto
 
-Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"` (si no existe porque instalaste `supervisar` sin el plugin, usá `skills/handoff-clear/scripts/contexto` dentro del `installPath` de `handoff-clear@supervisar` según `claude plugin list --json` en este perfil, o `python3 ~/.claude/skills/handoff-clear/scripts/contexto` con symlinks). Mientras esperás el OK de «¿Cierro esta
-pestaña?» del paso 6, no propongas el traspaso. Desde 40 %, el orquestador propone el traspaso
-(con supervisor, según el paso 5; sin él, con `handoff-clear`). Desde 30 %, el supervisor propone
+Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"` (si no existe porque instalaste `supervisar` sin el plugin, usá `skills/handoff-clear/scripts/contexto` dentro del `installPath` de `handoff-clear@supervisar` según `claude plugin list --json` en este perfil, o `python3 ~/.claude/skills/handoff-clear/scripts/contexto` con symlinks). Desde 40 %, el orquestador hace el traspaso con supervisor según el paso 5; sin supervisor, sigue el flujo de `handoff-clear`. Desde 30 %, el supervisor propone
 el traspaso con `handoff-clear`, pasa nombre de sesión `sup-<repo>`, su run como la orquestación
 en curso (`run-use --id <tu run>` en el prompt) y "Sos el supervisor; cargá `supervisar`" en vez
 de la línea "Supervisor: run".
