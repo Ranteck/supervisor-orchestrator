@@ -105,6 +105,12 @@ def identify(messages):
             if re.fullmatch(r"run_[\w-]+", run_id):
                 latest_alta[run_id] = msg
             path = Path(data.get("proyecto", ""))
+            if path.parts[:1] == ("~",):
+                try:
+                    path = path.expanduser()
+                except RuntimeError:
+                    # Sin home resoluble, la validación de ruta registra el alta inválida.
+                    pass
             intent = PurePosixPath(value)
             if (not re.fullmatch(r"run_[\w-]+", run_id) or not data.get("rama")
                     or not path.is_absolute()
@@ -257,7 +263,7 @@ def read_notice(handle):
     return notice, notice == "no se pudo leer"
 
 
-def proposal(intent, path, data, root):
+def unarchived_feature(intent, path, data, root):
     feature = PurePosixPath(intent).parent.relative_to("intent")
     archived = Path("intent/archivo") / feature / "intent.md"
     if (root / archived.parent).exists() or (path / archived.parent).exists():
@@ -269,7 +275,7 @@ def proposal(intent, path, data, root):
         ref, _, commit = line.partition(" ")
         if ref == branch and git("-C", str(root), "ls-tree", "--name-only", commit, "--", str(archived)).strip():
             return None
-    return f"Proponer archivar `intent/{feature}/`"
+    return f"intent/{feature}/"
 
 
 def snapshot():
@@ -317,7 +323,7 @@ def snapshot():
     report = {
         "project": root.name, "as_of": stamp, "questions": opened, "conflicts": conflicts,
         "orchestrators": [], "sessions": [], "caidos": [], "duplicates_and_blocks": [],
-        "notices": [], "close_candidates": [], "proposals": [],
+        "notices": [], "close_candidates": [], "unarchived_features": [],
     }
     groups = defaultdict(list)
     notice_targets = defaultdict(set)
@@ -384,9 +390,9 @@ def snapshot():
             command = shlex.join(["orca", "worktree", "rm", "--worktree", f"path:{path}"])
             close_candidates[command] = f"worktree `{tree['displayName']}` ({data['rama']}), sin sesiones"
         if status == "terminado" and intent != "intent/intent.md" and not progress.startswith("sin plan"):
-            archive = proposal(intent, path, data, root)
-            if archive:
-                report["proposals"].append(archive)
+            feature = unarchived_feature(intent, path, data, root)
+            if feature:
+                report["unarchived_features"].append(feature)
     for (kind, value), runs in sorted(groups.items()):
         if len(runs) > 1:
             report["duplicates_and_blocks"].append(f"{', '.join(runs)} sobre {kind} `{value}`")
@@ -398,7 +404,7 @@ def snapshot():
     report["close_candidates"] = [
         dict(label=label, command=command) for command, label in close_candidates.items()
     ]
-    report["proposals"] = sorted(set(report["proposals"]))
+    report["unarchived_features"] = sorted(set(report["unarchived_features"]))
     return report, unreadable, invalid
 
 
@@ -444,7 +450,9 @@ def markdown(report):
     section("Para cerrar", [
         f"- {item['label']}: `{item['command']}`" for item in report["close_candidates"]
     ])
-    section("Propuestas (esperan tu OK)", [f"- {item}" for item in report["proposals"]])
+    section("Terminadas sin archivar", [
+        f"- `{feature}` · la archiva su orquestador" for feature in report["unarchived_features"]
+    ])
     return "\n".join(lines)
 
 

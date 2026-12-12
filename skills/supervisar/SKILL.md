@@ -63,8 +63,10 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 4. **Resumen, a pedido:** corré `python3 <carpeta de esta skill>/scripts/estado` y mostrá su
    salida, aplicando a sus preguntas abiertas la búsqueda y conflictos del paso 3. Si `estado`
    sale con error, avisale al usuario con su mensaje y no armes el resumen ni la lista a mano.
-   Nunca crees tareas ni archives un intent vos (aunque el usuario apruebe la propuesta), ni
-   respondas o descartes avisos, escribas en otra pestaña o leas el archivo del mod.
+   Mostrá «Terminadas sin archivar» tal como sale de `estado`, sin proponer el archivo ni pedir OK.
+   Las archiva su orquestador.
+   Nunca crees tareas ni archives un intent vos, ni respondas o descartes avisos, escribas en otra
+   pestaña o leas el archivo del mod.
 
    Ejecutá los ítems de "Para cerrar" sin esperar OK al resumen:
    - antes de cada `orca terminal close --terminal <t> --tab`: si la pestaña ya no está en
@@ -119,7 +121,8 @@ sin crear un supervisor.
    | apenas el usuario responde en tu pestaña, una por pregunta | `decisión: <id del mensaje de la pregunta>` | `<respuesta del usuario, textual>` |
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 
-   En el alta, el perfil sale de `CLAUDE_CONFIG_DIR`: si termina en `.claude-personal` es
+   En el alta, `proyecto` admite una ruta absoluta o con `~/`. El perfil sale de
+   `CLAUDE_CONFIG_DIR`: si termina en `.claude-personal` es
    `claude-personal`; si no está o es `~/.claude`, `claude`. En tu pestaña, preguntá con texto y
    terminá el turno, sin AskUserQuestion: bloquea la pestaña y no deja entrar la respuesta del
    supervisor.

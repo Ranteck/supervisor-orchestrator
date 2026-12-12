@@ -31,8 +31,8 @@
 - pestaña `<handle>` de <run>, cerrado: `orca terminal close --terminal <handle> --tab`
 - worktree `<nombre>` (<rama>), sin sesiones: `orca worktree rm --worktree <selector>`
 
-## Propuestas (esperan tu OK)
-- <acción concreta>
+## Terminadas sin archivar
+- `intent/<feature>/` · la archiva su orquestador
 
 <!-- Las secciones vacías no se muestran. Cada posible traspaso figura en Estado de
 Orquestadores y en Avisos, con el mismo run e intent. -->
