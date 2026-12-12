@@ -9,9 +9,8 @@ Estado: aceptado
   supervisor o directamente en la pestaña".
 - REQ-3 MUST: Una pregunta que necesita decisión del usuario se hace en la pestaña y se manda al
   supervisor. Se responde en cualquiera de los dos: la respuesta llega al orquestador, y la dada
-  en la pestaña llega al supervisor citando la pregunta. La pregunta de si cierra su pestaña al
-  terminar se hace solo en la pestaña (cambiado 2026-11-25, aprobado por Denis: una respuesta por
-  Orca abriría un turno que borra los avisos). Origen: Resultado esperado,
+  en la pestaña llega al supervisor citando la pregunta. Al terminar, cierra su pestaña sin
+  preguntar (cambiado 2026-12-12). Origen: Resultado esperado,
   "en los dos casos la decisión le llega al supervisor".
 - REQ-4 MUST: Los orquestadores mandan solo alta, pregunta, decisión y cierre (terminó o
   abandonó); no reportan progreso. Origen: Restricciones, "alcanza con mensajes, checkpoints y
@@ -151,6 +150,6 @@ Estado: aceptado
 - Sin verificar: cuánto guarda Orca los mensajes.
 
 ## Cambios
-2026-12-12: REQ-6, REQ-8 y REQ-11 a REQ-13 aplican las reglas de `21c7e96` para resolver
+2026-12-12: REQ-3, REQ-6, REQ-8 y REQ-11 a REQ-13 aplican las reglas de `21c7e96` para resolver
 preguntas viejas, traspasar y limpiar sin pedir OK en cada caso.
 Denis: "Also, tell it when there is any tab to be closed, just close it."
