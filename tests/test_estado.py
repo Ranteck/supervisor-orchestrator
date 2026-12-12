@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import shutil
@@ -10,6 +11,12 @@ import unittest
 
 TESTS = Path(__file__).resolve().parent
 ESTADO = TESTS.parent / "skills/supervisar/scripts/estado"
+
+
+def fixture_stamp(time, days=1):
+    """Inbox date as the fake orca shifts it (see FIXTURE_AGE_DAYS)."""
+    day = (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
+    return f"{day}T{time}Z"
 
 
 class EstadoTest(unittest.TestCase):
@@ -244,11 +251,30 @@ class EstadoTest(unittest.TestCase):
         output = self.estado("--json")
         self.assertEqual(output.returncode, 0, output.stderr)
         self.assertEqual(json.loads(output.stdout)["caidos"], [
-            dict(run="run_export", msg_id="msg_alta_11", created_at="2026-01-02T12:11:00Z",
+            dict(run="run_export", intent="intent/export/intent.md", msg_id="msg_alta_11",
+                 created_at=fixture_stamp("12:11:00"),
                  session=None, profile="claude-personal", worktree=str(self.repo / "export"),
-                 status="inactive"),
-            dict(run="run_legacy", msg_id="msg_alta_6", created_at="2026-01-02T12:06:00Z",
-                 session=None, profile=None, worktree=str(self.repo / "legacy"), status="inactive"),
+                 status="inactive", questions=[
+                     dict(msg_id="msg_oldest", run="run_export", intent="intent/export/intent.md",
+                          orchestrator="orq-export", created_at=fixture_stamp("12:02:00"),
+                          question="¿Qué formato?", options=["a) CSV", "b) JSON"],
+                          options_text="a) CSV, b) JSON", recommended=None,
+                          context="intent", terminal=None),
+                     dict(msg_id="msg_conflict", run="run_export", intent="intent/export/intent.md",
+                          orchestrator="orq-export", created_at=fixture_stamp("12:05:00"),
+                          question="¿Lo aprobás?", options=[], options_text="", recommended=None,
+                          context="", terminal=None,
+                          supervisor_answers=["Sí"], tab_answers=["No"]),
+                 ]),
+            dict(run="run_legacy", intent="intent/legacy/intent.md", msg_id="msg_alta_6",
+                 created_at=fixture_stamp("12:06:00"),
+                 session=None, profile=None, worktree=str(self.repo / "legacy"), status="inactive",
+                 questions=[
+                     dict(msg_id="msg_open", run="run_legacy", intent="intent/legacy/intent.md",
+                          orchestrator="orq-legacy", created_at=fixture_stamp("12:07:00"),
+                          question="¿Qué sigue?", options=["a) esperar"], options_text="a) esperar",
+                          recommended=None, context="", terminal=None),
+                 ]),
         ])
         report = self.estado().stdout
         self.assertIn("sin sesión", report)
@@ -261,7 +287,10 @@ class EstadoTest(unittest.TestCase):
                 self.env["FIXTURE_INBOX"] = scenario
                 output = self.estado("--json")
                 self.assertEqual(output.returncode, 0, output.stderr)
-                self.assertEqual([row["run"] for row in json.loads(output.stdout)["caidos"]], ["run_legacy"])
+                report = json.loads(output.stdout)
+                self.assertEqual([row["run"] for row in report["caidos"]], ["run_legacy"])
+                if scenario != "caidos_handle_only":
+                    self.assertNotIn("run_export", {row["run"] for row in report["questions"] + report["conflicts"]})
 
     def test_caidos_excludes_run_superseded_by_newer_alta_for_same_intent(self):
         self.env["FIXTURE_INBOX"] = "caidos_superseded_intent"
@@ -444,3 +473,123 @@ class EstadoTest(unittest.TestCase):
                           for q in json.loads(output.stdout)["questions"]],
                          [("msg_oldest", "orq-export"), ("msg_open", "orq-legacy"),
                           ("msg_after_bad", "orq-?")])
+
+    def set_body(self, fixtures, msg_id, body):
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        next(row for row in payload["result"]["messages"] if row["id"] == msg_id)["body"] = body
+        inbox.write_text(json.dumps(payload))
+
+    def archive(self, feature):
+        (self.repo / "intent/archivo" / feature).mkdir(parents=True)
+        (self.repo / "intent/archivo" / feature / "intent.md").write_text("Estado: aceptado\n")
+
+    def test_questions_from_archived_intent_are_excluded(self):
+        self.archive("export")
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual([(q["number"], q["msg_id"]) for q in report["questions"]], [(1, "msg_open")])
+        self.assertEqual(report["conflicts"], [])
+        self.assertEqual(json.loads(output.stderr)["questions"], 1)
+        self.assertNotIn("`msg_oldest`", self.estado().stdout)
+
+    def test_fallen_orchestrator_questions_move_to_their_caido(self):
+        self.env["FIXTURE_INBOX"] = "caidos"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual(report["questions"], [])
+        self.assertEqual(report["conflicts"], [])
+        self.assertEqual({row["run"]: [q["msg_id"] for q in row["questions"]] for row in report["caidos"]},
+                         {"run_export": ["msg_oldest", "msg_conflict"], "run_legacy": ["msg_open"]})
+        self.assertNotIn("number", report["caidos"][1]["questions"][0])
+        event = json.loads(output.stderr)
+        self.assertEqual((event["questions"], event["conflicts"]), (0, 0))
+        text = self.estado().stdout
+        self.assertNotIn("## Preguntas abiertas", text)
+        self.assertNotIn("## Conflictos", text)
+        fallen = text.split("## Orquestadores caídos")[1]
+        self.assertIn("`run_legacy` (intent/legacy/intent.md)", fallen)
+        self.assertIn("  - `msg_open` (orq-legacy) · ¿Qué sigue? · a) esperar", fallen)
+        self.assertIn("  - `msg_conflict` (orq-export)", fallen)
+
+    def test_caidos_only_for_unarchived_known_and_recent_runs(self):
+        cases = (
+            ("archived", dict(), ["run_legacy"]),
+            ("unknown_run", dict(FIXTURE_UNKNOWN_RUN="run_export"), ["run_legacy"]),
+            ("older_than_7_days", dict(FIXTURE_AGE_DAYS="8"), []),
+            ("newer_than_7_days", dict(FIXTURE_AGE_DAYS="6"), ["run_export", "run_legacy"]),
+        )
+        for name, env, expected in cases:
+            with self.subTest(name):
+                archived = self.repo / "intent/archivo"
+                shutil.rmtree(archived, ignore_errors=True)
+                if name == "archived":
+                    self.archive("export")
+                output = subprocess.run([sys.executable, ESTADO, "--json"], cwd=self.repo,
+                                        env=dict(self.env, FIXTURE_INBOX="caidos", **env),
+                                        capture_output=True, text=True)
+                self.assertEqual(output.returncode, 0, output.stderr)
+                report = json.loads(output.stdout)
+                self.assertEqual([row["run"] for row in report["caidos"]], expected)
+                shown = {q["msg_id"] for row in report["caidos"] for q in row["questions"]}
+                listed = {q["msg_id"] for q in report["questions"] + report["conflicts"]}
+                self.assertFalse(listed, "a fallen run's questions never count")
+                self.assertEqual("msg_open" in shown, "run_legacy" in expected)
+                self.assertEqual("msg_oldest" in shown, "run_export" in expected)
+
+    def test_recommended_option_is_marked_and_stripped(self):
+        fixtures = self.local_fixtures()
+        cases = (
+            ("opciones: a) sí · b) no (Recomendado) · contexto: x", ["a) sí", "b) no"], 1),
+            ("opciones: 1) [recomendada] seguir; 2) frenar", ["1) seguir", "2) frenar"], 0),
+            ("opciones: a) uno (recomendada), b) dos [RECOMENDADO]", ["a) uno", "b) dos"], None),
+            ("opciones: a) sí · b) no", ["a) sí", "b) no"], None),
+        )
+        for body, options, recommended in cases:
+            with self.subTest(body):
+                self.set_body(fixtures, "msg_oldest", body)
+                output = self.estado("--json")
+                self.assertEqual(output.returncode, 0, output.stderr)
+                row = json.loads(output.stdout)["questions"][0]
+                self.assertEqual((row["options"], row["recommended"]), (options, recommended))
+                self.assertEqual(row["options_text"], body.removeprefix("opciones: ").removesuffix(" · contexto: x"))
+        self.set_body(fixtures, "msg_oldest", cases[0][0])
+        text = self.estado().stdout
+        self.assertIn("¿Qué formato? · a) sí · b) no ★ · contexto: x", text)
+
+    def test_options_that_are_not_a_series_stay_as_raw_text(self):
+        fixtures = self.local_fixtures()
+        for raw in ("sí, mergeo; o no, espero a Fable", "b) sí · c) no", "a) sí · c) no",
+                    "a) sí · 2) no", "sí (recomendado) o no"):
+            with self.subTest(raw):
+                self.set_body(fixtures, "msg_oldest", f"opciones: {raw} · contexto: x")
+                output = self.estado("--json")
+                self.assertEqual(output.returncode, 0, output.stderr)
+                row = json.loads(output.stdout)["questions"][0]
+                self.assertEqual((row["options"], row["options_text"], row["recommended"]), ([], raw, None))
+                self.assertIn(f"¿Qué formato? · opciones: {raw} · contexto: x", self.estado().stdout)
+
+    def test_supervisor_decision_after_tab_reply_closes_question_without_conflict(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        decision = dict(created_at="2026-01-02T12:20:00Z", subject="decisión: msg_oldest")
+        payload["result"]["messages"].append(dict(decision, id="msg_sup_decision", body="a) CSV",
+                                                  from_handle="term_sup"))
+        inbox.write_text(json.dumps(payload))
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual([q["msg_id"] for q in report["questions"]], ["msg_open"])
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a) CSV"]})
+
+        payload["result"]["messages"].append(dict(decision, id="msg_tab_decision", body="a) CSV",
+                                                  from_handle="term_new"))
+        inbox.write_text(json.dumps(payload))
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a) CSV"]})

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,9 @@ base = Path(__file__).resolve().parent
 name = "-".join(args[:2])
 if name in {"orchestration-task-list", "terminal-read"}:
     name += "-" + args[3].removeprefix("run:")
+if name == "orchestration-task-list-" + os.environ.get("FIXTURE_UNKNOWN_RUN", ""):
+    print(json.dumps({"ok": False, "error": {"code": "run_not_found"}}))
+    sys.exit(1)
 if name == "orchestration-inbox":
     messages = []
     for source in base.glob("orchestration-inbox-run_*.json"):
@@ -94,8 +98,11 @@ if name == "orchestration-inbox":
     result = {"messages": messages[:limit]}
     if scenario == "truncated" and "--terminal" not in args:
         result["truncated"] = True
+    # estado measures caído age against the real clock, so inbox dates move with it.
+    age = timedelta(days=float(os.environ.get("FIXTURE_AGE_DAYS", "1")))
+    day = (datetime.now(timezone.utc) - age).date().isoformat()
     print(json.dumps({"id": "fixture", "ok": True, "result": result})
-          .replace("$REPO", os.environ["FIXTURE_REPO"]))
+          .replace("$REPO", os.environ["FIXTURE_REPO"]).replace('"2026-01-02T', f'"{day}T'))
     sys.exit(0)
 
 if name == "terminal-read-term_new":
