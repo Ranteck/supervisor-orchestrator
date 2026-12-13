@@ -491,6 +491,86 @@ class EstadoTest(unittest.TestCase):
         next(row for row in payload["result"]["messages"] if row["id"] == msg_id)["body"] = body
         inbox.write_text(json.dumps(payload))
 
+    def answers_to_oldest(self, options, *answers):
+        fixtures = self.local_fixtures()
+        self.set_body(fixtures, "msg_oldest", options)
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        for index, (subject, body) in enumerate(answers):
+            payload["result"]["messages"].append(dict(
+                id=f"msg_answer_{index}", created_at=f"2026-01-02T12:20:{index:02d}Z",
+                subject=subject, body=body, from_handle="term_new", thread_id="msg_oldest",
+            ))
+        inbox.write_text(json.dumps(payload))
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        event = json.loads(output.stderr)
+        self.assertEqual(event["outcome"], "success")
+        self.assertNotIn("no sé", output.stderr)
+        return json.loads(output.stdout)
+
+    def test_respuesta_ambigua_no_cierra(self):
+        report = self.answers_to_oldest("opciones: a) sí · b) no", ("Re: ¿Qué formato?", "no sé"))
+        self.assertIn("msg_oldest", {row["msg_id"] for row in report["questions"]})
+        self.assertNotIn("msg_oldest", report["closed_questions"])
+
+    def test_misma_opcion_distinto_texto_no_es_conflicto(self):
+        report = self.answers_to_oldest(
+            "opciones: a) sí · b) no", ("Re: ¿Qué formato?", "no sé"),
+            ("Re: ¿Qué formato?", "a"), ("decisión: msg_oldest", "A) sí, dale"),
+        )
+        self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["conflicts"]})
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a"]})
+
+    def test_opciones_distintas_conflicto(self):
+        report = self.answers_to_oldest(
+            "opciones: a) sí · b) no", ("Re: ¿Qué formato?", "a"),
+            ("Re: ¿Qué formato?", "A) sí"), ("decisión: msg_oldest", "b"),
+        )
+        conflict = next(row for row in report["conflicts"] if row["msg_id"] == "msg_oldest")
+        self.assertEqual(conflict["supervisor_answers"], ["a"])
+        self.assertEqual(conflict["tab_answers"], ["b"])
+        self.assertNotIn("msg_oldest", report["closed_questions"])
+
+    def test_sin_opciones_cualquier_texto_vale(self):
+        report = self.answers_to_oldest("", ("Re: ¿Qué formato?", "Dale, exportá los dos"))
+        self.assertEqual(report["closed_questions"]["msg_oldest"],
+                         {"reason": "answered", "answers": ["Dale, exportá los dos"]})
+
+    def test_decision_texto_libre_cierra(self):
+        report = self.answers_to_oldest("opciones: a) sí · b) no", ("decisión: msg_oldest", "dale, la a"))
+        self.assertEqual(report["closed_questions"]["msg_oldest"],
+                         {"reason": "answered", "answers": ["dale, la a"]})
+
+    def test_texto_exacto_y_rotulo_numerico_equivalen(self):
+        report = self.answers_to_oldest(
+            "opciones: 1) Exportar · 2) Esperar", ("Re: ¿Qué formato?", "Exportar"),
+            ("Re: ¿Qué formato?", "1)"), ("Re: ¿Qué formato?", "1"),
+        )
+        self.assertEqual(report["closed_questions"]["msg_oldest"],
+                         {"reason": "answered", "answers": ["Exportar"]})
+
+    def test_titulos_supervisar_ignorados(self):
+        fixtures = self.local_fixtures()
+        terminals = fixtures / "terminal-list.json"
+        payload = json.loads(terminals.read_text())
+        payload["result"]["terminals"] = [
+            dict(handle=handle, worktreePath="$REPO/export", title=f"Supervisar · {title}")
+            for handle, title in (("term_new", "bot"), ("term_reply", "respuesta"), ("term_done", "resuelta"))
+        ]
+        terminals.write_text(json.dumps(payload))
+        worktrees = fixtures / "worktree-ps.json"
+        payload = json.loads(worktrees.read_text())
+        export = next(row for row in payload["result"]["worktrees"] if row["displayName"] == "export")
+        export["liveTerminalCount"] = 3
+        worktrees.write_text(json.dumps(payload))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertFalse(next(row for row in report["sessions"] if row["run"] == "run_export")["live"])
+        self.assertIn("run_export", {row["run"] for row in report["caidos"]})
+
     def archive(self, feature):
         (self.repo / "intent/archivo" / feature).mkdir(parents=True)
         (self.repo / "intent/archivo" / feature / "intent.md").write_text("Estado: aceptado\n")
