@@ -155,7 +155,8 @@ sin crear un supervisor.
 4. Se aplica la primera respuesta válida a cada pregunta, venga de donde venga (tu pestaña o un
    `reply` del supervisor, del panel o del bot; si llega por `reply`, aplicala sin mandar
    `decisión:`). Con opciones, es válida si es el rótulo solo (`a`, `1`), `rótulo)`,
-   `rótulo) …` o el texto exacto de una opción (comparando rótulos sin mayúsculas y con espacios
+   `rótulo) …` o el rótulo seguido de `—`, `–`, `-`, `:`, `.` o `,`
+   o el texto exacto de una opción (comparando rótulos sin mayúsculas y con espacios
    recortados); sin opciones, cualquier texto. Nunca apliques ni asumas opciones si una respuesta
    no es válida (tampoco bloquea una válida posterior): ante un `Re:` no válido, mandá primero una
    `pregunta:` nueva al supervisor con `reemplaza a <msg_id>` en el asunto y después preguntá en

@@ -514,6 +514,32 @@ class EstadoTest(unittest.TestCase):
         self.assertIn("msg_oldest", {row["msg_id"] for row in report["questions"]})
         self.assertNotIn("msg_oldest", report["closed_questions"])
 
+    def test_rotulo_con_separador_vale(self):
+        for body in ("a — Denis aprueba", "a – x", "a - x", "a: x", "a. x", "a, x", "A—x"):
+            with self.subTest(body=body):
+                self.setUp()
+                report = self.answers_to_oldest(
+                    "opciones: a) sí · b) no", ("Re: ¿Qué formato?", body), ("Re: ¿Qué formato?", "a"),
+                )
+                self.assertEqual(report["closed_questions"].get("msg_oldest"),
+                                 {"reason": "answered", "answers": [body]})
+
+    def test_rotulo_sin_separador_no_vale(self):
+        for body in ("a + c", "a en el panel", "ab", "la a"):
+            with self.subTest(body=body):
+                self.setUp()
+                report = self.answers_to_oldest("opciones: a) sí · b) no", ("Re: ¿Qué formato?", body))
+                self.assertIn("msg_oldest", {row["msg_id"] for row in report["questions"]})
+                self.assertNotIn("msg_oldest", report["closed_questions"])
+
+    def test_texto_exacto_con_separador_conserva_su_rotulo(self):
+        report = self.answers_to_oldest(
+            "opciones: a) Esperar · b) A: exportar", ("Re: ¿Qué formato?", "A: exportar"),
+            ("Re: ¿Qué formato?", "b"),
+        )
+        self.assertEqual(report["closed_questions"].get("msg_oldest"),
+                         {"reason": "answered", "answers": ["A: exportar"]})
+
     def test_misma_opcion_distinto_texto_no_es_conflicto(self):
         report = self.answers_to_oldest(
             "opciones: a) sí · b) no", ("Re: ¿Qué formato?", "no sé"),
