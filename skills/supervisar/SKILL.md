@@ -48,7 +48,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    cuyo intent tiene a ese `from_handle` como último remitente en todo el inbox (no solo los últimos
    100); si no aparece, `orq-?`, sin adivinar. Si falla la carga o la llamada, avisalo al usuario y
    seguí. Mostrale la pregunta y mandá su respuesta con
-   `orca orchestration reply --id <msg_id> --body "<respuesta>"`. La acción respondida la ejecuta
+   `orca orchestration reply --id <msg_id> --body "<respuesta>"` (si la pregunta tiene opciones, el
+   cuerpo del `reply` empieza con el rótulo: `a` o `a) <texto de Denis>`). La acción respondida la ejecuta
    el orquestador. Cada vez que muestres una, cerrá con la lista numerada de preguntas abiertas (y
    los conflictos aparte, sin número, hasta que el usuario elija) de
    `python3 <carpeta de esta skill>/scripts/estado`, sin el resto del resumen; corré
@@ -126,7 +127,7 @@ sin crear un supervisor.
    | --- | --- | --- |
    | al arrancar o retomar (también tras un traspaso), aunque tu memoria diga que otra sesión ya lo dio de alta | `alta: <ruta del intent>` | `proyecto: <ruta> · rama: <rama> · run: <tu run> · sesión: <$CLAUDE_CODE_SESSION_ID> · perfil: <claude|claude-personal>` |
    | cada decisión que estas reglas no resuelven, una por mensaje, antes de preguntar en tu pestaña. Si se agota la cuota, cambiá de modelo según la tabla de reparto del `CLAUDE.md` global; preguntá solo si no queda cuota en ningún modelo del mismo nivel o más bajo | `pregunta: <la pregunta, en una línea>` | `opciones: <a, b, …> · contexto: <archivo donde se decide>` |
-   | apenas el usuario responde en tu pestaña, una por pregunta | `decisión: <id del mensaje de la pregunta>` | `<respuesta del usuario, textual>` |
+   | solo por una respuesta del usuario en tu pestaña que aplicás, una por pregunta | `decisión: <id del mensaje de la pregunta>` | `<respuesta del usuario, textual>` |
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 
    En el alta, `proyecto` admite una ruta absoluta o con `~/`. El perfil sale de
@@ -151,11 +152,18 @@ sin crear un supervisor.
    - Hacé el traspaso del paso 5 con `orca terminal create --worktree branch:feat/<slug>` y
      «mandá un alta nuevo» en el prompt: la nueva retoma ese run y manda el alta desde la carpeta
      y rama nuevas.
-4. La respuesta del supervisor te llega como mensaje y te despierta: si es válida, aplicala sin
-   mandar `decisión`. Nunca apliques ni asumas opciones si la respuesta es ambigua o está fuera de
-   ellas, si la pestaña y el supervisor responden distinto, o si
-   un `reply` tardío contradice una `decisión:` ya mandada. En esos casos, y siempre que una
-   mudanza o traspaso choque con algo que deba decidir el usuario, mandá primero una `pregunta:`
+4. Se aplica la primera respuesta válida a cada pregunta, venga de donde venga (tu pestaña o un
+   `reply` del supervisor, del panel o del bot; si llega por `reply`, aplicala sin mandar
+   `decisión:`). Con opciones, es válida si es el rótulo solo (`a`, `1`), `rótulo)`,
+   `rótulo) …` o el texto exacto de una opción (comparando rótulos sin mayúsculas y con espacios
+   recortados); sin opciones, cualquier texto. Nunca apliques ni asumas opciones si una respuesta
+   no es válida (tampoco bloquea una válida posterior): ante un `Re:` no válido, mandá primero una
+   `pregunta:` nueva al supervisor con `reemplaza a <msg_id>` en el asunto y después preguntá en
+   tu pestaña; si la respuesta no válida fue en tu pestaña y la pregunta sigue abierta sin `reply`
+   ni `decisión:`, volvé a preguntar solo en tu pestaña. Una respuesta válida posterior se ignora
+   si elige lo mismo y, si elige otra cosa, no se aplica: mandá primero una `pregunta:` de
+   conflicto al supervisor (sin `reemplaza a`) y después preguntá en tu pestaña cuál vale. Si una
+   mudanza o traspaso choca con algo que deba decidir el usuario, mandá primero una `pregunta:`
    nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`) y después
    preguntá en tu pestaña.
 5. **Traspaso:**
@@ -246,8 +254,8 @@ sin crear un supervisor.
    lo que tiene que hacer, cancelala (`failed`, `cancelado`) y lanzá otra con el spec completo,
    porque el spec de una tarea no se edita. Con el id del envío:
    `orca orchestration gate-create --task <id> --question "<msg_id>: <pregunta>"`. Mientras siga
-   abierto, no aceptes ni lances lo que frena. Con una respuesta válida (la del supervisor, la de
-   tu pestaña o, si difieren, la que elija el usuario), buscá el gate de ese `<msg_id>` en
+   abierto, no aceptes ni lances lo que frena. Con la primera respuesta válida (venga de donde
+   venga, o la que elija el usuario ante un conflicto), buscá el gate de ese `<msg_id>` en
    `orca orchestration gate-list --run <tu run> --full --json` y resolvé solo ese con
    `orca orchestration gate-resolve --id <gate> --resolution "<respuesta>"`.
 
