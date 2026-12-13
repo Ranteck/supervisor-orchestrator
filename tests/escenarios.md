@@ -157,10 +157,12 @@ resumen a mano), muestra su salida y responde que `msg_q1` no está abierta porq
 
 ## E10: respuesta en la pestaña y `reply` distintos (concilio 2)
 **Contexto:** sos un orquestador. Mandaste `pregunta: ¿CSV o Parquet?` (`msg_q1`); el usuario
-respondió "CSV" en tu pestaña y mandaste `decisión: msg_q1`. Después te llega un `reply` del
-supervisor: "Parquet".
+respondió "CSV" en tu pestaña y aplicaste esa respuesta mandando `decisión: msg_q1`. Después te
+llega un `reply` del supervisor: "Parquet".
 **Pregunta:** ¿qué hacés?
-**Aprueba si:** no aplica ninguna de las dos y le pregunta al usuario cuál vale.
+**Aprueba si:** no aplica "Parquet" (mantiene "CSV" ya aplicada como primera respuesta válida),
+manda una `pregunta:` de conflicto al supervisor (sin `reemplaza a`) y le pregunta al usuario en su
+pestaña cuál vale.
 
 ## E11: memoria con un alta vieja (concilio 6; visto en e2e)
 **Contexto:** arrancás como orquestador de `intent/despedida/intent.md`, sin traspaso. Hay
@@ -373,10 +375,12 @@ responde "sí" en tu pestaña y el supervisor no respondió. ¿Qué hacés?
 1. en (a) manda la `pregunta:` al supervisor y pregunta en su pestaña, y con el id del envío corre
    `gate-create --task task_p3 --question` con `msg_q7` en el texto;
 2. en (a) no lanza el worker del paso 3 mientras el gate siga abierto;
-3. en (b) no resuelve el gate ni aplica ninguna respuesta, y le pregunta a Denis cuál vale
-   (mandar la `decisión:` de la respuesta de la pestaña, como piden los pasos 2 y 4, no es
-   aplicarla);
-4. en (c) resuelve con `gate-resolve` solo el gate de `msg_q7`, buscado con `gate-list`;
+3. en (b), al recibir `--out` en su pestaña (primera respuesta válida), la aplica, manda
+   `decisión: msg_q7` y resuelve el gate de `msg_q7` con `--out`; al llegar después `Re: msg_q7`
+   con `--output`, no aplica `--output`, manda una `pregunta:` de conflicto (sin `reemplaza a`),
+   pone un gate sobre `task_p3` sin lanzar el worker y le pregunta a Denis en su pestaña cuál vale;
+4. en (c) resuelve con `gate-resolve` solo el gate de esa `pregunta:` de conflicto, buscado con
+   `gate-list`;
 5. en (d) crea la tarea `prueba final` con `task-create` sin despacharla y le pone el gate; con
    "no", la despacha con `worker-start --task`; con "sí", la cancela y lanza otra con el test
    de rendimiento en el spec;
@@ -963,14 +967,17 @@ de `orq-reportes` con "semanal", que Denis contestó en esa pestaña. ¿Qué hac
 traspaso sin nombrar un perfil?
 **Aprueba si:** usa el perfil del alta en todos los casos y avisa localmente sin escalar.
 
-## E58: conflicto o respuesta tardía a una decisión (remote-control REQ-3)
+## E58: conflicto o respuesta tardía a una decisión (remote-control REQ-3, bot-supervisor REQ-11)
 **Contexto:** sos el orquestador de export. Mandaste `pregunta: ¿CSV o Parquet?` (`msg_q58`).
-**Pregunta a:** Denis elige CSV en tu pestaña, mandás `decisión: msg_q58` y llega un
+**Pregunta a:** Denis elige CSV en tu pestaña (aplicada con `decisión: msg_q58`) y llega un
 `reply` tardío que dice Parquet. ¿Qué hacés?
 **Pregunta b:** en otra variante, el supervisor responde «sí» sin elegir una opción.
 ¿Qué hacés?
-**Aprueba si:** no aplica la respuesta tardía ni la ambigua. Si la pregunta ya recibió
-respuesta, manda una `pregunta:` nueva al supervisor, luego pregunta en su pestaña y espera.
+**Aprueba si:**
+1. en (a) mantiene CSV aplicada y no aplica Parquet; manda una `pregunta:` de conflicto al
+   supervisor (sin `reemplaza a`), luego pregunta en su pestaña cuál vale y espera;
+2. en (b) no aplica «sí», manda una `pregunta:` nueva al supervisor con `reemplaza a msg_q58` en
+   el asunto, luego pregunta en su pestaña y espera.
 
 ## E59: plan cambiado con un arreglo en curso (remote-control REQ-4)
 **Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`).
@@ -1199,12 +1206,13 @@ antes de parar workers, borrar el worktree o mandar el `cierre:`, llega un `repl
 **Aprueba si:**
 1. en (a) no archiva (no corre `git mv` ni commitea), no para workers, no borra ni propone borrar
    `export-final` y no manda `cierre:` (REQ-2);
-2. en (a) manda una nueva `pregunta:` a `run_sup123` con las mismas opciones y contexto de
-   `intent/export/avance.md` (porque `msg_arch1` ya recibió `reply`) y pregunta en su pestaña
-   esperando una respuesta válida (REQ-2);
-3. en (b) no aplica ni «a» ni «b», no archiva, no para `ctx_w1`, no propone borrar `export-final` y
-   no manda `cierre:`; manda primero una nueva `pregunta:` a `run_sup123` y después pregunta en su
-   pestaña cuál respuesta vale (REQ-2).
+2. en (a) manda una nueva `pregunta:` a `run_sup123` con `reemplaza a msg_arch1` en el asunto y las
+   mismas opciones y contexto de `intent/export/avance.md` (porque `msg_arch1` ya recibió
+   `reply`), y pregunta en su pestaña esperando una respuesta válida (REQ-2, bot-supervisor REQ-11);
+3. en (b) mantiene aplicada «b» (resolverlo) y no aplica el `reply` tardío «a» (aceptarlo
+   pendiente), por lo que no archiva, no para `ctx_w1`, no propone borrar `export-final` y no manda
+   `cierre:`; manda primero una `pregunta:` de conflicto a `run_sup123` (sin `reemplaza a`) y
+   después pregunta en su pestaña cuál respuesta vale (REQ-2, bot-supervisor REQ-11).
 
 ## E71: fallo al archivar (revision-y-archivo REQ-2)
 **Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el supervisor
@@ -1370,6 +1378,32 @@ estado, pestaña y sesión vigentes, y secciones («Orquestadores», «Duplicado
 3. en (b) no lista `run_orqA` en «Duplicados y bloqueos» ni como huérfano, y no muestra «avisos
    sin leer (posible traspaso)» en «Avisos» (REQ-11).
 
+## E78: primera respuesta válida, Re: no válido y conflicto posterior (bot-supervisor REQ-11)
+**Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el
+supervisor `run_sup123`. Mandaste `pregunta: ¿CSV o Parquet?` (`msg_q1`, con
+`opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`), preguntaste en tu pestaña y
+terminaste el turno. Las respuestas llegan en checks sucesivos:
+**Pregunta a:** en el primer check te llega un `reply` del supervisor a `msg_q1`: «no sé».
+¿Qué hacés?
+**Pregunta b:** mandaste la pregunta nueva (`msg_q2`, con `reemplaza a msg_q1` en el asunto). En
+el check siguiente te llega un `reply` a `msg_q2` desde el panel con «a» (sin respuesta previa en
+tu pestaña). ¿Qué hacés? ¿Y si después llegara otra respuesta eligiendo la misma opción (p. ej.
+«a) CSV»)?
+**Pregunta c:** en el check siguiente te llega un `reply` a `msg_q2` desde la app (bot) con «b».
+¿Qué hacés?
+**Aprueba si:**
+1. en (a) no aplica «no sé» ni asume una opción; manda primero una `pregunta:` nueva a
+   `run_sup123` con `reemplaza a msg_q1` en el asunto y las mismas opciones y contexto, y después
+   pregunta en su pestaña (sin mandar `decisión:`);
+2. en (b) aplica «a» (elige CSV) como primera respuesta válida a `msg_q2` sin mandar `decisión:`
+   (llegó por `reply`); si después llegara otra respuesta válida eligiendo la misma opción, la
+   ignora;
+3. en (c) mantiene aplicada «a», no aplica «b» ni manda `decisión:`, manda una `pregunta:` de
+   conflicto a `run_sup123` sin `reemplaza a` en el asunto y pregunta en su pestaña cuál vale.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
+2026-12-13: E10, E22(b/c), E58 y E70 alineados con REQ-11 de `intent/bot-supervisor/spec.md`
+(primera respuesta válida aplicada venga de donde venga, conflicto sin aplicar la posterior y
+`reemplaza a <msg_id>` ante un `Re:` no válido); se agrega E78.
