@@ -1,0 +1,662 @@
+#!/usr/bin/env python3
+"""Colector OTLP/HTTP JSON local que filtra atributos y persiste eventos en JSONL."""
+
+import argparse
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import sys
+import threading
+import urllib.parse
+import uuid
+import zlib
+
+SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+
+import genai  # noqa: E402
+
+HOST_LOOPBACK = "127.0.0.1"
+PUERTO_DEFECTO = 4318
+LIMITE_CUERPO_BYTES = 4 * 1024 * 1024
+DIR_DEFECTO = "~/.local/state/supervisar/otel"
+
+RUTAS_SENAL = {
+    "/v1/logs": ("logs", "resourceLogs"),
+    "/v1/metrics": ("metrics", "resourceMetrics"),
+    "/v1/traces": ("traces", "resourceSpans"),
+}
+
+_IDENTIFICADOR_EVENTO_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$")
+_ENTERO_RE = re.compile(r"^[+-]?\d+$")
+_HEX_16_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+_HEX_8_RE = re.compile(r"^[0-9a-fA-F]{16}$")
+
+
+class ValidationError(Exception):
+    """Error de validación de entrada OTLP."""
+
+    def __init__(self, code, message, field_path=None):
+        super().__init__(message)
+        self.code = code
+        self.field_path = field_path
+
+
+def _log(level, event, trace_id, outcome, code, **extra):
+    payload = {
+        "event": event,
+        "trace_id": trace_id,
+        "outcome": outcome,
+        "code": code,
+        **extra,
+    }
+    logging.log(level, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+
+def _entero(valor, field_path, *, permitir_vacio=False):
+    if valor is None or valor == "":
+        if permitir_vacio:
+            return None
+        raise ValidationError("invalid_payload", "falta entero requerido", field_path)
+    if isinstance(valor, bool):
+        raise ValidationError("invalid_payload", "booleano inválido como entero", field_path)
+    if isinstance(valor, int):
+        return valor
+    if isinstance(valor, str) and _ENTERO_RE.fullmatch(valor.strip()):
+        return int(valor.strip())
+    raise ValidationError("invalid_payload", "entero inválido", field_path)
+
+
+def _numero(valor, field_path):
+    if isinstance(valor, bool):
+        raise ValidationError("invalid_payload", "booleano inválido como número", field_path)
+    if isinstance(valor, int):
+        return valor
+    if isinstance(valor, float):
+        if not math.isfinite(valor):
+            raise ValidationError("invalid_payload", "número no finito", field_path)
+        return valor
+    raise ValidationError("invalid_payload", "número inválido", field_path)
+
+
+def _iso_desde_nanos(valor, field_path):
+    if valor is None or valor == "" or valor == 0 or valor == "0":
+        return None
+    nanos = _entero(valor, field_path)
+    if nanos < 0:
+        raise ValidationError("invalid_payload", "timestamp negativo", field_path)
+    segundos, resto_nanos = divmod(nanos, 1_000_000_000)
+    try:
+        dt = datetime.fromtimestamp(segundos, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError) as error:
+        raise ValidationError("invalid_payload", "timestamp fuera de rango", field_path) from error
+    return dt.replace(microsecond=resto_nanos // 1000).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _hex_id(valor, patron, field_path):
+    if valor is None or valor == "":
+        return None
+    if not isinstance(valor, str) or not patron.fullmatch(valor):
+        raise ValidationError("invalid_payload", "identificador hex inválido", field_path)
+    normalizado = valor.lower()
+    if set(normalizado) == {"0"}:
+        return None
+    return normalizado
+
+
+def _desempaquetar_any_value(valor, field_path):
+    if not isinstance(valor, dict):
+        raise ValidationError("invalid_payload", "AnyValue debe ser un objeto", field_path)
+    if "stringValue" in valor:
+        if not isinstance(valor["stringValue"], str):
+            raise ValidationError("invalid_payload", "stringValue inválido", field_path)
+        return valor["stringValue"]
+    if "boolValue" in valor:
+        if not isinstance(valor["boolValue"], bool):
+            raise ValidationError("invalid_payload", "boolValue inválido", field_path)
+        return valor["boolValue"]
+    if "intValue" in valor:
+        return _entero(valor["intValue"], f"{field_path}.intValue")
+    if "doubleValue" in valor:
+        return _numero(valor["doubleValue"], f"{field_path}.doubleValue")
+    if "arrayValue" in valor:
+        arr = valor["arrayValue"]
+        if not isinstance(arr, dict):
+            raise ValidationError("invalid_payload", "arrayValue inválido", field_path)
+        items = arr.get("values", [])
+        if not isinstance(items, list):
+            raise ValidationError("invalid_payload", "arrayValue.values inválido", field_path)
+        return [_desempaquetar_any_value(item, f"{field_path}.arrayValue.values[{idx}]")
+                for idx, item in enumerate(items)]
+    return None
+
+
+def _parsear_atributos(raw_attrs, field_path):
+    if raw_attrs is None:
+        return {}
+    if not isinstance(raw_attrs, list):
+        raise ValidationError("invalid_payload", "attributes debe ser una lista", field_path)
+    atributos = {}
+    for idx, entrada in enumerate(raw_attrs):
+        ruta = f"{field_path}[{idx}]"
+        if not isinstance(entrada, dict):
+            raise ValidationError("invalid_payload", "atributo debe ser un objeto", ruta)
+        clave = entrada.get("key")
+        if not isinstance(clave, str) or not clave:
+            raise ValidationError("invalid_payload", "clave de atributo inválida", f"{ruta}.key")
+        if "value" not in entrada:
+            continue
+        desempaquetado = _desempaquetar_any_value(entrada["value"], f"{ruta}.value")
+        if desempaquetado is not None:
+            atributos[clave] = desempaquetado
+    return atributos
+
+
+def _lista_objetos(contenedor, clave, field_path):
+    valor = contenedor.get(clave)
+    if valor is None:
+        return []
+    if not isinstance(valor, list) or any(not isinstance(item, dict) for item in valor):
+        raise ValidationError("invalid_payload", f"{clave} debe ser una lista de objetos", field_path)
+    return valor
+
+
+def _recurso_filtrado(bloque_recurso, field_path):
+    recurso_obj = bloque_recurso.get("resource")
+    if recurso_obj is None:
+        return {}, None
+    if not isinstance(recurso_obj, dict):
+        raise ValidationError("invalid_payload", "resource debe ser un objeto", f"{field_path}.resource")
+    crudos = _parsear_atributos(recurso_obj.get("attributes"), f"{field_path}.resource.attributes")
+    recurso = genai.permitir("recurso", None, crudos)
+    servicio = recurso.get("service.name")
+    return recurso, servicio if isinstance(servicio, str) and servicio else None
+
+
+def _nombre_log(record, raw_attrs):
+    event_name = record.get("eventName")
+    if isinstance(event_name, str) and event_name:
+        return event_name
+    body = record.get("body")
+    if isinstance(body, dict):
+        texto = body.get("stringValue")
+        if isinstance(texto, str) and _IDENTIFICADOR_EVENTO_RE.fullmatch(texto):
+            return texto
+    attr_name = raw_attrs.get("event.name")
+    if isinstance(attr_name, str) and attr_name:
+        return attr_name
+    return None
+
+
+def _parsear_logs(payload, recibido):
+    if "resourceLogs" not in payload:
+        raise ValidationError("invalid_payload", "falta resourceLogs", "resourceLogs")
+    registros = []
+    for r_idx, res_log in enumerate(_lista_objetos(payload, "resourceLogs", "resourceLogs")):
+        r_path = f"resourceLogs[{r_idx}]"
+        recurso, servicio = _recurso_filtrado(res_log, r_path)
+        for s_idx, scope_log in enumerate(_lista_objetos(res_log, "scopeLogs", f"{r_path}.scopeLogs")):
+            s_path = f"{r_path}.scopeLogs[{s_idx}]"
+            for l_idx, rec in enumerate(_lista_objetos(scope_log, "logRecords", f"{s_path}.logRecords")):
+                l_path = f"{s_path}.logRecords[{l_idx}]"
+                raw_attrs = _parsear_atributos(rec.get("attributes"), f"{l_path}.attributes")
+                nombre = _nombre_log(rec, raw_attrs)
+                inicio = _iso_desde_nanos(
+                    rec.get("timeUnixNano") if rec.get("timeUnixNano") not in (None, "", 0, "0")
+                    else rec.get("observedTimeUnixNano"),
+                    f"{l_path}.timeUnixNano",
+                )
+                atributos = genai.permitir("logs", nombre, raw_attrs)
+                registros.append({
+                    "recibido": recibido,
+                    "senal": "logs",
+                    "servicio": servicio,
+                    "recurso": recurso,
+                    "nombre": nombre,
+                    "inicio": inicio,
+                    "fin": None,
+                    "atributos": atributos,
+                    "valor": None,
+                    "trace_id": _hex_id(rec.get("traceId"), _HEX_16_RE, f"{l_path}.traceId"),
+                    "span_id": _hex_id(rec.get("spanId"), _HEX_8_RE, f"{l_path}.spanId"),
+                })
+    return registros
+
+
+def _valor_metrica(dp, kind, field_path):
+    if kind in ("sum", "gauge"):
+        if "asDouble" in dp and dp["asDouble"] is not None:
+            return _numero(dp["asDouble"], f"{field_path}.asDouble")
+        if "asInt" in dp and dp["asInt"] is not None:
+            return _entero(dp["asInt"], f"{field_path}.asInt")
+        return None
+    if "sum" in dp and dp["sum"] is not None:
+        return _numero(dp["sum"], f"{field_path}.sum")
+    if "count" in dp and dp["count"] is not None:
+        return _entero(dp["count"], f"{field_path}.count")
+    return None
+
+
+def _parsear_metrics(payload, recibido):
+    if "resourceMetrics" not in payload:
+        raise ValidationError("invalid_payload", "falta resourceMetrics", "resourceMetrics")
+    registros = []
+    tipos = ("sum", "gauge", "histogram", "exponentialHistogram", "summary")
+    for r_idx, res_met in enumerate(_lista_objetos(payload, "resourceMetrics", "resourceMetrics")):
+        r_path = f"resourceMetrics[{r_idx}]"
+        recurso, servicio = _recurso_filtrado(res_met, r_path)
+        for s_idx, scope_met in enumerate(_lista_objetos(res_met, "scopeMetrics", f"{r_path}.scopeMetrics")):
+            s_path = f"{r_path}.scopeMetrics[{s_idx}]"
+            for m_idx, metric in enumerate(_lista_objetos(scope_met, "metrics", f"{s_path}.metrics")):
+                m_path = f"{s_path}.metrics[{m_idx}]"
+                nombre = metric.get("name")
+                if not isinstance(nombre, str) or not nombre:
+                    raise ValidationError("invalid_payload", "métrica sin nombre", f"{m_path}.name")
+                for kind in tipos:
+                    bloque = metric.get(kind)
+                    if bloque is None:
+                        continue
+                    if not isinstance(bloque, dict):
+                        raise ValidationError("invalid_payload", f"{kind} debe ser un objeto", f"{m_path}.{kind}")
+                    for d_idx, dp in enumerate(_lista_objetos(bloque, "dataPoints", f"{m_path}.{kind}.dataPoints")):
+                        d_path = f"{m_path}.{kind}.dataPoints[{d_idx}]"
+                        raw_attrs = _parsear_atributos(dp.get("attributes"), f"{d_path}.attributes")
+                        registros.append({
+                            "recibido": recibido,
+                            "senal": "metrics",
+                            "servicio": servicio,
+                            "recurso": recurso,
+                            "nombre": nombre,
+                            "inicio": _iso_desde_nanos(dp.get("startTimeUnixNano"), f"{d_path}.startTimeUnixNano"),
+                            "fin": _iso_desde_nanos(dp.get("timeUnixNano"), f"{d_path}.timeUnixNano"),
+                            "atributos": genai.permitir("metrics", nombre, raw_attrs),
+                            "valor": _valor_metrica(dp, kind, d_path),
+                            "trace_id": None,
+                            "span_id": None,
+                        })
+    return registros
+
+
+def _parsear_traces(payload, recibido):
+    if "resourceSpans" not in payload:
+        raise ValidationError("invalid_payload", "falta resourceSpans", "resourceSpans")
+    registros = []
+    for r_idx, res_span in enumerate(_lista_objetos(payload, "resourceSpans", "resourceSpans")):
+        r_path = f"resourceSpans[{r_idx}]"
+        recurso, servicio = _recurso_filtrado(res_span, r_path)
+        for s_idx, scope_span in enumerate(_lista_objetos(res_span, "scopeSpans", f"{r_path}.scopeSpans")):
+            s_path = f"{r_path}.scopeSpans[{s_idx}]"
+            for p_idx, span in enumerate(_lista_objetos(scope_span, "spans", f"{s_path}.spans")):
+                p_path = f"{s_path}.spans[{p_idx}]"
+                nombre = span.get("name")
+                if not isinstance(nombre, str) or not nombre:
+                    raise ValidationError("invalid_payload", "span sin nombre", f"{p_path}.name")
+                raw_attrs = _parsear_atributos(span.get("attributes"), f"{p_path}.attributes")
+                registros.append({
+                    "recibido": recibido,
+                    "senal": "traces",
+                    "servicio": servicio,
+                    "recurso": recurso,
+                    "nombre": nombre,
+                    "inicio": _iso_desde_nanos(span.get("startTimeUnixNano"), f"{p_path}.startTimeUnixNano"),
+                    "fin": _iso_desde_nanos(span.get("endTimeUnixNano"), f"{p_path}.endTimeUnixNano"),
+                    "atributos": genai.permitir("traces", nombre, raw_attrs),
+                    "valor": None,
+                    "trace_id": _hex_id(span.get("traceId"), _HEX_16_RE, f"{p_path}.traceId"),
+                    "span_id": _hex_id(span.get("spanId"), _HEX_8_RE, f"{p_path}.spanId"),
+                })
+    return registros
+
+
+_PARSEADORES = {
+    "logs": _parsear_logs,
+    "metrics": _parsear_metrics,
+    "traces": _parsear_traces,
+}
+
+
+def parsear_otlp(senal, payload, ahora=None):
+    """Valida y convierte un payload OTLP JSON en líneas del formato de interfaz."""
+    if not isinstance(payload, dict):
+        raise ValidationError("invalid_payload", "el cuerpo JSON debe ser un objeto")
+    instante = ahora or datetime.now(timezone.utc)
+    recibido = instante.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return _PARSEADORES[senal](payload, recibido), instante
+
+
+def _descomprimir_gzip(cuerpo):
+    try:
+        dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        salida = dec.decompress(cuerpo, LIMITE_CUERPO_BYTES + 1)
+    except zlib.error as error:
+        raise ValidationError("invalid_encoding", "cuerpo gzip inválido") from error
+    if len(salida) > LIMITE_CUERPO_BYTES or dec.unconsumed_tail:
+        return None
+    try:
+        cola = dec.flush()
+    except zlib.error as error:
+        raise ValidationError("invalid_encoding", "cuerpo gzip truncado") from error
+    if len(salida) + len(cola) > LIMITE_CUERPO_BYTES:
+        return None
+    return salida + cola
+
+
+class ColectorServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address, otel_dir):
+        self.otel_dir = Path(otel_dir)
+        self.write_lock = threading.Lock()
+        super().__init__(server_address, ColectorHandler)
+
+    def escribir_registros(self, registros, instante):
+        if not registros:
+            return
+        archivo = self.otel_dir / f"{instante.strftime('%Y-%m-%d')}.jsonl"
+        lineas = "".join(
+            json.dumps(reg, ensure_ascii=False, separators=(",", ":")) + "\n"
+            for reg in registros
+        )
+        with self.write_lock:
+            self.otel_dir.mkdir(parents=True, exist_ok=True)
+            with archivo.open("a", encoding="utf-8") as fh:
+                fh.write(lineas)
+                fh.flush()
+
+
+class ColectorHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):
+        # Silencia el logger HTTP plano de stdlib; los eventos JSON salen por logging.
+        return
+
+    def _responder_json(self, status, cuerpo):
+        raw = json.dumps(cuerpo, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(raw)
+        self.wfile.flush()
+
+    def _drenar_y_rechazar_413(self, length):
+        # Drena payloads moderados (>4 MiB, <=8 MiB) para evitar TCP RST antes de que el cliente lea el 413.
+        if length is not None and length <= 8 * 1024 * 1024:
+            restante = length
+            while restante > 0:
+                trozo = self.rfile.read(min(restante, 65536))
+                if not trozo:
+                    break
+                restante -= len(trozo)
+        elif hasattr(self.connection, "shutdown"):
+            try:
+                self.connection.shutdown(socket.SHUT_RD)
+            except OSError:
+                pass
+
+    def _leer_cuerpo(self):
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is not None:
+            try:
+                length = int(raw_len.strip())
+            except ValueError as error:
+                raise ValidationError("invalid_content_length", "Content-Length inválido") from error
+            if length < 0:
+                raise ValidationError("invalid_content_length", "Content-Length negativo")
+            if length > LIMITE_CUERPO_BYTES:
+                self._drenar_y_rechazar_413(length)
+                return None, True
+            cuerpo = self.rfile.read(length)
+            if len(cuerpo) != length:
+                raise ValidationError("incomplete_body", "cuerpo incompleto")
+            return cuerpo, False
+
+        transfer = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in transfer:
+            return self._leer_chunked()
+        return b"", False
+
+    def _leer_chunked(self):
+        chunks = []
+        total = 0
+        while True:
+            linea = self.rfile.readline(64)
+            if not linea:
+                raise ValidationError("incomplete_body", "chunked incompleto")
+            try:
+                tam = int(linea.split(b";", 1)[0].strip(), 16)
+            except ValueError as error:
+                raise ValidationError("invalid_chunk", "tamaño de chunk inválido") from error
+            if tam == 0:
+                while self.rfile.readline(4096) not in (b"\r\n", b"\n", b""):
+                    pass
+                return b"".join(chunks), False
+            total += tam
+            if total > LIMITE_CUERPO_BYTES:
+                return None, True
+            datos = self.rfile.read(tam)
+            if len(datos) != tam:
+                raise ValidationError("incomplete_body", "chunk truncado")
+            chunks.append(datos)
+            crlf = self.rfile.readline(4)
+            if crlf not in (b"\r\n", b"\n"):
+                raise ValidationError("invalid_chunk", "delimitador de chunk inválido")
+
+    def _rechazar(self, trace_id, path, status, code, message, field_path=None):
+        extra = {"path": path, "status": status}
+        if field_path:
+            extra["field_paths"] = [field_path]
+        _log(logging.INFO, "colector.ingest", trace_id, "rejected", code, **extra)
+        self._responder_json(status, {"error": {"code": code, "message": message}})
+
+    def _manejar_no_permitido(self, status, code, message):
+        trace_id = uuid.uuid4().hex
+        path = urllib.parse.urlsplit(self.path).path
+        self._rechazar(trace_id, path, status, code, message)
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path in RUTAS_SENAL:
+            self._manejar_no_permitido(405, "method_not_allowed", "método no permitido")
+        else:
+            self._manejar_no_permitido(404, "not_found", "ruta no encontrada")
+
+    do_PUT = do_GET
+    do_DELETE = do_GET
+    do_HEAD = do_GET
+
+    def do_POST(self):
+        trace_id = uuid.uuid4().hex
+        path = urllib.parse.urlsplit(self.path).path
+        ruta_info = RUTAS_SENAL.get(path)
+        if ruta_info is None:
+            self._rechazar(trace_id, path, 404, "not_found", "ruta no encontrada")
+            return
+        senal, _ = ruta_info
+
+        try:
+            cuerpo, muy_grande = self._leer_cuerpo()
+        except ValidationError as error:
+            self._rechazar(trace_id, path, 400, error.code, str(error), error.field_path)
+            return
+        if muy_grande:
+            self._rechazar(trace_id, path, 413, "payload_too_large", "el cuerpo supera 4 MiB")
+            return
+
+        content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if content_type in ("application/x-protobuf", "application/protobuf", "application/vnd.google.protobuf"):
+            self._rechazar(trace_id, path, 415, "unsupported_media_type", "protobuf no soportado; use application/json")
+            return
+        if content_type and content_type != "application/json" and not content_type.endswith("+json"):
+            self._rechazar(trace_id, path, 415, "unsupported_media_type", "tipo de contenido no soportado")
+            return
+
+        encoding = (self.headers.get("Content-Encoding") or "").strip().lower()
+        if encoding == "gzip":
+            try:
+                cuerpo = _descomprimir_gzip(cuerpo)
+            except ValidationError as error:
+                self._rechazar(trace_id, path, 400, error.code, str(error))
+                return
+            if cuerpo is None:
+                self._rechazar(trace_id, path, 413, "payload_too_large", "el cuerpo descomprimido supera 4 MiB")
+                return
+        elif encoding not in ("", "identity"):
+            self._rechazar(trace_id, path, 415, "unsupported_encoding", "codificación no soportada")
+            return
+
+        try:
+            payload = json.loads(cuerpo.decode("utf-8"))
+        except UnicodeDecodeError:
+            self._rechazar(trace_id, path, 400, "invalid_utf8", "cuerpo UTF-8 inválido")
+            return
+        except json.JSONDecodeError:
+            self._rechazar(trace_id, path, 400, "invalid_json", "JSON inválido")
+            return
+
+        try:
+            registros, instante = parsear_otlp(senal, payload)
+        except ValidationError as error:
+            self._rechazar(trace_id, path, 400, error.code, str(error), error.field_path)
+            return
+
+        try:
+            self.server.escribir_registros(registros, instante)
+        except OSError as error:
+            _log(
+                logging.ERROR,
+                "colector.ingest",
+                trace_id,
+                "error",
+                "write_failed",
+                path=path,
+                senal=senal,
+                status=500,
+                error_type=type(error).__name__,
+            )
+            self._responder_json(500, {"error": {"code": "write_failed", "message": "no se pudo guardar el evento"}})
+            return
+
+        _log(
+            logging.INFO,
+            "colector.ingest",
+            trace_id,
+            "success",
+            "ok",
+            path=path,
+            senal=senal,
+            status=200,
+            registros=len(registros),
+        )
+        self._responder_json(200, {"partialSuccess": {}})
+
+
+def _validar_puerto(valor):
+    try:
+        puerto = int(str(valor).strip())
+    except ValueError as error:
+        raise ValueError(f"puerto inválido: {valor!r}") from error
+    if not 0 <= puerto <= 65535:
+        raise ValueError(f"puerto fuera de rango: {puerto}")
+    return puerto
+
+
+def _validar_directorio(ruta):
+    if not ruta or not str(ruta).strip():
+        raise ValueError("directorio vacío")
+    path = Path(str(ruta).strip()).expanduser()
+    path.mkdir(parents=True, exist_ok=True)
+    if not path.is_dir() or not os.access(path, os.W_OK | os.X_OK):
+        raise OSError(f"directorio sin permisos de escritura: {path}")
+    return path
+
+
+def main(argv=None):
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    parser = argparse.ArgumentParser(
+        description="Colector local OTLP/HTTP JSON para telemetría de supervisar."
+    )
+    parser.add_argument(
+        "--port",
+        default=os.environ.get("SUPERVISAR_OTEL_PORT", str(PUERTO_DEFECTO)),
+        help="puerto en 127.0.0.1 (default: $SUPERVISAR_OTEL_PORT o 4318)",
+    )
+    parser.add_argument(
+        "--dir",
+        dest="otel_dir",
+        default=os.environ.get("SUPERVISAR_OTEL_DIR", DIR_DEFECTO),
+        help="directorio de salida JSONL (default: $SUPERVISAR_OTEL_DIR)",
+    )
+    args = parser.parse_args(argv)
+    startup_trace = uuid.uuid4().hex
+
+    try:
+        puerto = _validar_puerto(args.port)
+    except ValueError:
+        _log(logging.ERROR, "colector.start", startup_trace, "error", "invalid_port")
+        return 1
+
+    try:
+        otel_dir = _validar_directorio(args.otel_dir)
+    except (OSError, RuntimeError, ValueError) as error:
+        _log(
+            logging.ERROR,
+            "colector.start",
+            startup_trace,
+            "error",
+            "invalid_dir",
+            error_type=type(error).__name__,
+        )
+        return 1
+
+    try:
+        servidor = ColectorServer((HOST_LOOPBACK, puerto), otel_dir)
+    except OSError as error:
+        _log(
+            logging.ERROR,
+            "colector.start",
+            startup_trace,
+            "error",
+            "bind_failed",
+            port=puerto,
+            error_type=type(error).__name__,
+        )
+        return 1
+
+    def _detener(signum, _frame):
+        threading.Thread(target=servidor.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGINT, _detener)
+    signal.signal(signal.SIGTERM, _detener)
+
+    _log(
+        logging.INFO,
+        "colector.start",
+        startup_trace,
+        "success",
+        "listening",
+        host=HOST_LOOPBACK,
+        port=servidor.server_port,
+        dir=str(otel_dir),
+    )
+    try:
+        servidor.serve_forever()
+    finally:
+        servidor.server_close()
+        _log(logging.INFO, "colector.stop", startup_trace, "success", "stopped")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
