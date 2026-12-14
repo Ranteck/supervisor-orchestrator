@@ -279,7 +279,8 @@ sin crear un supervisor.
    abierto, no aceptes ni lances lo que frena. Con la primera respuesta válida (venga de donde
    venga), o si retirás la pregunta con `decisión:` `anulada: <motivo>`, buscá el gate de ese
    `<msg_id>` en `orca orchestration gate-list --run <tu run> --full --json` y resolvé solo ese con
-   `orca orchestration gate-resolve --id <gate> --resolution "<respuesta o anulada: <motivo>>"`.
+   `orca orchestration gate-resolve --id <gate> --resolution "<respuesta>"`
+   (al retirar, con el mismo cuerpo `anulada: <motivo>` de tu `decisión:`, sin acortarlo).
    Al repreguntar con `reemplaza a <msg_id>`: si lo que frena sigue sin despachar, creá primero
    el gate nuevo sobre esa tarea con el `<msg_id nuevo>` (si ya se lanzó, creá una tarea nueva
    con `task-create` y ponele el gate) y después, si el gate de la pregunta reemplazada sigue
