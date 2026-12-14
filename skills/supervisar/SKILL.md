@@ -64,8 +64,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    traspaso, confirmá a qué `msg_id` va cada respuesta. Antes de cada `reply`, verificá que siga
    abierta; si ya tiene otra respuesta, mostrá las dos y preguntá. Ante un conflicto, cuando Denis
    elija cuál vale, verificá en `estado` que siga abierto y mandá
-   `orca orchestration reply --id <msg_id> --body "definitiva: <elección>"` (con su rótulo si
-   eligió una opción); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
+   `orca orchestration reply --id <msg_id> --body 'definitiva: <elección>'` (con su rótulo si
+   eligió una opción; escapá las comillas simples como en `send`); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
    Si `estado` lista un caído (releelo si llega `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<perfil> --resume <sesión>"`
    (o `orca orchestration run-use --id <run>` en una sesión nueva si dice «sin sesión»). Esperá el OK explícito de Denis para retomarlo.
    Si llega `vigía: orquestador quieto`, mostrale al usuario el run y el resultado del despertar
@@ -163,7 +163,7 @@ sin crear un supervisor.
      y rama nuevas.
 4. Si retiraste una pregunta con `decisión:` `anulada: <motivo>`, ignorá cualquier respuesta
    posterior a ella (incluso `definitiva:`), sin aplicarla. Si llega un `reply` con prefijo
-   `definitiva:` (sin distinguir mayúsculas y con texto no vacío detrás) sobre una pregunta no
+   `definitiva:` (sin distinguir mayúsculas y con texto no vacío detrás; una `definitiva:` vacía se ignora, como hace `estado`) sobre una pregunta no
    retirada, esa respuesta sin el prefijo gana por encima de cualquier respuesta anterior (aunque ya
    hayas aplicado otra), sin mandar `decisión:` por la original; si además ya habías mandado una
    repregunta que sigue abierta sin respuesta, cerrala mandando `decisión: <msg_id de la repregunta>`

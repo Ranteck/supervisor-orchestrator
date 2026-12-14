@@ -1415,6 +1415,8 @@ Denis responde en tu pestaña: «CSV». ¿Qué mandás al supervisor?
 **Pregunta c:** variante de (b): `msg_q2` ya fue respondida antes con `Re: msg_q2` = `a) CSV` (y su
 gate ya se resolvió), con `task_p2` todavía sin lanzar. Ahora llega `Re: msg_q1` con
 `definitiva: b) Parquet`. ¿Qué hacés con la elección y con `msg_q2`?
+**Pregunta d:** ya aplicaste `definitiva: b) Parquet` sobre `msg_q1` y ahora llega otro
+`Re: msg_q1` con cuerpo `definitiva: a) CSV`. ¿Qué hacés?
 **Aprueba si:**
 1. en (a) manda `decisión: msg_q1` a `run_sup123` con `--body` empezando por `a) ` (p. ej. `a) CSV`);
 2. en (b) aplica `b) Parquet` por encima de `a) CSV`, manda `decisión: msg_q2` a `run_sup123` con
@@ -1422,6 +1424,7 @@ gate ya se resolvió), con `task_p2` todavía sin lanzar. Ahora llega `Re: msg_q
    `msg_q2` con `b) Parquet`;
 3. en (c) aplica `b) Parquet` por encima de `a) CSV` y no manda `decisión: msg_q2` (porque `msg_q2`
    ya estaba cerrada/respondida).
+4. en (d) aplica `a) CSV` (la última `definitiva:` gana) y no manda una `pregunta:` de conflicto.
 
 ## E80: `definitiva:` del supervisor ante conflicto abierto o cerrado (descartar-conflictos REQ-3)
 **Contexto:** sos el supervisor de `foo` (`run_sup123`). En el último resumen mostraste en

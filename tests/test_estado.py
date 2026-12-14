@@ -872,6 +872,15 @@ class EstadoTest(unittest.TestCase):
                 self.assertIn("msg_oldest", {row["msg_id"] for row in report["questions"]})
                 self.assertNotIn("msg_oldest", report["closed_questions"])
 
+    def test_definitiva_en_una_decision_no_cuenta_y_sigue_el_conflicto(self):
+        report = self.answers_to_oldest(
+            "opciones: a) sí · b) no",
+            ("Re: ¿Qué formato?", "a"),
+            ("decisión: msg_oldest", "definitiva: b) no"),
+        )
+        self.assertIn("msg_oldest", {row["msg_id"] for row in report["conflicts"]})
+        self.assertNotIn("msg_oldest", report["closed_questions"])
+
     def test_re_con_separador_y_decision_con_mismo_rotulo_cierra_y_otro_rotulo_conflicto(self):
         with self.subTest("mismo_rotulo"):
             report = self.answers_to_oldest(
