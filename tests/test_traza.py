@@ -1,0 +1,718 @@
+import base64
+from datetime import datetime, timezone
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+TESTS = Path(__file__).resolve().parent
+FIXTURES = TESTS / "fixtures"
+SCRIPTS_DIR = TESTS.parent / "skills" / "supervisar" / "scripts"
+TRAZA_PATH = SCRIPTS_DIR / "traza"
+COLECTOR_PATH = SCRIPTS_DIR / "colector"
+
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import genai  # noqa: E402
+
+
+def _cargar_traza():
+    loader = importlib.machinery.SourceFileLoader("traza_mod", str(TRAZA_PATH))
+    spec = importlib.util.spec_from_loader("traza_mod", loader)
+    modulo = importlib.util.module_from_spec(spec)
+    loader.exec_module(modulo)
+    return modulo
+
+
+FAKE_ORCA = """#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+fix_dir = Path(os.environ["FIXTURE_ORCA_DIR"])
+repo = os.environ["FIXTURE_REPO"]
+cmd = "-".join(args[:2])
+
+if cmd == "orchestration-inbox":
+    text = (fix_dir / "inbox.json").read_text(encoding="utf-8")
+elif cmd in ("orchestration-task-list", "orchestration-worker-list"):
+    run_id = args[args.index("--run") + 1]
+    prefix = "task-list" if cmd == "orchestration-task-list" else "worker-list"
+    path = fix_dir / f"{prefix}-{run_id}.json"
+    if not path.is_file():
+        print(json.dumps({"id": "fix", "ok": False, "error": {"code": "run_not_found"}}))
+        sys.exit(1)
+    text = path.read_text(encoding="utf-8")
+elif cmd == "terminal-list":
+    text = (fix_dir / "terminal-list.json").read_text(encoding="utf-8")
+else:
+    print(json.dumps({"id": "fix", "ok": False, "error": {"code": "unknown_command"}}))
+    sys.exit(1)
+
+print(text.replace("$REPO", repo))
+"""
+
+
+class TrazaTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        self._git(self.repo, "init", "-q", "-b", "main")
+        self._git(self.repo, "config", "user.name", "Fixture")
+        self._git(self.repo, "config", "user.email", "fixture@example.test")
+        (self.repo / "README.md").write_text("base\n", encoding="utf-8")
+        self._git(self.repo, "add", "README.md")
+        self._git(self.repo, "commit", "-qm", "init", date="2026-12-14T09:50:00Z")
+
+        self.worktree = self.repo / "demo"
+        self._git(self.repo, "worktree", "add", "-qb", "feat/demo", str(self.worktree))
+
+        # Fases del intent demo en feat/demo.
+        demo_dir = self.worktree / "intent/demo"
+        demo_dir.mkdir(parents=True)
+        (demo_dir / "intent.md").write_text("# Intención\nEstado: borrador\n", encoding="utf-8")
+        self._git(self.worktree, "add", "intent/demo/intent.md")
+        self._git(self.worktree, "commit", "-qm", "draft intent", date="2026-12-14T09:55:00Z")
+
+        (demo_dir / "intent.md").write_text("# Intención\nAutor: Denis · Estado: aceptado · Fecha: 2026-12-14\n", encoding="utf-8")
+        self._git(self.worktree, "add", "intent/demo/intent.md")
+        self._git(self.worktree, "commit", "-qm", "accept intent", date="2026-12-14T10:00:30Z")
+
+        (demo_dir / "spec.md").write_text("# Spec\nEstado: aceptado\n", encoding="utf-8")
+        self._git(self.worktree, "add", "intent/demo/spec.md")
+        self._git(self.worktree, "commit", "-qm", "accept spec", date="2026-12-14T10:03:15Z")
+
+        (demo_dir / "plan.md").write_text("# Plan\nEstado: aceptado\n", encoding="utf-8")
+        self._git(self.worktree, "add", "intent/demo/plan.md")
+        self._git(self.worktree, "commit", "-qm", "accept plan", date="2026-12-14T10:04:30Z")
+
+        sup_dir = self.repo / ".git/supervisar"
+        sup_dir.mkdir(parents=True)
+        (sup_dir / "run").write_text("run_sup\n", encoding="utf-8")
+        (sup_dir / "terminal").write_text("term_sup\n", encoding="utf-8")
+
+        self.fix_dir = self.base / "orca_fixtures"
+        shutil.copytree(FIXTURES, self.fix_dir)
+
+        self.otel_dir = self.base / "otel"
+        self.otel_dir.mkdir()
+        jsonl_src = (FIXTURES / "2026-12-14.jsonl").read_text(encoding="utf-8")
+        (self.otel_dir / "2026-12-14.jsonl").write_text(
+            jsonl_src.replace("$REPO", str(self.repo)),
+            encoding="utf-8",
+        )
+
+        self.bin_dir = self.base / "bin"
+        self.bin_dir.mkdir()
+        orca_bin = self.bin_dir / "orca"
+        orca_bin.write_text(FAKE_ORCA, encoding="utf-8")
+        orca_bin.chmod(0o755)
+
+        self.env = dict(
+            os.environ,
+            PATH=f"{self.bin_dir}:{os.environ['PATH']}",
+            FIXTURE_ORCA_DIR=str(self.fix_dir),
+            FIXTURE_REPO=str(self.repo),
+            SUPERVISAR_OTEL_DIR=str(self.otel_dir),
+        )
+
+    def _git(self, cwd, *args, date=None):
+        env = dict(os.environ)
+        if date:
+            env["GIT_AUTHOR_DATE"] = date
+            env["GIT_COMMITTER_DATE"] = date
+        subprocess.run(["git", "-C", str(cwd), *args], env=env, check=True, capture_output=True, text=True)
+
+    def _correr_traza(self, *args, cwd=None, extra_env=None):
+        env = dict(self.env)
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [sys.executable, str(TRAZA_PATH), *args],
+            cwd=cwd or self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    def test_linea_de_tiempo_completa_traspaso_worker_pregunta_retenido_y_cobertura(self):
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = res.stdout
+
+        expected_trace_id = hashlib.sha256(b"orca-run:run_demo").digest()[:16].hex()
+        self.assertIn(f"**Trace ID:** `{expected_trace_id}`", out)
+        self.assertIn("**Intent:** `intent/demo/intent.md`", out)
+        self.assertIn("**Estado:** terminado", out)
+
+        # Fases de git
+        self.assertIn("`intent` aceptado: 2026-12-14T10:00:30Z", out)
+        self.assertIn("`spec` aceptado: 2026-12-14T10:03:15Z", out)
+        self.assertIn("`plan` aceptado: 2026-12-14T10:04:30Z", out)
+
+        # Dos sesiones (traspaso) y worker
+        self.assertIn("`term_orq_1` | orquestador", out)
+        self.assertIn("`term_orq_2` | orquestador", out)
+        self.assertIn("`term_w1` | worker", out)
+        self.assertIn("2m 0s (cota, sin telemetría)", out)
+
+        # Pregunta respondida por supervisor -> sin atribuir, y mensaje retenido
+        self.assertIn("`msg_q1` | ¿Formato de salida?", out)
+        self.assertIn("`msg_re_1` | 2026-12-14T10:03:00Z | 2026-12-14T10:03:40Z | supervisor | sin atribuir | 2m 0s", out)
+        self.assertIn("mensaje `msg_re_1` a `run:run_demo` · entregado en 40s", out)
+
+        # Reparto exacto que suma el total (480s = 8m 0s)
+        self.assertIn("**Total:** 8m 0s", out)
+        self.assertIn("**Trabajando:** 2m 50s (incluye cota sin telemetría)", out)
+        self.assertIn("**Pregunta abierta:** 2m 0s (atribuida a Denis: 0s · sin atribuir: 2m 0s)", out)
+        self.assertIn("**Agente quieto:** 1m 20s (retenido: 40s · avisado sin reacción: 40s)", out)
+        self.assertIn("**Sin causa:** 1m 50s", out)
+
+        # Consumo por agente (nunca 0 cuando falta -> sin datos)
+        self.assertIn("`term_orq_1` | orquestador | claude-code | claude-opus-5-5 | 730 | 155 | $0.0350 (medido) | 10000 ms | 1", out)
+        self.assertIn("`term_orq_2` | orquestador | claude-code | claude-opus-5-5 | 200 | 80 | $0.0250 (medido) | 20000 ms | 0", out)
+        self.assertIn("`term_w1` | worker | antigravity | gemini-4-hydrogen-high | sin datos | sin datos | sin datos | sin datos | sin datos", out)
+
+        # Cobertura
+        self.assertIn("- `term_w1` (worker · impl paso 1: parser) · sin datos de telemetría", out)
+        self.assertIn("`orca.terminal.handle`: `term_sup`", out)
+        self.assertIn("`orca.terminal.handle`: `sin orca.terminal.handle`", out)
+
+        # Logs JSON en stderr (REQ-9)
+        eventos = [json.loads(line) for line in res.stderr.splitlines() if line.strip()]
+        self.assertEqual(len(eventos), 1)
+        self.assertEqual(eventos[0]["trace_id"], expected_trace_id)
+        self.assertEqual(eventos[0]["outcome"], "success")
+        self.assertEqual(eventos[0]["code"], "ok")
+
+    def test_req2_y_req10_exportar_idempotente_a_colector(self):
+        colector_out = self.base / "colector_out"
+        proc = subprocess.Popen(
+            [sys.executable, str(COLECTOR_PATH)],
+            env=dict(self.env, SUPERVISAR_OTEL_PORT="0", SUPERVISAR_OTEL_DIR=str(colector_out), PYTHONUNBUFFERED="1"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        port = None
+        for linea in proc.stderr:
+            dato = json.loads(linea)
+            if dato.get("event") == "colector.start":
+                port = dato["port"]
+                break
+        self.assertIsNotNone(port)
+        try:
+            r1 = self._correr_traza("demo", "--exportar", extra_env={"SUPERVISAR_OTEL_PORT": str(port)})
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            r2 = self._correr_traza("demo", "--exportar", extra_env={"SUPERVISAR_OTEL_PORT": str(port)})
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+        finally:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGTERM)
+            proc.communicate(timeout=5)
+
+        archivos = list(colector_out.glob("*.jsonl"))
+        self.assertEqual(len(archivos), 1)
+        lineas = [json.loads(line) for line in archivos[0].read_text(encoding="utf-8").splitlines()]
+        self.assertGreater(len(lineas), 0)
+        self.assertEqual(len(lineas) % 2, 0)
+        mitad = len(lineas) // 2
+        primera = [(x["trace_id"], x["span_id"], x["nombre"]) for x in lineas[:mitad]]
+        segunda = [(x["trace_id"], x["span_id"], x["nombre"]) for x in lineas[mitad:]]
+        self.assertEqual(primera, segunda)
+
+        expected_trace_id = hashlib.sha256(b"orca-run:run_demo").digest()[:16].hex()
+        self.assertTrue(all(tid == expected_trace_id for tid, _, _ in primera))
+        expected_root_span = hashlib.sha256(b"intent:run_demo").digest()[:8].hex()
+        self.assertEqual(primera[0][1], expected_root_span)
+
+        # Logs de exportación
+        logs_r1 = [json.loads(line) for line in r1.stderr.splitlines() if line.strip()]
+        export_log = [ev for ev in logs_r1 if ev.get("event") == "traza.export"][0]
+        self.assertEqual(export_log["trace_id"], expected_trace_id)
+        self.assertEqual(export_log["outcome"], "success")
+        self.assertEqual(export_log["destino"], "colector")
+
+    def test_req11_exportar_langfuse_con_basic_auth(self):
+        recibidos = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                cuerpo = self.rfile.read(length)
+                recibidos.append((self.path, dict(self.headers), json.loads(cuerpo.decode("utf-8"))))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+
+        env_dir = self.repo / "supervisar/langfuse"
+        env_dir.mkdir(parents=True)
+        secret = "sk-lf-secreto-prueba"
+        (env_dir / ".env").write_text(
+            f"SUPERVISAR_LANGFUSE_URL=http://127.0.0.1:{srv.server_port}\n"
+            f"SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-prueba\n"
+            f"SUPERVISAR_LANGFUSE_SECRET_KEY={secret}\n",
+            encoding="utf-8",
+        )
+
+        # Ejecuta desde el worktree para verificar resolución en raíz común.
+        res = self._correr_traza("demo", "--exportar", cwd=self.worktree)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(len(recibidos), 1)
+        path, headers, payload = recibidos[0]
+        self.assertEqual(path, "/api/public/otel/v1/traces")
+        esperado_auth = "Basic " + base64.b64encode(f"pk-lf-prueba:{secret}".encode("utf-8")).decode("ascii")
+        self.assertEqual(headers.get("Authorization"), esperado_auth)
+        self.assertNotIn(secret, res.stderr)
+        self.assertNotIn(esperado_auth, res.stderr)
+        spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        self.assertTrue(any(s["name"] == "intent:demo" for s in spans))
+
+    def test_denis_en_pestana_consulta_sin_tarea_codex_sin_tarifa_y_retenido_abierto(self):
+        # Escenario adicional: pregunta respondida por Denis en la pestaña (decisión:),
+        # consulta sin tarea (Fable en worktree dedicado), worker Codex sin costo -> sin datos,
+        # y mensaje todavía retenido (delivered_at = null).
+        inbox_path = self.fix_dir / "inbox.json"
+        inbox_data = json.loads(inbox_path.read_text(encoding="utf-8"))
+        inbox_data["result"]["messages"] = [
+            {
+                "id": "msg_cierre_2",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "cierre: intent/demo/intent.md",
+                "body": "resultado: terminado · def5678",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T11:05:00Z",
+                "delivered_at": "2026-12-14T11:05:00Z",
+            },
+            {
+                "id": "msg_retenido",
+                "run_id": "run_demo",
+                "from_handle": "term_sup",
+                "to_handle": "run:run_demo",
+                "subject": "vigía: mensaje pendiente",
+                "body": "revisar",
+                "type": "handoff",
+                "thread_id": None,
+                "read": 0,
+                "created_at": "2026-12-14T11:04:00Z",
+                "delivered_at": None,
+            },
+            {
+                "id": "msg_dec_denis",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "decisión: msg_q_denis",
+                "body": "a) sí",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T11:02:00Z",
+                "delivered_at": "2026-12-14T11:02:00Z",
+            },
+            {
+                "id": "msg_q_denis",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "pregunta: ¿Seguimos con Codex?",
+                "body": "opciones: a) sí · b) no",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T11:01:00Z",
+                "delivered_at": "2026-12-14T11:01:00Z",
+            },
+            {
+                "id": "msg_alta_1",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "alta: intent/demo/intent.md",
+                "body": "proyecto: $REPO/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T11:00:00Z",
+                "delivered_at": "2026-12-14T11:00:00Z",
+            },
+        ]
+        inbox_path.write_text(json.dumps(inbox_data), encoding="utf-8")
+
+        tasks_path = self.fix_dir / "task-list-run_demo.json"
+        tasks_path.write_text(json.dumps({
+            "id": "t", "ok": True,
+            "result": {"tasks": [{
+                "id": "task_cx", "run_id": "run_demo", "parent_id": None,
+                "task_title": "8.4 diseño (Astra)", "status": "completed",
+                "created_at": "2026-12-14 11:02:30", "completed_at": "2026-12-14T11:03:30Z",
+            }]},
+        }), encoding="utf-8")
+
+        workers_path = self.fix_dir / "worker-list-run_demo.json"
+        workers_path.write_text(json.dumps({
+            "id": "w", "ok": True,
+            "result": {"workers": [{
+                "dispatchId": "ctx_astra", "taskId": "task_cx", "runId": "run_demo",
+                "agentTerminalHandle": "term_astra", "dispatchStatus": "completed",
+                "resource": {"worktreeId": f"repo::{self.repo}/demo-astra"},
+                "projection": {"provider": {"id": genai.PROVEEDOR_CODEX, "model": "gpt-6.3-astra"}},
+            }]},
+        }), encoding="utf-8")
+
+        (self.otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+            json.dumps({
+                "recibido": "2026-12-14T11:00:30.000000Z", "senal": "logs", "servicio": genai.PROVEEDOR_CLAUDE_CODE,
+                "recurso": {"service.name": genai.PROVEEDOR_CLAUDE_CODE, "orca.terminal.handle": "term_fable", "orca.worktree.id": f"repo::{self.worktree}"},
+                "nombre": "claude_code.api_request", "inicio": "2026-12-14T11:00:30.000000Z", "fin": None,
+                "atributos": {"session.id": "s_fable", "model": "claude-fable-5-2", "input_tokens": 1000, "output_tokens": 200, "cost_usd": 0.12, "duration_ms": 15000, "attempt": 1},
+                "valor": None, "trace_id": None, "span_id": None,
+            }),
+            json.dumps({
+                "recibido": "2026-12-14T11:03:00.000000Z", "senal": "logs", "servicio": "codex_cli_rs",
+                "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_astra", "orca.worktree.id": f"repo::{self.repo}/demo-astra"},
+                "nombre": "codex.sse_event", "inicio": "2026-12-14T11:03:00.000000Z", "fin": None,
+                "atributos": {"conversation.id": "c_astra", "model": "gpt-6.3-astra", "input_token_count": 500, "output_token_count": 90},
+                "valor": None, "trace_id": None, "span_id": None,
+            }),
+        ]) + "\n", encoding="utf-8")
+
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = res.stdout
+        self.assertIn("atribuida a Denis: 1m 0s · sin atribuir: 0s", out)
+        self.assertIn("retenido: 1m 0s", out)
+        self.assertIn("`term_fable` | consulta", out)
+        self.assertIn("`term_astra` | consulta", out)
+        self.assertIn("500 | 90 | sin datos | sin datos | sin datos", out)
+        self.assertIn("1000 | 200 | $0.1200 (medido)", out)
+        self.assertIn("retenido (sin entregar)", out)
+
+    def test_errores_y_degradacion(self):
+        # 1) Slug inexistente
+        r_missing = self._correr_traza("inexistente")
+        self.assertNotEqual(r_missing.returncode, 0)
+        self.assertEqual(r_missing.stdout, "")
+        ev_missing = json.loads(r_missing.stderr.strip().splitlines()[-1])
+        self.assertEqual(ev_missing["outcome"], "error")
+        self.assertEqual(ev_missing["code"], "intent_not_found")
+        self.assertIn("trace_id", ev_missing)
+
+        # 2) Configuración Langfuse incompleta
+        env_dir = self.repo / "supervisar/langfuse"
+        env_dir.mkdir(parents=True)
+        (env_dir / ".env").write_text("SUPERVISAR_LANGFUSE_URL=http://127.0.0.1:3000\n", encoding="utf-8")
+        r_cfg = self._correr_traza("demo", "--exportar")
+        self.assertNotEqual(r_cfg.returncode, 0)
+        ev_cfg = json.loads(r_cfg.stderr.strip().splitlines()[-1])
+        self.assertEqual(ev_cfg["outcome"], "error")
+        self.assertEqual(ev_cfg["code"], "invalid_langfuse_config")
+        (env_dir / ".env").unlink()
+
+        # 3) Error HTTP al exportar
+        class FailHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                self.send_response(500)
+                self.end_headers()
+
+        srv = HTTPServer(("127.0.0.1", 0), FailHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        r_http = self._correr_traza("demo", "--exportar", extra_env={"SUPERVISAR_OTEL_PORT": str(srv.server_port)})
+        self.assertNotEqual(r_http.returncode, 0)
+        ev_http = json.loads(r_http.stderr.strip().splitlines()[-1])
+        self.assertEqual(ev_http["outcome"], "error")
+        self.assertEqual(ev_http["code"], "export_http_error")
+        self.assertEqual(ev_http["status"], 500)
+
+        # 4) Línea corrupta en telemetría -> degraded, no falla ni traga silenciosamente
+        with (self.otel_dir / "2026-12-14.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write("{json-roto\n")
+        r_deg = self._correr_traza("demo")
+        self.assertEqual(r_deg.returncode, 0, r_deg.stderr)
+        ev_deg = json.loads(r_deg.stderr.strip().splitlines()[-1])
+        self.assertEqual(ev_deg["outcome"], "degraded")
+        self.assertEqual(ev_deg["code"], "partial_telemetry")
+        self.assertEqual(ev_deg["invalid_telemetry_lines"], 1)
+
+    def test_reparto_precedencia_y_suma_exacta(self):
+        traza = _cargar_traza()
+        # Precedencia: trabajando (0..15) pisa pregunta (10..30) y quieto (25..50);
+        # pregunta (15..30) pisa quieto (25..30); resto hasta 60.4s es sin_causa.
+        rep = traza._particionar_tiempo(
+            0.0,
+            60.4,
+            trabajando_ivs=[(0.0, 15.0)],
+            pregunta_ivs=[(10.0, 20.0, "Denis"), (20.0, 30.0, "sin atribuir")],
+            quieto_ivs=[(25.0, 40.0, "retenido"), (40.0, 50.0, "avisado")],
+        )
+        self.assertEqual(rep["total"], 60)
+        self.assertEqual(
+            rep["trabajando"] + rep["pregunta_abierta"] + rep["agente_quieto"] + rep["sin_causa"],
+            rep["total"],
+        )
+        self.assertEqual(rep["pregunta_denis"] + rep["pregunta_sin_atribuir"], rep["pregunta_abierta"])
+        self.assertEqual(rep["quieto_retenido"] + rep["quieto_avisado"], rep["agente_quieto"])
+        self.assertEqual(rep["trabajando"], 15)
+        self.assertEqual(rep["pregunta_abierta"], 15)
+        self.assertEqual(rep["pregunta_denis"], 5)
+        self.assertEqual(rep["pregunta_sin_atribuir"], 10)
+        self.assertEqual(rep["agente_quieto"], 20)
+        self.assertEqual(rep["quieto_retenido"], 10)
+        self.assertEqual(rep["quieto_avisado"], 10)
+        self.assertEqual(rep["sin_causa"], 10)
+
+    def test_reintentos_agrupa_dispatches_por_tarea_en_un_participante(self):
+        inbox_path = self.fix_dir / "inbox.json"
+        inbox_data = json.loads(inbox_path.read_text(encoding="utf-8"))
+        inbox_data["result"]["messages"] = [
+            {
+                "id": "msg_cierre_r",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "cierre: intent/demo/intent.md",
+                "body": "resultado: terminado · abc1234",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:08:00Z",
+                "delivered_at": "2026-12-14T10:08:00Z",
+            },
+            {
+                "id": "msg_wd_r2",
+                "run_id": "run_demo",
+                "from_handle": "term_r2_agy",
+                "to_handle": "run:run_demo",
+                "subject": "Worker done: retry",
+                "body": "Listo.",
+                "type": "worker_done",
+                "thread_id": None,
+                "payload": json.dumps({"taskId": "task_retry", "dispatchId": "ctx_r2", "outcome": "succeeded"}),
+                "read": 1,
+                "created_at": "2026-12-14T10:07:00Z",
+                "delivered_at": "2026-12-14T10:07:00Z",
+            },
+            {
+                "id": "msg_limit_r1",
+                "run_id": "run_demo",
+                "from_handle": "term_r1_codex",
+                "to_handle": "run:run_demo",
+                "subject": "Worker hit its usage limit",
+                "body": "Codex hit its usage limit.",
+                "type": "escalation",
+                "thread_id": None,
+                "payload": json.dumps({"taskId": "task_retry", "dispatchId": "ctx_r1", "agent": "codex", "stopReason": "errored"}),
+                "read": 1,
+                "created_at": "2026-12-14T10:05:30Z",
+                "delivered_at": "2026-12-14T10:05:30Z",
+            },
+            {
+                "id": "msg_alta_r",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "alta: intent/demo/intent.md",
+                "body": "proyecto: $REPO/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:00:00Z",
+                "delivered_at": "2026-12-14T10:00:00Z",
+            },
+        ]
+        inbox_path.write_text(json.dumps(inbox_data), encoding="utf-8")
+
+        (self.fix_dir / "task-list-run_demo.json").write_text(json.dumps({
+            "id": "t", "ok": True,
+            "result": {"tasks": [
+                {
+                    "id": "task_retry", "run_id": "run_demo", "parent_id": None,
+                    "task_title": "impl paso 1: retry", "status": "completed",
+                    "result": json.dumps({"completedBy": "term_r2_agy", "outcome": "succeeded"}),
+                    "created_at": "2026-12-14 10:05:00", "completed_at": "2026-12-14T10:07:00Z",
+                },
+                {
+                    "id": "task_retry_inbox", "run_id": "run_demo", "parent_id": None,
+                    "task_title": "impl paso 2: retry sin provider", "status": "completed",
+                    "result": json.dumps({"completedBy": "term_r4_agy", "outcome": "succeeded"}),
+                    "created_at": "2026-12-14 10:05:10", "completed_at": "2026-12-14T10:07:30Z",
+                },
+            ]},
+        }), encoding="utf-8")
+
+        (self.fix_dir / "worker-list-run_demo.json").write_text(json.dumps({
+            "id": "w", "ok": True,
+            "result": {"workers": [
+                {
+                    "dispatchId": "ctx_r2", "taskId": "task_retry", "runId": "run_demo",
+                    "workerState": "succeeded", "dispatchStatus": "completed",
+                    "agentTerminalHandle": "term_r2_agy", "terminalState": "released",
+                    "resource": {"worktreeId": f"repo::{self.repo}/demo-w1", "releaseCompletedAt": "2026-12-14 10:07:01"},
+                    "projection": {"provider": {"id": "antigravity", "model": "gemini-4-hydrogen-high"}, "outcome": "succeeded"},
+                },
+                {
+                    "dispatchId": "ctx_r1", "taskId": "task_retry", "runId": "run_demo",
+                    "workerState": "stopped", "dispatchStatus": "failed",
+                    "agentTerminalHandle": "term_r1_codex", "terminalState": "retained",
+                    "resource": {"worktreeId": f"repo::{self.repo}/demo-w1"},
+                    "projection": {"provider": {"id": "codex", "model": "gpt-6.2-sol"}, "outcome": "stopped"},
+                },
+                {
+                    "dispatchId": "ctx_r4", "taskId": "task_retry_inbox", "runId": "run_demo",
+                    "workerState": "succeeded", "dispatchStatus": "completed",
+                    "agentTerminalHandle": "term_r4_agy", "terminalState": "released",
+                    "resource": {"worktreeId": f"repo::{self.repo}/demo-w2", "releaseCompletedAt": "2026-12-14 10:07:31"},
+                    "projection": {"provider": None, "outcome": "succeeded"},
+                },
+                {
+                    "dispatchId": "ctx_r3", "taskId": "task_retry_inbox", "runId": "run_demo",
+                    "workerState": "stopped", "dispatchStatus": "failed",
+                    "agentTerminalHandle": "term_r3_unknown", "terminalState": "retained",
+                    "resource": {"worktreeId": f"repo::{self.repo}/demo-w2"},
+                    "projection": {"provider": None, "outcome": "stopped"},
+                },
+            ]},
+        }), encoding="utf-8")
+        (self.otel_dir / "2026-12-14.jsonl").write_text("", encoding="utf-8")
+
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = res.stdout
+
+        # Un solo participante por tarea con el dispatch que la terminó.
+        self.assertIn("`term_r2_agy` | worker | antigravity / gemini-4-hydrogen-high", out)
+        self.assertNotIn("term_r1_codex", out)
+        self.assertEqual(out.count("worker `impl paso 1: retry`"), 1)
+        self.assertIn("1 (codex: stopped)", out)
+
+        self.assertIn("`term_r4_agy` | worker", out)
+        self.assertNotIn("term_r3_unknown", out)
+        self.assertEqual(out.count("worker `impl paso 2: retry sin provider`"), 1)
+        self.assertIn("1 (sin datos: stopped)", out)
+
+    def test_otro_orquestador_con_alta_en_supervisor_no_cuenta_como_consulta(self):
+        inbox_path = self.fix_dir / "inbox.json"
+        inbox_data = json.loads(inbox_path.read_text(encoding="utf-8"))
+        inbox_data["result"]["messages"] = [
+            {
+                "id": "msg_cierre_o",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "cierre: intent/demo/intent.md",
+                "body": "resultado: terminado · abc1234",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:08:00Z",
+                "delivered_at": "2026-12-14T10:08:00Z",
+            },
+            {
+                "id": "msg_coord_otro",
+                "run_id": "run_otro",
+                "from_handle": "term_otro_orq",
+                "to_handle": "run:run_demo",
+                "subject": "coordinación: otro y demo",
+                "body": "Aviso de coordinación.",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:03:00Z",
+                "delivered_at": "2026-12-14T10:03:00Z",
+            },
+            {
+                "id": "msg_consulta_real",
+                "run_id": "run_demo",
+                "from_handle": "term_consulta_real",
+                "to_handle": "run:run_demo",
+                "subject": "8.4: diseño listo",
+                "body": "Respuesta.",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:02:00Z",
+                "delivered_at": "2026-12-14T10:02:00Z",
+            },
+            {
+                "id": "msg_alta_otro",
+                "run_id": "run_otro",
+                "from_handle": "term_otro_orq",
+                "to_handle": "run:run_sup",
+                "subject": "alta: intent/otro/intent.md",
+                "body": "proyecto: $REPO/otro · rama: feat/otro · run: run_otro · perfil: claude-personal",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:01:00Z",
+                "delivered_at": "2026-12-14T10:01:00Z",
+            },
+            {
+                "id": "msg_alta_demo",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "alta: intent/demo/intent.md",
+                "body": "proyecto: $REPO/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:00:00Z",
+                "delivered_at": "2026-12-14T10:00:00Z",
+            },
+        ]
+        inbox_path.write_text(json.dumps(inbox_data), encoding="utf-8")
+        (self.fix_dir / "task-list-run_demo.json").write_text(json.dumps({"id": "t", "ok": True, "result": {"tasks": []}}), encoding="utf-8")
+        (self.fix_dir / "worker-list-run_demo.json").write_text(json.dumps({"id": "w", "ok": True, "result": {"workers": []}}), encoding="utf-8")
+        (self.otel_dir / "2026-12-14.jsonl").write_text("", encoding="utf-8")
+
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = res.stdout
+
+        self.assertIn("`term_otro_orq` | otro orquestador", out)
+        self.assertIn("intent/otro/intent.md", out)
+        self.assertNotIn("`term_otro_orq` | consulta", out)
+        self.assertNotIn("consulta term_otro_orq", out)
+        self.assertIn("`term_consulta_real` | consulta", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,16 @@
+{
+  "id": "fixture-terminals",
+  "ok": true,
+  "result": {
+    "terminals": [
+      {
+        "handle": "term_sup",
+        "worktreePath": "$REPO"
+      },
+      {
+        "handle": "term_orq_2",
+        "worktreePath": "$REPO/demo"
+      }
+    ]
+  }
+}
