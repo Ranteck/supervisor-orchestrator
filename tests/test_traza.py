@@ -253,6 +253,12 @@ class TrazaTest(unittest.TestCase):
         self.assertEqual(export_log["destino"], "colector")
 
     def test_req11_exportar_langfuse_con_basic_auth(self):
+        ruta = self.fix_dir / "task-list-run_demo.json"
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        tarea = next(t for t in datos["result"]["tasks"] if t["id"] == "task_w1_impl")
+        titulo = "impl parser para cliente@example.test"
+        tarea["task_title"] = titulo
+        ruta.write_text(json.dumps(datos), encoding="utf-8")
         recibidos = []
 
         class Handler(BaseHTTPRequestHandler):
@@ -296,6 +302,11 @@ class TrazaTest(unittest.TestCase):
         self.assertNotIn(esperado_auth, res.stderr)
         spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
         self.assertTrue(any(s["name"] == "intent:demo" for s in spans))
+        worker = next(s for s in spans if s["name"] == "worker:term_w1")
+        attrs = {a["key"]: a["value"] for a in worker["attributes"]}
+        self.assertIn(titulo, res.stdout)
+        self.assertNotIn("cliente@example.test", json.dumps(payload))
+        self.assertEqual(attrs[genai.GEN_AI_AGENT_NAME], {"stringValue": "worker:term_w1"})
 
     def test_denis_en_pestana_consulta_sin_tarea_codex_con_y_sin_tarifa_y_retenido_abierto(self):
         # Escenario adicional: pregunta respondida por Denis en la pestaña (decisión:),
@@ -584,6 +595,24 @@ class TrazaTest(unittest.TestCase):
                     res.stdout,
                 )
 
+    def test_pregunta_anulada_cierra_el_intervalo_sin_atribuirlo_a_denis(self):
+        inbox = self.fix_dir / "inbox.json"
+        datos = json.loads(inbox.read_text(encoding="utf-8"))
+        respuesta = next(m for m in datos["result"]["messages"] if m["id"] == "msg_re_1")
+        respuesta.update(
+            from_handle="term_orq_1", body="anulada: la pregunta ya no aplica",
+            subject="decisión: msg_q1", to_handle="run:run_sup", run_id="run_sup", thread_id=None,
+        )
+        inbox.write_text(json.dumps(datos), encoding="utf-8")
+
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(
+            "`msg_re_1` | 2026-12-14T10:03:00Z | 2026-12-14T10:03:40Z | orquestador | anulada | 2m 0s",
+            res.stdout,
+        )
+        self.assertIn("atribuida a Denis: 0s · sin atribuir: 2m 0s", res.stdout)
+
     def test_worker_de_revision_aparece_con_rol_concilio(self):
         ruta = self.fix_dir / "task-list-run_demo.json"
         datos = json.loads(ruta.read_text(encoding="utf-8"))
@@ -608,13 +637,13 @@ class TrazaTest(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertIn(f"| {titulo} | `term_w1` | worker |", res.stdout)
 
-    def _evento_codex_worker(self, **atributos):
+    def _evento_codex_worker(self, handle="term_w1", **atributos):
         ruta = self.otel_dir / "2026-12-14.jsonl"
         evento = {
             "recibido": "2026-12-14T10:06:00Z",
             "senal": "logs",
             "servicio": "codex_cli_rs",
-            "recurso": {"orca.terminal.handle": "term_w1"},
+            "recurso": {"orca.terminal.handle": handle},
             "nombre": "codex.sse_event",
             "inicio": "2026-12-14T10:06:00Z",
             "atributos": {
@@ -811,6 +840,7 @@ class TrazaTest(unittest.TestCase):
             ]},
         }), encoding="utf-8")
         (self.otel_dir / "2026-12-14.jsonl").write_text("", encoding="utf-8")
+        self._evento_codex_worker("term_r1_codex")
 
         res = self._correr_traza("demo")
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -821,11 +851,23 @@ class TrazaTest(unittest.TestCase):
         self.assertNotIn("term_r1_codex", out)
         self.assertEqual(out.count("worker `impl paso 1: retry`"), 1)
         self.assertIn("1 (codex: stopped)", out)
+        self.assertIn(
+            "`term_r2_agy` | worker | antigravity | gemini-4-hydrogen-high | 400 | 80 | $0.0016 (estimado)",
+            out,
+        )
 
         self.assertIn("`term_r4_agy` | worker", out)
         self.assertNotIn("term_r3_unknown", out)
         self.assertEqual(out.count("worker `impl paso 2: retry sin provider`"), 1)
         self.assertIn("1 (sin datos: stopped)", out)
+
+        self._evento_codex_worker("term_r2_agy", model="gpt-6.3-astra")
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(
+            "`term_r2_agy` | worker | codex | gpt-6.3-astra | 800 | 160 | $0.0080 (estimado)",
+            res.stdout,
+        )
 
     def test_otro_orquestador_con_alta_en_supervisor_no_cuenta_como_consulta(self):
         inbox_path = self.fix_dir / "inbox.json"

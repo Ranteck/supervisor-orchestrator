@@ -67,7 +67,9 @@ eventos y se mantiene la señal elegida para ese participante. Si cambia la señ
 cuando llegan logs y antes solo había métricas), Langfuse puede conservar spans `chat` de ambas exportaciones.
 La primera reexportación desde una versión que numeraba los eventos también puede duplicar esos spans.
 
-El trace exporta rutas de worktree y títulos de tareas. Excluye prompts, respuestas y cuerpos de mensajes.
+El trace exporta rutas de worktree y nombra a cada participante por rol y handle, por ejemplo
+`worker:term_…`. Los títulos de tareas solo se muestran en el Markdown local. El trace excluye
+prompts, respuestas y cuerpos de mensajes.
 
 ## 4. Bajar
 

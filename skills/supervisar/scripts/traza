@@ -462,27 +462,13 @@ def _particionar_tiempo(t_ini, t_fin, trabajando_ivs, pregunta_ivs, quieto_ivs):
     }
 
 
-def _consumo_por_participante(eventos):
+def _consumo_por_intento(eventos, agente, modelo, modelos_sin_tarifa):
     """Agrega tokens, costo, latencia y reintentos sin duplicar logs y métricas."""
     usos = []
     for ev in eventos:
         u = genai.uso(ev)
         if u is not None:
             usos.append((ev.get("senal"), u))
-    if not usos:
-        return {
-            "tiene_telemetria": bool(eventos),
-            "agente": None,
-            "modelo": None,
-            "tokens_entrada": None,
-            "tokens_cache": None,
-            "tokens_salida": None,
-            "costo_usd": None,
-            "costo_tipo": None,
-            "latencia_ms": None,
-            "reintentos": None,
-        }
-
     def _sumar(campo, *, campo_base=None):
         por_senal = defaultdict(list)
         for senal, u in usos:
@@ -494,7 +480,7 @@ def _consumo_por_participante(eventos):
                 return sum(valores) if valores else None
         return None
 
-    def _latencia():
+    def _latencias():
         por_senal = defaultdict(list)
         for senal, u in usos:
             if u.get("latencia_ms") is not None:
@@ -502,13 +488,13 @@ def _consumo_por_participante(eventos):
         for senal in ("logs", "traces", "metrics"):
             vals = por_senal[senal]
             if vals:
-                return sum(vals) / len(vals)
-        return None
+                return vals
+        return []
 
     agentes = [u["agente"] for _, u in usos if u.get("agente")]
     modelos = [u["modelo"] for _, u in usos if u.get("modelo")]
-    agente = agentes[-1] if agentes else None
-    modelo = modelos[-1] if modelos else None
+    agente = agentes[-1] if agentes else agente
+    modelo = modelos[-1] if modelos else modelo
 
     tokens_in = _sumar("tokens_entrada")
     tokens_cache = _sumar("tokens_cache", campo_base="tokens_entrada")
@@ -517,9 +503,15 @@ def _consumo_por_participante(eventos):
     costo_tipo = None
     if costo is not None:
         costo_tipo = "medido" if agente == genai.PROVEEDOR_CLAUDE_CODE else "estimado"
+    elif agente == genai.PROVEEDOR_CODEX and modelo:
+        costo = genai.estimar_costo(modelo, tokens_in, tokens_out, tokens_cache)
+        if costo is not None:
+            costo_tipo = "estimado"
+        elif eventos and modelo not in genai.TARIFAS_USD_POR_MILLON:
+            modelos_sin_tarifa.add(modelo)
 
     return {
-        "tiene_telemetria": True,
+        "tiene_telemetria": bool(eventos),
         "agente": agente,
         "modelo": modelo,
         "tokens_entrada": tokens_in,
@@ -527,7 +519,7 @@ def _consumo_por_participante(eventos):
         "tokens_salida": tokens_out,
         "costo_usd": costo,
         "costo_tipo": costo_tipo,
-        "latencia_ms": _latencia(),
+        "latencias_ms": _latencias(),
         "reintentos": _sumar("reintento"),
     }
 
@@ -981,6 +973,7 @@ def _construir_modelo_traza(slug_entrada):
         rol = _rol_de_titulo(titulo, "worker")
         intentos_anteriores = []
         for w_prev in anteriores:
+            provider_prev = (w_prev.get("projection") or {}).get("provider") or {}
             h_prev = (
                 w_prev.get("agentTerminalHandle")
                 or (w_prev.get("resource") or {}).get("terminalHandle")
@@ -990,6 +983,7 @@ def _construir_modelo_traza(slug_entrada):
                 "dispatch_id": w_prev.get("dispatchId"),
                 "handle": h_prev,
                 "agente": _agente_de_dispatch(w_prev, mensajes_run, telemetria),
+                "modelo": provider_prev.get("model"),
                 "estado": _estado_final_worker(w_prev),
             })
         p = {
@@ -1056,7 +1050,7 @@ def _construir_modelo_traza(slug_entrada):
 
     # Atribuir eventos de telemetría a participantes o como sin atribuir.
     eventos_por_participante = defaultdict(list)
-    eventos_intentos_anteriores = defaultdict(list)
+    eventos_intentos_anteriores = defaultdict(dict)
     telemetria_por_handle = defaultdict(list)
     telemetria_sin_atribuir = []
 
@@ -1125,7 +1119,7 @@ def _construir_modelo_traza(slug_entrada):
             continue
         if term and term in handles_intentos_anteriores and term not in por_handle:
             p_retry = handles_intentos_anteriores[term]
-            eventos_intentos_anteriores[p_retry["clave"]].append(ev)
+            eventos_intentos_anteriores[p_retry["clave"]].setdefault(term, []).append(ev)
             continue
         asignado = None
         if term and term in por_handle:
@@ -1195,12 +1189,15 @@ def _construir_modelo_traza(slug_entrada):
         resps = sorted(respuestas_por_pregunta.get(msg["id"], []), key=_orden_mensaje)
         primera_resp = resps[0] if resps else None
         q_fin = _parsear_fecha(primera_resp["created_at"], "respuesta.created_at") if primera_resp else t_fin_dt
-        es_denis = _es_evidencia_denis(primera_resp, set(sesion_handles))
-        atribucion = "Denis" if es_denis else "sin atribuir"
+        atribucion = "sin atribuir"
         if primera_resp is None:
             origen_resp = "abierta"
-        elif es_denis:
+        elif primera_resp["subject"].startswith("decisión: ") and primera_resp["body"].strip().lower().startswith("anulada:"):
+            origen_resp = "orquestador"
+            atribucion = "anulada"
+        elif _es_evidencia_denis(primera_resp, set(sesion_handles)):
             origen_resp = "Denis (pestaña)" if primera_resp["subject"].startswith("decisión: ") else "Denis"
+            atribucion = "Denis"
         else:
             origen_resp = "supervisor"
         dur_q = max(0, int(round((q_fin - q_ini).total_seconds())))
@@ -1320,24 +1317,26 @@ def _construir_modelo_traza(slug_entrada):
 
     for p in participantes:
         evs = eventos_por_participante.get(p["clave"], [])
-        cons = _consumo_por_participante(evs)
-        if not cons["modelo"] and p.get("modelo"):
-            cons["modelo"] = p["modelo"]
-        if not cons["agente"] and p.get("perfil"):
-            cons["agente"] = p["perfil"]
-        if (
-            cons["costo_usd"] is None
-            and cons["agente"] == genai.PROVEEDOR_CODEX
-            and cons["modelo"]
-        ):
-            estimado = genai.estimar_costo(
-                cons["modelo"], cons["tokens_entrada"], cons["tokens_salida"], cons["tokens_cache"]
+        intentos_ant = p.get("intentos_anteriores", [])
+        evs_anteriores = eventos_intentos_anteriores.get(p["clave"], {})
+        intento_por_handle = {it["handle"]: it for it in intentos_ant}
+        principal = _consumo_por_intento(evs, p.get("perfil"), p.get("modelo"), modelos_sin_tarifa)
+        consumos_intentos = [principal]
+        for handle, evs_intento in evs_anteriores.items():
+            intento = intento_por_handle[handle]
+            consumos_intentos.append(
+                _consumo_por_intento(evs_intento, intento["agente"], intento["modelo"], modelos_sin_tarifa)
             )
-            if estimado is not None:
-                cons["costo_usd"] = estimado
-                cons["costo_tipo"] = "estimado"
-            elif cons["tiene_telemetria"] and cons["modelo"] not in genai.TARIFAS_USD_POR_MILLON:
-                modelos_sin_tarifa.add(cons["modelo"])
+
+        cons = {campo: principal[campo] for campo in ("agente", "modelo")}
+        for campo in ("tokens_entrada", "tokens_cache", "tokens_salida", "costo_usd", "reintentos"):
+            valores = [c[campo] for c in consumos_intentos if c[campo] is not None]
+            cons[campo] = sum(valores) if valores else None
+        tipos_costo = {c["costo_tipo"] for c in consumos_intentos if c["costo_tipo"]}
+        cons["costo_tipo"] = "mixto" if len(tipos_costo) > 1 else next(iter(tipos_costo), None)
+        latencias = [ms for c in consumos_intentos for ms in c["latencias_ms"]]
+        cons["latencia_ms"] = sum(latencias) / len(latencias) if latencias else None
+        cons["tiene_telemetria"] = any(c["tiene_telemetria"] for c in consumos_intentos)
         p["consumo"] = cons
         p["tiene_telemetria"] = cons["tiene_telemetria"]
 
@@ -1345,7 +1344,8 @@ def _construir_modelo_traza(slug_entrada):
             participantes_sin_telemetria.append(p)
 
         ivs_ev = _intervalos_trabajo_eventos(evs, t_ini)
-        ivs_extra = _intervalos_trabajo_eventos(eventos_intentos_anteriores.get(p["clave"], []), t_ini)
+        evs_extra = [ev for evs_intento in evs_anteriores.values() for ev in evs_intento]
+        ivs_extra = _intervalos_trabajo_eventos(evs_extra, t_ini)
         if ivs_ev:
             trabajando_ivs.extend(ivs_ev)
             if ivs_extra:
@@ -1365,7 +1365,6 @@ def _construir_modelo_traza(slug_entrada):
             dur_p = max(0, int(round((p["fin"] - p["inicio"]).total_seconds())))
         p["duracion_s"] = dur_p
 
-        intentos_ant = p.get("intentos_anteriores") or []
         reintentos_val = cons["reintentos"]
         if intentos_ant:
             reintentos_val = len(intentos_ant) + (reintentos_val or 0)
@@ -1600,7 +1599,7 @@ def _attr(clave, valor):
 
 
 def construir_otlp_payload(modelo):
-    """Exporta sin prompts, respuestas ni cuerpos de mensajes. Incluye rutas de worktree y títulos de tareas."""
+    """Exporta rutas de worktree e identifica a los participantes por rol y handle."""
     trace_id = modelo["trace_id"]
     root_span_id = span_id_para_registro(f"intent:{modelo['run_id']}")
     spans = []
@@ -1643,6 +1642,7 @@ def construir_otlp_payload(modelo):
     span_por_clave = {}
     for p in modelo["participantes"]:
         s_id = span_id_para_registro(p["registro_id"])
+        nombre = f"{p['rol']}:{p['handle']}"
         span_por_clave[p["clave"]] = s_id
         ini = p.get("inicio") or modelo["inicio"]
         fin = p.get("fin") or modelo["fin"]
@@ -1652,7 +1652,7 @@ def construir_otlp_payload(modelo):
             _attr("orca.span.kind", p["rol"]),
             _attr("orca.record.id", p["registro_id"]),
             _attr("orca.bounded", bool(p.get("cota"))),
-            _attr(genai.GEN_AI_AGENT_NAME, p["nombre"]),
+            _attr(genai.GEN_AI_AGENT_NAME, nombre),
             _attr(genai.GEN_AI_AGENT_ID, str(p["handle"])),
         ]
         if p.get("handle"):
@@ -1673,7 +1673,7 @@ def construir_otlp_payload(modelo):
             "traceId": trace_id,
             "spanId": s_id,
             "parentSpanId": root_span_id,
-            "name": f"{p['rol']}:{p['handle']}",
+            "name": nombre,
             "kind": 1,
             "startTimeUnixNano": _nanos_str(ini),
             "endTimeUnixNano": _nanos_str(fin),
