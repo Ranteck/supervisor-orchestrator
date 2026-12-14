@@ -63,6 +63,11 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    abierta; si ya tiene otra respuesta, mostrá las dos y preguntá.
    Si `estado` lista un caído (releelo si llega `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<perfil> --resume <sesión>"`
    (o `orca orchestration run-use --id <run>` en una sesión nueva si dice «sin sesión»). Esperá el OK explícito de Denis para retomarlo.
+   Si llega `vigía: orquestador quieto`, mostrale al usuario el run y el resultado del despertar
+   (leído, `retenido: <motivo>` o sin efecto); con `retenido: borrador`, decile que esa pestaña tiene
+   texto sin enviar.
+   Para la línea de tiempo de un intent, a pedido, corré
+   `python3 <carpeta de esta skill>/scripts/traza <slug>` y mostrá su salida.
 4. **Resumen, a pedido:** corré `python3 <carpeta de esta skill>/scripts/estado` y mostrá su
    salida, aplicando a sus preguntas abiertas la búsqueda y conflictos del paso 3. Si `estado`
    sale con error, avisale al usuario con su mensaje y no armes el resumen ni la lista a mano.
