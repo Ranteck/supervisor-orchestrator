@@ -798,7 +798,7 @@ def _construir_modelo_traza(slug_entrada):
     tasks = estado.orca_rows("orchestration", "task-list", "--run", run_id, "--full",
                              key="tasks", missing_run=True)
     workers = estado.orca_rows("orchestration", "worker-list", "--run", run_id, "--full",
-                               "--limit", "100", key="workers", missing_run=True, limit=100)
+                               "--limit", "100", key="workers", missing_run=True, limit=100, paginate=True)
     terminals = estado.orca_rows("terminal", "list", "--limit", "10000", key="terminals", limit=10000)
 
     tasks_list = tasks or []

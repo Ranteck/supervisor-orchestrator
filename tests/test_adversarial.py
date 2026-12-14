@@ -451,7 +451,7 @@ class AdversarialTrazaTest(unittest.TestCase):
     def _correr_modelo(self, root, otel_dir, msgs, tasks, workers, terminals=None):
         msgs_sorted = sorted(msgs, key=traza.estado.order)
 
-        def fake_orca(*args, key=None, missing_run=False, limit=None):
+        def fake_orca(*args, key=None, missing_run=False, limit=None, paginate=False):
             if args[:2] == ("orchestration", "task-list"):
                 return tasks
             if args[:2] == ("orchestration", "worker-list"):
