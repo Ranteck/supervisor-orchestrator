@@ -187,6 +187,7 @@ class GenAITest(unittest.TestCase):
                 "worktree": "wt_1",
                 "modelo": "claude-opus-5-5",
                 "tokens_entrada": 1210,
+                "tokens_cache": None,
                 "tokens_salida": 55,
                 "costo_usd": 0.045,
                 "latencia_ms": 800.0,
@@ -254,6 +255,7 @@ class GenAITest(unittest.TestCase):
                 "worktree": "wt_cx",
                 "modelo": "gpt-6.2-sol",
                 "tokens_entrada": 400,
+                "tokens_cache": 100,
                 "tokens_salida": 80,
                 "costo_usd": None,
                 "latencia_ms": None,
@@ -272,6 +274,7 @@ class GenAITest(unittest.TestCase):
         uso_req = genai.uso(api_req)
         self.assertIs(uso_req["reintento"], False)
         self.assertIsNone(uso_req["tokens_entrada"])
+        self.assertIsNone(uso_req["tokens_cache"])
         self.assertIsNone(uso_req["costo_usd"])
 
         costo_met = {

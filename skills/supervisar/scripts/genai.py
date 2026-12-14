@@ -72,12 +72,13 @@ ATRIBUTOS_ORCA = ATRIBUTOS_ORCA_RECURSO | ATRIBUTOS_ORCA_TRAZA
 _VALOR_IDENTIFICADOR_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 
 # Fuente oficial: https://developers.openai.com/api/docs/pricing (y https://openai.com/api/pricing)
-# Tarifas Standard en USD por 1M tokens: (entrada, salida).
+# Tarifas Standard en USD por 1M tokens: (entrada, caché, salida).
+# El contexto corto (hasta 272K) da un piso: los contextos más largos tienen tarifas mayores.
 TARIFAS_VERSION = "2026-12-14"
 TARIFAS_FECHA = "2026-12-14"
 TARIFAS_USD_POR_MILLON = {
-    "gpt-6.2-sol": (2.00, 10.00),
-    "gpt-6.3-astra": (8.00, 40.00),
+    "gpt-6.2-sol": (2.00, 0.10, 10.00),
+    "gpt-6.3-astra": (8.00, 0.40, 40.00),
 }
 
 ATRIBUTOS_GEN_AI = frozenset({
@@ -472,7 +473,7 @@ def _reintento(nombre, atributos):
     return None
 
 
-def estimar_costo(modelo, tokens_in, tokens_out):
+def estimar_costo(modelo, tokens_in, tokens_out, tokens_cache=None):
     """Estima el costo en USD según la tabla versionada, o None si falta tarifa o tokens."""
     if not isinstance(modelo, str) or modelo not in TARIFAS_USD_POR_MILLON:
         return None
@@ -480,8 +481,12 @@ def estimar_costo(modelo, tokens_in, tokens_out):
     t_out = _numero_entero(tokens_out)
     if t_in is None or t_out is None or t_in < 0 or t_out < 0:
         return None
-    precio_in, precio_out = TARIFAS_USD_POR_MILLON[modelo]
-    return (t_in * precio_in + t_out * precio_out) / 1_000_000.0
+    t_cache = _numero_entero(tokens_cache)
+    if t_cache is None or not 0 <= t_cache <= t_in:
+        # Sin un desglose válido, se usa la tarifa de entrada para el total.
+        t_cache = 0
+    precio_in, precio_cache, precio_out = TARIFAS_USD_POR_MILLON[modelo]
+    return ((t_in - t_cache) * precio_in + t_cache * precio_cache + t_out * precio_out) / 1_000_000.0
 
 
 def uso(linea):
@@ -495,7 +500,11 @@ def uso(linea):
     atributos = linea.get("atributos") if isinstance(linea.get("atributos"), dict) else {}
     valor = linea.get("valor")
 
+    agente = _identificar_agente(servicio, nombre, atributos)
     tokens_in = _tokens_entrada(senal, nombre, atributos, valor)
+    tokens_cache = _numero_entero(atributos.get("cached_token_count")) if agente == PROVEEDOR_CODEX else None
+    if tokens_in is None or (tokens_cache is not None and not 0 <= tokens_cache <= tokens_in):
+        tokens_cache = None
     tokens_out = _tokens_salida(senal, nombre, atributos, valor)
     costo = _costo_usd(senal, nombre, atributos, valor)
     if nombre in _EVENTOS_NO_LLM and tokens_in is None and tokens_out is None and costo is None:
@@ -522,12 +531,13 @@ def uso(linea):
         or _texto(atributos.get("slug"))
     )
     return {
-        "agente": _identificar_agente(servicio, nombre, atributos),
+        "agente": agente,
         "sesion": sesion,
         "terminal": _texto(recurso.get("orca.terminal.handle")) or _texto(atributos.get("orca.terminal.handle")),
         "worktree": _texto(recurso.get("orca.worktree.id")) or _texto(atributos.get("orca.worktree.id")),
         "modelo": modelo,
         "tokens_entrada": tokens_in,
+        "tokens_cache": tokens_cache,
         "tokens_salida": tokens_out,
         "costo_usd": costo,
         "latencia_ms": latencia,

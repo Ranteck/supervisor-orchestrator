@@ -596,6 +596,60 @@ class TrazaTest(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertIn("`term_w1` | concilio", res.stdout)
 
+    def test_worker_con_titulo_de_arreglo_o_impl_no_es_revisor(self):
+        ruta = self.fix_dir / "task-list-run_demo.json"
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        tarea = next(t for t in datos["result"]["tasks"] if t["id"] == "task_w1_impl")
+        for titulo in ("arreglo revisión: vigía", "impl consulta y code-review", "ajustes del concilio"):
+            with self.subTest(titulo=titulo):
+                tarea["task_title"] = titulo
+                ruta.write_text(json.dumps(datos), encoding="utf-8")
+                res = self._correr_traza("demo")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn(f"| {titulo} | `term_w1` | worker |", res.stdout)
+
+    def _evento_codex_worker(self, **atributos):
+        ruta = self.otel_dir / "2026-12-14.jsonl"
+        evento = {
+            "recibido": "2026-12-14T10:06:00Z",
+            "senal": "logs",
+            "servicio": "codex_cli_rs",
+            "recurso": {"orca.terminal.handle": "term_w1"},
+            "nombre": "codex.sse_event",
+            "inicio": "2026-12-14T10:06:00Z",
+            "atributos": {
+                "event.kind": "response.completed",
+                "input_token_count": 400,
+                "output_token_count": 80,
+                **atributos,
+            },
+        }
+        with ruta.open("a", encoding="utf-8") as archivo:
+            archivo.write(json.dumps(evento) + "\n")
+
+    def test_costo_codex_aplica_tarifa_cache_a_las_entradas_cacheadas(self):
+        ruta = self.fix_dir / "worker-list-run_demo.json"
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        datos["result"]["workers"][0]["projection"]["provider"] = {
+            "id": genai.PROVEEDOR_CODEX, "model": "gpt-6.3-astra",
+        }
+        ruta.write_text(json.dumps(datos), encoding="utf-8")
+        self._evento_codex_worker(cached_token_count=300)
+        self._evento_codex_worker()
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("800 | 160 | $0.0105 (estimado)", res.stdout)
+
+    def test_tabla_de_participantes_muestra_proveedor_desde_telemetria(self):
+        ruta = self.fix_dir / "worker-list-run_demo.json"
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        del datos["result"]["workers"][0]["projection"]["provider"]
+        ruta.write_text(json.dumps(datos), encoding="utf-8")
+        self._evento_codex_worker(model="gpt-6.2-sol")
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("`term_w1` | worker | codex / gpt-6.2-sol |", res.stdout)
+
     def test_consumo_abarca_dos_archivos_diarios(self):
         inbox = self.fix_dir / "inbox.json"
         datos = json.loads(inbox.read_text(encoding="utf-8"))

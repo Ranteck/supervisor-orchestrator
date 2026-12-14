@@ -43,7 +43,7 @@ DIR_OTEL_DEFECTO = "~/.local/state/supervisar/otel"
 PUERTO_COLECTOR_DEFECTO = 4318
 SERVICIO_TRAZA = "supervisar-traza"
 _CONSULTA_RE = re.compile(r"\b(?:8\.3|8\.4|consulta|arquitect[oa]|fable|astra)\b", re.IGNORECASE)
-_CONCILIO_RE = re.compile(r"\b(?:concilio|code[- ]review|revisi[oó]n)\b", re.IGNORECASE)
+_CONCILIO_RE = re.compile(r"(?:concilio|code[- ]review|revisi[oó]n)\b", re.IGNORECASE)
 _ESTADO_ACEPTADO_RE = re.compile(r"^\+.*\bEstado:\s*aceptado\b", re.IGNORECASE)
 _ESTADO_ACEPTADO_PREV_RE = re.compile(r"^-.*\bEstado:\s*aceptado\b", re.IGNORECASE)
 _SLUG_INVALIDO_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -331,11 +331,14 @@ def _normalizar_worktree_ruta(worktree_id):
 def _rol_de_titulo(titulo, default="worker"):
     if not isinstance(titulo, str):
         return default
-    if _CONCILIO_RE.search(titulo):
+    titulo = titulo.strip()
+    if titulo.lower().startswith(("arreglo", "impl")):
+        return "worker"
+    if _CONCILIO_RE.match(titulo):
         return "concilio"
     if _CONSULTA_RE.search(titulo):
         return "consulta"
-    if titulo.strip().lower() == "prueba final":
+    if titulo.lower() == "prueba final":
         return "prueba final"
     return default
 
@@ -472,6 +475,7 @@ def _consumo_por_participante(eventos):
             "agente": None,
             "modelo": None,
             "tokens_entrada": None,
+            "tokens_cache": None,
             "tokens_salida": None,
             "costo_usd": None,
             "costo_tipo": None,
@@ -479,14 +483,15 @@ def _consumo_por_participante(eventos):
             "reintentos": None,
         }
 
-    def _sumar(campo):
+    def _sumar(campo, *, campo_base=None):
         por_senal = defaultdict(list)
         for senal, u in usos:
-            if u.get(campo) is not None:
-                por_senal[senal].append(u[campo])
+            if u.get(campo_base or campo) is not None:
+                por_senal[senal].append(u.get(campo))
         for senal in ("logs", "traces", "metrics"):
             if por_senal[senal]:
-                return sum(por_senal[senal])
+                valores = [valor for valor in por_senal[senal] if valor is not None]
+                return sum(valores) if valores else None
         return None
 
     def _latencia():
@@ -506,22 +511,19 @@ def _consumo_por_participante(eventos):
     modelo = modelos[-1] if modelos else None
 
     tokens_in = _sumar("tokens_entrada")
+    tokens_cache = _sumar("tokens_cache", campo_base="tokens_entrada")
     tokens_out = _sumar("tokens_salida")
     costo = _sumar("costo_usd")
     costo_tipo = None
     if costo is not None:
         costo_tipo = "medido" if agente == genai.PROVEEDOR_CLAUDE_CODE else "estimado"
-    elif agente == genai.PROVEEDOR_CODEX:
-        estimado = genai.estimar_costo(modelo, tokens_in, tokens_out)
-        if estimado is not None:
-            costo = estimado
-            costo_tipo = "estimado"
 
     return {
         "tiene_telemetria": True,
         "agente": agente,
         "modelo": modelo,
         "tokens_entrada": tokens_in,
+        "tokens_cache": tokens_cache,
         "tokens_salida": tokens_out,
         "costo_usd": costo,
         "costo_tipo": costo_tipo,
@@ -1328,7 +1330,9 @@ def _construir_modelo_traza(slug_entrada):
             and cons["agente"] == genai.PROVEEDOR_CODEX
             and cons["modelo"]
         ):
-            estimado = genai.estimar_costo(cons["modelo"], cons["tokens_entrada"], cons["tokens_salida"])
+            estimado = genai.estimar_costo(
+                cons["modelo"], cons["tokens_entrada"], cons["tokens_salida"], cons["tokens_cache"]
+            )
             if estimado is not None:
                 cons["costo_usd"] = estimado
                 cons["costo_tipo"] = "estimado"
@@ -1471,7 +1475,9 @@ def render_markdown(modelo):
         "| --- | --- | --- | --- | --- | --- | --- |",
     ])
     for p in modelo["participantes"]:
-        prov_modelo = " / ".join(x for x in (p.get("perfil"), p.get("modelo") or p["consumo"].get("modelo")) if x) or "sin datos"
+        proveedor = p.get("perfil") or p["consumo"].get("agente")
+        modelo_participante = p.get("modelo") or p["consumo"].get("modelo")
+        prov_modelo = " / ".join(x for x in (proveedor, modelo_participante) if x) or "sin datos"
         ini_s = _iso_utc(p["inicio"]) if p.get("inicio") else "sin datos"
         fin_s = _iso_utc(p["fin"]) if p.get("fin") else "sin datos"
         if p.get("duracion_s") is not None:
