@@ -274,7 +274,7 @@ class EstadoTest(unittest.TestCase):
                           orchestrator="orq-export", created_at=fixture_stamp("12:05:00"),
                           question="¿Lo aprobás?", options=[], options_text="", recommended=None,
                           context="", terminal=None,
-                          supervisor_answers=["Sí"], tab_answers=["No"]),
+                          answers=[dict(text="No", origin="tab"), dict(text="Sí", origin="other")]),
                  ]),
             dict(run="run_legacy", intent="intent/legacy/intent.md", msg_id="msg_alta_6",
                  created_at=fixture_stamp("12:06:00"),
@@ -554,9 +554,55 @@ class EstadoTest(unittest.TestCase):
             ("Re: ¿Qué formato?", "A) sí"), ("decisión: msg_oldest", "b"),
         )
         conflict = next(row for row in report["conflicts"] if row["msg_id"] == "msg_oldest")
-        self.assertEqual(conflict["supervisor_answers"], ["a"])
-        self.assertEqual(conflict["tab_answers"], ["b"])
+        self.assertEqual(conflict["answers"], [
+            {"text": "a", "origin": "other"},
+            {"text": "b", "origin": "tab"},
+        ])
+        self.assertNotIn("supervisor_answers", conflict)
+        self.assertNotIn("tab_answers", conflict)
         self.assertNotIn("msg_oldest", report["closed_questions"])
+
+    def test_conflicto_distingue_origen_en_orden_de_llegada_y_en_markdown(self):
+        fixtures = self.local_fixtures()
+        self.set_body(fixtures, "msg_oldest", "opciones: a) sí · b) no · c) tal vez")
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        payload["result"]["messages"].extend([
+            dict(id="msg_ans_1", created_at="2026-01-02T12:20:01Z",
+                 subject="Re: ¿Qué formato?", body="b) no", from_handle="term_other", thread_id="msg_oldest"),
+            dict(id="msg_ans_2", created_at="2026-01-02T12:20:02Z",
+                 subject="Re: ¿Qué formato?", body="a) sí", from_handle="term_sup", thread_id="msg_oldest"),
+            dict(id="msg_ans_3", created_at="2026-01-02T12:20:03Z",
+                 subject="decisión: msg_oldest", body="c) tal vez", from_handle="term_new"),
+        ])
+        inbox.write_text(json.dumps(payload))
+
+        terminal_file = self.repo / ".git/supervisar/terminal"
+        terminal_file.write_text("term_sup\n")
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        conflict = next(row for row in json.loads(output.stdout)["conflicts"] if row["msg_id"] == "msg_oldest")
+        self.assertEqual(conflict["answers"], [
+            {"text": "b) no", "origin": "other"},
+            {"text": "a) sí", "origin": "supervisor"},
+            {"text": "c) tal vez", "origin": "tab"},
+        ])
+        md = self.estado()
+        self.assertEqual(md.returncode, 0, md.stderr)
+        self.assertIn("otro canal: b) no · supervisor: a) sí · pestaña: c) tal vez. ¿Cuál vale?", md.stdout)
+
+        terminal_file.unlink()
+        output_no_term = self.estado("--json")
+        self.assertEqual(output_no_term.returncode, 0, output_no_term.stderr)
+        conflict_no_term = next(row for row in json.loads(output_no_term.stdout)["conflicts"] if row["msg_id"] == "msg_oldest")
+        self.assertEqual(conflict_no_term["answers"], [
+            {"text": "b) no", "origin": "other"},
+            {"text": "a) sí", "origin": "other"},
+            {"text": "c) tal vez", "origin": "tab"},
+        ])
+        md_no_term = self.estado()
+        self.assertEqual(md_no_term.returncode, 0, md_no_term.stderr)
+        self.assertIn("otro canal: b) no · otro canal: a) sí · pestaña: c) tal vez. ¿Cuál vale?", md_no_term.stdout)
 
     def test_sin_opciones_cualquier_texto_vale(self):
         report = self.answers_to_oldest("", ("Re: ¿Qué formato?", "Dale, exportá los dos"))
