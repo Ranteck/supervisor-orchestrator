@@ -680,6 +680,33 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(row["options_text"], raw)
         self.assertEqual(row["options"], ["a) cambiar formato", "b) esperar"])
 
+    def test_parenthesized_and_bare_options(self):
+        fixtures = self.local_fixtures()
+        cases = (
+            ("a (aprobada), b (con cambios: decí cuáles)", ["a) aprobada", "b) con cambios: decí cuáles"], None),
+            ("a, b, c", ["a)", "b)", "c)"], None),
+            ("1, 2, 3", ["1)", "2)", "3)"], None),
+            ("a (x (y)), b (z)", ["a) x (y)", "b) z"], None),
+            ("a (x (y), b (z)), b (w)", ["a) x (y), b (z)", "b) w"], None),
+            ("a (recomendada), b", ["a)", "b)"], 0),
+            ("a (seguir (Recomendado)), b (esperar)", ["a) seguir", "b) esperar"], 0),
+        )
+        for raw, options, recommended in cases:
+            with self.subTest(raw):
+                self.set_body(fixtures, "msg_oldest", f"opciones: {raw} · contexto: x")
+                output = self.estado("--json")
+                self.assertEqual(output.returncode, 0, output.stderr)
+                row = json.loads(output.stdout)["questions"][0]
+                self.assertEqual((row["options"], row["options_text"], row["recommended"], row["context"]),
+                                 (options, raw, recommended, "x"))
+
+    def test_bare_answer_and_restatement_choose_the_same_option(self):
+        report = self.answers_to_oldest(
+            "opciones: a, b", ("Re: ¿Qué formato?", "a"), ("Re: ¿Qué formato?", "A) sí"),
+        )
+        self.assertEqual(report["closed_questions"].get("msg_oldest"),
+                         {"reason": "answered", "answers": ["a"]})
+
     def test_recommended_option_is_marked_and_stripped(self):
         fixtures = self.local_fixtures()
         cases = (
@@ -703,7 +730,8 @@ class EstadoTest(unittest.TestCase):
     def test_options_that_are_not_a_series_stay_as_raw_text(self):
         fixtures = self.local_fixtures()
         for raw in ("sí, mergeo; o no, espero a Fable", "b) sí · c) no", "a) sí · c) no",
-                    "a) sí · 2) no", "sí (recomendado) o no"):
+                    "a) sí · 2) no", "sí (recomendado) o no", "a, c", "a (x), c (z)",
+                    "a (x)), b (z)", "a (x) (y), b (z)"):
             with self.subTest(raw):
                 self.set_body(fixtures, "msg_oldest", f"opciones: {raw} · contexto: x")
                 output = self.estado("--json")
