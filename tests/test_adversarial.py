@@ -85,6 +85,19 @@ class _ColectorEnMemoria:
 
 
 class AdversarialGenaiYColectorTest(unittest.TestCase):
+    def test_colector_registra_solicitud_400_como_warning(self):
+        with tempfile.TemporaryDirectory() as tmp, _ColectorEnMemoria(tmp) as servidor:
+            with self.assertLogs(level="WARNING") as logs:
+                status, respuesta = _post_http(servidor.port, "/v1/logs", b"{invalido")
+        self.assertEqual(status, 400)
+        self.assertEqual(respuesta["error"]["code"], "invalid_json")
+        registro, = logs.records
+        self.assertEqual(registro.levelname, "WARNING")
+        evento = json.loads(registro.getMessage())
+        self.assertRegex(evento["trace_id"], r"^[a-f0-9]{32}$")
+        self.assertEqual(evento["outcome"], "rejected")
+        self.assertEqual(evento["code"], "invalid_json")
+
     def test_genai_rechaza_anidados_bytes_mayusculas_y_prefijos_parecidos(self):
         canarios = [
             "CANARIO_PROMPT_USUARIO",
@@ -564,7 +577,7 @@ class AdversarialTrazaTest(unittest.TestCase):
                         msgs.append({
                             "id": f"msg_r_{q_i}",
                             "run_id": "run_fuzz",
-                            "from_handle": rng.choice(["term_sup", "term_panel"]),
+                            "from_handle": rng.choice(["term_sup", "term_b8d6b48e-bbda-48f7-97ac-28db8795217c"]),
                             "to_handle": "run:run_fuzz",
                             "subject": rng.choice([f"Re: {subj_can}", f"decisión: {q_id}"]),
                             "body": r_body,
@@ -844,7 +857,9 @@ class AdversarialTrazaTest(unittest.TestCase):
                 "atributos": {"session.id": "s1", "model": "claude-opus-5-5", "input_tokens": 10, "output_tokens": 5, "duration_ms": 500},
                 "valor": None, "trace_id": None, "span_id": None,
             }
-            (otel_dir / "2026-12-14.jsonl").write_text(json.dumps(ev) + "\n" + json.dumps(ev) + "\n", encoding="utf-8")
+            ruta = otel_dir / "2026-12-14.jsonl"
+            lineas = json.dumps(ev) + "\n" + json.dumps(ev) + "\n"
+            ruta.write_text(lineas, encoding="utf-8")
             msgs = [{
                 "id": "msg_alta", "run_id": "run_dup", "from_handle": "term_orq", "to_handle": "run:run_sup",
                 "subject": "alta: intent/fuzz/intent.md", "body": f"proyecto: {root}/fuzz · rama: feat/fuzz · run: run_dup",
@@ -855,6 +870,20 @@ class AdversarialTrazaTest(unittest.TestCase):
             spans = traza.construir_otlp_payload(m)["resourceSpans"][0]["scopeSpans"][0]["spans"]
             span_ids = [s["spanId"] for s in spans]
             self.assertEqual(len(span_ids), len(set(span_ids)))
+
+            # Una tercera solicitud con la misma hora pero distinto consumo llegó antes.
+            anterior = dict(ev, atributos=dict(ev["atributos"], input_tokens=12))
+            ruta.write_text(json.dumps(anterior) + "\n" + lineas, encoding="utf-8")
+            nuevo = self._correr_modelo(root, otel_dir, msgs, [], [])
+            nuevos_spans = traza.construir_otlp_payload(nuevo)["resourceSpans"][0]["scopeSpans"][0]["spans"]
+            tokens = {"key": genai.GEN_AI_USAGE_INPUT_TOKENS, "value": {"intValue": "10"}}
+            ids_originales = {s["spanId"] for s in spans if tokens in s["attributes"] and s["name"] == "chat"}
+            ids_reexportados = {
+                s["spanId"] for s in nuevos_spans if tokens in s["attributes"] and s["name"] == "chat"
+            }
+            self.assertEqual(len(ids_originales), 2)
+            self.assertEqual(ids_reexportados, ids_originales)
+            self.assertEqual(len({s["spanId"] for s in nuevos_spans}), len(nuevos_spans))
 
     @unittest.expectedFailure
     # riesgo aceptado: requiere datos corruptos.
@@ -952,7 +981,7 @@ class AdversarialTrazaTest(unittest.TestCase):
                     "recibido": "2026-12-14T10:01:00Z", "senal": "logs", "servicio": "claude-code",
                     "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq"},
                     "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:01:00Z", "fin": None,
-                    "atributos": {"session.id": "s1", "model": "claude-opus-5-5", "input_tokens": 100, "output_tokens": 25, "cost_usd": 0.01, "duration_ms": 500},
+                    "atributos": {"session.id": "s1", "model": "claude-opus-5-5", "input_tokens": 100, "output_tokens": 25, "cost_usd": 0.01, "duration_ms": 500, "attempt": 2},
                     "valor": None, "trace_id": None, "span_id": None,
                 }),
                 json.dumps({
@@ -969,6 +998,13 @@ class AdversarialTrazaTest(unittest.TestCase):
                     "atributos": {"session.id": "s1", "model": "claude-opus-5-5", "type": "output"},
                     "valor": 25, "trace_id": None, "span_id": None,
                 }),
+                json.dumps({
+                    "recibido": "2026-12-14T10:01:00Z", "senal": "metrics", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq"},
+                    "nombre": "claude_code.cost.usage", "inicio": "2026-12-14T10:01:00Z", "fin": "2026-12-14T10:01:00Z",
+                    "atributos": {"session.id": "s1", "model": "claude-opus-5-5", "attempt": 2},
+                    "valor": 0.01, "trace_id": None, "span_id": None,
+                }),
             ]) + "\n", encoding="utf-8")
             msgs = [{
                 "id": "msg_alta", "run_id": "run_sig", "from_handle": "term_orq", "to_handle": "run:run_sup",
@@ -981,6 +1017,11 @@ class AdversarialTrazaTest(unittest.TestCase):
             chat_spans = [s for s in spans if s["name"] == genai.GEN_AI_OPERACION_CHAT]
             self.assertEqual(len(chat_spans), 1)
             self.assertEqual(len({s["spanId"] for s in spans}), len(spans))
+            consumo = next(c for c in m["consumos"] if c["handle"] == "term_orq")
+            self.assertEqual(consumo["tokens_entrada"], 100)
+            self.assertEqual(consumo["tokens_salida"], 25)
+            self.assertEqual(consumo["costo_usd"], 0.01)
+            self.assertEqual(consumo["reintentos"], 1)
 
     def test_traza_ignora_telemetria_exportada_por_servicio_traza(self):
         with tempfile.TemporaryDirectory() as tmp:

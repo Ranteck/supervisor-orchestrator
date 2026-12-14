@@ -87,7 +87,7 @@ def span_id_para_registro(registro_id):
 
 
 def _parsear_fecha(valor, campo="timestamp"):
-    """Convierte ISO 8601, timestamp SQLite UTC o epoch ms a datetime UTC."""
+    """Convierte ISO 8601, timestamp SQLite UTC o epoch en segundos o ms a datetime UTC."""
     if valor is None or valor == "":
         return None
     if isinstance(valor, (int, float)) and not isinstance(valor, bool):
@@ -192,7 +192,7 @@ def _resolver_repo():
     return root, toplevel, supervisor, sup_terminal
 
 
-def _fases_git(root, intent_path, rama):
+def _fases_git(root, intent_path, rama, trace_id):
     """Detecta commits que pasan intent.md, spec.md o plan.md a 'Estado: aceptado'."""
     feature = _feature_de_intent(intent_path)
     base_dir = PurePosixPath("intent") / feature if feature else PurePosixPath("intent")
@@ -220,7 +220,7 @@ def _fases_git(root, intent_path, rama):
         "-p", "-U0", "--format=@@@COMMIT %H %aI %s", ref, "--", *rutas_buscar,
     ])
     if res.returncode != 0:
-        return []
+        raise TrazaError("leer fases git", "git_failed", "no se pudo consultar el historial", trace_id=trace_id)
 
     fases = {}
     commit_sha = None
@@ -517,9 +517,6 @@ def _consumo_por_participante(eventos):
             costo = estimado
             costo_tipo = "estimado"
 
-    banderas_reintento = [u["reintento"] for _, u in usos if u.get("reintento") is not None]
-    reintentos = sum(1 for flag in banderas_reintento if flag) if banderas_reintento else None
-
     return {
         "tiene_telemetria": True,
         "agente": agente,
@@ -529,7 +526,7 @@ def _consumo_por_participante(eventos):
         "costo_usd": costo,
         "costo_tipo": costo_tipo,
         "latencia_ms": _latencia(),
-        "reintentos": reintentos,
+        "reintentos": _sumar("reintento"),
     }
 
 
@@ -578,8 +575,6 @@ def _es_evidencia_denis(respuesta, sesion_handles):
     cuerpo = respuesta.get("body", "").strip()
     if asunto.startswith("decisión: "):
         if remitente in sesion_handles and cuerpo and cuerpo != "ya resuelta (panel)":
-            return True
-        if remitente == "term_panel":
             return True
     payload = _parsear_payload(respuesta.get("payload"))
     if payload.get("answeredBy") in ("user", "denis"):
@@ -814,7 +809,6 @@ def _construir_modelo_traza(slug_entrada):
 
     tasks_list = tasks or []
     workers_list = workers or []
-    live_handles = {row["handle"] for row in terminals if isinstance(row.get("handle"), str)}
 
     tasks_by_id = {row["id"]: row for row in tasks_list if isinstance(row.get("id"), str)}
     workers_by_dispatch = {row["dispatchId"]: row for row in workers_list if isinstance(row.get("dispatchId"), str)}
@@ -829,8 +823,6 @@ def _construir_modelo_traza(slug_entrada):
     handles_conocidos = set(sesion_handles) | worker_handles | {f"run:{run_id}"}
     dispatches_conocidos = {f"dispatch:{d}" for d in workers_by_dispatch}
 
-    # Consultar questions() de estado para validar estado de preguntas del run.
-    estado.questions(sup_messages, mail, registered, {}, {}, senders, live_handles, root.name)
     otros_orquestadores = _otros_orquestadores_de_identify(sup_messages, registered, senders, run_id, intent_path)
 
     # También detectar consultas sin tarea u otros orquestadores que hayan mandado mensajes al run.
@@ -878,7 +870,7 @@ def _construir_modelo_traza(slug_entrada):
     mensajes_run.sort(key=_orden_mensaje)
 
     # Fases desde git.
-    fases = _fases_git(root, intent_path, rama)
+    fases = _fases_git(root, intent_path, rama, trace_id)
 
     # Calcular ventana temporal base antes de leer telemetría.
     marcas_temporales = []
@@ -1288,7 +1280,7 @@ def _construir_modelo_traza(slug_entrada):
                 if posteriores:
                     reaccion_dt = min(posteriores)
             if reaccion_dt is None and dest_handle:
-                # Si el destinatario no tiene telemetría, usar su próxima acción en Orca o el fin como cota.
+                # Sin un evento posterior a la entrega, usar la próxima acción en Orca o el fin como cota.
                 acciones_orca = [
                     _parsear_fecha(m["created_at"]) for m in mensajes_run
                     if m["from_handle"] == dest_handle and _parsear_fecha(m["created_at"]) >= d_dt
@@ -1560,7 +1552,14 @@ def render_markdown(modelo):
             f" | {tin} | {tout} | {costo_txt} | {lat_txt} | {rei_txt} |"
         )
 
-    lines.extend(["", "## Cobertura", "### Participantes sin telemetría"])
+    lines.extend(["", "## Cobertura"])
+    if modelo["lineas_telemetria_invalidas"]:
+        lines.append(f"- Líneas de telemetría inválidas: {modelo['lineas_telemetria_invalidas']}")
+    if modelo["tasks_faltantes"]:
+        lines.append("- Tareas: sin datos (`run_not_found`)")
+    if modelo["workers_faltantes"]:
+        lines.append("- Workers: sin datos (`run_not_found`)")
+    lines.extend(["", "### Participantes sin telemetría"])
     if modelo["participantes_sin_telemetria"]:
         for p in modelo["participantes_sin_telemetria"]:
             lines.append(f"- `{p['handle']}` ({p['rol']} · {p['nombre']}) · sin datos de telemetría")
@@ -1595,7 +1594,7 @@ def _attr(clave, valor):
 
 
 def construir_otlp_payload(modelo):
-    """Construye el payload OTLP/HTTP JSON con IDs deterministas y sin datos sensibles."""
+    """Exporta sin prompts, respuestas ni cuerpos de mensajes. Incluye rutas de worktree y títulos de tareas."""
     trace_id = modelo["trace_id"]
     root_span_id = span_id_para_registro(f"intent:{modelo['run_id']}")
     spans = []
@@ -1683,8 +1682,8 @@ def construir_otlp_payload(modelo):
 
         # Spans chat por request de telemetría del participante (una sola señal, como _sumar).
         evs_uso = [
-            (ev_idx, ev, u)
-            for ev_idx, ev in enumerate(modelo["eventos_por_participante"].get(p["clave"], []))
+            (ev, u)
+            for ev in modelo["eventos_por_participante"].get(p["clave"], [])
             if (u := genai.uso(ev)) is not None
         ]
         senal_chat = None
@@ -1692,17 +1691,18 @@ def construir_otlp_payload(modelo):
             if any(
                 ev.get("senal") == cand
                 and (u.get("tokens_entrada") is not None or u.get("tokens_salida") is not None)
-                for _, ev, u in evs_uso
+                for ev, u in evs_uso
             ):
                 senal_chat = cand
                 break
         if senal_chat is None:
             for cand in ("logs", "traces", "metrics"):
-                if any(ev.get("senal") == cand for _, ev, _ in evs_uso):
+                if any(ev.get("senal") == cand for ev, _ in evs_uso):
                     senal_chat = cand
                     break
 
-        for ev_idx, ev, u in evs_uso:
+        ocurrencias = defaultdict(int)
+        for ev, u in evs_uso:
             if ev.get("senal") != senal_chat:
                 continue
             ev_fin = ev.get("_ts_fin") or ev["_ts"]
@@ -1714,10 +1714,16 @@ def construir_otlp_payload(modelo):
                 ev_ini = ev_fin
             if ev_fin < ev_ini:
                 ev_fin = ev_ini
-            chat_id = (
-                f"chat:{modelo['run_id']}:{p['clave']}:{senal_chat}:{ev_idx}:"
-                f"{_nanos_str(ev_fin)}:{ev.get('nombre') or ''}"
+            inicio_ns = _nanos_str(ev_ini)
+            fin_ns = _nanos_str(ev_fin)
+            identidad = json.dumps(
+                [inicio_ns, fin_ns, ev.get("servicio"), ev.get("nombre"), ev.get("atributos"),
+                 ev.get("valor"), ev.get("trace_id"), ev.get("span_id")],
+                sort_keys=True, separators=(",", ":"),
             )
+            # Solo las filas indistinguibles comparten el contador.
+            ocurrencias[identidad] += 1
+            chat_id = f"chat:{modelo['run_id']}:{p['clave']}:{senal_chat}:{ocurrencias[identidad]}:{identidad}"
             chat_attrs = [_attr(genai.GEN_AI_OPERATION_NAME, genai.GEN_AI_OPERACION_CHAT)]
             if u.get("agente"):
                 chat_attrs.append(_attr(genai.GEN_AI_PROVIDER_NAME, u["agente"]))
@@ -1733,8 +1739,8 @@ def construir_otlp_payload(modelo):
                 "parentSpanId": s_id,
                 "name": genai.GEN_AI_OPERACION_CHAT,
                 "kind": 3,
-                "startTimeUnixNano": _nanos_str(ev_ini),
-                "endTimeUnixNano": _nanos_str(ev_fin),
+                "startTimeUnixNano": inicio_ns,
+                "endTimeUnixNano": fin_ns,
                 "attributes": chat_attrs,
             })
 

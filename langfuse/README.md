@@ -62,7 +62,12 @@ cd "$(git rev-parse --show-toplevel)"
 ./supervisar/skills/supervisar/scripts/traza <slug> --exportar
 ```
 
-Si volvés a exportar el mismo intent, el `trace_id` y los `span_id` son deterministas y Langfuse no duplica el trace.
+El `trace_id` se mantiene al reexportar el mismo intent. Los spans `chat` conservan sus IDs si se agregan
+eventos y se mantiene la señal elegida para ese participante. Si cambia la señal elegida (por ejemplo,
+cuando llegan logs y antes solo había métricas), Langfuse puede conservar spans `chat` de ambas exportaciones.
+La primera reexportación desde una versión que numeraba los eventos también puede duplicar esos spans.
+
+El trace exporta rutas de worktree y títulos de tareas. Excluye prompts, respuestas y cuerpos de mensajes.
 
 ## 4. Bajar
 

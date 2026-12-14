@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -495,6 +496,126 @@ class TrazaTest(unittest.TestCase):
         self.assertEqual(ev_deg["outcome"], "degraded")
         self.assertEqual(ev_deg["code"], "partial_telemetry")
         self.assertEqual(ev_deg["invalid_telemetry_lines"], 1)
+
+    def test_exportar_sin_colector_registra_error_de_conexion(self):
+        with socket.socket() as sin_colector:
+            sin_colector.bind(("127.0.0.1", 0))
+            res = self._correr_traza(
+                "demo", "--exportar",
+                extra_env={"SUPERVISAR_OTEL_PORT": str(sin_colector.getsockname()[1])},
+            )
+        self.assertEqual(res.returncode, 1, res.stderr)
+        eventos = [json.loads(linea) for linea in res.stderr.splitlines()]
+        self.assertEqual(len(eventos), 2)
+        self.assertEqual(eventos[-1]["trace_id"], hashlib.sha256(b"orca-run:run_demo").hexdigest()[:32])
+        self.assertEqual(eventos[-1]["outcome"], "error")
+        self.assertEqual(eventos[-1]["code"], "export_connection_error")
+        self.assertEqual(eventos[-1]["operation"], "exportar colector")
+
+    def test_orca_inalcanzable_registra_error_de_lectura(self):
+        orca = self.bin_dir / "orca"
+        orca.write_text(
+            "#!/bin/sh\nprintf '%s\\n' "
+            """'{"ok":false,"id":"fix_offline","error":{"code":"daemon_unreachable"}}'\nexit 1\n""",
+            encoding="utf-8",
+        )
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertEqual(res.stdout, "")
+        evento = json.loads(res.stderr)
+        self.assertEqual(evento["trace_id"], "0" * 32)
+        self.assertEqual(evento["outcome"], "error")
+        self.assertEqual(evento["code"], "daemon_unreachable")
+        self.assertEqual(evento["operation"], "orca orchestration inbox")
+        self.assertEqual(evento["request_id"], "fix_offline")
+
+    def test_git_log_fallido_no_se_muestra_como_historial_vacio(self):
+        git = self.bin_dir / "git"
+        git.write_text(
+            f"#!{sys.executable}\nimport os, sys\n"
+            "if sys.argv[3:4] == ['log']:\n    sys.exit(128)\n"
+            f"os.execv({shutil.which('git')!r}, sys.argv)\n",
+            encoding="utf-8",
+        )
+        git.chmod(0o755)
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertEqual(res.stdout, "")
+        evento = json.loads(res.stderr)
+        self.assertEqual(evento["trace_id"], hashlib.sha256(b"orca-run:run_demo").hexdigest()[:32])
+        self.assertEqual(evento["outcome"], "error")
+        self.assertEqual(evento["code"], "git_failed")
+        self.assertEqual(evento["operation"], "leer fases git")
+
+    def test_cobertura_muestra_telemetria_invalida_y_fuentes_orca_faltantes(self):
+        for fuente in ("task-list", "worker-list"):
+            (self.fix_dir / f"{fuente}-run_demo.json").unlink()
+        with (self.otel_dir / "2026-12-14.jsonl").open("a", encoding="utf-8") as archivo:
+            archivo.write("{json-roto\n")
+
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        _, sep, cobertura = res.stdout.partition("## Cobertura")
+        self.assertTrue(sep)
+        self.assertIn("Líneas de telemetría inválidas: 1", cobertura)
+        self.assertIn("Tareas: sin datos (`run_not_found`)", cobertura)
+        self.assertIn("Workers: sin datos (`run_not_found`)", cobertura)
+
+    def test_decisiones_del_supervisor_y_marcas_del_panel_quedan_sin_atribuir(self):
+        inbox = self.fix_dir / "inbox.json"
+        datos = json.loads(inbox.read_text(encoding="utf-8"))
+        respuesta = next(m for m in datos["result"]["messages"] if m["id"] == "msg_re_1")
+        for handle, cuerpo in (
+            ("term_sup", "a"),
+            ("term_b8d6b48e-bbda-48f7-97ac-28db8795217c", "ya resuelta (panel)"),
+            ("term_orq_1", "ya resuelta (panel)"),
+            ("term_panel", "ya resuelta (panel)"),
+        ):
+            with self.subTest(handle=handle, cuerpo=cuerpo):
+                respuesta.update(
+                    from_handle=handle, body=cuerpo, subject="decisión: msg_q1",
+                    to_handle="run:run_sup", run_id="run_sup", thread_id=None,
+                )
+                inbox.write_text(json.dumps(datos), encoding="utf-8")
+                res = self._correr_traza("demo")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn(
+                    "`msg_re_1` | 2026-12-14T10:03:00Z | 2026-12-14T10:03:40Z | supervisor | sin atribuir | 2m 0s",
+                    res.stdout,
+                )
+
+    def test_worker_de_revision_aparece_con_rol_concilio(self):
+        ruta = self.fix_dir / "task-list-run_demo.json"
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        tarea = next(t for t in datos["result"]["tasks"] if t["id"] == "task_w1_impl")
+        for titulo in ("concilio del plan", "code-review del cambio", "revisión del parser"):
+            with self.subTest(titulo=titulo):
+                tarea["task_title"] = titulo
+                ruta.write_text(json.dumps(datos), encoding="utf-8")
+                res = self._correr_traza("demo")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("`term_w1` | concilio", res.stdout)
+
+    def test_consumo_abarca_dos_archivos_diarios(self):
+        inbox = self.fix_dir / "inbox.json"
+        datos = json.loads(inbox.read_text(encoding="utf-8"))
+        alta = next(m for m in datos["result"]["messages"] if m["id"] == "msg_alta_1")
+        alta.update(created_at="2026-12-13T23:58:00Z", delivered_at="2026-12-13T23:58:00Z")
+        inbox.write_text(json.dumps(datos), encoding="utf-8")
+
+        ruta = self.otel_dir / "2026-12-14.jsonl"
+        filas = ruta.read_text(encoding="utf-8").splitlines(keepends=True)
+        ruta.write_text("".join(filas[1:]), encoding="utf-8")
+        evento = json.loads(filas[0])
+        evento.update(inicio="2026-12-13T23:59:50Z", recibido="2026-12-13T23:59:50Z")
+        (self.otel_dir / "2026-12-13.jsonl").write_text(json.dumps(evento) + "\n", encoding="utf-8")
+
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(
+            "`term_orq_1` | orquestador | claude-code | claude-opus-5-5 | 730 | 155 | $0.0350 (medido)",
+            res.stdout,
+        )
 
     def test_reparto_precedencia_y_suma_exacta(self):
         traza = _cargar_traza()

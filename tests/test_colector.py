@@ -343,6 +343,58 @@ class ColectorTest(unittest.TestCase):
                 self.assertIn("code", evento)
             self.assertEqual(list(otel_dir.glob("*.jsonl")), [])
 
+    def test_atributo_numerico_nulo_no_descarta_el_lote(self):
+        atributos = [
+            {"key": "input_tokens", "value": {"intValue": None}},
+            {"key": "cost_usd", "value": {"doubleValue": None}},
+            {"key": "output_tokens", "value": {"intValue": 25}},
+        ]
+        payload = {
+            "resourceLogs": [{"scopeLogs": [{"logRecords": [
+                {"eventName": "claude_code.api_request", "attributes": atributos},
+                {"eventName": "claude_code.api_request", "attributes": [
+                    {"key": "input_tokens", "value": {"intValue": 100}},
+                ]},
+            ]}]}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            otel_dir = Path(tmp) / "otel"
+            proc, port, _ = self._iniciar_colector(otel_dir)
+            try:
+                status, body = self._post(port, "/v1/logs", json.dumps(payload).encode())
+            finally:
+                stderr = self._detener_colector(proc)
+            self.assertEqual(status, 200, body)
+            archivo, = otel_dir.glob("*.jsonl")
+            registros = [json.loads(linea) for linea in archivo.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual([r["atributos"] for r in registros], [{"output_tokens": 25}, {"input_tokens": 100}])
+            evento, = [e for e in map(json.loads, stderr.splitlines()) if e["event"] == "colector.ingest"]
+            self.assertRegex(evento["trace_id"], r"^[a-f0-9]{32}$")
+            self.assertEqual(evento["outcome"], "success")
+            self.assertEqual(evento["code"], "ok")
+            self.assertEqual(evento["registros"], 2)
+
+    def test_error_de_escritura_responde_500_y_registra_causa(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            otel_dir = Path(tmp) / "otel"
+            proc, port, _ = self._iniciar_colector(otel_dir)
+            try:
+                otel_dir.rmdir()
+                otel_dir.touch()
+                status, body = self._post(
+                    port, "/v1/logs", b'{"resourceLogs":[{"scopeLogs":[{"logRecords":[{}]}]}]}',
+                )
+            finally:
+                stderr = self._detener_colector(proc)
+            self.assertEqual(status, 500)
+            self.assertEqual(body["error"]["code"], "write_failed")
+            evento, = [e for e in map(json.loads, stderr.splitlines()) if e["event"] == "colector.ingest"]
+            self.assertRegex(evento["trace_id"], r"^[a-f0-9]{32}$")
+            self.assertEqual(evento["outcome"], "error")
+            self.assertEqual(evento["code"], "write_failed")
+            self.assertEqual(evento["status"], 500)
+            self.assertEqual(evento["error_type"], "FileExistsError")
+
     def test_arranque_falla_con_puerto_invalido_y_solo_loopback(self):
         colector = _cargar_colector()
         self.assertEqual(colector.HOST_LOOPBACK, "127.0.0.1")

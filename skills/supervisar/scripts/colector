@@ -126,9 +126,11 @@ def _desempaquetar_any_value(valor, field_path):
             raise ValidationError("invalid_payload", "boolValue inválido", field_path)
         return valor["boolValue"]
     if "intValue" in valor:
-        return _entero(valor["intValue"], f"{field_path}.intValue")
+        numero = valor["intValue"]
+        return _entero(numero, f"{field_path}.intValue") if numero is not None else None
     if "doubleValue" in valor:
-        return _numero(valor["doubleValue"], f"{field_path}.doubleValue")
+        numero = valor["doubleValue"]
+        return _numero(numero, f"{field_path}.doubleValue") if numero is not None else None
     if "arrayValue" in valor:
         arr = valor["arrayValue"]
         if not isinstance(arr, dict):
@@ -473,7 +475,8 @@ class ColectorHandler(BaseHTTPRequestHandler):
         extra = {"path": path, "status": status}
         if field_path:
             extra["field_paths"] = [field_path]
-        _log(logging.INFO, "colector.ingest", trace_id, "rejected", code, **extra)
+        nivel = logging.WARNING if status == 400 else logging.INFO
+        _log(nivel, "colector.ingest", trace_id, "rejected", code, **extra)
         self._responder_json(status, {"error": {"code": code, "message": message}})
 
     def _manejar_no_permitido(self, status, code, message):
@@ -613,7 +616,7 @@ def main(argv=None):
         "--dir",
         dest="otel_dir",
         default=os.environ.get("SUPERVISAR_OTEL_DIR", DIR_DEFECTO),
-        help="directorio de salida JSONL (default: $SUPERVISAR_OTEL_DIR)",
+        help=f"directorio de salida JSONL (default: $SUPERVISAR_OTEL_DIR o {DIR_DEFECTO})",
     )
     args = parser.parse_args(argv)
     startup_trace = uuid.uuid4().hex
