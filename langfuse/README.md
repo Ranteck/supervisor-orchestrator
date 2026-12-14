@@ -58,6 +58,7 @@ SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-...
 4. Exportá el trace de un intent hacia `/api/public/otel/v1/traces`:
 
 ```sh
+cd "$(git rev-parse --show-toplevel)"
 ./supervisar/skills/supervisar/scripts/traza <slug> --exportar
 ```
 
