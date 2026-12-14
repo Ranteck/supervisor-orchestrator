@@ -499,6 +499,220 @@ class TrazaTest(unittest.TestCase):
         self.assertEqual(rep["quieto_avisado"], 10)
         self.assertEqual(rep["sin_causa"], 10)
 
+    def test_reintentos_agrupa_dispatches_por_tarea_en_un_participante(self):
+        inbox_path = self.fix_dir / "inbox.json"
+        inbox_data = json.loads(inbox_path.read_text(encoding="utf-8"))
+        inbox_data["result"]["messages"] = [
+            {
+                "id": "msg_cierre_r",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "cierre: intent/demo/intent.md",
+                "body": "resultado: terminado · abc1234",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:08:00Z",
+                "delivered_at": "2026-12-14T10:08:00Z",
+            },
+            {
+                "id": "msg_wd_r2",
+                "run_id": "run_demo",
+                "from_handle": "term_r2_agy",
+                "to_handle": "run:run_demo",
+                "subject": "Worker done: retry",
+                "body": "Listo.",
+                "type": "worker_done",
+                "thread_id": None,
+                "payload": json.dumps({"taskId": "task_retry", "dispatchId": "ctx_r2", "outcome": "succeeded"}),
+                "read": 1,
+                "created_at": "2026-12-14T10:07:00Z",
+                "delivered_at": "2026-12-14T10:07:00Z",
+            },
+            {
+                "id": "msg_limit_r1",
+                "run_id": "run_demo",
+                "from_handle": "term_r1_codex",
+                "to_handle": "run:run_demo",
+                "subject": "Worker hit its usage limit",
+                "body": "Codex hit its usage limit.",
+                "type": "escalation",
+                "thread_id": None,
+                "payload": json.dumps({"taskId": "task_retry", "dispatchId": "ctx_r1", "agent": "codex", "stopReason": "errored"}),
+                "read": 1,
+                "created_at": "2026-12-14T10:05:30Z",
+                "delivered_at": "2026-12-14T10:05:30Z",
+            },
+            {
+                "id": "msg_alta_r",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "alta: intent/demo/intent.md",
+                "body": "proyecto: $REPO/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:00:00Z",
+                "delivered_at": "2026-12-14T10:00:00Z",
+            },
+        ]
+        inbox_path.write_text(json.dumps(inbox_data), encoding="utf-8")
+
+        (self.fix_dir / "task-list-run_demo.json").write_text(json.dumps({
+            "id": "t", "ok": True,
+            "result": {"tasks": [
+                {
+                    "id": "task_retry", "run_id": "run_demo", "parent_id": None,
+                    "task_title": "impl paso 1: retry", "status": "completed",
+                    "result": json.dumps({"completedBy": "term_r2_agy", "outcome": "succeeded"}),
+                    "created_at": "2026-12-14 10:05:00", "completed_at": "2026-12-14T10:07:00Z",
+                },
+                {
+                    "id": "task_retry_inbox", "run_id": "run_demo", "parent_id": None,
+                    "task_title": "impl paso 2: retry sin provider", "status": "completed",
+                    "result": json.dumps({"completedBy": "term_r4_agy", "outcome": "succeeded"}),
+                    "created_at": "2026-12-14 10:05:10", "completed_at": "2026-12-14T10:07:30Z",
+                },
+            ]},
+        }), encoding="utf-8")
+
+        (self.fix_dir / "worker-list-run_demo.json").write_text(json.dumps({
+            "id": "w", "ok": True,
+            "result": {"workers": [
+                {
+                    "dispatchId": "ctx_r2", "taskId": "task_retry", "runId": "run_demo",
+                    "workerState": "succeeded", "dispatchStatus": "completed",
+                    "agentTerminalHandle": "term_r2_agy", "terminalState": "released",
+                    "resource": {"worktreeId": f"repo::{self.repo}/demo-w1", "releaseCompletedAt": "2026-12-14 10:07:01"},
+                    "projection": {"provider": {"id": "antigravity", "model": "gemini-4-hydrogen-high"}, "outcome": "succeeded"},
+                },
+                {
+                    "dispatchId": "ctx_r1", "taskId": "task_retry", "runId": "run_demo",
+                    "workerState": "stopped", "dispatchStatus": "failed",
+                    "agentTerminalHandle": "term_r1_codex", "terminalState": "retained",
+                    "resource": {"worktreeId": f"repo::{self.repo}/demo-w1"},
+                    "projection": {"provider": {"id": "codex", "model": "gpt-6.2-sol"}, "outcome": "stopped"},
+                },
+                {
+                    "dispatchId": "ctx_r4", "taskId": "task_retry_inbox", "runId": "run_demo",
+                    "workerState": "succeeded", "dispatchStatus": "completed",
+                    "agentTerminalHandle": "term_r4_agy", "terminalState": "released",
+                    "resource": {"worktreeId": f"repo::{self.repo}/demo-w2", "releaseCompletedAt": "2026-12-14 10:07:31"},
+                    "projection": {"provider": None, "outcome": "succeeded"},
+                },
+                {
+                    "dispatchId": "ctx_r3", "taskId": "task_retry_inbox", "runId": "run_demo",
+                    "workerState": "stopped", "dispatchStatus": "failed",
+                    "agentTerminalHandle": "term_r3_unknown", "terminalState": "retained",
+                    "resource": {"worktreeId": f"repo::{self.repo}/demo-w2"},
+                    "projection": {"provider": None, "outcome": "stopped"},
+                },
+            ]},
+        }), encoding="utf-8")
+        (self.otel_dir / "2026-12-14.jsonl").write_text("", encoding="utf-8")
+
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = res.stdout
+
+        # Un solo participante por tarea con el dispatch que la terminó.
+        self.assertIn("`term_r2_agy` | worker | antigravity / gemini-4-hydrogen-high", out)
+        self.assertNotIn("term_r1_codex", out)
+        self.assertEqual(out.count("worker `impl paso 1: retry`"), 1)
+        self.assertIn("1 (codex: stopped)", out)
+
+        self.assertIn("`term_r4_agy` | worker", out)
+        self.assertNotIn("term_r3_unknown", out)
+        self.assertEqual(out.count("worker `impl paso 2: retry sin provider`"), 1)
+        self.assertIn("1 (sin datos: stopped)", out)
+
+    def test_otro_orquestador_con_alta_en_supervisor_no_cuenta_como_consulta(self):
+        inbox_path = self.fix_dir / "inbox.json"
+        inbox_data = json.loads(inbox_path.read_text(encoding="utf-8"))
+        inbox_data["result"]["messages"] = [
+            {
+                "id": "msg_cierre_o",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "cierre: intent/demo/intent.md",
+                "body": "resultado: terminado · abc1234",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:08:00Z",
+                "delivered_at": "2026-12-14T10:08:00Z",
+            },
+            {
+                "id": "msg_coord_otro",
+                "run_id": "run_otro",
+                "from_handle": "term_otro_orq",
+                "to_handle": "run:run_demo",
+                "subject": "coordinación: otro y demo",
+                "body": "Aviso de coordinación.",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:03:00Z",
+                "delivered_at": "2026-12-14T10:03:00Z",
+            },
+            {
+                "id": "msg_consulta_real",
+                "run_id": "run_demo",
+                "from_handle": "term_consulta_real",
+                "to_handle": "run:run_demo",
+                "subject": "8.4: diseño listo",
+                "body": "Respuesta.",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:02:00Z",
+                "delivered_at": "2026-12-14T10:02:00Z",
+            },
+            {
+                "id": "msg_alta_otro",
+                "run_id": "run_otro",
+                "from_handle": "term_otro_orq",
+                "to_handle": "run:run_sup",
+                "subject": "alta: intent/otro/intent.md",
+                "body": "proyecto: $REPO/otro · rama: feat/otro · run: run_otro · perfil: claude-personal",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:01:00Z",
+                "delivered_at": "2026-12-14T10:01:00Z",
+            },
+            {
+                "id": "msg_alta_demo",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "alta: intent/demo/intent.md",
+                "body": "proyecto: $REPO/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:00:00Z",
+                "delivered_at": "2026-12-14T10:00:00Z",
+            },
+        ]
+        inbox_path.write_text(json.dumps(inbox_data), encoding="utf-8")
+        (self.fix_dir / "task-list-run_demo.json").write_text(json.dumps({"id": "t", "ok": True, "result": {"tasks": []}}), encoding="utf-8")
+        (self.fix_dir / "worker-list-run_demo.json").write_text(json.dumps({"id": "w", "ok": True, "result": {"workers": []}}), encoding="utf-8")
+        (self.otel_dir / "2026-12-14.jsonl").write_text("", encoding="utf-8")
+
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = res.stdout
+
+        self.assertIn("`term_otro_orq` | otro orquestador", out)
+        self.assertIn("intent/otro/intent.md", out)
+        self.assertNotIn("`term_otro_orq` | consulta", out)
+        self.assertNotIn("consulta term_otro_orq", out)
+        self.assertIn("`term_consulta_real` | consulta", out)
+
 
 if __name__ == "__main__":
     unittest.main()
