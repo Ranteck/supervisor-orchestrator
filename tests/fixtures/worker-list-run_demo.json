@@ -1,0 +1,60 @@
+{
+  "id": "fixture-workers",
+  "ok": true,
+  "result": {
+    "workers": [
+      {
+        "dispatchId": "ctx_w1",
+        "taskId": "task_w1_impl",
+        "runId": "run_demo",
+        "workerState": "succeeded",
+        "dispatchStatus": "completed",
+        "agentTerminalHandle": "term_w1",
+        "terminalState": "released",
+        "coordinatedFrom": null,
+        "resource": {
+          "id": "wtr_w1",
+          "ownershipState": "released",
+          "releaseState": "released",
+          "retainedReason": null,
+          "terminalHandle": "term_w1",
+          "worktreeId": "repo123::$REPO/demo-w1",
+          "releaseRequestedAt": "2026-12-14 10:07:02",
+          "releaseCompletedAt": "2026-12-14 10:07:02"
+        },
+        "projection": {
+          "id": "ctx_w1",
+          "dispatchId": "ctx_w1",
+          "taskId": "task_w1_impl",
+          "runId": "run_demo",
+          "role": "worker",
+          "parent": {
+            "taskId": "task_paso_1"
+          },
+          "provider": {
+            "id": "antigravity",
+            "model": "gemini-4-hydrogen-high"
+          },
+          "workspace": {
+            "id": "repo123::$REPO/demo-w1",
+            "kind": "folder_or_worktree"
+          },
+          "outcome": "succeeded"
+        }
+      }
+    ],
+    "counts": {
+      "released": 1
+    },
+    "page": {
+      "limit": 100,
+      "total": 1,
+      "hasMore": false,
+      "nextCursor": null
+    },
+    "scope": {
+      "run": "run_demo",
+      "source": "flag"
+    }
+  }
+}
