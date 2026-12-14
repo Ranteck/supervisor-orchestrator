@@ -9,6 +9,7 @@ PROVEEDOR_ANTHROPIC = "anthropic"
 PROVEEDOR_OPENAI = "openai"
 PROVEEDOR_CLAUDE_CODE = "claude-code"
 PROVEEDOR_CODEX = "codex"
+PREFIJOS_BODY_LOG = ("claude_code.", "codex.")
 PROVEEDORES = frozenset({
     PROVEEDOR_ANTHROPIC,
     PROVEEDOR_OPENAI,

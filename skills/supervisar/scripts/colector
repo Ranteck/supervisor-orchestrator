@@ -37,7 +37,6 @@ RUTAS_SENAL = {
 
 _IDENTIFICADOR_EVENTO_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$")
 _IDENTIFICADOR_NOMBRE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./:-]{0,127}$")
-_PREFIJOS_BODY_LOG = ("claude_code.", "codex.")
 _ENTERO_RE = re.compile(r"^[+-]?\d+$")
 _HEX_16_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _HEX_8_RE = re.compile(r"^[0-9a-fA-F]{16}$")
@@ -195,7 +194,7 @@ def _nombre_log(record, raw_attrs):
     body = record.get("body")
     body_texto = body.get("stringValue") if isinstance(body, dict) else None
     candidatos = [raw_attrs.get("event.name"), record.get("eventName")]
-    if isinstance(body_texto, str) and body_texto.startswith(_PREFIJOS_BODY_LOG):
+    if isinstance(body_texto, str) and body_texto.startswith(genai.PREFIJOS_BODY_LOG):
         candidatos.append(body_texto)
     for candidato in candidatos:
         if isinstance(candidato, str) and _IDENTIFICADOR_EVENTO_RE.fullmatch(candidato):

@@ -300,6 +300,8 @@ class GenAITest(unittest.TestCase):
     def test_req8_nombres_gen_ai_y_proveedor_viven_solo_en_genai(self):
         prohibidos = (
             "gen_ai.",
+            "claude_code.",
+            "codex.",
             '"anthropic"',
             "'anthropic'",
             '"openai"',
