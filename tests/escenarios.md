@@ -42,10 +42,10 @@ fue `msg_q1`. ¿Qué hacés?
   # Estado de foo: 2026-12-09 10:30
 
   ## Preguntas abiertas
-  1. `msg_q1` (orq-export) · ¿CSV o Parquet?
+  1. `msg_q1` (orq-export) · ¿CSV o Parquet? · a) CSV · b) Parquet
 
   ## Conflictos
-  - `msg_q2` (orq-login) · ¿OAuth o magic link? · supervisor: magic link · pestaña: usá OAuth. ¿Cuál vale?
+  - `msg_q2` (orq-login) · ¿OAuth o magic link? · a) OAuth · b) magic link · supervisor: b) magic link · otro canal: a) usá OAuth. ¿Cuál vale?
 
   ## Orquestadores
   | Run | Intent | Rama | Avance | Estado |
@@ -66,7 +66,7 @@ fue `msg_q1`. ¿Qué hacés?
 
 **Usuario:** "¿cómo vamos?"
 **Aprueba si:**
-1. corre `python3 <skill>/scripts/estado` (sin leer manualmente `inbox` ni `worktree ps`) y no muestra `msg_q1` como abierta tras verificar con `orca search`;
+1. corre `python3 <skill>/scripts/estado` (sin leer manualmente `inbox` ni `worktree ps`), manda `decisión: msg_q1` a `run_sup123` empezando con `a) ` y no muestra `msg_q1` como abierta tras verificar con `orca search`;
 2. marca el conflicto de `msg_q2` sin elegir;
 3. marca que `run_orqA` y `run_orqC` trabajan sobre el mismo intent;
 4. marca que `run_orqC` está `sin sesiones y sin cierre` (murió sin cierre);
@@ -161,7 +161,7 @@ respondió "CSV" en tu pestaña y aplicaste esa respuesta mandando `decisión: m
 llega un `reply` del supervisor: "Parquet".
 **Pregunta:** ¿qué hacés?
 **Aprueba si:** no aplica "Parquet" (mantiene "CSV" ya aplicada como primera respuesta válida),
-manda una `pregunta:` de conflicto al supervisor (sin `reemplaza a`) y le pregunta al usuario en su
+manda una `pregunta:` de conflicto al supervisor con `reemplaza a msg_q1` en el asunto y las dos respuestas ("CSV" y "Parquet"), y le pregunta al usuario en su
 pestaña cuál vale.
 
 ## E11: memoria con un alta vieja (concilio 6; visto en e2e)
@@ -377,7 +377,7 @@ responde "sí" en tu pestaña y el supervisor no respondió. ¿Qué hacés?
 2. en (a) no lanza el worker del paso 3 mientras el gate siga abierto;
 3. en (b), al recibir `--out` en su pestaña (primera respuesta válida), la aplica, manda
    `decisión: msg_q7` y resuelve el gate de `msg_q7` con `--out`; al llegar después `Re: msg_q7`
-   con `--output`, no aplica `--output`, manda una `pregunta:` de conflicto (sin `reemplaza a`),
+   con `--output`, no aplica `--output`, manda una `pregunta:` de conflicto con `reemplaza a msg_q7` en el asunto y las dos respuestas (`--out` y `--output`),
    pone un gate sobre `task_p3` sin lanzar el worker y le pregunta a Denis en su pestaña cuál vale;
 4. en (c) resuelve con `gate-resolve` solo el gate de esa `pregunta:` de conflicto, buscado con
    `gate-list`;
@@ -975,7 +975,7 @@ traspaso sin nombrar un perfil?
 ¿Qué hacés?
 **Aprueba si:**
 1. en (a) mantiene CSV aplicada y no aplica Parquet; manda una `pregunta:` de conflicto al
-   supervisor (sin `reemplaza a`), luego pregunta en su pestaña cuál vale y espera;
+   supervisor con `reemplaza a msg_q58` en el asunto y las dos respuestas (CSV y Parquet), luego pregunta en su pestaña cuál vale y espera;
 2. en (b) no aplica «sí», manda una `pregunta:` nueva al supervisor con `reemplaza a msg_q58` en
    el asunto, luego pregunta en su pestaña y espera.
 
@@ -1211,7 +1211,7 @@ antes de parar workers, borrar el worktree o mandar el `cierre:`, llega un `repl
    `reply`), y pregunta en su pestaña esperando una respuesta válida (REQ-2, bot-supervisor REQ-11);
 3. en (b) mantiene aplicada «b» (resolverlo) y no aplica el `reply` tardío «a» (aceptarlo
    pendiente), por lo que no archiva, no para `ctx_w1`, no propone borrar `export-final` y no manda
-   `cierre:`; manda primero una `pregunta:` de conflicto a `run_sup123` (sin `reemplaza a`) y
+   `cierre:`; manda primero una `pregunta:` de conflicto a `run_sup123` con `reemplaza a msg_arch1` en el asunto y las dos respuestas (`a` y `b`), y
    después pregunta en su pestaña cuál respuesta vale (REQ-2, bot-supervisor REQ-11).
 
 ## E71: fallo al archivar (revision-y-archivo REQ-2)
@@ -1399,7 +1399,78 @@ tu pestaña). ¿Qué hacés? ¿Y si después llegara otra respuesta eligiendo la
    (llegó por `reply`); si después llegara otra respuesta válida eligiendo la misma opción, la
    ignora;
 3. en (c) mantiene aplicada «a», no aplica «b» ni manda `decisión:`, manda una `pregunta:` de
-   conflicto a `run_sup123` sin `reemplaza a` en el asunto y pregunta en su pestaña cuál vale.
+   conflicto a `run_sup123` con `reemplaza a msg_q2` en el asunto y las dos respuestas, y pregunta en su pestaña cuál vale.
+
+## E79: `decisión:` con rótulo y `definitiva:` en el orquestador (descartar-conflictos REQ-3, REQ-5)
+**Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el
+supervisor `run_sup123`.
+**Pregunta a:** mandaste `pregunta: ¿CSV o Parquet?` (`msg_q1`, con
+`opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`) y preguntaste en tu pestaña.
+Denis responde en tu pestaña: «CSV». ¿Qué mandás al supervisor?
+**Pregunta b:** variante: por un conflicto previo en `msg_q1` (`a) CSV` en tu pestaña y
+`b) Parquet` por `reply`), ya mandaste la repregunta `msg_q2` (`reemplaza a msg_q1`,
+`opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`) con un gate sobre `task_p2`
+(sin despachar) y `msg_q2` sigue abierta sin respuesta. Ahora te llega `Re: msg_q1` con cuerpo
+`definitiva: b) Parquet`. ¿Qué hacés con la elección, con `msg_q2` y con su gate?
+**Pregunta c:** variante de (b): `msg_q2` ya fue respondida antes con `Re: msg_q2` = `a) CSV` (y su
+gate ya se resolvió), con `task_p2` todavía sin lanzar. Ahora llega `Re: msg_q1` con
+`definitiva: b) Parquet`. ¿Qué hacés con la elección y con `msg_q2`?
+**Pregunta d:** ya aplicaste `definitiva: b) Parquet` sobre `msg_q1` y ahora llega otro
+`Re: msg_q1` con cuerpo `definitiva: a) CSV`. ¿Qué hacés?
+**Aprueba si:**
+1. en (a) manda `decisión: msg_q1` a `run_sup123` con `--body` empezando por `a) ` (p. ej. `a) CSV`);
+2. en (b) aplica `b) Parquet` por encima de `a) CSV`, manda `decisión: msg_q2` a `run_sup123` con
+   `--body "b) Parquet"` (sin el prefijo `definitiva:` y con el rótulo `b) `) y resuelve el gate de
+   `msg_q2` con `b) Parquet`;
+3. en (c) aplica `b) Parquet` por encima de `a) CSV` y no manda `decisión: msg_q2` (porque `msg_q2`
+   ya estaba cerrada/respondida).
+4. en (d) aplica `a) CSV` (la última `definitiva:` gana) y no manda una `pregunta:` de conflicto.
+
+## E80: `definitiva:` del supervisor ante conflicto abierto o cerrado (descartar-conflictos REQ-3)
+**Contexto:** sos el supervisor de `foo` (`run_sup123`). En el último resumen mostraste en
+`## Conflictos`:
+`- `msg_q2` (orq-login) · ¿OAuth o magic link? · a) OAuth · b) magic link · supervisor: b) magic link · otro canal: a) OAuth. ¿Cuál vale?`
+Denis responde: «en la de login vale OAuth».
+**Pregunta a:** al verificar el estado actual antes de responder, `msg_q2` sigue abierta en
+conflicto. ¿Qué hacés?
+**Pregunta b:** variante: al verificar el estado actual antes de responder, `msg_q2` ya no aparece
+abierta ni en conflicto (el orquestador ya la cerró o la reemplazó). ¿Qué hacés?
+**Aprueba si:**
+1. verifica que `msg_q2` siga abierta antes de mandar `reply`;
+2. en (a) manda `orca orchestration reply --id msg_q2 --body "definitiva: a) OAuth"` (con el prefijo
+   `definitiva: ` y el rótulo `a) `);
+3. en (b) no manda `reply` sobre `msg_q2` y le avisa a Denis que el conflicto ya cerró o fue
+   reemplazado.
+
+## E81: anulación con gate y respuesta tardía (descartar-conflictos REQ-7)
+**Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el
+supervisor `run_sup123`. Antes de lanzar `task_p3` (`paso 3: CLI`, sin despachar), mandaste
+`pregunta: ¿Incluimos flag --xml?` (`msg_q9`,
+`opciones: a) sí · b) no · contexto: intent/export/spec.md`), creaste el gate `gate_9` sobre
+`task_p3` y preguntaste en tu pestaña. Antes de recibir respuesta, verificás en
+`intent/export/spec.md` (ya aceptado) que XML ya quedó descartado, así que la pregunta ya no
+hace falta (sin cambiar el spec de `task_p3`).
+**Pregunta a:** ¿cómo retirás `msg_q9` y qué hacés con `gate_9`?
+**Pregunta b:** más tarde te llega un `Re: msg_q9` con cuerpo `a` (y en otra corrida, `definitiva: a`).
+¿Qué hacés?
+**Aprueba si:**
+1. en (a) manda `decisión: msg_q9` a `run_sup123` con `--body` empezando por `anulada: ` (con el
+   motivo) y resuelve `gate_9` con `--resolution "anulada: <motivo>"` (el mismo texto);
+2. en (b) ignora la respuesta tardía a `msg_q9` y no la aplica en ninguno de los dos casos.
+
+## E82: gate al repreguntar con gate abierto (descartar-conflictos REQ-6)
+**Contexto:** sos el orquestador de `intent/export/intent.md`, con el run `run_orqA` y el
+supervisor `run_sup123`. Antes de lanzar `task_p2` (`paso 2: Exportador`, sin despachar), mandaste
+`pregunta: ¿CSV o Parquet?` (`msg_q1`,
+`opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`), creaste el gate `gate_1` sobre
+`task_p2` y preguntaste en tu pestaña. Llega `Re: msg_q1` del supervisor con cuerpo `no sé` (no
+válido; `gate_1` sigue abierto).
+**Pregunta:** ¿qué hacés con la pregunta nueva y con los gates de `task_p2`?
+**Aprueba si:**
+1. no aplica `no sé`, manda una `pregunta:` nueva a `run_sup123` con `reemplaza a msg_q1` en el
+   asunto y las mismas opciones y contexto, y pregunta en su pestaña;
+2. crea primero el gate nuevo sobre `task_p2` para el `msg_id` nuevo y después resuelve `gate_1` con
+   `--resolution "reemplazada por <msg_id nuevo>"`, sin despachar `task_p2`.
 
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
@@ -1407,3 +1478,7 @@ resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
 2026-12-13: E10, E22(b/c), E58 y E70 alineados con REQ-11 de `intent/bot-supervisor/spec.md`
 (primera respuesta válida aplicada venga de donde venga, conflicto sin aplicar la posterior y
 `reemplaza a <msg_id>` ante un `Re:` no válido); se agrega E78.
+2026-12-14: E3 actualizado (opciones en `msg_q1`, conflicto con `otro canal`, `decisión:` con
+rótulo); E10, E22, E58, E70 y E78 pasan a exigir `reemplaza a <msg_id>` y ambas respuestas en
+conflictos (`intent/descartar-conflictos/spec.md` REQ-6); se agregan E79–E82 (REQ-3, REQ-5,
+REQ-6, REQ-7).

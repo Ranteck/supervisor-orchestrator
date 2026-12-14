@@ -274,7 +274,7 @@ class EstadoTest(unittest.TestCase):
                           orchestrator="orq-export", created_at=fixture_stamp("12:05:00"),
                           question="¿Lo aprobás?", options=[], options_text="", recommended=None,
                           context="", terminal=None,
-                          supervisor_answers=["Sí"], tab_answers=["No"]),
+                          answers=[dict(text="No", origin="tab"), dict(text="Sí", origin="other")]),
                  ]),
             dict(run="run_legacy", intent="intent/legacy/intent.md", msg_id="msg_alta_6",
                  created_at=fixture_stamp("12:06:00"),
@@ -554,9 +554,55 @@ class EstadoTest(unittest.TestCase):
             ("Re: ¿Qué formato?", "A) sí"), ("decisión: msg_oldest", "b"),
         )
         conflict = next(row for row in report["conflicts"] if row["msg_id"] == "msg_oldest")
-        self.assertEqual(conflict["supervisor_answers"], ["a"])
-        self.assertEqual(conflict["tab_answers"], ["b"])
+        self.assertEqual(conflict["answers"], [
+            {"text": "a", "origin": "other"},
+            {"text": "b", "origin": "tab"},
+        ])
+        self.assertNotIn("supervisor_answers", conflict)
+        self.assertNotIn("tab_answers", conflict)
         self.assertNotIn("msg_oldest", report["closed_questions"])
+
+    def test_conflicto_distingue_origen_en_orden_de_llegada_y_en_markdown(self):
+        fixtures = self.local_fixtures()
+        self.set_body(fixtures, "msg_oldest", "opciones: a) sí · b) no · c) tal vez")
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        payload["result"]["messages"].extend([
+            dict(id="msg_ans_1", created_at="2026-01-02T12:20:01Z",
+                 subject="Re: ¿Qué formato?", body="b) no", from_handle="term_other", thread_id="msg_oldest"),
+            dict(id="msg_ans_2", created_at="2026-01-02T12:20:02Z",
+                 subject="Re: ¿Qué formato?", body="a) sí", from_handle="term_sup", thread_id="msg_oldest"),
+            dict(id="msg_ans_3", created_at="2026-01-02T12:20:03Z",
+                 subject="decisión: msg_oldest", body="c) tal vez", from_handle="term_new"),
+        ])
+        inbox.write_text(json.dumps(payload))
+
+        terminal_file = self.repo / ".git/supervisar/terminal"
+        terminal_file.write_text("term_sup\n")
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        conflict = next(row for row in json.loads(output.stdout)["conflicts"] if row["msg_id"] == "msg_oldest")
+        self.assertEqual(conflict["answers"], [
+            {"text": "b) no", "origin": "other"},
+            {"text": "a) sí", "origin": "supervisor"},
+            {"text": "c) tal vez", "origin": "tab"},
+        ])
+        md = self.estado()
+        self.assertEqual(md.returncode, 0, md.stderr)
+        self.assertIn("otro canal: b) no · supervisor: a) sí · pestaña: c) tal vez. ¿Cuál vale?", md.stdout)
+
+        terminal_file.unlink()
+        output_no_term = self.estado("--json")
+        self.assertEqual(output_no_term.returncode, 0, output_no_term.stderr)
+        conflict_no_term = next(row for row in json.loads(output_no_term.stdout)["conflicts"] if row["msg_id"] == "msg_oldest")
+        self.assertEqual(conflict_no_term["answers"], [
+            {"text": "b) no", "origin": "other"},
+            {"text": "a) sí", "origin": "other"},
+            {"text": "c) tal vez", "origin": "tab"},
+        ])
+        md_no_term = self.estado()
+        self.assertEqual(md_no_term.returncode, 0, md_no_term.stderr)
+        self.assertIn("otro canal: b) no · otro canal: a) sí · pestaña: c) tal vez. ¿Cuál vale?", md_no_term.stdout)
 
     def test_sin_opciones_cualquier_texto_vale(self):
         report = self.answers_to_oldest("", ("Re: ¿Qué formato?", "Dale, exportá los dos"))
@@ -762,3 +808,165 @@ class EstadoTest(unittest.TestCase):
         report = json.loads(output.stdout)
         self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
         self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a) CSV"]})
+
+    def test_conflicto_con_marca_de_panel_cierra_resolved_sin_respuestas(self):
+        report = self.answers_to_oldest(
+            "opciones: a) sí · b) no",
+            ("Re: ¿Qué formato?", "a) sí"),
+            ("decisión: msg_oldest", "b) no"),
+            ("decisión: msg_oldest", "ya resuelta (panel)"),
+        )
+        self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "resolved", "answers": []})
+        self.assertNotIn("msg_oldest", self.estado().stdout)
+
+    def test_definitiva_cierra_answered_con_la_ultima_e_ignora_vacia(self):
+        with self.subTest("tras_conflicto_y_marca_y_texto_libre"):
+            report = self.answers_to_oldest(
+                "opciones: a) sí · b) no",
+                ("Re: ¿Qué formato?", "a) sí"),
+                ("decisión: msg_oldest", "b) no"),
+                ("decisión: msg_oldest", "ya resuelta (panel)"),
+                ("Re: ¿Qué formato?", "definitiva: b) no"),
+            )
+            self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
+            self.assertEqual(report["closed_questions"]["msg_oldest"],
+                             {"reason": "answered", "answers": ["b) no"]})
+
+            self.setUp()
+            free_text = self.answers_to_oldest(
+                "opciones: a) sí · b) no",
+                ("Re: ¿Qué formato?", "definitiva: pará"),
+            )
+            self.assertEqual(free_text["closed_questions"]["msg_oldest"],
+                             {"reason": "answered", "answers": ["pará"]})
+
+        with self.subTest("dos_definitivas_con_entrada_invertida_vale_la_ultima_por_fecha"):
+            self.setUp()
+            fixtures = self.local_fixtures()
+            self.set_body(fixtures, "msg_oldest", "opciones: a) sí · b) no")
+            inbox = fixtures / "orchestration-inbox-run_sup.json"
+            payload = json.loads(inbox.read_text())
+            payload["result"]["messages"].extend([
+                dict(id="msg_def_later", created_at="2026-01-02T12:20:05Z",
+                     subject="Re: ¿Qué formato?", body="Definitiva:b) no",
+                     from_handle="term_sup", thread_id="msg_oldest"),
+                dict(id="msg_def_earlier", created_at="2026-01-02T12:20:01Z",
+                     subject="Re: ¿Qué formato?", body="definitiva: a) sí",
+                     from_handle="term_panel", thread_id="msg_oldest"),
+                dict(id="msg_def_empty_late", created_at="2026-01-02T12:20:09Z",
+                     subject="Re: ¿Qué formato?", body="definitiva:   ",
+                     from_handle="term_panel", thread_id="msg_oldest"),
+            ])
+            inbox.write_text(json.dumps(payload))
+            output = self.estado("--json")
+            self.assertEqual(output.returncode, 0, output.stderr)
+            report = json.loads(output.stdout)
+            self.assertEqual(report["closed_questions"]["msg_oldest"],
+                             {"reason": "answered", "answers": ["b) no"]})
+
+        for options in ("opciones: a) sí · b) no", ""):
+            with self.subTest(empty_only=options):
+                self.setUp()
+                report = self.answers_to_oldest(options, ("Re: ¿Qué formato?", "definitiva: "))
+                self.assertIn("msg_oldest", {row["msg_id"] for row in report["questions"]})
+                self.assertNotIn("msg_oldest", report["closed_questions"])
+
+    def test_definitiva_en_una_decision_no_cuenta_y_sigue_el_conflicto(self):
+        report = self.answers_to_oldest(
+            "opciones: a) sí · b) no",
+            ("Re: ¿Qué formato?", "a"),
+            ("decisión: msg_oldest", "definitiva: b) no"),
+        )
+        self.assertIn("msg_oldest", {row["msg_id"] for row in report["conflicts"]})
+        self.assertNotIn("msg_oldest", report["closed_questions"])
+
+    def test_re_con_separador_y_decision_con_mismo_rotulo_cierra_y_otro_rotulo_conflicto(self):
+        with self.subTest("mismo_rotulo"):
+            report = self.answers_to_oldest(
+                "opciones: a) aprobar · b) rechazar",
+                ("Re: ¿Qué formato?", "a — aprobado"),
+                ("decisión: msg_oldest", "a) Permission granted…"),
+            )
+            self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
+            self.assertEqual(report["closed_questions"]["msg_oldest"],
+                             {"reason": "answered", "answers": ["a — aprobado"]})
+
+        with self.subTest("otro_rotulo"):
+            self.setUp()
+            report = self.answers_to_oldest(
+                "opciones: a) aprobar · b) rechazar",
+                ("Re: ¿Qué formato?", "a — aprobado"),
+                ("decisión: msg_oldest", "b) Permission denied"),
+            )
+            conflict = next(row for row in report["conflicts"] if row["msg_id"] == "msg_oldest")
+            self.assertEqual(conflict["answers"], [
+                {"text": "a — aprobado", "origin": "other"},
+                {"text": "b) Permission denied", "origin": "tab"},
+            ])
+            self.assertNotIn("msg_oldest", report["closed_questions"])
+
+    def test_reemplaza_a_cierra_conflicto_en_los_dos_ordenes(self):
+        orders = (
+            ("re_luego_decision", [
+                dict(id="msg_r1", created_at="2026-01-02T12:20:01Z",
+                     subject="Re: ¿Qué formato?", body="a) CSV", from_handle="term_sup", thread_id="msg_oldest"),
+                dict(id="msg_d1", created_at="2026-01-02T12:20:02Z",
+                     subject="decisión: msg_oldest", body="b) JSON", from_handle="term_new"),
+            ]),
+            ("decision_luego_re", [
+                dict(id="msg_d1", created_at="2026-01-02T12:20:01Z",
+                     subject="decisión: msg_oldest", body="b) JSON", from_handle="term_new"),
+                dict(id="msg_r1", created_at="2026-01-02T12:20:02Z",
+                     subject="Re: ¿Qué formato?", body="a) CSV", from_handle="term_sup", thread_id="msg_oldest"),
+            ]),
+        )
+        for name, answers in orders:
+            with self.subTest(order=name):
+                self.setUp()
+                fixtures = self.local_fixtures()
+                inbox = fixtures / "orchestration-inbox-run_sup.json"
+                payload = json.loads(inbox.read_text())
+                payload["result"]["messages"].extend([
+                    *answers,
+                    dict(id="msg_repregunta", created_at="2026-01-02T12:20:03Z",
+                         subject="pregunta: ¿Cuál vale? (reemplaza a msg_oldest)",
+                         body="opciones: a) CSV · b) JSON", from_handle="term_new"),
+                ])
+                inbox.write_text(json.dumps(payload))
+                output = self.estado("--json")
+                self.assertEqual(output.returncode, 0, output.stderr)
+                report = json.loads(output.stdout)
+                self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
+                self.assertIn("msg_repregunta", {row["msg_id"] for row in report["questions"]})
+                self.assertEqual(report["closed_questions"]["msg_oldest"]["reason"], "answered")
+
+    def test_anulada_cierra_incluso_con_una_o_dos_respuestas_posteriores(self):
+        with self.subTest("anulada_sola"):
+            report = self.answers_to_oldest(
+                "opciones: a) sí · b) no",
+                ("decisión: msg_oldest", "anulada: ya no hace falta"),
+            )
+            self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
+            self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "resolved", "answers": []})
+
+        with self.subTest("anulada_y_una_respuesta"):
+            self.setUp()
+            report = self.answers_to_oldest(
+                "opciones: a) sí · b) no",
+                ("decisión: msg_oldest", "Anulada:ya se resolvió"),
+                ("Re: ¿Qué formato?", "a"),
+            )
+            self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
+            self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a"]})
+
+        with self.subTest("anulada_y_dos_respuestas"):
+            self.setUp()
+            report = self.answers_to_oldest(
+                "opciones: a) sí · b) no",
+                ("decisión: msg_oldest", "anulada: ya se resolvió"),
+                ("Re: ¿Qué formato?", "a"),
+                ("Re: ¿Qué formato?", "b"),
+            )
+            self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
+            self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "resolved", "answers": []})
