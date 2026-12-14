@@ -50,13 +50,13 @@ def orca_rows(*args, key, missing_run=False, limit=None, paginate=False):
             raise ReadError(operation, "invalid_rows", f"falta una lista válida en result.{key}", request_id)
         if data.get("truncated"):
             raise ReadError(operation, "truncated", "Orca devolvió una lista incompleta", request_id)
-        page = data.get("page") if paginate else None
-        if page is None and not cursor_args:
+        if not paginate:
             if limit is not None and len(batch) >= limit:
                 raise ReadError(operation, "truncated", "Orca devolvió una lista incompleta", request_id)
             return batch
+        page = data.get("page")
         if not isinstance(page, dict):
-            raise ReadError(operation, "truncated", "Orca devolvió una página inválida", request_id)
+            raise ReadError(operation, "invalid_page", "falta un objeto válido en result.page", request_id)
         rows.extend(batch)
         cursor = page.get("nextCursor")
         if page.get("hasMore") is False and cursor is None and len(rows) == page.get("total"):

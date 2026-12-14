@@ -417,7 +417,7 @@ class TrazaTest(unittest.TestCase):
                     "resource": {"worktreeId": f"repo::{self.repo}/demo-unk"},
                     "projection": {"provider": {"id": genai.PROVEEDOR_CODEX, "model": "gpt-sin-tarifa"}},
                 },
-            ]},
+            ], "page": {"limit": 100, "total": 2, "hasMore": False, "nextCursor": None}},
         }), encoding="utf-8")
 
         (self.otel_dir / "2026-12-14.jsonl").write_text("\n".join([
@@ -577,6 +577,23 @@ class TrazaTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("`term_w1` | worker |", res.stdout)
         self.assertIn("`term_second` | worker |", res.stdout)
+
+    def test_worker_list_reporta_page_faltante_en_la_primera_respuesta(self):
+        path = self.fix_dir / "worker-list-run_demo.json"
+        first = json.loads(path.read_text(encoding="utf-8"))
+        del first["result"]["page"]
+        for count in (0, 100):
+            with self.subTest(count=count):
+                first["result"]["workers"] = [{"dispatchId": f"ctx_{n}"} for n in range(count)]
+                path.write_text(json.dumps(first), encoding="utf-8")
+
+                res = self._correr_traza("demo")
+                self.assertEqual(res.returncode, 1)
+                self.assertEqual(res.stdout, "")
+                error = json.loads(res.stderr)
+                self.assertEqual(error["code"], "invalid_page")
+                self.assertEqual(error["operation"], "orca orchestration worker-list")
+                self.assertEqual(error["request_id"], first["id"])
 
     def test_worker_list_reporta_pagina_incompleta_sin_cursor(self):
         path = self.fix_dir / "worker-list-run_demo.json"
@@ -870,7 +887,7 @@ class TrazaTest(unittest.TestCase):
                     "resource": {"worktreeId": f"repo::{self.repo}/demo-w2"},
                     "projection": {"provider": None, "outcome": "stopped"},
                 },
-            ]},
+            ], "page": {"limit": 100, "total": 4, "hasMore": False, "nextCursor": None}},
         }), encoding="utf-8")
         (self.otel_dir / "2026-12-14.jsonl").write_text("", encoding="utf-8")
         self._evento_codex_worker("term_r1_codex")
@@ -974,7 +991,10 @@ class TrazaTest(unittest.TestCase):
         ]
         inbox_path.write_text(json.dumps(inbox_data), encoding="utf-8")
         (self.fix_dir / "task-list-run_demo.json").write_text(json.dumps({"id": "t", "ok": True, "result": {"tasks": []}}), encoding="utf-8")
-        (self.fix_dir / "worker-list-run_demo.json").write_text(json.dumps({"id": "w", "ok": True, "result": {"workers": []}}), encoding="utf-8")
+        (self.fix_dir / "worker-list-run_demo.json").write_text(json.dumps({
+            "id": "w", "ok": True, "result": {"workers": [],
+            "page": {"limit": 100, "total": 0, "hasMore": False, "nextCursor": None}},
+        }), encoding="utf-8")
         (self.otel_dir / "2026-12-14.jsonl").write_text("", encoding="utf-8")
 
         res = self._correr_traza("demo")
