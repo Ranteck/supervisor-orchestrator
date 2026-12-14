@@ -55,13 +55,17 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    `python3 <carpeta de esta skill>/scripts/estado`, sin el resto del resumen; corré
    `orca search "<texto>"` solo para las abiertas que liste `estado`: si el usuario ya la respondió
    en la pestaña del orquestador sin `decisión:`, mandá a tu propio run
-   `orca orchestration send --to run:<tu run> --subject "decisión: <msg_id>" --body '<respuesta textual>'`.
+   `orca orchestration send --to run:<tu run> --subject "decisión: <msg_id>" --body '<respuesta textual>'`
+   (si la pregunta tiene opciones, el cuerpo empieza con `<rótulo>) `, p. ej. `a) <respuesta textual>`).
    En el cuerpo, escapá cada comilla simple `'` como `'\''` para preservar la respuesta textual.
    No la vuelvas a mostrar. Si hay dos respuestas distintas, mostrá ambas y preguntá cuál vale.
    Aceptá respuestas juntas ("1a 2b"). Los números
    valen para la última lista que mostraste: si el usuario responde sobre una anterior, o hubo
    traspaso, confirmá a qué `msg_id` va cada respuesta. Antes de cada `reply`, verificá que siga
-   abierta; si ya tiene otra respuesta, mostrá las dos y preguntá.
+   abierta; si ya tiene otra respuesta, mostrá las dos y preguntá. Ante un conflicto, cuando Denis
+   elija cuál vale, verificá en `estado` que siga abierto y mandá
+   `orca orchestration reply --id <msg_id> --body "definitiva: <elección>"` (con su rótulo si
+   eligió una opción); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
    Si `estado` lista un caído (releelo si llega `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<perfil> --resume <sesión>"`
    (o `orca orchestration run-use --id <run>` en una sesión nueva si dice «sin sesión»). Esperá el OK explícito de Denis para retomarlo.
    Si llega `vigía: orquestador quieto`, mostrale al usuario el run y el resultado del despertar
@@ -132,7 +136,7 @@ sin crear un supervisor.
    | --- | --- | --- |
    | al arrancar o retomar (también tras un traspaso), aunque tu memoria diga que otra sesión ya lo dio de alta | `alta: <ruta del intent>` | `proyecto: <ruta> · rama: <rama> · run: <tu run> · sesión: <$CLAUDE_CODE_SESSION_ID> · perfil: <claude|claude-personal>` |
    | cada decisión que estas reglas no resuelven, una por mensaje, antes de preguntar en tu pestaña. Si se agota la cuota, cambiá de modelo según la tabla de reparto del `CLAUDE.md` global; preguntá solo si no queda cuota en ningún modelo del mismo nivel o más bajo | `pregunta: <la pregunta, en una línea>` | `opciones: a) <texto> · b) <texto> · … · contexto: <archivo donde se decide>` |
-   | solo por una respuesta del usuario en tu pestaña que aplicás, una por pregunta | `decisión: <id del mensaje de la pregunta>` | `<respuesta del usuario, textual>` |
+   | solo por una respuesta en tu pestaña que aplicás, al cerrar una repregunta tras `definitiva:`, o al retirar una pregunta (una por pregunta) | `decisión: <id del mensaje de la pregunta>` | `<respuesta textual>` (si tiene opciones, empieza con `<rótulo>) `; para retirar, `anulada: <motivo>`) |
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 
    En el alta, `proyecto` admite una ruta absoluta o con `~/`. El perfil sale de
@@ -157,21 +161,33 @@ sin crear un supervisor.
    - Hacé el traspaso del paso 5 con `orca terminal create --worktree branch:feat/<slug>` y
      «mandá un alta nuevo» en el prompt: la nueva retoma ese run y manda el alta desde la carpeta
      y rama nuevas.
-4. Se aplica la primera respuesta válida a cada pregunta, venga de donde venga (tu pestaña o un
-   `reply` del supervisor, del panel o del bot; si llega por `reply`, aplicala sin mandar
-   `decisión:`). Con opciones, es válida si es el rótulo solo (`a`, `1`), `rótulo)`,
+4. Si retiraste una pregunta con `decisión:` `anulada: <motivo>`, ignorá cualquier respuesta
+   posterior a ella (incluso `definitiva:`), sin aplicarla. Si llega un `reply` con prefijo
+   `definitiva:` (sin distinguir mayúsculas y con texto no vacío detrás) sobre una pregunta no
+   retirada, esa respuesta sin el prefijo gana por encima de cualquier respuesta anterior (aunque ya
+   hayas aplicado otra), sin mandar `decisión:` por la original; si además ya habías mandado una
+   repregunta que sigue abierta sin respuesta, cerrala mandando `decisión: <msg_id de la repregunta>`
+   con esa respuesta sin prefijo (empezando con `<rótulo>) ` si esa repregunta tiene opciones y
+   corresponde) y resolvé su gate con ella (paso 9); si la repregunta ya fue respondida, no mandes
+   `decisión:` por ella.
+   Para las demás respuestas, se aplica la primera válida a cada pregunta, venga de donde venga (tu
+   pestaña o un `reply` del supervisor, del panel o del bot; si llega por `reply`, aplicala sin
+   mandar `decisión:`; si llega en tu pestaña y la pregunta tiene opciones, el `decisión:` empieza
+   con `<rótulo>) `). Con opciones, es válida si es el rótulo solo (`a`, `1`), `rótulo)`,
    `rótulo) …` o el rótulo seguido de `—`, `–`, `-`, `:`, `.` o `,`
    o el texto exacto de una opción (comparando rótulos sin mayúsculas y con espacios
    recortados); sin opciones, cualquier texto. Nunca apliques ni asumas opciones si una respuesta
    no es válida (tampoco bloquea una válida posterior): ante un `Re:` no válido, mandá primero una
-   `pregunta:` nueva al supervisor con `reemplaza a <msg_id>` en el asunto y después preguntá en
-   tu pestaña; si la respuesta no válida fue en tu pestaña y la pregunta sigue abierta sin `reply`
-   ni `decisión:`, volvé a preguntar solo en tu pestaña. Una respuesta válida posterior se ignora
-   si elige lo mismo y, si elige otra cosa, no se aplica: mandá primero una `pregunta:` de
-   conflicto al supervisor (sin `reemplaza a`) y después preguntá en tu pestaña cuál vale. Si una
-   mudanza o traspaso choca con algo que deba decidir el usuario, mandá primero una `pregunta:`
-   nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`) y después
-   preguntá en tu pestaña.
+   `pregunta:` nueva al supervisor con `reemplaza a <msg_id>` en el asunto (paso 9 si frena algo)
+   y después preguntá en tu pestaña; si la respuesta no válida fue en tu pestaña y la pregunta
+   sigue abierta sin `reply` ni `decisión:`, volvé a preguntar solo en tu pestaña. Una respuesta
+   válida posterior se ignora si elige lo mismo y, si elige otra cosa, no se aplica: mandá primero
+   una `pregunta:` de conflicto al supervisor con `reemplaza a <msg_id>` en el asunto y las dos
+   respuestas en desacuerdo (conservando las opciones si tenía; paso 9 si frena algo) y después
+   preguntá en tu pestaña cuál vale. Si
+   una mudanza o traspaso choca con algo que deba decidir el usuario, mandá primero una
+   `pregunta:` nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`)
+   y después preguntá en tu pestaña.
 5. **Traspaso:**
    - Por contexto o a pedido, avisá en tu pestaña y seguí `handoff-clear`: abrí con
      `orca terminal create --command 'claude-personal -n orq-<slug> --effort <nivel> -- "$(cat <archivo>)"'`
@@ -261,9 +277,15 @@ sin crear un supervisor.
    porque el spec de una tarea no se edita. Con el id del envío:
    `orca orchestration gate-create --task <id> --question "<msg_id>: <pregunta>"`. Mientras siga
    abierto, no aceptes ni lances lo que frena. Con la primera respuesta válida (venga de donde
-   venga, o la que elija el usuario ante un conflicto), buscá el gate de ese `<msg_id>` en
-   `orca orchestration gate-list --run <tu run> --full --json` y resolvé solo ese con
-   `orca orchestration gate-resolve --id <gate> --resolution "<respuesta>"`.
+   venga), o si retirás la pregunta con `decisión:` `anulada: <motivo>`, buscá el gate de ese
+   `<msg_id>` en `orca orchestration gate-list --run <tu run> --full --json` y resolvé solo ese con
+   `orca orchestration gate-resolve --id <gate> --resolution "<respuesta o anulada: <motivo>>"`.
+   Al repreguntar con `reemplaza a <msg_id>`: si lo que frena sigue sin despachar, creá primero
+   el gate nuevo sobre esa tarea con el `<msg_id nuevo>` (si ya se lanzó, creá una tarea nueva
+   con `task-create` y ponele el gate) y después, si el gate de la pregunta reemplazada sigue
+   abierto, resolvé ese gate viejo con `--resolution "reemplazada por <msg_id nuevo>"`. Si llega
+   una `definitiva:` cuando la repregunta sigue abierta, resolvé también su gate con la respuesta
+   sin prefijo.
 
 ## Contexto
 
