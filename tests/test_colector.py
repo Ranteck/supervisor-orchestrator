@@ -362,6 +362,108 @@ class ColectorTest(unittest.TestCase):
             self.assertEqual(evento["code"], "invalid_port")
             self.assertIn("trace_id", evento)
 
+    def test_log_codex_prioriza_event_name_sobre_ubicacion_en_eventName(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            otel_dir = Path(tmp) / "otel"
+            proc, port, _ = self._iniciar_colector(otel_dir)
+            try:
+                codex_payload = {
+                    "resourceLogs": [
+                        {
+                            "resource": {
+                                "attributes": [
+                                    {"key": "service.name", "value": {"stringValue": "codex_cli_rs"}},
+                                    {"key": "service.version", "value": {"stringValue": "0.177.4"}},
+                                    {"key": "orca.terminal.handle", "value": {"stringValue": "term_cx"}},
+                                ]
+                            },
+                            "scopeLogs": [
+                                {
+                                    "logRecords": [
+                                        {
+                                            "timeUnixNano": "1797216000123456000",
+                                            "eventName": "event otel/src/events/session_telemetry.rs:1200",
+                                            "attributes": [
+                                                {"key": "event.name", "value": {"stringValue": "codex.api_request"}},
+                                                {"key": "conversation.id", "value": {"stringValue": "conv_cx_1"}},
+                                                {"key": "model", "value": {"stringValue": "gpt-6.2-sol"}},
+                                                {"key": "input_token_count", "value": {"intValue": "150"}},
+                                                {"key": "output_token_count", "value": {"intValue": "40"}},
+                                                {"key": "duration_ms", "value": {"intValue": "420"}},
+                                                {"key": "attempt", "value": {"intValue": 1}},
+                                            ],
+                                        },
+                                        {
+                                            "timeUnixNano": "1797216000223456000",
+                                            "eventName": "event otel/src/events/session_telemetry.rs:950",
+                                            "body": {"stringValue": "codex.user_prompt"},
+                                            "attributes": [
+                                                {"key": "conversation.id", "value": {"stringValue": "conv_cx_1"}},
+                                            ],
+                                        },
+                                        {
+                                            "timeUnixNano": "1797216000323456000",
+                                            "eventName": "codex.sse_event",
+                                            "body": {"stringValue": "codex.user_prompt"},
+                                        },
+                                        {
+                                            "timeUnixNano": "1797216000423456000",
+                                            "eventName": "event otel/src/events/session_telemetry.rs:42",
+                                            "body": {"stringValue": "texto libre sin identificador"},
+                                        },
+                                    ]
+                                }
+                            ],
+                        }
+                    ]
+                }
+                status, resp = self._post(port, "/v1/logs", json.dumps(codex_payload).encode("utf-8"))
+                self.assertEqual(status, 200)
+                self.assertEqual(resp, {"partialSuccess": {}})
+            finally:
+                self._detener_colector(proc)
+
+            hoy_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            jsonl_path = otel_dir / f"{hoy_utc}.jsonl"
+            self.assertTrue(jsonl_path.is_file())
+            lineas = [json.loads(line) for line in jsonl_path.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(lineas), 4)
+
+            api_req, user_prompt, sse_ev, sin_nombre = lineas
+            self.assertEqual(api_req["nombre"], "codex.api_request")
+            uso = genai.uso(api_req)
+            self.assertIsNotNone(uso)
+            self.assertEqual(uso["agente"], genai.PROVEEDOR_CODEX)
+            self.assertEqual(uso["tokens_entrada"], 150)
+            self.assertEqual(uso["tokens_salida"], 40)
+
+            self.assertEqual(user_prompt["nombre"], "codex.user_prompt")
+            self.assertIsNone(genai.uso(user_prompt))
+
+            self.assertEqual(sse_ev["nombre"], "codex.sse_event")
+            self.assertIsNone(sin_nombre["nombre"])
+
+    def test_cuerpo_otlp_vacio_responde_200_sin_escribir_lineas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            otel_dir = Path(tmp) / "otel"
+            proc, port, _ = self._iniciar_colector(otel_dir)
+            try:
+                for path, payload in (
+                    ("/v1/logs", b"{}"),
+                    ("/v1/metrics", b"{}"),
+                    ("/v1/traces", b"{}"),
+                    ("/v1/logs", b'{"resourceLogs":[]}'),
+                    ("/v1/metrics", b'{"resourceMetrics":[]}'),
+                    ("/v1/traces", b'{"resourceSpans":[]}'),
+                ):
+                    status, resp = self._post(port, path, payload)
+                    self.assertEqual(status, 200, f"falló {path} con {payload!r}: {resp}")
+                    self.assertEqual(resp, {"partialSuccess": {}})
+            finally:
+                self._detener_colector(proc)
+
+            self.assertEqual(list(otel_dir.glob("*.jsonl")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

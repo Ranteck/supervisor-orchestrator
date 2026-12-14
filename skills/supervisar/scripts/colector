@@ -182,14 +182,11 @@ def _recurso_filtrado(bloque_recurso, field_path):
 
 
 def _nombre_log(record, raw_attrs):
-    event_name = record.get("eventName")
-    if isinstance(event_name, str) and event_name:
-        return event_name
     body = record.get("body")
-    if isinstance(body, dict):
-        texto = body.get("stringValue")
-        if isinstance(texto, str) and _IDENTIFICADOR_EVENTO_RE.fullmatch(texto):
-            return texto
+    body_texto = body.get("stringValue") if isinstance(body, dict) else None
+    for candidato in (raw_attrs.get("event.name"), record.get("eventName"), body_texto):
+        if isinstance(candidato, str) and _IDENTIFICADOR_EVENTO_RE.fullmatch(candidato):
+            return candidato
     attr_name = raw_attrs.get("event.name")
     if isinstance(attr_name, str) and attr_name:
         return attr_name
@@ -328,6 +325,8 @@ def parsear_otlp(senal, payload, ahora=None):
     if not isinstance(payload, dict):
         raise ValidationError("invalid_payload", "el cuerpo JSON debe ser un objeto")
     instante = ahora or datetime.now(timezone.utc)
+    if not payload:
+        return [], instante
     recibido = instante.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     return _PARSEADORES[senal](payload, recibido), instante
 
