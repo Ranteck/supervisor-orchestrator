@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.machinery
 import importlib.util
+import ipaddress
 import json
 import logging
 import math
@@ -106,6 +107,11 @@ def _parsear_fecha(valor, campo="timestamp"):
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _orden_mensaje(msg):
+    dt = _parsear_fecha(msg.get("created_at"), "msg.created_at")
+    return (dt is None, dt or datetime.min.replace(tzinfo=timezone.utc), msg.get("id") or "")
 
 
 def _nanos_str(dt):
@@ -294,6 +300,9 @@ def _cargar_telemetria(otel_dir, inicio_ventana, fin_ventana):
                 continue
             if not isinstance(dato, dict):
                 lineas_invalidas += 1
+                continue
+            recurso = dato.get("recurso") if isinstance(dato.get("recurso"), dict) else {}
+            if dato.get("servicio") == SERVICIO_TRAZA or recurso.get("service.name") == SERVICIO_TRAZA:
                 continue
             ts = _parsear_fecha(dato.get("fin") or dato.get("inicio") or dato.get("recibido"), "telemetria")
             if ts is None:
@@ -502,7 +511,7 @@ def _consumo_por_participante(eventos):
     costo_tipo = None
     if costo is not None:
         costo_tipo = "medido" if agente == genai.PROVEEDOR_CLAUDE_CODE else "estimado"
-    elif agente == genai.PROVEEDOR_CODEX and hasattr(genai, "estimar_costo"):
+    elif agente == genai.PROVEEDOR_CODEX:
         estimado = genai.estimar_costo(modelo, tokens_in, tokens_out)
         if estimado is not None:
             costo = estimado
@@ -752,7 +761,10 @@ def _construir_modelo_traza(slug_entrada):
     root, toplevel, supervisor, sup_terminal = _resolver_repo()
 
     mail = estado.inbox()
-    sup_messages = [msg for msg in mail if msg["to_handle"] == f"run:{supervisor}"]
+    sup_messages = sorted(
+        (msg for msg in mail if msg["to_handle"] == f"run:{supervisor}"),
+        key=_orden_mensaje,
+    )
     registered, closed, latest, senders, mixed, invalid, _, latest_intent = estado.identify(sup_messages)
 
     coincidencias = [
@@ -777,7 +789,7 @@ def _construir_modelo_traza(slug_entrada):
         datos = estado.fields(msg["body"])
         if datos.get("run") == run_id and val == intent_path:
             altas_run.append((msg, datos))
-    altas_run.sort(key=lambda par: estado.order(par[0]))
+    altas_run.sort(key=lambda par: _orden_mensaje(par[0]))
 
     rama = alta_data.get("rama", "")
     worktree_principal = Path(alta_data.get("proyecto", str(root))).expanduser()
@@ -863,7 +875,7 @@ def _construir_modelo_traza(slug_entrada):
             if objetivo in preguntas_ids:
                 mensajes_run.append(msg)
                 ids_vistos.add(msg["id"])
-    mensajes_run.sort(key=estado.order)
+    mensajes_run.sort(key=_orden_mensaje)
 
     # Fases desde git.
     fases = _fases_git(root, intent_path, rama)
@@ -964,7 +976,8 @@ def _construir_modelo_traza(slug_entrada):
                 worker_worktrees.add(wt_prev)
         provider = (w.get("projection") or {}).get("provider") or {}
         ini_dt = _parsear_fecha(task.get("created_at"), "task.created_at")
-        fin_dt = _parsear_fecha(task.get("completed_at"), "task.completed_at")
+        fin_dt_task = _parsear_fecha(task.get("completed_at"), "task.completed_at")
+        fin_dt = fin_dt_task
         if fin_dt is None:
             fin_dt = _parsear_fecha((w.get("resource") or {}).get("releaseCompletedAt"), "worker.releaseCompletedAt")
         if fin_dt is None:
@@ -1001,6 +1014,7 @@ def _construir_modelo_traza(slug_entrada):
             "worktree_raw": wt_raw,
             "inicio": ini_dt,
             "fin": fin_dt,
+            "sin_completed_at": fin_dt_task is None,
             "estado": task.get("status") or w.get("dispatchStatus"),
             "intentos_anteriores": intentos_anteriores,
             "tiene_task": True,
@@ -1162,6 +1176,9 @@ def _construir_modelo_traza(slug_entrada):
     t_fin_dt = _parsear_fecha(cierre_msg["created_at"], "cierre.created_at") if cierre_msg else max(todas_fechas)
     if cierre_msg and max(todas_fechas) > t_fin_dt:
         t_fin_dt = max(todas_fechas)
+    for p in participantes:
+        if p.get("sin_completed_at") and p.get("fin") and p["fin"] > t_fin_dt:
+            p["fin"] = t_fin_dt
     t_ini = t_ini_dt.timestamp()
     t_fin = t_fin_dt.timestamp()
 
@@ -1181,7 +1198,7 @@ def _construir_modelo_traza(slug_entrada):
         if msg["id"] not in preguntas_ids:
             continue
         q_ini = _parsear_fecha(msg["created_at"], "pregunta.created_at")
-        resps = sorted(respuestas_por_pregunta.get(msg["id"], []), key=estado.order)
+        resps = sorted(respuestas_por_pregunta.get(msg["id"], []), key=_orden_mensaje)
         primera_resp = resps[0] if resps else None
         q_fin = _parsear_fecha(primera_resp["created_at"], "respuesta.created_at") if primera_resp else t_fin_dt
         es_denis = _es_evidencia_denis(primera_resp, set(sesion_handles))
@@ -1303,6 +1320,7 @@ def _construir_modelo_traza(slug_entrada):
     # Intervalos de trabajo por participante.
     trabajando_ivs = []
     participantes_sin_telemetria = []
+    modelos_sin_tarifa = set()
     consumos = []
     hay_cota_trabajo = False
 
@@ -1313,6 +1331,17 @@ def _construir_modelo_traza(slug_entrada):
             cons["modelo"] = p["modelo"]
         if not cons["agente"] and p.get("perfil"):
             cons["agente"] = p["perfil"]
+        if (
+            cons["costo_usd"] is None
+            and cons["agente"] == genai.PROVEEDOR_CODEX
+            and cons["modelo"]
+        ):
+            estimado = genai.estimar_costo(cons["modelo"], cons["tokens_entrada"], cons["tokens_salida"])
+            if estimado is not None:
+                cons["costo_usd"] = estimado
+                cons["costo_tipo"] = "estimado"
+            elif cons["tiene_telemetria"] and cons["modelo"] not in genai.TARIFAS_USD_POR_MILLON:
+                modelos_sin_tarifa.add(cons["modelo"])
         p["consumo"] = cons
         p["tiene_telemetria"] = cons["tiene_telemetria"]
 
@@ -1414,6 +1443,7 @@ def _construir_modelo_traza(slug_entrada):
         "hay_cota_trabajo": hay_cota_trabajo,
         "consumos": consumos,
         "participantes_sin_telemetria": participantes_sin_telemetria,
+        "modelos_sin_tarifa": sorted(modelos_sin_tarifa),
         "sin_atribuir_grupos": dict(sorted(sin_atribuir_grupos.items(), key=lambda x: (x[0][0] or "", x[0][1] or ""))),
         "eventos_por_participante": eventos_por_participante,
         "lineas_telemetria_invalidas": lineas_invalidas,
@@ -1546,6 +1576,11 @@ def render_markdown(modelo):
     else:
         lines.append("- Ninguna.")
 
+    if modelo.get("modelos_sin_tarifa"):
+        lines.extend(["", "### Modelos sin tarifa"])
+        for mod in modelo["modelos_sin_tarifa"]:
+            lines.append(f"- sin tarifa para {mod}")
+
     return "\n".join(lines)
 
 
@@ -1646,10 +1681,29 @@ def construir_otlp_payload(modelo):
             }]
         spans.append(span_obj)
 
-        # Spans chat por request de telemetría del participante.
-        for ev_idx, ev in enumerate(modelo["eventos_por_participante"].get(p["clave"], [])):
-            u = genai.uso(ev)
-            if u is None:
+        # Spans chat por request de telemetría del participante (una sola señal, como _sumar).
+        evs_uso = [
+            (ev_idx, ev, u)
+            for ev_idx, ev in enumerate(modelo["eventos_por_participante"].get(p["clave"], []))
+            if (u := genai.uso(ev)) is not None
+        ]
+        senal_chat = None
+        for cand in ("logs", "traces", "metrics"):
+            if any(
+                ev.get("senal") == cand
+                and (u.get("tokens_entrada") is not None or u.get("tokens_salida") is not None)
+                for _, ev, u in evs_uso
+            ):
+                senal_chat = cand
+                break
+        if senal_chat is None:
+            for cand in ("logs", "traces", "metrics"):
+                if any(ev.get("senal") == cand for _, ev, _ in evs_uso):
+                    senal_chat = cand
+                    break
+
+        for ev_idx, ev, u in evs_uso:
+            if ev.get("senal") != senal_chat:
                 continue
             ev_fin = ev.get("_ts_fin") or ev["_ts"]
             if ev.get("_ts_inicio"):
@@ -1660,7 +1714,10 @@ def construir_otlp_payload(modelo):
                 ev_ini = ev_fin
             if ev_fin < ev_ini:
                 ev_fin = ev_ini
-            chat_id = f"chat:{modelo['run_id']}:{p['clave']}:{_nanos_str(ev_fin)}:{ev.get('nombre') or ev_idx}"
+            chat_id = (
+                f"chat:{modelo['run_id']}:{p['clave']}:{senal_chat}:{ev_idx}:"
+                f"{_nanos_str(ev_fin)}:{ev.get('nombre') or ''}"
+            )
             chat_attrs = [_attr(genai.GEN_AI_OPERATION_NAME, genai.GEN_AI_OPERACION_CHAT)]
             if u.get("agente"):
                 chat_attrs.append(_attr(genai.GEN_AI_PROVIDER_NAME, u["agente"]))
@@ -1756,6 +1813,27 @@ def _leer_env_file(env_path):
     return valores
 
 
+def _es_host_loopback(hostname):
+    if not hostname:
+        return False
+    host = hostname.strip().lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if fp is not None:
+            fp.close()
+        raise urllib.error.HTTPError(
+            req.full_url, code, f"redirección no permitida ({code})", headers, None
+        )
+
+
 def _resolver_destino_export(root, toplevel):
     """Resuelve endpoint y cabeceras desde Langfuse .env o colector local."""
     candidatos = [toplevel / "supervisar/langfuse/.env"]
@@ -1776,11 +1854,17 @@ def _resolver_destino_export(root, toplevel):
                     "supervisar/langfuse/.env debe definir SUPERVISAR_LANGFUSE_URL, PUBLIC_KEY y SECRET_KEY válidas",
                 )
             parsed = urllib.parse.urlsplit(url_base)
-            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
                 raise TrazaError(
                     "validar URL Langfuse",
                     "invalid_langfuse_url",
                     "SUPERVISAR_LANGFUSE_URL debe ser http o https",
+                )
+            if parsed.scheme == "http" and not _es_host_loopback(parsed.hostname):
+                raise TrazaError(
+                    "validar URL Langfuse",
+                    "invalid_langfuse_url",
+                    "SUPERVISAR_LANGFUSE_URL solo permite http en hosts loopback; use https",
                 )
             token = base64.b64encode(f"{pk}:{sk}".encode("utf-8")).decode("ascii")
             endpoint = url_base.rstrip("/") + "/api/public/otel/v1/traces"
@@ -1801,11 +1885,13 @@ def _exportar_otlp(payload, root, toplevel):
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     headers = {"Content-Type": "application/json", **extra_headers}
     req = urllib.request.Request(endpoint, data=raw, headers=headers, method="POST")
+    opener = urllib.request.build_opener(_NoRedirectHandler)
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with opener.open(req, timeout=15) as resp:
             status = resp.status
             resp.read()
     except urllib.error.HTTPError as error:
+        error.close()
         raise TrazaError(
             f"exportar {destino}",
             "export_http_error",

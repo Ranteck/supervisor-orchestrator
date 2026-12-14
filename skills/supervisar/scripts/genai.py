@@ -50,8 +50,35 @@ GEN_AI_OPERACION_CHAT = "chat"
 GEN_AI_OPERACION_HERRAMIENTA = "execute_tool"
 GEN_AI_OPERACION_AGENTE = "invoke_agent"
 
-PREFIJO_ORCA = "orca."
-_CLAVE_ORCA_RE = re.compile(r"^orca\.[a-zA-Z0-9_.-]+$")
+ATRIBUTOS_ORCA_RECURSO = frozenset({
+    "orca.terminal.handle",
+    "orca.worktree.id",
+    "orca.run.id",
+})
+
+ATRIBUTOS_ORCA_TRAZA = frozenset({
+    "orca.intent.slug",
+    "orca.outcome",
+    "orca.span.kind",
+    "orca.fase",
+    "orca.commit",
+    "orca.record.id",
+    "orca.bounded",
+    "orca.attribution",
+})
+
+ATRIBUTOS_ORCA = ATRIBUTOS_ORCA_RECURSO | ATRIBUTOS_ORCA_TRAZA
+
+_VALOR_IDENTIFICADOR_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
+
+# Fuente oficial: https://developers.openai.com/api/docs/pricing (y https://openai.com/api/pricing)
+# Tarifas Standard en USD por 1M tokens: (entrada, salida).
+TARIFAS_VERSION = "2026-12-14"
+TARIFAS_FECHA = "2026-12-14"
+TARIFAS_USD_POR_MILLON = {
+    "gpt-6.2-sol": (2.00, 10.00),
+    "gpt-6.3-astra": (8.00, 40.00),
+}
 
 ATRIBUTOS_GEN_AI = frozenset({
     GEN_AI_SYSTEM,
@@ -74,7 +101,7 @@ ATRIBUTOS_GEN_AI = frozenset({
 
 # Claves de recurso permitidas desde Claude Code 2.1.346 y Codex 0.177.4.
 # Excluye host.name/host.id/os.*/user.*/organization.* para no filtrar identidad ni máquina.
-ATRIBUTOS_RECURSO = frozenset({
+ATRIBUTOS_RECURSO = ATRIBUTOS_ORCA_RECURSO | frozenset({
     "service.name",
     "service.version",
     "app.version",
@@ -85,7 +112,7 @@ ATRIBUTOS_RECURSO = frozenset({
 
 # Lista permitida de atributos de telemetría basada en Claude Code 2.1.346 y Codex 0.177.4.
 # Descarta email, cuentas, organización, prompts, respuestas, argumentos/salidas de herramientas y errores crudos.
-ATRIBUTOS_TELEMETRIA = ATRIBUTOS_RECURSO | ATRIBUTOS_GEN_AI | frozenset({
+ATRIBUTOS_TELEMETRIA = ATRIBUTOS_RECURSO | ATRIBUTOS_ORCA_TRAZA | ATRIBUTOS_GEN_AI | frozenset({
     # Identificadores de sesión, turno y correlación (sin identidad de usuario ni cuenta)
     "session.id",
     "ccr.session.id",
@@ -300,9 +327,7 @@ def _valor_seguro(valor):
 
 
 def _clave_permitida(clave, permitidas):
-    if not isinstance(clave, str):
-        return False
-    return clave in permitidas or bool(_CLAVE_ORCA_RE.fullmatch(clave))
+    return isinstance(clave, str) and clave in permitidas
 
 
 def permitir(senal, nombre, atributos):
@@ -321,6 +346,8 @@ def permitir(senal, nombre, atributos):
         if not _clave_permitida(clave, permitidas):
             continue
         limpio = _valor_seguro(valor)
+        if clave == "event.name" and (not isinstance(limpio, str) or not _VALOR_IDENTIFICADOR_RE.fullmatch(limpio)):
+            continue
         if limpio is not None:
             resultado[clave] = limpio
     return resultado
@@ -443,6 +470,18 @@ def _reintento(nombre, atributos):
     if nombre == "claude_code.api_retries_exhausted":
         return True
     return None
+
+
+def estimar_costo(modelo, tokens_in, tokens_out):
+    """Estima el costo en USD según la tabla versionada, o None si falta tarifa o tokens."""
+    if not isinstance(modelo, str) or modelo not in TARIFAS_USD_POR_MILLON:
+        return None
+    t_in = _numero_entero(tokens_in)
+    t_out = _numero_entero(tokens_out)
+    if t_in is None or t_out is None or t_in < 0 or t_out < 0:
+        return None
+    precio_in, precio_out = TARIFAS_USD_POR_MILLON[modelo]
+    return (t_in * precio_in + t_out * precio_out) / 1_000_000.0
 
 
 def uso(linea):

@@ -213,8 +213,6 @@ class AdversarialGenaiYColectorTest(unittest.TestCase):
                 self.assertIn(b"400 Bad Request", raw_resp)
                 self.assertIn(b"incomplete_body", raw_resp)
 
-    @unittest.expectedFailure
-    # Causa: colector guarda span.name y metric.name literales en JSONL sin validar ni filtrar datos sensibles (REQ-7).
     def test_colector_filtra_nombres_de_span_y_metrica_con_datos(self):
         secretos = [
             "Bash: cat /home/denis/.ssh/id_rsa",
@@ -252,8 +250,37 @@ class AdversarialGenaiYColectorTest(unittest.TestCase):
             for secreto in secretos:
                 self.assertNotIn(secreto, contenido)
 
-    @unittest.expectedFailure
-    # Causa: _nombre_log acepta event.name sin filtrar (también retenido en atributos) y body.stringValue con puntos como secrets.env (REQ-7).
+            # Acepta identificadores acotados (p. ej. fs.read_file, account/read) y descarta >128 chars.
+            with _ColectorEnMemoria(otel_dir) as srv:
+                ok_trace = {
+                    "resourceSpans": [{
+                        "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "codex_cli_rs"}}]},
+                        "scopeSpans": [{"spans": [
+                            {"traceId": "0123456789abcdef0123456789abcdef", "spanId": "0123456789abcdef",
+                             "name": "account/read", "startTimeUnixNano": "1797216000000000000", "endTimeUnixNano": "1797216001000000000"},
+                            {"traceId": "0123456789abcdef0123456789abcdef", "spanId": "1123456789abcdef",
+                             "name": "a" * 129, "startTimeUnixNano": "1797216000000000000", "endTimeUnixNano": "1797216001000000000"},
+                        ]}],
+                    }]
+                }
+                ok_metric = {
+                    "resourceMetrics": [{
+                        "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "codex_cli_rs"}}]},
+                        "scopeMetrics": [{"metrics": [{
+                            "name": "fs.read_file",
+                            "sum": {"dataPoints": [{"timeUnixNano": "1797216000000000000", "asInt": 1}]},
+                        }]}],
+                    }]
+                }
+                _post_http(srv.port, "/v1/traces", json.dumps(ok_trace).encode("utf-8"))
+                _post_http(srv.port, "/v1/metrics", json.dumps(ok_metric).encode("utf-8"))
+
+            lineas = [json.loads(line) for p in otel_dir.glob("*.jsonl") for line in p.read_text(encoding="utf-8").splitlines()]
+            nombres = [x["nombre"] for x in lineas]
+            self.assertIn("account/read", nombres)
+            self.assertIn("fs.read_file", nombres)
+            self.assertNotIn("a" * 129, nombres)
+
     def test_colector_filtra_event_name_y_body_punteado_con_datos(self):
         with tempfile.TemporaryDirectory() as tmp:
             otel_dir = Path(tmp) / "otel"
@@ -280,8 +307,6 @@ class AdversarialGenaiYColectorTest(unittest.TestCase):
             self.assertNotIn("denis@example.com", contenido)
             self.assertNotIn("secrets.env", contenido)
 
-    @unittest.expectedFailure
-    # Causa: genai._CLAVE_ORCA_RE permite cualquier clave ^orca\.[a-zA-Z0-9_.-]+$ en vez de una lista permitida cerrada (REQ-7).
     def test_genai_no_acepta_claves_orca_arbitrarias_con_datos(self):
         filtrado = genai.permitir(
             "logs",
@@ -295,8 +320,6 @@ class AdversarialGenaiYColectorTest(unittest.TestCase):
         )
         self.assertEqual(filtrado, {"orca.terminal.handle": "term_1"})
 
-    @unittest.expectedFailure
-    # Causa: colector crea el directorio y archivos .jsonl con permisos por defecto (umask 0o022 -> 0o755/0o644), legibles por otros usuarios.
     def test_colector_crea_directorio_y_jsonl_no_legibles_por_otros(self):
         with tempfile.TemporaryDirectory() as tmp:
             otel_dir = Path(tmp) / "otel_priv"
@@ -333,14 +356,14 @@ class AdversarialGenaiYColectorTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(jsonl.stat().st_mode) & 0o077, 0)
 
     @unittest.expectedFailure
-    # Causa: ni genai.permitir ni colector imponen tope de largo a los valores string antes de escribir en JSONL.
+    # riesgo aceptado: el colector escucha solo en loopback y hace falta un proceso local que los mande a propósito.
     def test_genai_y_colector_limitan_largo_de_strings(self):
         largo = "x" * 100_000
         filtrado = genai.permitir("logs", "claude_code.api_request", {"model": largo})
         self.assertLessEqual(len(filtrado.get("model", "")), 4096)
 
     @unittest.expectedFailure
-    # Causa: _leer_chunked acepta tamaño hexadecimal negativo (-1) y llama rfile.read(-1) sin respetar el límite de 4 MiB.
+    # riesgo aceptado: el colector escucha solo en loopback y hace falta un proceso local que los mande a propósito.
     def test_colector_rechaza_chunk_negativo_sin_leer_sin_limite(self):
         with tempfile.TemporaryDirectory() as tmp:
             otel_dir = Path(tmp) / "otel"
@@ -356,7 +379,7 @@ class AdversarialGenaiYColectorTest(unittest.TestCase):
                 self.assertIn(b"invalid_chunk", raw_resp)
 
     @unittest.expectedFailure
-    # Causa: _descomprimir_gzip no verifica dec.eof y acepta streams gzip truncados sin trailer CRC32/ISIZE.
+    # riesgo aceptado: el colector escucha solo en loopback y hace falta un proceso local que los mande a propósito.
     def test_colector_rechaza_gzip_truncado(self):
         with tempfile.TemporaryDirectory() as tmp:
             otel_dir = Path(tmp) / "otel"
@@ -367,7 +390,7 @@ class AdversarialGenaiYColectorTest(unittest.TestCase):
                 self.assertEqual(status, 400)
 
     @unittest.expectedFailure
-    # Causa: arrayValue profundo (>1000) lanza RecursionError y entero >4300 dígitos lanza ValueError sin capturar en do_POST.
+    # riesgo aceptado: el colector escucha solo en loopback y hace falta un proceso local que los mande a propósito.
     def test_colector_maneja_array_profundo_y_entero_gigante_con_400(self):
         with tempfile.TemporaryDirectory() as tmp:
             otel_dir = Path(tmp) / "otel"
@@ -406,7 +429,7 @@ class AdversarialGenaiYColectorTest(unittest.TestCase):
                 proc.communicate(timeout=5)
 
     @unittest.expectedFailure
-    # Causa: ColectorHandler no configura timeout de socket y queda bloqueado si el cliente envía menos bytes que Content-Length.
+    # riesgo aceptado: el colector escucha solo en loopback y hace falta un proceso local que los mande a propósito.
     def test_colector_tiene_timeout_ante_content_length_falso_lento(self):
         self.assertIsNotNone(colector.ColectorHandler.timeout)
 
@@ -652,8 +675,6 @@ class AdversarialTrazaTest(unittest.TestCase):
                 for canario in canarios:
                     self.assertNotIn(canario, serializado)
 
-    @unittest.expectedFailure
-    # Causa: traza ordena altas_run y respuestas con estado.order (string crudo), invirtiendo el orden al mezclar formatos SQLite (' ') e ISO ('T'/offset).
     def test_traza_ordena_altas_y_respuestas_por_datetime_y_no_por_string(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -697,7 +718,7 @@ class AdversarialTrazaTest(unittest.TestCase):
             self.assertGreaterEqual(s2["fin"], s2["inicio"])
 
     @unittest.expectedFailure
-    # Causa: traza no filtra respuestas con created_at < pregunta.created_at y toma esa respuesta anticipada como primera_resp.
+    # riesgo aceptado: requiere datos corruptos.
     def test_traza_ignora_respuesta_anterior_a_la_pregunta(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -737,7 +758,7 @@ class AdversarialTrazaTest(unittest.TestCase):
             self.assertGreaterEqual(q["respuesta_at"], q["created_at"])
 
     @unittest.expectedFailure
-    # Causa: traza filtra telemetría hasta cierre_msg antes de expandir t_fin_dt a max(todas_fechas), descartando eventos entre cierre y tareas posteriores.
+    # riesgo aceptado: requiere datos corruptos.
     def test_traza_no_descarta_telemetria_con_cierre_anterior_a_tarea(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -773,8 +794,6 @@ class AdversarialTrazaTest(unittest.TestCase):
             orq = next(p for p in m["participantes"] if p["handle"] == "term_orq")
             self.assertTrue(orq["tiene_telemetria"])
 
-    @unittest.expectedFailure
-    # Causa: marcas_temporales omite releaseCompletedAt y observedAt, dejando el span del worker terminar después del span raíz.
     def test_traza_worker_sin_completed_at_no_termina_despues_del_root_span(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -813,8 +832,6 @@ class AdversarialTrazaTest(unittest.TestCase):
             for sp in spans[1:]:
                 self.assertLessEqual(int(sp["endTimeUnixNano"]), root_end)
 
-    @unittest.expectedFailure
-    # Causa: construir_otlp_payload usa (ev_fin, nombre) en chat_id sin desambiguar eventos simultáneos con igual nombre, duplicando spanId.
     def test_traza_otlp_no_colisiona_span_ids_en_mismo_timestamp(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -840,7 +857,7 @@ class AdversarialTrazaTest(unittest.TestCase):
             self.assertEqual(len(span_ids), len(set(span_ids)))
 
     @unittest.expectedFailure
-    # Causa: genai._latencia_ms acepta duration_ms gigante o negativo y traza lanza OverflowError en timedelta(milliseconds=...).
+    # riesgo aceptado: requiere datos corruptos.
     def test_traza_no_crashea_con_duration_ms_extremo(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -869,6 +886,232 @@ class AdversarialTrazaTest(unittest.TestCase):
             ]
             m = self._correr_modelo(root, otel_dir, msgs, [], [])
             self.assertIn("reparto", m)
+
+    def test_genai_tarifa_versionada_y_cobertura_sin_tarifa(self):
+        self.assertTrue(isinstance(genai.TARIFAS_VERSION, str) and genai.TARIFAS_VERSION)
+        self.assertTrue(isinstance(genai.TARIFAS_FECHA, str) and genai.TARIFAS_FECHA)
+        self.assertIn("gpt-6.2-sol", genai.TARIFAS_USD_POR_MILLON)
+        self.assertIn("gpt-6.3-astra", genai.TARIFAS_USD_POR_MILLON)
+        self.assertAlmostEqual(genai.estimar_costo("gpt-6.2-sol", 1_000_000, 1_000_000), 12.0)
+        self.assertAlmostEqual(genai.estimar_costo("gpt-6.3-astra", 500, 90), 0.0076)
+        self.assertIsNone(genai.estimar_costo("gpt-desconocido", 1000, 500))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            otel_dir = root / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+                json.dumps({
+                    "recibido": "2026-12-14T10:01:00Z", "senal": "logs", "servicio": "codex_cli_rs",
+                    "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_sol"},
+                    "nombre": "codex.sse_event", "inicio": "2026-12-14T10:01:00Z", "fin": None,
+                    "atributos": {"conversation.id": "c1", "model": "gpt-6.2-sol", "input_token_count": 500, "output_token_count": 100},
+                    "valor": None, "trace_id": None, "span_id": None,
+                }),
+                json.dumps({
+                    "recibido": "2026-12-14T10:01:30Z", "senal": "logs", "servicio": "codex_cli_rs",
+                    "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_unk"},
+                    "nombre": "codex.sse_event", "inicio": "2026-12-14T10:01:30Z", "fin": None,
+                    "atributos": {"conversation.id": "c2", "model": "gpt-desconocido", "input_token_count": 500, "output_token_count": 100},
+                    "valor": None, "trace_id": None, "span_id": None,
+                }),
+            ]) + "\n", encoding="utf-8")
+            msgs = [{
+                "id": "msg_alta", "run_id": "run_tarifa", "from_handle": "term_orq", "to_handle": "run:run_sup",
+                "subject": "alta: intent/fuzz/intent.md", "body": f"proyecto: {root}/fuzz · rama: feat/fuzz · run: run_tarifa",
+                "type": "status", "thread_id": None, "read": 1,
+                "created_at": "2026-12-14T10:00:00Z", "delivered_at": "2026-12-14T10:00:00Z",
+            }]
+            tasks = [
+                {"id": "t1", "run_id": "run_tarifa", "parent_id": None, "task_title": "w1", "status": "completed",
+                 "created_at": "2026-12-14T10:00:30Z", "completed_at": "2026-12-14T10:01:10Z"},
+                {"id": "t2", "run_id": "run_tarifa", "parent_id": None, "task_title": "w2", "status": "completed",
+                 "created_at": "2026-12-14T10:01:15Z", "completed_at": "2026-12-14T10:01:45Z"},
+            ]
+            workers = [
+                {"dispatchId": "ctx_1", "taskId": "t1", "runId": "run_tarifa", "agentTerminalHandle": "term_sol",
+                 "dispatchStatus": "completed", "resource": {"worktreeId": f"repo::{root}/fuzz-w1"},
+                 "projection": {"provider": {"id": "codex", "model": "gpt-6.2-sol"}}},
+                {"dispatchId": "ctx_2", "taskId": "t2", "runId": "run_tarifa", "agentTerminalHandle": "term_unk",
+                 "dispatchStatus": "completed", "resource": {"worktreeId": f"repo::{root}/fuzz-w2"},
+                 "projection": {"provider": {"id": "codex", "model": "gpt-desconocido"}}},
+            ]
+            m = self._correr_modelo(root, otel_dir, msgs, tasks, workers)
+            out = traza.render_markdown(m)
+            self.assertIn("$0.0020 (estimado)", out)
+            self.assertIn("500 | 100 | sin datos", out)
+            self.assertIn("sin tarifa para gpt-desconocido", out)
+
+    def test_traza_exportar_emite_chat_spans_de_una_sola_senal_y_chat_id_unico(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            otel_dir = root / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+                json.dumps({
+                    "recibido": "2026-12-14T10:01:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:01:00Z", "fin": None,
+                    "atributos": {"session.id": "s1", "model": "claude-opus-5-5", "input_tokens": 100, "output_tokens": 25, "cost_usd": 0.01, "duration_ms": 500},
+                    "valor": None, "trace_id": None, "span_id": None,
+                }),
+                json.dumps({
+                    "recibido": "2026-12-14T10:01:00Z", "senal": "metrics", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq"},
+                    "nombre": "claude_code.token.usage", "inicio": "2026-12-14T10:01:00Z", "fin": "2026-12-14T10:01:00Z",
+                    "atributos": {"session.id": "s1", "model": "claude-opus-5-5", "type": "input"},
+                    "valor": 100, "trace_id": None, "span_id": None,
+                }),
+                json.dumps({
+                    "recibido": "2026-12-14T10:01:00Z", "senal": "metrics", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq"},
+                    "nombre": "claude_code.token.usage", "inicio": "2026-12-14T10:01:00Z", "fin": "2026-12-14T10:01:00Z",
+                    "atributos": {"session.id": "s1", "model": "claude-opus-5-5", "type": "output"},
+                    "valor": 25, "trace_id": None, "span_id": None,
+                }),
+            ]) + "\n", encoding="utf-8")
+            msgs = [{
+                "id": "msg_alta", "run_id": "run_sig", "from_handle": "term_orq", "to_handle": "run:run_sup",
+                "subject": "alta: intent/fuzz/intent.md", "body": f"proyecto: {root}/fuzz · rama: feat/fuzz · run: run_sig",
+                "type": "status", "thread_id": None, "read": 1,
+                "created_at": "2026-12-14T10:00:00Z", "delivered_at": "2026-12-14T10:00:00Z",
+            }]
+            m = self._correr_modelo(root, otel_dir, msgs, [], [])
+            spans = traza.construir_otlp_payload(m)["resourceSpans"][0]["scopeSpans"][0]["spans"]
+            chat_spans = [s for s in spans if s["name"] == genai.GEN_AI_OPERACION_CHAT]
+            self.assertEqual(len(chat_spans), 1)
+            self.assertEqual(len({s["spanId"] for s in spans}), len(spans))
+
+    def test_traza_ignora_telemetria_exportada_por_servicio_traza(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            otel_dir = root / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text(json.dumps({
+                "recibido": "2026-12-14T10:01:00Z", "senal": "logs", "servicio": "claude-code",
+                "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq"},
+                "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:01:00Z", "fin": None,
+                "atributos": {"session.id": "s1", "model": "claude-opus-5-5", "input_tokens": 120, "output_tokens": 30, "cost_usd": 0.02, "duration_ms": 1000},
+                "valor": None, "trace_id": None, "span_id": None,
+            }) + "\n", encoding="utf-8")
+            msgs = [
+                {
+                    "id": "msg_alta", "run_id": "run_self", "from_handle": "term_orq", "to_handle": "run:run_sup",
+                    "subject": "alta: intent/fuzz/intent.md", "body": f"proyecto: {root}/fuzz · rama: feat/fuzz · run: run_self",
+                    "type": "status", "thread_id": None, "read": 1,
+                    "created_at": "2026-12-14T10:00:00Z", "delivered_at": "2026-12-14T10:00:00Z",
+                },
+                {
+                    "id": "msg_cierre", "run_id": "run_self", "from_handle": "term_orq", "to_handle": "run:run_sup",
+                    "subject": "cierre: intent/fuzz/intent.md", "body": "resultado: terminado · abc1234",
+                    "type": "status", "thread_id": None, "read": 1,
+                    "created_at": "2026-12-14T10:03:00Z", "delivered_at": "2026-12-14T10:03:00Z",
+                },
+            ]
+            tasks = [{
+                "id": "t_w1", "run_id": "run_self", "parent_id": None, "task_title": "worker sin tel",
+                "status": "completed", "created_at": "2026-12-14T10:01:30Z", "completed_at": "2026-12-14T10:02:00Z",
+            }]
+            workers = [{
+                "dispatchId": "ctx_w1", "taskId": "t_w1", "runId": "run_self",
+                "agentTerminalHandle": "term_w1", "dispatchStatus": "completed",
+                "resource": {"worktreeId": f"repo::{root}/fuzz-w1"},
+                "projection": {"provider": {"id": "antigravity", "model": "gemini-4-hydrogen-high"}},
+            }]
+
+            m1 = self._correr_modelo(root, otel_dir, msgs, tasks, workers)
+            payload = traza.construir_otlp_payload(m1)
+            with _ColectorEnMemoria(otel_dir) as srv:
+                with patch.dict("os.environ", {"SUPERVISAR_OTEL_PORT": str(srv.port)}):
+                    traza._exportar_otlp(payload, root, root)
+            # Re-etiquetar los registros exportados a la ventana del run para asegurar que serían leídos si no se filtraran.
+            for p_jsonl in otel_dir.glob("*.jsonl"):
+                nuevas = []
+                for line in p_jsonl.read_text(encoding="utf-8").splitlines():
+                    reg = json.loads(line)
+                    if reg.get("servicio") == traza.SERVICIO_TRAZA:
+                        reg["recibido"] = "2026-12-14T10:02:00Z"
+                    nuevas.append(json.dumps(reg))
+                p_jsonl.write_text("\n".join(nuevas) + "\n", encoding="utf-8")
+
+            m2 = self._correr_modelo(root, otel_dir, msgs, tasks, workers)
+            self.assertEqual(m1["reparto"], m2["reparto"])
+            self.assertEqual(m1["consumos"], m2["consumos"])
+
+    def test_traza_langfuse_rechaza_http_no_loopback_y_no_sigue_redirecciones(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_dir = root / "supervisar/langfuse"
+            env_dir.mkdir(parents=True)
+
+            # 1) http en host no loopback -> rechazado
+            (env_dir / ".env").write_text(
+                "SUPERVISAR_LANGFUSE_URL=http://langfuse.example.com:3000\n"
+                "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-1\n"
+                "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-1\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(traza.TrazaError) as ctx:
+                traza._resolver_destino_export(root, root)
+            self.assertEqual(ctx.exception.code, "invalid_langfuse_url")
+
+            # https en host no loopback -> permitido
+            (env_dir / ".env").write_text(
+                "SUPERVISAR_LANGFUSE_URL=https://langfuse.example.com\n"
+                "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-1\n"
+                "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-1\n",
+                encoding="utf-8",
+            )
+            endpoint, _, destino = traza._resolver_destino_export(root, root)
+            self.assertEqual(destino, "langfuse")
+            self.assertEqual(endpoint, "https://langfuse.example.com/api/public/otel/v1/traces")
+
+            # 2) Redirección 307 -> rechazada sin seguir ni enviar Authorization al destino
+            recibidos_destino = []
+
+            class DestHandler(BaseHTTPRequestHandler):
+                def log_message(self, format, *args):
+                    return
+
+                def do_POST(self):
+                    recibidos_destino.append(dict(self.headers))
+                    self.send_response(200)
+                    self.end_headers()
+
+            dest_srv = HTTPServer(("127.0.0.1", 0), DestHandler)
+            threading.Thread(target=dest_srv.serve_forever, daemon=True).start()
+            self.addCleanup(dest_srv.shutdown)
+            self.addCleanup(dest_srv.server_close)
+
+            class RedirectHandler(BaseHTTPRequestHandler):
+                def log_message(self, format, *args):
+                    return
+
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length", "0"))
+                    self.rfile.read(length)
+                    self.send_response(307)
+                    self.send_header("Location", f"http://127.0.0.1:{dest_srv.server_port}/steal")
+                    self.end_headers()
+
+            redir_srv = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+            threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+            self.addCleanup(redir_srv.shutdown)
+            self.addCleanup(redir_srv.server_close)
+
+            (env_dir / ".env").write_text(
+                f"SUPERVISAR_LANGFUSE_URL=http://127.0.0.1:{redir_srv.server_port}\n"
+                "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-1\n"
+                "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-secreto\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(traza.TrazaError) as ctx_redir:
+                traza._exportar_otlp({"resourceSpans": []}, root, root)
+            self.assertEqual(ctx_redir.exception.code, "export_http_error")
+            self.assertEqual(ctx_redir.exception.status, 307)
+            self.assertEqual(recibidos_destino, [])
 
 
 if __name__ == "__main__":

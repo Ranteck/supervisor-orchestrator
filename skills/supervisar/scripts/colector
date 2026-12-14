@@ -36,6 +36,8 @@ RUTAS_SENAL = {
 }
 
 _IDENTIFICADOR_EVENTO_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$")
+_IDENTIFICADOR_NOMBRE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./:-]{0,127}$")
+_PREFIJOS_BODY_LOG = ("claude_code.", "codex.")
 _ENTERO_RE = re.compile(r"^[+-]?\d+$")
 _HEX_16_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _HEX_8_RE = re.compile(r"^[0-9a-fA-F]{16}$")
@@ -181,15 +183,21 @@ def _recurso_filtrado(bloque_recurso, field_path):
     return recurso, servicio if isinstance(servicio, str) and servicio else None
 
 
+def _nombre_acotado(nombre):
+    if isinstance(nombre, str) and _IDENTIFICADOR_NOMBRE_RE.fullmatch(nombre):
+        return nombre
+    return None
+
+
 def _nombre_log(record, raw_attrs):
     body = record.get("body")
     body_texto = body.get("stringValue") if isinstance(body, dict) else None
-    for candidato in (raw_attrs.get("event.name"), record.get("eventName"), body_texto):
+    candidatos = [raw_attrs.get("event.name"), record.get("eventName")]
+    if isinstance(body_texto, str) and body_texto.startswith(_PREFIJOS_BODY_LOG):
+        candidatos.append(body_texto)
+    for candidato in candidatos:
         if isinstance(candidato, str) and _IDENTIFICADOR_EVENTO_RE.fullmatch(candidato):
             return candidato
-    attr_name = raw_attrs.get("event.name")
-    if isinstance(attr_name, str) and attr_name:
-        return attr_name
     return None
 
 
@@ -254,9 +262,10 @@ def _parsear_metrics(payload, recibido):
             s_path = f"{r_path}.scopeMetrics[{s_idx}]"
             for m_idx, metric in enumerate(_lista_objetos(scope_met, "metrics", f"{s_path}.metrics")):
                 m_path = f"{s_path}.metrics[{m_idx}]"
-                nombre = metric.get("name")
-                if not isinstance(nombre, str) or not nombre:
+                nombre_crudo = metric.get("name")
+                if not isinstance(nombre_crudo, str) or not nombre_crudo:
                     raise ValidationError("invalid_payload", "métrica sin nombre", f"{m_path}.name")
+                nombre = _nombre_acotado(nombre_crudo)
                 for kind in tipos:
                     bloque = metric.get(kind)
                     if bloque is None:
@@ -293,9 +302,10 @@ def _parsear_traces(payload, recibido):
             s_path = f"{r_path}.scopeSpans[{s_idx}]"
             for p_idx, span in enumerate(_lista_objetos(scope_span, "spans", f"{s_path}.spans")):
                 p_path = f"{s_path}.spans[{p_idx}]"
-                nombre = span.get("name")
-                if not isinstance(nombre, str) or not nombre:
+                nombre_crudo = span.get("name")
+                if not isinstance(nombre_crudo, str) or not nombre_crudo:
                     raise ValidationError("invalid_payload", "span sin nombre", f"{p_path}.name")
+                nombre = _nombre_acotado(nombre_crudo)
                 raw_attrs = _parsear_atributos(span.get("attributes"), f"{p_path}.attributes")
                 registros.append({
                     "recibido": recibido,
@@ -366,8 +376,15 @@ class ColectorServer(ThreadingHTTPServer):
             for reg in registros
         )
         with self.write_lock:
-            self.otel_dir.mkdir(parents=True, exist_ok=True)
-            with archivo.open("a", encoding="utf-8") as fh:
+            os.makedirs(self.otel_dir, mode=0o700, exist_ok=True)
+            os.chmod(self.otel_dir, 0o700)
+            fd = os.open(archivo, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                os.close(fd)
+                raise
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
                 fh.write(lineas)
                 fh.flush()
 
@@ -575,7 +592,8 @@ def _validar_directorio(ruta):
     if not ruta or not str(ruta).strip():
         raise ValueError("directorio vacío")
     path = Path(str(ruta).strip()).expanduser()
-    path.mkdir(parents=True, exist_ok=True)
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    os.chmod(path, 0o700)
     if not path.is_dir() or not os.access(path, os.W_OK | os.X_OK):
         raise OSError(f"directorio sin permisos de escritura: {path}")
     return path

@@ -296,10 +296,10 @@ class TrazaTest(unittest.TestCase):
         spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
         self.assertTrue(any(s["name"] == "intent:demo" for s in spans))
 
-    def test_denis_en_pestana_consulta_sin_tarea_codex_sin_tarifa_y_retenido_abierto(self):
+    def test_denis_en_pestana_consulta_sin_tarea_codex_con_y_sin_tarifa_y_retenido_abierto(self):
         # Escenario adicional: pregunta respondida por Denis en la pestaña (decisión:),
-        # consulta sin tarea (Fable en worktree dedicado), worker Codex sin costo -> sin datos,
-        # y mensaje todavía retenido (delivered_at = null).
+        # consulta sin tarea (Fable en worktree dedicado), Codex con tarifa estimada y otro
+        # modelo Codex sin tarifa -> sin datos + cobertura, y mensaje todavía retenido.
         inbox_path = self.fix_dir / "inbox.json"
         inbox_data = json.loads(inbox_path.read_text(encoding="utf-8"))
         inbox_data["result"]["messages"] = [
@@ -374,22 +374,37 @@ class TrazaTest(unittest.TestCase):
         tasks_path = self.fix_dir / "task-list-run_demo.json"
         tasks_path.write_text(json.dumps({
             "id": "t", "ok": True,
-            "result": {"tasks": [{
-                "id": "task_cx", "run_id": "run_demo", "parent_id": None,
-                "task_title": "8.4 diseño (Astra)", "status": "completed",
-                "created_at": "2026-12-14 11:02:30", "completed_at": "2026-12-14T11:03:30Z",
-            }]},
+            "result": {"tasks": [
+                {
+                    "id": "task_cx", "run_id": "run_demo", "parent_id": None,
+                    "task_title": "8.4 diseño (Astra)", "status": "completed",
+                    "created_at": "2026-12-14 11:02:30", "completed_at": "2026-12-14T11:03:30Z",
+                },
+                {
+                    "id": "task_cx_unk", "run_id": "run_demo", "parent_id": None,
+                    "task_title": "worker sin tarifa", "status": "completed",
+                    "created_at": "2026-12-14 11:03:35", "completed_at": "2026-12-14T11:04:00Z",
+                },
+            ]},
         }), encoding="utf-8")
 
         workers_path = self.fix_dir / "worker-list-run_demo.json"
         workers_path.write_text(json.dumps({
             "id": "w", "ok": True,
-            "result": {"workers": [{
-                "dispatchId": "ctx_astra", "taskId": "task_cx", "runId": "run_demo",
-                "agentTerminalHandle": "term_astra", "dispatchStatus": "completed",
-                "resource": {"worktreeId": f"repo::{self.repo}/demo-astra"},
-                "projection": {"provider": {"id": genai.PROVEEDOR_CODEX, "model": "gpt-6.3-astra"}},
-            }]},
+            "result": {"workers": [
+                {
+                    "dispatchId": "ctx_astra", "taskId": "task_cx", "runId": "run_demo",
+                    "agentTerminalHandle": "term_astra", "dispatchStatus": "completed",
+                    "resource": {"worktreeId": f"repo::{self.repo}/demo-astra"},
+                    "projection": {"provider": {"id": genai.PROVEEDOR_CODEX, "model": "gpt-6.3-astra"}},
+                },
+                {
+                    "dispatchId": "ctx_cx_unk", "taskId": "task_cx_unk", "runId": "run_demo",
+                    "agentTerminalHandle": "term_cx_unk", "dispatchStatus": "completed",
+                    "resource": {"worktreeId": f"repo::{self.repo}/demo-unk"},
+                    "projection": {"provider": {"id": genai.PROVEEDOR_CODEX, "model": "gpt-sin-tarifa"}},
+                },
+            ]},
         }), encoding="utf-8")
 
         (self.otel_dir / "2026-12-14.jsonl").write_text("\n".join([
@@ -407,6 +422,13 @@ class TrazaTest(unittest.TestCase):
                 "atributos": {"conversation.id": "c_astra", "model": "gpt-6.3-astra", "input_token_count": 500, "output_token_count": 90},
                 "valor": None, "trace_id": None, "span_id": None,
             }),
+            json.dumps({
+                "recibido": "2026-12-14T11:03:50.000000Z", "senal": "logs", "servicio": "codex_cli_rs",
+                "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_cx_unk", "orca.worktree.id": f"repo::{self.repo}/demo-unk"},
+                "nombre": "codex.sse_event", "inicio": "2026-12-14T11:03:50.000000Z", "fin": None,
+                "atributos": {"conversation.id": "c_unk", "model": "gpt-sin-tarifa", "input_token_count": 500, "output_token_count": 90},
+                "valor": None, "trace_id": None, "span_id": None,
+            }),
         ]) + "\n", encoding="utf-8")
 
         res = self._correr_traza("demo")
@@ -416,7 +438,9 @@ class TrazaTest(unittest.TestCase):
         self.assertIn("retenido: 1m 0s", out)
         self.assertIn("`term_fable` | consulta", out)
         self.assertIn("`term_astra` | consulta", out)
+        self.assertIn("500 | 90 | $0.0076 (estimado) | sin datos | sin datos", out)
         self.assertIn("500 | 90 | sin datos | sin datos | sin datos", out)
+        self.assertIn("sin tarifa para gpt-sin-tarifa", out)
         self.assertIn("1000 | 200 | $0.1200 (medido)", out)
         self.assertIn("retenido (sin entregar)", out)
 
