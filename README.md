@@ -210,13 +210,13 @@ You can receive open supervisor questions and answer them from Telegram without 
 2. Create the configuration directory and file with restricted permissions (`0700` and `0600`) and a placeholder `chat_id = 0`:
 
    ```sh
-   mkdir -p ~/.config/supervisar
-   chmod 700 ~/.config/supervisar
-   cat <<'EOF' > ~/.config/supervisar/telegram.toml
+   (umask 077
+    mkdir -p ~/.config/supervisar
+    cat <<'EOF' > ~/.config/supervisar/telegram.toml
    token = "<bot-token>"
    chat_id = 0
    EOF
-   chmod 600 ~/.config/supervisar/telegram.toml
+   )
    ```
 
 3. Send any message to your new bot in Telegram, then read your numeric sender ID and replace `chat_id = 0` in `~/.config/supervisar/telegram.toml` with that number:
