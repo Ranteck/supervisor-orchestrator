@@ -211,7 +211,7 @@ You can receive open supervisor questions and answer them from Telegram without 
 
    ```sh
    (umask 077
-    mkdir -p ~/.config/supervisar
+    mkdir -p ~/.config/supervisar && chmod 700 ~/.config/supervisar
     cat <<'EOF' > ~/.config/supervisar/telegram.toml
    token = "<bot-token>"
    chat_id = 0
