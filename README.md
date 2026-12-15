@@ -15,6 +15,7 @@ which `orca` commands to run.
 - [Related repos](#related-repos)
 - [Installation](#installation)
 - [Usage](#usage)
+- [Telegram questions](#telegram-questions)
 - [Common problems](#common-problems)
 - [Why it works better on Orca](#why-it-works-better-on-orca)
 - [Porting it to Herdr](#porting-it-to-herdr)
@@ -200,6 +201,37 @@ to use other checkouts containing the pinned commits.
    Answer on either side.
 
 4. Ask the supervisor for "resumen" (summary) to see the state of the project.
+
+## Telegram questions
+
+You can receive open supervisor questions and answer them from Telegram without opening Orca remotely.
+
+1. Create a bot with `@BotFather` on Telegram and copy the bot token.
+2. Create the configuration directory and file with restricted permissions (`0700` and `0600`) and a placeholder `chat_id = 0`:
+
+   ```sh
+   mkdir -p ~/.config/supervisar
+   chmod 700 ~/.config/supervisar
+   cat <<'EOF' > ~/.config/supervisar/telegram.toml
+   token = "<bot-token>"
+   chat_id = 0
+   EOF
+   chmod 600 ~/.config/supervisar/telegram.toml
+   ```
+
+3. Send any message to your new bot in Telegram, then read your numeric sender ID and replace `chat_id = 0` in `~/.config/supervisar/telegram.toml` with that number:
+
+   ```sh
+   ~/Proyectos/project-supervisor/supervisar/skills/supervisar/scripts/telegram --chat-id
+   ```
+
+4. Enable and start the `systemd --user` service (installed from your dotfiles as `supervisar-telegram.service`):
+
+   ```sh
+   systemctl --user enable --now supervisar-telegram
+   ```
+
+> **Security:** Anyone with access to that Telegram account can answer orchestrator questions, so enabling Telegram two-step verification is strongly recommended. Never store the bot token in the repo, environment variables, or unit files; in Claude Code, `Read(~/.config/supervisar/telegram.toml)` and `Edit(~/.config/supervisar/telegram.toml)` are blocked via `permissions.deny` in each profile's `settings.json`.
 
 ## Common problems
 
