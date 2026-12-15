@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Proyecta las preguntas de estado en un chat privado de Telegram."""
+
+import argparse
+from dataclasses import dataclass, field
+from http.client import HTTPException
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tomllib
+from typing import TypedDict
+import urllib.error
+import urllib.request
+import uuid
+
+
+LOGGER = logging.getLogger("supervisar.telegram")
+ESTADO = Path(__file__).resolve().with_name("estado")
+CIERRES = {
+    "answered": "respondida", "resolved": "resuelta", "replaced": "reemplazada",
+    "closed": "orquestador cerrado", "superseded": "orquestador reemplazado",
+    "archived": "archivada", "missing_tab": "sin pestaña", "fallen": "orquestador caído",
+}
+MARCAS = {
+    "conflict": "conflicto de respuestas", "fallen": "orquestador caído",
+    "unavailable": "pregunta no disponible", "changed": "opciones cambiadas",
+}
+
+
+def evento(operation, code, nivel=logging.INFO, **campos):
+    LOGGER.log(nivel, json.dumps({
+        "event": "telegram", "operation": operation, "code": code,
+        "request_id": uuid.uuid4().hex, **campos,
+    }))
+
+
+@dataclass(frozen=True)
+class Config:
+    token: str = field(repr=False)
+    chat_id: int
+
+
+def cargar_config(path) -> Config:
+    path = Path(path)
+    try:
+        if stat.S_IMODE(path.parent.stat().st_mode) != 0o700:
+            raise PermissionError
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as source:
+            info = os.fstat(source.fileno())
+            if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                    or info.st_uid != os.getuid()):
+                raise PermissionError
+            data = tomllib.load(source)
+    except PermissionError:
+        code, mensaje = "unsafe_permissions", "Usá un directorio 0700 y un archivo propio 0600."
+    except OSError:
+        code, mensaje = "unreadable", "No se pudo leer la configuración de Telegram."
+    except ValueError:
+        code, mensaje = "invalid_toml", "La configuración de Telegram no es TOML válido."
+    else:
+        token, chat_id = data.get("token"), data.get("chat_id")
+        if type(chat_id) is int and isinstance(token, str) and re.fullmatch(r"[\w:-]+", token, re.ASCII):
+            return Config(token, chat_id)
+        code, mensaje = "invalid_fields", "La configuración requiere token y chat_id entero."
+    evento("leer configuración", code, logging.ERROR, detail=mensaje)
+    raise SystemExit(1)
+
+
+class TelegramError(Exception):
+    def __init__(self, metodo, code):
+        self.operation = metodo
+        self.code = code
+        super().__init__(f"Falló Telegram ({metodo}, {code})")
+
+
+class Telegram:
+    def __init__(self, token, base_url="https://api.telegram.org"):
+        self._url = f"{base_url.rstrip('/')}/bot{token}"
+
+    def llamar(self, metodo, **params) -> dict:
+        if not re.fullmatch(r"[A-Za-z]+", metodo):
+            raise ValueError("método de Telegram inválido")
+        request = urllib.request.Request(
+            f"{self._url}/{metodo}", data=json.dumps(params).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            timeout = params.get("timeout", 0) + 15 if metodo == "getUpdates" else 15
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                data = json.load(response)
+        except urllib.error.HTTPError as error:
+            with error:
+                code = error.code
+                if metodo == "editMessageText" and code == 400:
+                    try:
+                        body = json.load(error)
+                    except (HTTPException, OSError, ValueError):
+                        body = None  # Conserva el código HTTP si el cuerpo no se puede leer.
+                    description = body.get("description") if isinstance(body, dict) else None
+                    if isinstance(description, str) and description.startswith("Bad Request: message is not modified"):
+                        evento(metodo, "already_updated")
+                        return {"ok": True, "result": True}
+        except (HTTPException, OSError):
+            code = "transport_error"
+        except ValueError:
+            code = "invalid_json"
+        else:
+            if isinstance(data, dict) and data.get("ok") is True and "result" in data:
+                result = data["result"]
+                if metodo == "sendMessage" and (
+                    not isinstance(result, dict) or type(result.get("message_id")) is not int
+                    or result["message_id"] <= 0
+                ):
+                    code = "invalid_message_id"
+                else:
+                    evento(metodo, 200)
+                    return {"ok": True, "result": result}
+            elif isinstance(data, dict) and data.get("ok") is False and type(data.get("error_code")) is int:
+                code = data["error_code"]
+            else:
+                code = "invalid_response"
+        evento(metodo, code, logging.ERROR)
+        # La excepción de urllib puede contener la URL con el token.
+        raise TelegramError(metodo, code)
+
+
+class Pregunta(TypedDict):
+    msg_id: str
+    orchestrator: str
+    question: str
+    options: list[str]
+    recommended: int | None
+    summary: str
+
+
+@dataclass(frozen=True)
+class Lectura:
+    nombre: str
+    run: str = ""
+    questions: list[Pregunta] = field(default_factory=list)
+    conflicts: list[Pregunta] = field(default_factory=list)
+    caidos: list[list[Pregunta]] = field(default_factory=list)
+    closed_questions: dict[str, str] = field(default_factory=dict)
+    error: str | None = None
+
+
+class ErrorLectura(Exception):
+    def __init__(self, operation, code, campo=None):
+        self.operation = operation
+        self.code = code
+        self.campo = campo
+        super().__init__(f"No se pudo leer {operation} ({code})")
+
+
+def ejecutar(command, operation, *, cwd=None):
+    try:
+        return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True, timeout=30).stdout
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # Ni stderr ni los argumentos de los subprocesos llegan al log.
+        raise ErrorLectura(operation, type(error).__name__) from error
+
+
+def objeto(value, tipo, operation, campo):
+    if not isinstance(value, tipo):
+        raise ErrorLectura(operation, "invalid_field", campo)
+    return value
+
+
+def decodificar(raw, operation):
+    try:
+        return json.loads(raw)
+    except ValueError as error:
+        raise ErrorLectura(operation, "invalid_json") from error
+
+
+def leer_preguntas(rows, campo) -> list[Pregunta]:
+    operation = "estado --json"
+    preguntas = []
+    for index, row in enumerate(objeto(rows, list, operation, campo)):
+        ruta = f"{campo}[{index}]"
+        row = objeto(row, dict, operation, ruta)
+        pregunta = {
+            key: objeto(row.get(key), str, operation, f"{ruta}.{key}")
+            for key in ("msg_id", "orchestrator", "question", "summary")
+        }
+        if not re.fullmatch(r"msg_[\w-]+", pregunta["msg_id"]):
+            raise ErrorLectura(operation, "invalid_field", f"{ruta}.msg_id")
+        options = objeto(row.get("options"), list, operation, f"{ruta}.options")
+        for i, option in enumerate(options):
+            if not isinstance(option, str) or not option.strip():
+                raise ErrorLectura(operation, "invalid_field", f"{ruta}.options[{i}]")
+        recommended = row.get("recommended")
+        if "recommended" not in row or (recommended is not None and
+                (type(recommended) is not int or not 0 <= recommended < len(options))):
+            raise ErrorLectura(operation, "invalid_field", f"{ruta}.recommended")
+        preguntas.append(Pregunta(**pregunta, options=options, recommended=recommended))
+    return preguntas
+
+
+def leer_proyecto(root, nombre) -> Lectura | None:
+    common = ejecutar(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "git rev-parse", cwd=root,
+    ).rstrip("\n")
+    run_path = Path(common) / "supervisar/run"
+    try:
+        run = run_path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None  # El repositorio no tiene supervisor registrado.
+    except (OSError, UnicodeError) as error:
+        raise ErrorLectura("leer run", type(error).__name__) from error
+    if not re.fullmatch(r"run_[\w-]+", run):
+        raise ErrorLectura("leer run", "invalid_run")
+    operation = "estado --json"
+    raw = ejecutar([sys.executable, str(ESTADO), "--json"], operation, cwd=root)
+    report = objeto(decodificar(raw, operation), dict, operation, "result")
+    questions = leer_preguntas(report.get("questions"), "questions")
+    conflicts = leer_preguntas(report.get("conflicts"), "conflicts")
+    caidos = []
+    for i, row in enumerate(objeto(report.get("caidos"), list, operation, "caidos")):
+        ruta = f"caidos[{i}]"
+        caidos.append(leer_preguntas(objeto(row, dict, operation, ruta).get("questions"), f"{ruta}.questions"))
+    closed = objeto(report.get("closed_questions"), dict, operation, "closed_questions")
+    cierres = {}
+    for i, (msg_id, row) in enumerate(closed.items()):
+        ruta = f"closed_questions[{i}]"
+        reason = objeto(objeto(row, dict, operation, ruta).get("reason"), str, operation, f"{ruta}.reason")
+        if not re.fullmatch(r"msg_[\w-]+", msg_id) or not reason.strip():
+            raise ErrorLectura(operation, "invalid_field", ruta)
+        cierres[msg_id] = reason
+    ids = [q["msg_id"] for q in questions + conflicts + [q for grupo in caidos for q in grupo]]
+    if len(set(ids)) != len(ids) or cierres.keys() & set(ids):
+        raise ErrorLectura(operation, "duplicate_question")
+    return Lectura(nombre, run, questions, conflicts, caidos, cierres)
+
+
+def registrar_error_lectura(error):
+    campos = {"field": error.campo} if error.campo else {}
+    evento(error.operation, error.code, logging.WARNING, **campos)
+
+
+def leer_proyectos(orca="orca") -> dict[str, Lectura]:
+    """Devuelve lecturas por ruta. Un fallo del listado completo levanta ErrorLectura."""
+    operation = "orca repo list"
+    try:
+        raw = ejecutar([orca, "repo", "list", "--json"], operation)
+        data = objeto(decodificar(raw, operation), dict, operation, "response")
+        if data.get("ok") is not True:
+            raise ErrorLectura(operation, "orca_error")
+        result = objeto(data.get("result"), dict, operation, "result")
+        if result.get("truncated"):
+            raise ErrorLectura(operation, "truncated")
+        repos = {}
+        for i, row in enumerate(objeto(result.get("repos"), list, operation, "result.repos")):
+            ruta = f"result.repos[{i}]"
+            row = objeto(row, dict, operation, ruta)
+            if objeto(row.get("kind"), str, operation, f"{ruta}.kind") != "git":
+                continue
+            path = objeto(row.get("path"), str, operation, f"{ruta}.path")
+            if not Path(path).is_absolute() or "\x00" in path:
+                raise ErrorLectura(operation, "invalid_path", f"{ruta}.path")
+            repos[path] = row.get("displayName") or Path(path).name
+            objeto(repos[path], str, operation, f"{ruta}.displayName")
+    except ErrorLectura as error:
+        registrar_error_lectura(error)
+        raise
+    evento(operation, "ok", projects=len(repos))
+
+    lecturas = {}
+    for root, nombre in repos.items():
+        try:
+            lectura = leer_proyecto(root, nombre)
+        except ErrorLectura as error:
+            registrar_error_lectura(error)
+            lectura = Lectura(nombre, error=str(error))
+        if lectura is not None:
+            lecturas[root] = lectura
+            if lectura.error is None:
+                evento("estado --json", "ok", questions=len(lectura.questions),
+                       conflicts=len(lectura.conflicts), fallen=len(lectura.caidos))
+    return lecturas
+
+
+def texto_pregunta(nombre, pregunta):
+    return f"{nombre} · {pregunta['orchestrator']}\n\n{pregunta['question']}"
+
+
+def teclado(pregunta):
+    botones = [
+        [{"text": option + (" ★" if i == pregunta["recommended"] else ""), "callback_data": f"r:{i}"}]
+        for i, option in enumerate(pregunta["options"])
+    ]
+    if pregunta["summary"].strip():
+        botones.append([{"text": "Más", "callback_data": "m"}])
+    return {"inline_keyboard": botones}
+
+
+def texto_telegram(texto):
+    # El límite se mide en UTF-16 para que también entren preguntas con emojis.
+    encoded = texto.encode("utf-16-le")
+    if len(encoded) > 8192:
+        return encoded[:8190].decode("utf-16-le", errors="ignore") + "…"
+    return texto
+
+
+def proyectar(lecturas, mapa, telegram):
+    """Actualiza mapa['messages'] por clave 'chat_id:message_id' tras cada éxito en Telegram."""
+    chat_id = mapa["chat_id"]
+    messages = mapa["messages"]
+    for proyecto, lectura in lecturas.items():
+        if lectura.error:
+            continue
+        abiertas = {q["msg_id"]: q for q in lectura.questions}
+        conflictos = {q["msg_id"] for q in lectura.conflicts}
+        caidas = {q["msg_id"] for grupo in lectura.caidos for q in grupo}
+        publicadas = set()
+        for key, entry in list(messages.items()):
+            chat, _, message_id = key.partition(":")
+            if chat != str(chat_id) or entry["project"] != proyecto:
+                continue
+            msg_id = entry["msg_id"]
+            pregunta = abiertas.get(msg_id)
+            keyboard = {"inline_keyboard": []}
+            text = entry["text"]
+            if msg_id in lectura.closed_questions:
+                state = "closed"
+                reason = CIERRES.get(lectura.closed_questions[msg_id], "cerrada")
+            elif msg_id in conflictos:
+                state, reason = "conflict", MARCAS["conflict"]
+            elif msg_id in caidas:
+                state, reason = "fallen", MARCAS["fallen"]
+            elif pregunta is None:
+                state, reason = "unavailable", MARCAS["unavailable"]
+            elif pregunta["options"] != entry["options"]:
+                # Un toque en tránsito en el mensaje viejo conserva el índice original.
+                state, reason = "changed", MARCAS["changed"]
+            else:
+                state, reason = "open", ""
+                text, keyboard = texto_pregunta(lectura.nombre, pregunta), teclado(pregunta)
+                publicadas.add(msg_id)
+            # Reserva espacio para la marca incluso si la pregunta llegó al límite de Telegram.
+            display = texto_telegram(f"Pregunta {reason}\n\n{text}" if reason else text)
+            current = dict(state=state, text=text, display=display, keyboard=keyboard)
+            if any(entry.get(name) != value for name, value in current.items()):
+                telegram.llamar("editMessageText", chat_id=chat_id, message_id=int(message_id),
+                                text=display, reply_markup=keyboard)
+                entry.update(current)
+            if state == "changed":
+                del messages[key]
+
+        for msg_id, pregunta in abiertas.items():
+            if msg_id in publicadas:
+                continue
+            text = texto_pregunta(lectura.nombre, pregunta)
+            display, keyboard = texto_telegram(text), teclado(pregunta)
+            result = telegram.llamar("sendMessage", chat_id=chat_id, text=display, reply_markup=keyboard)
+            message_id = result["result"]["message_id"]
+            messages[f"{chat_id}:{message_id}"] = dict(
+                project=proyecto, msg_id=msg_id, options=pregunta["options"], state="open",
+                text=text, display=display, keyboard=keyboard,
+            )
+    return mapa
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chat-id", action="store_true", required=True,
+                        help="muestra el identificador del remitente del último mensaje")
+    parser.parse_args()
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    config = cargar_config(Path.home() / ".config/supervisar/telegram.toml")
+    try:
+        result = Telegram(config.token).llamar("getUpdates")["result"]
+    except TelegramError:
+        return 1
+    if isinstance(result, list):
+        for update in reversed(result):
+            message = update.get("message") if isinstance(update, dict) else None
+            sender = message.get("from") if isinstance(message, dict) else None
+            if isinstance(sender, dict) and type(sender.get("id")) is int:
+                print(sender["id"])
+                return 0
+    evento("identificar chat", "no_message", logging.WARNING, detail="Mandá un mensaje al bot y repetí.")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
