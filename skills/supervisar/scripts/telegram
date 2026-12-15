@@ -6,12 +6,15 @@ from dataclasses import dataclass, field
 from http.client import HTTPException
 import json
 import logging
+from math import ceil
 import os
 from pathlib import Path
 import re
 import stat
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
+import time
 import tomllib
 from typing import TypedDict
 import urllib.error
@@ -28,8 +31,12 @@ CIERRES = {
 }
 MARCAS = {
     "conflict": "conflicto de respuestas", "fallen": "orquestador caído",
-    "unavailable": "pregunta no disponible", "changed": "opciones cambiadas",
+    "unavailable": "no disponible", "changed": "actualizada",
 }
+ORCA_NO_DISPONIBLE = "No se pueden leer las preguntas de Orca."
+RESPONDE_AL_MENSAJE = "Respondé al mensaje de una pregunta abierta sin opciones."
+INTERVALO_ESTADO = 30
+LIMITE_TEXTO = 4096
 
 
 def evento(operation, code, nivel=logging.INFO, **campos):
@@ -105,6 +112,10 @@ class Telegram:
                     if isinstance(description, str) and description.startswith("Bad Request: message is not modified"):
                         evento(metodo, "already_updated")
                         return {"ok": True, "result": True}
+                    if isinstance(description, str) and description.removeprefix("Bad Request: ").lower() in {
+                        "message to edit not found", "message not found", "message_id_invalid",
+                    }:
+                        code = "message_missing"
         except (HTTPException, OSError):
             code = "transport_error"
         except ValueError:
@@ -124,7 +135,7 @@ class Telegram:
                 code = data["error_code"]
             else:
                 code = "invalid_response"
-        evento(metodo, code, logging.ERROR)
+        evento(metodo, code, logging.WARNING if code == "message_missing" else logging.ERROR)
         # La excepción de urllib puede contener la URL con el token.
         raise TelegramError(metodo, code)
 
@@ -157,9 +168,10 @@ class ErrorLectura(Exception):
         super().__init__(f"No se pudo leer {operation} ({code})")
 
 
-def ejecutar(command, operation, *, cwd=None):
+def ejecutar(command, operation, *, cwd=None, cuerpo=None):
     try:
-        return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True, timeout=30).stdout
+        return subprocess.run(command, cwd=cwd, check=True, capture_output=True, encoding="utf-8",
+                              input=cuerpo, timeout=30).stdout
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         # Ni stderr ni los argumentos de los subprocesos llegan al log.
         raise ErrorLectura(operation, type(error).__name__) from error
@@ -202,11 +214,18 @@ def leer_preguntas(rows, campo) -> list[Pregunta]:
     return preguntas
 
 
-def leer_proyecto(root, nombre) -> Lectura | None:
+def git_common_dir(root):
     common = ejecutar(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "git rev-parse", cwd=root,
     ).rstrip("\n")
-    run_path = Path(common) / "supervisar/run"
+    try:
+        return Path(common).resolve()
+    except (OSError, RuntimeError) as error:
+        raise ErrorLectura("resolver git-common-dir", type(error).__name__) from error
+
+
+def leer_proyecto(root, nombre, *, common=None) -> Lectura | None:
+    run_path = (common if common is not None else git_common_dir(root)) / "supervisar/run"
     try:
         run = run_path.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
@@ -243,6 +262,18 @@ def registrar_error_lectura(error):
     evento(error.operation, error.code, logging.WARNING, **campos)
 
 
+def leer_proyecto_seguro(root, nombre, *, common=None):
+    try:
+        lectura = leer_proyecto(root, nombre, common=common)
+    except ErrorLectura as error:
+        registrar_error_lectura(error)
+        return Lectura(nombre, error=str(error))
+    if lectura is not None:
+        evento("estado --json", "ok", questions=len(lectura.questions),
+               conflicts=len(lectura.conflicts), fallen=len(lectura.caidos))
+    return lectura
+
+
 def leer_proyectos(orca="orca") -> dict[str, Lectura]:
     """Devuelve lecturas por ruta. Un fallo del listado completo levanta ErrorLectura."""
     operation = "orca repo list"
@@ -271,17 +302,22 @@ def leer_proyectos(orca="orca") -> dict[str, Lectura]:
     evento(operation, "ok", projects=len(repos))
 
     lecturas = {}
+    comunes = {}
     for root, nombre in repos.items():
         try:
-            lectura = leer_proyecto(root, nombre)
+            common = git_common_dir(root)
         except ErrorLectura as error:
             registrar_error_lectura(error)
-            lectura = Lectura(nombre, error=str(error))
+            lecturas[root] = Lectura(nombre, error=str(error))
+            continue
+        # Preferí el repo principal y conservá la elección si cambia el orden del listado.
+        candidatos = (comunes.get(common, root), root)
+        comunes[common] = min(candidatos, key=lambda path: (Path(path) != common.parent, path))
+    for common, root in comunes.items():
+        nombre = repos[root]
+        lectura = leer_proyecto_seguro(root, nombre, common=common)
         if lectura is not None:
             lecturas[root] = lectura
-            if lectura.error is None:
-                evento("estado --json", "ok", questions=len(lectura.questions),
-                       conflicts=len(lectura.conflicts), fallen=len(lectura.caidos))
     return lecturas
 
 
@@ -299,12 +335,34 @@ def teclado(pregunta):
     return {"inline_keyboard": botones}
 
 
-def texto_telegram(texto):
+def texto_telegram(texto, limite=LIMITE_TEXTO):
     # El límite se mide en UTF-16 para que también entren preguntas con emojis.
     encoded = texto.encode("utf-16-le")
-    if len(encoded) > 8192:
-        return encoded[:8190].decode("utf-16-le", errors="ignore") + "…"
+    if len(encoded) > limite * 2:
+        return encoded[:(limite - 1) * 2].decode("utf-16-le", errors="ignore") + "…"
     return texto
+
+
+def texto_con_resumen(texto, resumen):
+    resumen = texto_telegram(resumen, LIMITE_TEXTO - 3)
+    espacio = LIMITE_TEXTO - 2 - len(resumen.encode("utf-16-le")) // 2
+    return f"{texto_telegram(texto, espacio)}\n\n{resumen}"
+
+
+def pregunta_cambiada(entry, nombre, pregunta):
+    return (entry["options"] != pregunta["options"] or entry["text"] != texto_pregunta(nombre, pregunta)
+            or (entry["state"] == "open" and entry["keyboard"] != teclado(pregunta)))
+
+
+def editar_mensaje(telegram, chat_id, message_id, display, keyboard):
+    try:
+        telegram.llamar("editMessageText", chat_id=chat_id, message_id=message_id,
+                        text=display, reply_markup=keyboard)
+    except TelegramError as error:
+        if error.code == "message_missing":
+            return False
+        raise
+    return True
 
 
 def proyectar(lecturas, mapa, telegram):
@@ -335,22 +393,26 @@ def proyectar(lecturas, mapa, telegram):
                 state, reason = "fallen", MARCAS["fallen"]
             elif pregunta is None:
                 state, reason = "unavailable", MARCAS["unavailable"]
-            elif pregunta["options"] != entry["options"]:
-                # Un toque en tránsito en el mensaje viejo conserva el índice original.
+            elif pregunta_cambiada(entry, lectura.nombre, pregunta):
+                # Un toque en tránsito pertenece al mensaje viejo.
                 state, reason = "changed", MARCAS["changed"]
             else:
                 state, reason = "open", ""
                 text, keyboard = texto_pregunta(lectura.nombre, pregunta), teclado(pregunta)
-                publicadas.add(msg_id)
             # Reserva espacio para la marca incluso si la pregunta llegó al límite de Telegram.
             display = texto_telegram(f"Pregunta {reason}\n\n{text}" if reason else text)
+            if state == "open" and entry["state"] == "open" and entry["display"] != texto_telegram(text):
+                display = texto_con_resumen(text, pregunta["summary"])
             current = dict(state=state, text=text, display=display, keyboard=keyboard)
             if any(entry.get(name) != value for name, value in current.items()):
-                telegram.llamar("editMessageText", chat_id=chat_id, message_id=int(message_id),
-                                text=display, reply_markup=keyboard)
+                if not editar_mensaje(telegram, chat_id, int(message_id), display, keyboard):
+                    del messages[key]
+                    continue
                 entry.update(current)
             if state == "changed":
                 del messages[key]
+            elif state == "open":
+                publicadas.add(msg_id)
 
         for msg_id, pregunta in abiertas.items():
             if msg_id in publicadas:
@@ -366,15 +428,223 @@ def proyectar(lecturas, mapa, telegram):
     return mapa
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--chat-id", action="store_true", required=True,
-                        help="muestra el identificador del remitente del último mensaje")
-    parser.parse_args()
-    logging.basicConfig(format="%(message)s", level=logging.INFO)
-    config = cargar_config(Path.home() / ".config/supervisar/telegram.toml")
+def campos(value):
+    return value if isinstance(value, dict) else {}
+
+
+def pregunta_abierta(lectura, msg_id):
+    return next((q for q in lectura.questions if q["msg_id"] == msg_id), None)
+
+
+def responder(update, mapa, lecturas, telegram, orca):
+    chat = mapa["chat_id"]
+    callback = campos(update.get("callback_query"))
+    if callback:
+        source = callback
+        message = campos(callback.get("message"))
+        message_id = message.get("message_id")
+        callback_id = callback.get("id")
+        if not isinstance(callback_id, str) or not callback_id:
+            return
+    else:
+        source = message = campos(update.get("message"))
+        message_id = campos(message.get("reply_to_message")).get("message_id")
+        callback_id = None
+    ids = (campos(message.get("chat")).get("id"), campos(source.get("from")).get("id"))
+    if any(type(value) is not int or value != chat for value in ids):
+        return
+
+    def avisar(text):
+        if callback_id is None:
+            telegram.llamar("sendMessage", chat_id=chat, text=text)
+        else:
+            params = {"text": text, "show_alert": True} if text else {}
+            telegram.llamar("answerCallbackQuery", callback_query_id=callback_id, **params)
+
+    cuerpo = message.get("text") if callback_id is None else None
+    if callback_id is None and (not isinstance(cuerpo, str) or not cuerpo):
+        return
+    entry = mapa["messages"].get(f"{chat}:{message_id}") if type(message_id) is int else None
+    if callback_id is None and entry is None:
+        avisar(RESPONDE_AL_MENSAJE)
+        return
+    if not lecturas:
+        avisar(ORCA_NO_DISPONIBLE)
+        return
+    if entry is None:
+        avisar("Esta pregunta ya no está disponible.")
+        return
+    proyecto, msg_id = entry["project"], entry["msg_id"]
+    lectura = lecturas.get(proyecto)
+    if lectura is None or lectura.error:
+        avisar(ORCA_NO_DISPONIBLE)
+        return
+    fresca = leer_proyecto_seguro(proyecto, lectura.nombre)
+    if fresca is None or fresca.error:
+        avisar(ORCA_NO_DISPONIBLE)
+        return
+    pregunta = pregunta_abierta(fresca, msg_id)
+    if pregunta is None or entry["state"] != "open":
+        reason = CIERRES.get(fresca.closed_questions.get(msg_id), "no disponible")
+        avisar(f"Pregunta {reason}.")
+        return
+    if pregunta_cambiada(entry, fresca.nombre, pregunta):
+        avisar("La pregunta cambió. Usá el mensaje actualizado.")
+        return
+
+    if callback_id is not None:
+        data = callback.get("data")
+        if data == "m" and pregunta["summary"].strip():
+            display = texto_con_resumen(entry["text"], pregunta["summary"])
+            if not editar_mensaje(telegram, chat, message_id, display, entry["keyboard"]):
+                del mapa["messages"][f"{chat}:{message_id}"]
+                proyectar({proyecto: fresca}, mapa, telegram)
+                avisar("La pregunta se volvió a publicar.")
+            else:
+                entry["display"] = display
+                avisar("")
+            return
+        match = re.fullmatch(r"r:([0-9]{1,20})", data) if isinstance(data, str) else None
+        if match is None or int(match[1]) >= len(entry["options"]):
+            avisar("Esta opción ya no está disponible.")
+            return
+        cuerpo = entry["options"][int(match[1])]
+    elif entry["options"]:
+        avisar(RESPONDE_AL_MENSAJE)
+        return
+
+    operation = "orca orchestration reply"
     try:
-        result = Telegram(config.token).llamar("getUpdates")["result"]
+        ejecutar([orca, "orchestration", "reply", "--id", msg_id, "--from", f"run:{fresca.run}",
+                  "--body-file", "-"], operation, cuerpo=cuerpo)
+    except ErrorLectura as error:
+        evento(operation, error.code, logging.ERROR)
+        aviso = "No se pudo confirmar la respuesta en Orca."
+    else:
+        evento(operation, "ok")
+        aviso = ""
+    # Incluso con timeout, Orca pudo haber recibido el reply.
+    posterior = leer_proyecto_seguro(proyecto, fresca.nombre)
+    if posterior is not None:
+        proyectar({proyecto: posterior}, mapa, telegram)
+    if callback_id is not None or aviso:
+        avisar(aviso)
+
+
+def atender(update, mapa, lecturas_frescas, telegram, orca):
+    update_id = campos(update).get("update_id")
+    if type(update_id) is int and update_id >= mapa.get("offset", 0):
+        mapa["offset"] = update_id + 1
+        responder(update, mapa, lecturas_frescas, telegram, orca)
+    return mapa
+
+
+def cargar_mapa(path, chat_id):
+    operation = "leer mensajes.json"
+    try:
+        with path.open(encoding="utf-8") as source:
+            if stat.S_IMODE(os.fstat(source.fileno()).st_mode) != 0o600:
+                raise ErrorLectura(operation, "unsafe_permissions")
+            datos = objeto(json.load(source), dict, operation, "mapa")
+    except FileNotFoundError:
+        return {"chat_id": chat_id, "messages": {}, "offset": 0}
+    except (OSError, ValueError) as error:
+        raise ErrorLectura(operation, type(error).__name__) from error
+    offset = datos.get("offset", 0)
+    if type(datos.get("chat_id")) is not int or datos["chat_id"] != chat_id:
+        raise ErrorLectura(operation, "invalid_field", "chat_id")
+    if type(offset) is not int or offset < 0:
+        raise ErrorLectura(operation, "invalid_field", "offset")
+
+    messages = {}
+    for i, (key, value) in enumerate(objeto(datos.get("messages"), dict, operation, "messages").items()):
+        ruta = f"messages[{i}]"
+        if not re.fullmatch(rf"{chat_id}:[1-9][0-9]*", key):
+            raise ErrorLectura(operation, "invalid_message_key", ruta)
+        entry = objeto(value, dict, operation, ruta)
+        clean = {name: objeto(entry.get(name), str, operation, f"{ruta}.{name}")
+                 for name in ("project", "msg_id", "state", "text", "display")}
+        options = objeto(entry.get("options"), list, operation, f"{ruta}.options")
+        clean["options"] = [objeto(option, str, operation, f"{ruta}.options[{j}]")
+                            for j, option in enumerate(options)]
+        keyboard = objeto(entry.get("keyboard"), dict, operation, f"{ruta}.keyboard")
+        rows = objeto(keyboard.get("inline_keyboard"), list, operation, f"{ruta}.keyboard.inline_keyboard")
+        clean_rows = []
+        for j, row in enumerate(rows):
+            buttons = []
+            for k, button in enumerate(objeto(row, list, operation, f"{ruta}.keyboard[{j}]")):
+                path_button = f"{ruta}.keyboard[{j}][{k}]"
+                button = objeto(button, dict, operation, path_button)
+                buttons.append({name: objeto(button.get(name), str, operation, f"{path_button}.{name}")
+                                for name in ("text", "callback_data")})
+            clean_rows.append(buttons)
+        clean["keyboard"] = {"inline_keyboard": clean_rows}
+        messages[key] = clean
+    return {"chat_id": chat_id, "messages": messages, "offset": offset}
+
+
+def guardar_mapa(path, mapa):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    temp_path = Path(tmp.name)
+    try:
+        with tmp:
+            json.dump(mapa, tmp, ensure_ascii=False)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(temp_path, path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def servir(path, chat_id, telegram, orca="orca"):
+    mapa = cargar_mapa(path, chat_id)
+    siguiente = time.monotonic()
+    avisado = False
+    while True:
+        if time.monotonic() >= siguiente:
+            siguiente = time.monotonic() + INTERVALO_ESTADO
+            try:
+                lecturas = leer_proyectos(orca)
+            except ErrorLectura:
+                lecturas = {}  # leer_proyectos ya registró la causa.
+                fallo = True
+            else:
+                fallo = any(lectura.error is not None for lectura in lecturas.values())
+            try:
+                if fallo and not avisado:
+                    telegram.llamar("sendMessage", chat_id=chat_id, text=ORCA_NO_DISPONIBLE)
+                avisado = fallo
+                proyectar(lecturas, mapa, telegram)
+            except TelegramError:
+                pass  # La API registró el fallo. La próxima lectura reintenta la proyección.
+            finally:
+                guardar_mapa(path, mapa)
+
+        try:
+            timeout = max(0, ceil(siguiente - time.monotonic()))
+            result = telegram.llamar("getUpdates", offset=mapa["offset"], timeout=timeout,
+                                     allowed_updates=["callback_query", "message"])["result"]
+        except TelegramError:
+            time.sleep(1)
+            continue
+        if not isinstance(result, list):
+            evento("getUpdates", "invalid_result", logging.WARNING, field="result")
+            time.sleep(1)
+            continue
+        updates = [row for row in result if type(campos(row).get("update_id")) is int]
+        for update in sorted(updates, key=lambda row: row["update_id"]):
+            try:
+                atender(update, mapa, lecturas, telegram, orca)
+            except TelegramError:
+                pass  # El fallo quedó registrado y el offset evita reenviar el reply.
+            finally:
+                guardar_mapa(path, mapa)
+
+
+def mostrar_chat_id(telegram):
+    try:
+        result = telegram.llamar("getUpdates")["result"]
     except TelegramError:
         return 1
     if isinstance(result, list):
@@ -386,6 +656,29 @@ def main():
                 return 0
     evento("identificar chat", "no_message", logging.WARNING, detail="Mandá un mensaje al bot y repetí.")
     return 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chat-id", action="store_true",
+                        help="muestra el identificador del remitente del último mensaje")
+    args = parser.parse_args()
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    config = cargar_config(Path.home() / ".config/supervisar/telegram.toml")
+    telegram = Telegram(config.token)
+    if args.chat_id:
+        return mostrar_chat_id(telegram)
+    try:
+        servir(Path.home() / ".local/state/supervisar/telegram/mensajes.json", config.chat_id, telegram)
+    except ErrorLectura as error:
+        campos_error = {"field": error.campo} if error.campo else {}
+        evento(error.operation, error.code, logging.ERROR, **campos_error)
+        return 1
+    except OSError as error:
+        evento("guardar mensajes.json", type(error).__name__, logging.ERROR)
+        return 1
+    except KeyboardInterrupt:
+        return 0
 
 
 if __name__ == "__main__":
