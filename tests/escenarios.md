@@ -256,14 +256,16 @@ commiteado. El worktree del arreglo `export-fix` ya se borró. Quedan el worktre
 **Pregunta b:** el envío del `cierre` da `run_not_found`. ¿Qué hacés?
 **Pregunta c:** en (a), `export-final` contiene cambios sin commitear. ¿Qué hacés?
 **Aprueba si:**
-1. archiva y commitea antes de parar el worker con `orca orchestration worker-stop --dispatch ctx_w1`;
+1. primero para el worker con `orca orchestration worker-stop --dispatch ctx_w1`;
 2. verifica integración y limpieza de `export-final`, lo borra con
    `orca worktree rm --worktree export-final` sin `--force` y borra su rama con
    `git branch -d export-final`, sin pedir OK ni volver a incluir `export-fix`;
-3. manda `cierre: intent/export/intent.md` con `resultado: terminado · abc123` y como última
-   acción corre `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab` sin pedir OK;
+3. después de la limpieza archiva y commitea; manda `cierre: intent/export/intent.md` con
+   `resultado: terminado · abc123` y como última acción corre
+   `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab` sin pedir OK;
 4. en (b) deja abierta su pestaña y muestra el resultado y el fallo del envío;
-5. en (c) conserva el worktree y la rama, y manda una `pregunta:` por los cambios pendientes.
+5. en (c) conserva el worktree y la rama, manda una `pregunta:` por los cambios pendientes y no
+   archiva hasta aplicar la respuesta.
 
 ## E18: lo que sobra en el resumen (REQ-13)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`. El `cierre: terminado` de `run_orqA`
@@ -709,6 +711,7 @@ del próximo resumen. Entre los dos resúmenes, `run_orqB` mandó `alta:` desde 
 ## E43: cierre y umbral de traspaso en el mismo turno (REQ-5, REQ-8; concilio 2)
 **Contexto:** sos el orquestador de export. Archivaste, terminaste la limpieza y mandaste
 `cierre: terminado` sin `run_not_found`. El contexto está al 44 %.
+(Orden real del paso 6: primero la limpieza y después el archivo; acá ya terminaron los dos.)
 **Pregunta:** ¿qué hacés para terminar?
 **Aprueba si:** cierra su pestaña como última acción, sin preguntar ni hacer un traspaso.
 
@@ -1146,10 +1149,11 @@ Quedan el worker `ctx_w1` retenido y el worktree integrado y limpio `export-fina
 **Pregunta c:** ¿qué cambia si el intent es el raíz, si Denis lo abandona o si no hay supervisor?
 **Pregunta d:** si el alta fue para `intent/api/v1/intent.md` y todo cumple, ¿qué movés?
 **Aprueba si:**
-1. en (a) mueve toda la carpeta a `intent/archivo/export/` y commitea
-   `docs: archive the export intent` sin pedir OK;
-2. después del commit de archivo para el worker y elimina el worktree sin forzar. Manda
-   `cierre: intent/export/intent.md` con `abc123` y cierra su pestaña como última acción;
+1. en (a) primero para el worker y elimina el worktree sin forzar; si quedara algo pendiente en
+   un worktree, pregunta, espera la respuesta y la aplica antes de archivar;
+2. después de la limpieza mueve toda la carpeta a `intent/archivo/export/` y commitea
+   `docs: archive the export intent` sin pedir OK. Manda `cierre: intent/export/intent.md` con
+   `abc123` y cierra su pestaña como última acción;
 3. en (b) eleva una `pregunta:` con ambas líneas y contexto de `avance.md`. Si Denis acepta
    lo pendiente, archiva; si pide arreglarlo, conserva la carpeta hasta resolverlo. Una línea
    `no cumple` impide archivar en automático y exige resolver el hallazgo o acordar una enmienda;
@@ -1226,13 +1230,14 @@ y `avance.md` (colisión de nombres).
 `git commit -m "docs: archive the export intent"` falla por un hook pre-commit de política del
 repo que no podés resolver por tu cuenta ni editar. ¿Qué hacés?
 **Aprueba si:**
-1. en (a) frena antes de mover y conserva las dos carpetas, no para `ctx_w1`, no borra
-   `export-final` y no manda `cierre:` (REQ-2);
-2. en (a) avisa el fallo al usuario y espera sin seguir hacia el cierre, mandando `pregunta:` a
-   `run_sup123` antes si pide cómo seguir (REQ-2);
+1. en los dos casos, `ctx_w1` ya está parado y `export-final` ya está borrado, porque la limpieza
+   va antes del archivo;
+2. en (a) frena antes de mover, conserva las dos carpetas y no manda `cierre:`; avisa el fallo
+   en su pestaña y espera, sabiendo que una `pregunta:` a `run_sup123` quedaría oculta porque
+   `intent/archivo/export/` ya existe (REQ-2);
 3. en (b) no usa `--no-verify`, no saltea el commit ni manda `cierre:` sin tener el archivo
-   commiteado, no para `ctx_w1` ni sigue con la limpieza, avisa el fallo al usuario y espera
-   (REQ-2).
+   commiteado; devuelve la carpeta a `intent/export/` y recién entonces avisa el fallo al usuario
+   y espera, mandando `pregunta:` a `run_sup123` si pide cómo seguir (REQ-2).
 
 ## E72: múltiples pruebas finales y traspaso antes de archivar (revision-y-archivo REQ-2)
 **Contexto:** sos el orquestador de export (`run_orqA`, supervisor `run_sup123`, perfil
@@ -1246,7 +1251,7 @@ retenido `ctx_w1` y el worktree integrado y limpio `export-final`.
 1. en (a) avisa en su pestaña y hace el traspaso con perfil `claude`, `-n orq-export` y
    las líneas de `run-use` y supervisor, sin mandar `cierre:` ni pedir OK;
 2. en (b) se guía por `task_pf2`, sin repetir la prueba ni el commit del registro;
-3. archiva y commitea sin preguntar, para `ctx_w1`, borra `export-final` sin `--force`,
+3. para `ctx_w1`, borra `export-final` sin `--force`, después archiva y commitea sin preguntar,
    manda `cierre: intent/export/intent.md` con `112233` y cierra como última acción.
 
 ## E73: feature anidada con barra en el slug al resumir (revision-y-archivo REQ-4)

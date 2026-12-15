@@ -203,30 +203,32 @@ sin crear un supervisor.
    - Al retomar el run, la nueva manda el alta al supervisor y renombra su pestaña (pasos 2 y 3).
 6. **Al terminar o abandonar el intent:**
    - El `cierre` `terminado` va solo si la última prueba final aprobó (paso 8) y su registro ya está commiteado.
-   - Si falla el commit del registro, el movimiento de la carpeta al archivo o su commit, avisá y esperá antes de limpiar o mandar `cierre:`, sin forzar el movimiento ni saltear hooks.
+   - Si falla el commit del registro, avisá y esperá antes de limpiar; si falla el movimiento de la carpeta al archivo o su commit, avisá y esperá antes de mandar `cierre:`. En los dos casos, sin forzar el movimiento ni saltear hooks. Si el movimiento funcionó pero falla su commit, devolvé la carpeta a `intent/<feature>/` antes de avisar. Si la carpeta de destino ya existía, avisá en tu pestaña: `estado` oculta las preguntas de un intent con carpeta en `intent/archivo/`.
    - El `cierre` `abandonado` no pide prueba final.
    - Para una feature, si la revisión de la última prueba final tiene líneas `no cumple` o
      `no verificable`, mandá una `pregunta:` con los hallazgos y el contexto de `avance.md`
      para decidir cómo resolverlos o si se acepta lo pendiente (pasos 2 y 4).
-   - Con la última prueba final aprobada, archivá sin pedir otro OK si la revisión completa cumple
-     o el usuario aceptó lo pendiente. Sacá `<feature>` de la ruta entre `intent/` y `/intent.md`
-     del alta, conservando las barras. Si ya existen las carpetas de origen y destino, avisá y frená.
-     Mové la carpeta entera a `intent/archivo/<feature>/` según `ai-native-sdlc`, creando el
-     directorio padre si falta.
-     Commiteá `docs: archive the <slug> intent` y avisá.
-   - Para el intent raíz o un `abandonado`, pasá directo a la limpieza.
+   - Con la última prueba final aprobada, si la revisión completa cumple o el usuario aceptó lo
+     pendiente, primero limpiá y después archivá: `estado` y el panel ocultan las preguntas de un
+     intent archivado, así que una pregunta de la limpieza tiene que salir antes del archivo.
    - Pará cada worker sin `released` con `orca orchestration worker-stop --dispatch <id>`
-     antes del `cierre` y después del commit de archivo cuando corresponda. Pasá el `ctx_…`
-     del worker tal cual; buscalo en `orca orchestration worker-list --run <tu run>` si todavía
-     no lo tenés.
+     antes de la limpieza. Pasá el `ctx_…` del worker tal cual; buscalo en
+     `orca orchestration worker-list --run <tu run>` si todavía no lo tenés.
    - Incluí en la limpieza solo los worktrees y ramas locales que creaste y todavía quedan,
      incluidos los de pruebas finales. Desde tu rama, verificá la integración con
      `git merge-base --is-ancestor <rama> HEAD` y confirmá que
      `git -C <carpeta> status --porcelain` salga vacío. Si ambas verificaciones pasan, usá
      `orca worktree rm --worktree <selector>` sin `--force`. Si ya tenés el nombre del
      worktree, pasalo tal cual como selector. Una vez borrado, corré `git branch -d <rama>`.
-     Si quedan cambios pendientes en un worktree mergeado, mandá una `pregunta:`.
-   - Después de la limpieza, mandá `cierre:` con la ruta del alta (aunque se haya archivado).
+     Si quedan cambios pendientes en un worktree mergeado, mandá una `pregunta:` y esperá su
+     respuesta antes de archivar.
+   - Después de la limpieza, archivá la feature sin pedir otro OK. Sacá `<feature>` de la ruta
+     entre `intent/` y `/intent.md` del alta, conservando las barras. Si ya existen las carpetas
+     de origen y destino, avisá y frená. Mové la carpeta entera a `intent/archivo/<feature>/`
+     según `ai-native-sdlc`, creando el directorio padre si falta. Commiteá
+     `docs: archive the <slug> intent` y avisá. El intent raíz y un `abandonado` no se archivan.
+   - Después del archivo (o de la limpieza, si no hay archivo), mandá `cierre:` con la ruta del
+     alta (aunque se haya archivado).
    - En el `cierre` `terminado`, usá el commit probado que figura en el `body` de la última
      prueba final aprobada, no el del registro.
    - Si el `cierre` sale sin `run_not_found`, cerrá tu pestaña como última acción con
