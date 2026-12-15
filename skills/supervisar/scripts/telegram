@@ -449,22 +449,10 @@ def _proyectar(lecturas, mapa, telegram, *, completa):
     messages = mapa["messages"]
     if completa:
         lecturas = dict(lecturas)
-        por_raiz = {lectura.root: clave for clave, lectura in lecturas.items()}
         identidad_incompleta = any(lectura.error and clave == lectura.root
                                    for clave, lectura in lecturas.items())
         for entry in messages.values():
             proyecto = entry["project"]
-            if "root" not in entry:
-                # Los mapas anteriores usaban la raíz del worktree como clave.
-                if proyecto not in lecturas and proyecto not in por_raiz and lecturas:
-                    try:
-                        por_raiz[proyecto] = str(git_common_dir(proyecto))
-                    except ErrorLectura:
-                        por_raiz[proyecto] = proyecto  # Una raíz retirada puede no existir.
-                clave = por_raiz.get(proyecto, proyecto)
-                if clave != proyecto:
-                    entry.update(project=clave, root=proyecto)
-                    proyecto = clave
             lectura = lecturas.get(proyecto)
             if lectura is not None and lectura.root:
                 entry["root"] = lectura.root
@@ -704,10 +692,10 @@ def cargar_mapa(path, chat_id):
         entry = objeto(value, dict, operation, ruta)
         clean = {name: objeto(entry.get(name), str, operation, f"{ruta}.{name}")
                  for name in ("project", "msg_id", "state", "text", "display")}
-        if not Path(clean["project"]).is_absolute() or "\x00" in clean["project"]:
-            raise ErrorLectura(operation, "invalid_path", f"{ruta}.project")
-        if "root" in entry:
-            clean["root"] = objeto(entry["root"], str, operation, f"{ruta}.root")
+        clean["root"] = objeto(entry.get("root"), str, operation, f"{ruta}.root")
+        for name in ("project", "root"):
+            if not Path(clean[name]).is_absolute() or "\x00" in clean[name]:
+                raise ErrorLectura(operation, "invalid_path", f"{ruta}.{name}")
         if "sent_reads" in entry or clean["state"] == "sent":
             sent_reads = entry.get("sent_reads", 0)
             if type(sent_reads) is not int or sent_reads not in (0, 1):

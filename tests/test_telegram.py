@@ -790,27 +790,6 @@ base = Path(''', 1))
         self.assertEqual([method for method, _ in self.calls], ["sendMessage", "editMessageText"])
         self.assertEqual(self.mapa["messages"][f"{CHAT}:1"]["state"], "closed")
 
-    def test_migra_clave_anterior_de_un_worktree_a_la_raiz_activa(self):
-        linked = self.tmp / "faro-compartido"
-        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
-                        "commit", "-q", "--allow-empty", "-m", "Fixture"], cwd=self.repo, check=True)
-        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(linked)],
-                       cwd=self.repo, check=True)
-        self.escribir_repos(linked)
-        self.escribir_estado(linked, questions=[self.question])
-        self.proyectar()
-        entry = self.mapa["messages"][f"{CHAT}:1"]
-        entry.pop("root")
-        entry["project"] = str(linked)
-        path = self.tmp / "mensajes.json"
-        bot.guardar_mapa(path, self.mapa)
-        self.mapa = bot.cargar_mapa(path, CHAT)
-        self.escribir_estado(questions=[self.question])
-        self.escribir_repos(self.repo)
-        self.proyectar()
-        self.assertEqual(list(self.mapa["messages"]), [f"{CHAT}:1"])
-        self.assertEqual(self.mapa["messages"][f"{CHAT}:1"]["project"], str(self.repo / ".git"))
-
     def test_fallo_de_persistencia_conserva_el_request_id_del_ciclo(self):
         self.escribir_estado(questions=[self.question])
         with patch.object(os, "replace", side_effect=PermissionError):
