@@ -216,22 +216,27 @@ You can receive open supervisor questions and answer them from Telegram without 
    token = "<bot-token>"
    chat_id = 0
    EOF
+    chmod 600 ~/.config/supervisar/telegram.toml
    )
    ```
 
-3. Send any message to your new bot in Telegram, then read your numeric sender ID and replace `chat_id = 0` in `~/.config/supervisar/telegram.toml` with that number:
+   Replace `<bot-token>` with the token from BotFather.
+
+3. Send a message to your new bot in a private chat, then run the command below. It lists each sender's ID, first name, and username (`null` when absent). Find your ID and replace `chat_id = 0` with that positive number:
 
    ```sh
    ~/Proyectos/project-supervisor/supervisar/skills/supervisar/scripts/telegram --chat-id
    ```
 
-4. Enable and start the `systemd --user` service (installed from your dotfiles as `supervisar-telegram.service`):
+4. Enable and start the `systemd --user` service. The installed `supervisar-telegram.service` unit from your dotfiles already includes the Orca shim in `PATH`, which the bot needs to read and answer questions:
 
    ```sh
    systemctl --user enable --now supervisar-telegram
    ```
 
-> **Security:** Anyone with access to that Telegram account can answer orchestrator questions, so enabling Telegram two-step verification is strongly recommended. Never store the bot token in the repo, environment variables, or unit files; in Claude Code, `Read(~/.config/supervisar/telegram.toml)` and `Edit(~/.config/supervisar/telegram.toml)` are blocked via `permissions.deny` in each profile's `settings.json`.
+If you manually delete a Telegram message for an open question, the bot will leave it deleted until the question changes.
+
+> **Security:** Anyone with access to that Telegram account can answer orchestrator questions, so enabling Telegram two-step verification is strongly recommended. Never store the bot token in the repo, environment variables, or unit files; in Claude Code, `Read(~/.config/supervisar/telegram.toml)` and `Edit(~/.config/supervisar/telegram.toml)` are blocked via `permissions.deny` in each profile's `settings.json`. A shell command such as `cat` can still read the file.
 
 ## Common problems
 

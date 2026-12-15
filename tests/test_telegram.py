@@ -43,9 +43,11 @@ class TelegramTests(unittest.TestCase):
                 params = json.load(io.BytesIO(handler.rfile.read(int(handler.headers["Content-Length"]))))
                 method = handler.path.rsplit("/", 1)[-1]
                 calls.append((method, params))
-                response = self.api_response or (
-                    200, {"ok": True, "result": {"message_id": len(calls)}}
-                )
+                if method == "getMe":
+                    result = {"id": 12, "is_bot": True}
+                else:
+                    result = {"message_id": sum(called == "sendMessage" for called, _ in calls)}
+                response = self.api_response or (200, {"ok": True, "result": result})
                 handler.send_response(response[0])
                 handler.end_headers()
                 handler.wfile.write(json.dumps(response[1]).encode())
@@ -89,7 +91,7 @@ class TelegramTests(unittest.TestCase):
         self.mapa = {"chat_id": CHAT, "messages": {}}
         self.question = dict(
             msg_id="msg_farol", orchestrator="orq-exportar", question="¿Exportar *hoy* <archivo>?",
-            options=["a) Listar", "b) Exportar"], recommended=1, summary="Datos <listos> *hoy*",
+            options=["a) Listar", "b) Exportar"], recommended=1, summary="Datos <listos> *hoy*", options_text="",
         )
 
     def crear_repo(self, nombre, run):
@@ -122,7 +124,7 @@ class TelegramTests(unittest.TestCase):
         otra = dict(self.question, msg_id="msg_sin_resumen", recommended=None, summary="")
         self.escribir_estado(questions=[self.question, otra])
         lecturas = self.leer()
-        self.assertEqual(lecturas[str(self.repo)].run, "run_farol")
+        self.assertEqual(lecturas[str(self.repo / ".git")].run, "run_farol")
         self.proyectar()
         self.proyectar()
         self.assertEqual([method for method, _ in self.calls], ["sendMessage", "sendMessage"])
@@ -202,13 +204,13 @@ class TelegramTests(unittest.TestCase):
         self.escribir_estado(questions=[dict(self.question, recommended=True)])
         self.proyectar()
         self.assertEqual(len(self.calls), 1)
-        self.assertIsNotNone(self.leer()[str(self.repo)].error)
+        self.assertIsNotNone(self.leer()[str(self.repo / ".git")].error)
 
     def test_repo_sin_supervisor_se_omite_y_fallo_global_se_propaga(self):
         sin_supervisor = self.crear_repo("sin-supervisor", None)
         self.escribir_repos(self.repo, sin_supervisor)
         self.escribir_estado()
-        self.assertEqual(set(self.leer()), {str(self.repo)})
+        self.assertEqual(set(self.leer()), {str(self.repo / ".git")})
         with patch.dict(os.environ, {"FIXTURE_FAIL": "repo list"}):
             with self.assertRaises(bot.ErrorLectura) as caught:
                 self.leer()
@@ -239,25 +241,28 @@ class TelegramTests(unittest.TestCase):
 
     def test_http_registra_metodo_y_codigo_sin_token(self):
         self.api_response = 401, {"ok": False, "description": f"rechazado {TOKEN}"}
-        with self.assertRaises(bot.TelegramError):
-            self.api.llamar("getUpdates")
+        self.assertEqual(bot.mostrar_chat_id(self.api), 1)
         event = json.loads(self.stderr.getvalue())
         self.assertEqual(event["operation"], "getUpdates")
         self.assertEqual(event["code"], 401)
         self.assertNotIn(TOKEN, self.stderr.getvalue())
 
-    def test_chat_id_hace_una_consulta_y_muestra_el_ultimo_remitente(self):
+    def test_chat_id_hace_una_consulta_sin_getme_y_admite_el_placeholder(self):
         self.api_response = 200, {"ok": True, "result": [
-            {"update_id": 1, "message": {"from": {"id": 111}}},
-            {"update_id": 2, "message": {"from": {"id": CHAT}}},
-            {"update_id": 3, "callback_query": {"from": {"id": 333}}},
+            {"update_id": 1, "message": {"chat": {"type": "private"},
+                                         "from": {"id": CHAT, "first_name": "Ana", "username": "ana"}}},
+            {"update_id": 2, "callback_query": {"from": {"id": 333}}},
         ]}
+        config_path = self.tmp / ".config/supervisar/telegram.toml"
+        config_path.parent.mkdir(mode=0o700, parents=True)
+        config_path.touch(mode=0o600)
+        config_path.write_text(f'token = "{TOKEN}"\nchat_id = 0\n')
         stdout = io.StringIO()
-        with patch.object(bot, "cargar_config", return_value=bot.Config(TOKEN, 0)), \
+        with patch.object(Path, "home", return_value=self.tmp), \
                 patch.object(bot, "Telegram", return_value=self.api), \
                 patch.object(sys, "argv", ["telegram", "--chat-id"]), contextlib.redirect_stdout(stdout):
             self.assertEqual(bot.main(), 0)
-        self.assertEqual(stdout.getvalue(), f"{CHAT}\n")
+        self.assertEqual(stdout.getvalue(), f'{CHAT}\t"Ana"\t"ana"\n')
         self.assertEqual([method for method, _ in self.calls], ["getUpdates"])
 
     def callback(self, data="r:1", *, update_id=10, message_id=1, chat=CHAT, sender=CHAT):
@@ -299,12 +304,12 @@ base = Path(''', 1))
         self.mapa = bot.proyectar(lecturas, self.mapa, self.api)
         messages = self.mapa["messages"]
         message_id = next(int(key.split(":")[1]) for key, entry in messages.items()
-                          if entry["project"] == str(other))
+                          if entry["project"] == str(other / ".git"))
         update = self.callback(message_id=message_id)
         self.atender(update, lecturas)
         self.atender(update, lecturas)
         self.assertEqual(self.replies(), [[
-            "orchestration", "reply", "--id", "msg_farol", "--from", "run:run_estacion", "--body-file", "-",
+            "orchestration", "reply", "--id", "msg_farol", "--from", "run:run_estacion", "--body-file", "-", "--json",
         ]])
         self.assertEqual((self.tmp / "reply.txt").read_text(), "b) Exportar")
         events = [json.loads(line) for line in self.stderr.getvalue().splitlines()]
@@ -398,7 +403,7 @@ base = Path(''', 1))
         self.assertEqual([method for method, _ in self.calls],
                          ["sendMessage", "editMessageText", "sendMessage", "sendMessage"])
         self.assertEqual({entry["project"] for entry in self.mapa["messages"].values()},
-                         {str(self.repo), str(other)})
+                         {str(self.repo / ".git"), str(other / ".git")})
         self.assertNotIn(f"{CHAT}:1", self.mapa["messages"])
 
     def test_mismo_git_common_dir_publica_una_vez(self):
@@ -426,7 +431,7 @@ base = Path(''', 1))
             stack.enter_context(patch.object(sys, "argv", ["telegram"]))
             if monotonic:
                 stack.enter_context(patch("time.monotonic", side_effect=monotonic))
-            bot.main()
+            return bot.main()
 
     def test_main_persiste_con_replace_y_relee_periodicamente_y_despues_del_reply(self):
         self.escribir_estado(questions=[self.question])
@@ -519,3 +524,298 @@ base = Path(''', 1))
         self.assertEqual(len(rejects), 2)
         self.assertTrue(all("Orca" in text for text in rejects))
         self.assertEqual(self.replies(), [])
+
+    def test_config_rechaza_chat_no_positivo(self):
+        config = self.tmp / "telegram.toml"
+        config.touch(mode=0o600)
+        for chat_id in (0, -1):
+            with self.subTest(chat_id=chat_id):
+                config.write_text(f'token = "{TOKEN}"\nchat_id = {chat_id}\n')
+                with self.assertRaises(SystemExit):
+                    bot.cargar_config(config)
+
+    def test_arranque_valida_token_antes_de_leer_proyectos(self):
+        self.api_response = 401, {"ok": False, "description": "Unauthorized"}
+        def llamar(method, **params):
+            self.assertEqual(method, "getMe")
+            return real(method, **params)
+
+        real = self.api.llamar
+        with patch.object(bot, "leer_proyectos", return_value={}) as leer:
+            self.assertEqual(self.correr_main(llamar), 1)
+        leer.assert_not_called()
+        self.assertEqual([method for method, _ in self.calls], ["getMe"])
+
+    def test_polling_termina_ante_401_o_404(self):
+        self.escribir_estado()
+        for code in (401, 404):
+            with self.subTest(code=code), patch.object(bot.time, "sleep", side_effect=KeyboardInterrupt) as sleep:
+                def llamar(method, **params):
+                    if method == "getUpdates":
+                        raise bot.TelegramError(method, code)
+                    return {"result": {}}
+
+                self.assertEqual(self.correr_main(llamar), 1)
+                sleep.assert_not_called()
+
+    def test_polling_backoff_acotado_y_reinicio_tras_exito(self):
+        self.escribir_estado()
+        respuestas = iter([500] * 8 + [200, 500])
+        real = self.api.llamar
+
+        def llamar(method, **params):
+            if method != "getUpdates":
+                return real(method, **params)
+            code = next(respuestas, None)
+            if code is None:
+                raise KeyboardInterrupt
+            self.api_response = ((200, {"ok": True, "result": []}) if code == 200
+                                 else (500, {"ok": False, "description": "Internal Server Error"}))
+            try:
+                return real(method, **params)
+            finally:
+                self.api_response = None
+
+        with self.assertLogs(bot.LOGGER, "INFO") as logs, patch.object(bot.time, "sleep") as sleep:
+            self.correr_main(llamar)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4, 8, 16, 32, 60, 60, 1])
+        niveles = [record.levelname for record in logs.records
+                   if json.loads(record.getMessage())["code"] == 500]
+        self.assertEqual(niveles, ["WARNING"] * 2 + ["ERROR"] * 6 + ["WARNING"])
+
+    def test_mapa_de_otro_chat_empieza_vacio(self):
+        path = self.tmp / "mensajes.json"
+        bot.guardar_mapa(path, {"chat_id": CHAT + 1, "messages": {"otro": {}}, "offset": 57})
+        with self.assertLogs(bot.LOGGER, "WARNING") as logs:
+            mapa = bot.cargar_mapa(path, CHAT)
+        self.assertEqual((mapa["chat_id"], mapa["messages"], mapa["offset"]), (CHAT, {}, 0))
+        self.assertEqual(logs.records[0].levelname, "WARNING")
+
+    def test_chat_id_lista_remitentes_distintos_solo_de_chats_privados(self):
+        def mensaje(id_, nombre, username, tipo):
+            return {"message": {"chat": {"type": tipo},
+                                "from": {"id": id_, "first_name": nombre, "username": username}}}
+
+        self.api_response = 200, {"ok": True, "result": [
+            mensaje(21, "Ana", "ana", "private"),
+            mensaje(22, "Grupo", "grupo", "supergroup"),
+            mensaje(21, "Ana", "ana", "private"),
+            mensaje(23, "Beto", None, "private"),
+        ]}
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(bot.mostrar_chat_id(self.api), 0)
+        lines = stdout.getvalue().splitlines()
+        self.assertCountEqual([line.split()[0] for line in lines], ["21", "23"])
+        self.assertIn("Ana", stdout.getvalue())
+        self.assertIn("ana", stdout.getvalue())
+        self.assertIn("Beto", stdout.getvalue())
+        self.assertNotIn("Grupo", stdout.getvalue())
+        self.assertEqual([method for method, _ in self.calls], ["getUpdates"])
+
+    def test_inactividad_omite_offset_y_acepta_un_update_menor(self):
+        self.escribir_estado()
+        path = self.tmp / ".local/state/supervisar/telegram/mensajes.json"
+        now = 10 * 86400
+        bot.guardar_mapa(path, {"chat_id": CHAT, "messages": {}, "offset": 700,
+                               "last_update_at": now - 6 * 86400 - 1})
+        respuestas = iter([[], [self.mensaje("hola", update_id=7)]])
+        offsets = []
+
+        def llamar(method, **params):
+            if method == "getUpdates":
+                offsets.append(params.get("offset"))
+                result = next(respuestas, None)
+                if result is None:
+                    raise KeyboardInterrupt
+                return {"result": result}
+            return {"result": {"message_id": 1}}
+
+        with patch.object(bot.time, "time", return_value=now):
+            self.correr_main(llamar)
+        self.assertEqual(offsets, [None, None, 8])
+        persisted = json.loads(path.read_text())
+        self.assertEqual((persisted["offset"], persisted["last_update_at"]), (8, now))
+
+    def test_reply_incierto_no_se_repite_hasta_dos_lecturas_completas(self):
+        self.escribir_estado(questions=[self.question])
+        self.preparar_reply()
+        self.proyectar()
+        lecturas = self.leer()
+        with patch.dict(os.environ, {"FIXTURE_FAIL": "orchestration reply"}):
+            self.atender(self.callback(), lecturas)
+        path = self.tmp / "mensajes.json"
+        bot.guardar_mapa(path, self.mapa)
+        self.mapa = bot.cargar_mapa(path, CHAT)
+        entry = self.mapa["messages"][f"{CHAT}:1"]
+        self.assertEqual(entry["state"], "sent")
+        self.proyectar()
+        self.atender(self.callback(update_id=11), lecturas)
+        self.assertEqual(len(self.replies()), 1)
+        self.assertEqual(self.calls[-1][1]["text"], "Ya se envió una respuesta")
+        self.assertEqual(entry["state"], "sent")
+        self.proyectar()
+        self.assertEqual(entry["state"], "open")
+        self.atender(self.callback(update_id=12), lecturas)
+        self.atender(self.callback(update_id=13), lecturas)
+        self.assertEqual(len(self.replies()), 2)
+        self.assertEqual(self.calls[-1][1]["text"], "Ya se envió una respuesta")
+
+    def test_proyeccion_aisla_edicion_y_envio_y_respeta_retry_after(self):
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        otra = dict(self.question, msg_id="msg_otra", question="¿Otro?")
+        nueva = dict(self.question, msg_id="msg_nueva", question="¿Nueva?")
+        self.escribir_estado(questions=[otra, nueva],
+                             closed_questions={"msg_farol": {"reason": "answered"}})
+        real = self.api.llamar
+        sleeps = []
+
+        def llamar(method, **params):
+            if method == "editMessageText":
+                self.api_response = 429, {"ok": False, "description": f"Too Many Requests {TOKEN}",
+                                          "parameters": {"retry_after": 14}}
+            if params["text"].endswith("¿Otro?"):
+                self.api_response = 500, {"ok": False, "description": "Internal Server Error"}
+            try:
+                return real(method, **params)
+            finally:
+                self.api_response = None
+
+        with patch.object(self.api, "llamar", side_effect=llamar), \
+                patch.object(bot.time, "monotonic", return_value=100), \
+                patch.object(bot.time, "sleep", side_effect=lambda seconds: sleeps.append((seconds, len(self.calls)))):
+            self.proyectar()
+        self.assertEqual([method for method, _ in self.calls],
+                         ["sendMessage", "editMessageText", "sendMessage", "sendMessage"])
+        self.assertEqual(sleeps, [(14, 2)])
+        self.assertIn("Too Many Requests", self.stderr.getvalue())
+        self.assertIn("Internal Server Error", self.stderr.getvalue())
+        self.assertNotIn(TOKEN, self.stderr.getvalue())
+        self.assertEqual({e["msg_id"] for e in self.mapa["messages"].values()}, {"msg_farol", "msg_nueva"})
+
+    def test_avisar_antes_de_reproyectar_aunque_falle_la_edicion(self):
+        self.escribir_estado(questions=[self.question])
+        self.preparar_reply()
+        self.proyectar()
+        lecturas = self.leer()
+        real = self.api.llamar
+
+        def llamar(method, **params):
+            if method == "answerCallbackQuery":
+                self.escribir_estado(closed_questions={"msg_farol": {"reason": "answered"}})
+            if method == "editMessageText":
+                raise bot.TelegramError(method, 500)
+            return real(method, **params)
+
+        with patch.object(self.api, "llamar", side_effect=llamar) as api:
+            self.atender(self.callback(), lecturas)
+        self.assertEqual([call.args[0] for call in api.call_args_list],
+                         ["answerCallbackQuery", "editMessageText"])
+        self.assertEqual(len(self.replies()), 1)
+
+    def test_git_common_dir_estable_si_solo_queda_el_worktree(self):
+        linked = self.tmp / "faro-compartido"
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                        "commit", "-q", "--allow-empty", "-m", "Fixture"], cwd=self.repo, check=True)
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(linked)],
+                       cwd=self.repo, check=True)
+        self.escribir_estado(questions=[self.question])
+        self.escribir_estado(linked, questions=[self.question])
+        self.preparar_reply()
+        self.proyectar()
+        self.escribir_repos(linked)
+        self.proyectar()
+        clave = str(self.repo / ".git")
+        self.assertEqual(set(self.leer()), {clave})
+        self.assertEqual(self.mapa["messages"][f"{CHAT}:1"]["project"], clave)
+        self.assertEqual([method for method, _ in self.calls].count("sendMessage"), 1)
+        self.atender(self.callback(), self.leer())
+        self.assertEqual(len(self.replies()), 1)
+        self.assertIn("run:run_farol", self.replies()[0])
+
+    def test_proyecto_ausente_pierde_botones_tras_listado_completo(self):
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        self.escribir_repos()
+        self.proyectar()
+        method, params = self.calls[-1]
+        self.assertEqual(method, "editMessageText")
+        self.assertIn("no disponible", params["text"])
+        self.assertEqual(params["reply_markup"], {"inline_keyboard": []})
+
+    def test_muestra_options_text_sin_inventar_botones(self):
+        pregunta = dict(self.question, options=[], recommended=None, summary="", options_text="CSV o JSON")
+        self.escribir_estado(questions=[pregunta])
+        self.proyectar()
+        params = self.calls[0][1]
+        self.assertIn("opciones: CSV o JSON", params["text"])
+        self.assertEqual(params["reply_markup"], {"inline_keyboard": []})
+
+    def test_request_id_por_ciclo_y_por_update_y_diagnostico_reply(self):
+        self.escribir_estado(questions=[self.question])
+        self.preparar_reply()
+        real = self.api.llamar
+        updates = iter([self.callback(), self.callback(update_id=11)])
+
+        def llamar(method, **params):
+            if method != "getUpdates":
+                return real(method, **params)
+            update = next(updates, None)
+            if update is None:
+                raise KeyboardInterrupt
+            return {"result": [update]}
+
+        with patch.dict(os.environ, {"FIXTURE_FAIL": "orchestration reply"}):
+            self.correr_main(llamar)
+        events = [json.loads(line) for line in self.stderr.getvalue().splitlines()]
+        ciclo = [e for e in events if e["operation"] in ("orca repo list", "sendMessage")]
+        self.assertEqual(len({e["request_id"] for e in ciclo}), 1)
+        callbacks = [e for e in events if e["operation"] == "answerCallbackQuery"]
+        reply, = [e for e in events if e["operation"] == "orca orchestration reply"]
+        self.assertEqual(reply["returncode"], 1)
+        self.assertEqual(reply["orca_code"], "fixture_error")
+        self.assertEqual(reply["request_id"], callbacks[0]["request_id"])
+        self.assertEqual(len({ciclo[0]["request_id"], *(e["request_id"] for e in callbacks)}), 3)
+
+    def test_cerrada_es_final_tras_rotar_el_buzon_o_quitar_proyecto(self):
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        self.escribir_estado(closed_questions={"msg_farol": {"reason": "answered"}})
+        self.proyectar()
+        self.escribir_estado()
+        self.proyectar()
+        self.escribir_repos()
+        self.proyectar()
+        self.assertEqual([method for method, _ in self.calls], ["sendMessage", "editMessageText"])
+        self.assertEqual(self.mapa["messages"][f"{CHAT}:1"]["state"], "closed")
+
+    def test_migra_clave_anterior_de_un_worktree_a_la_raiz_activa(self):
+        linked = self.tmp / "faro-compartido"
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                        "commit", "-q", "--allow-empty", "-m", "Fixture"], cwd=self.repo, check=True)
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(linked)],
+                       cwd=self.repo, check=True)
+        self.escribir_repos(linked)
+        self.escribir_estado(linked, questions=[self.question])
+        self.proyectar()
+        entry = self.mapa["messages"][f"{CHAT}:1"]
+        entry.pop("root")
+        entry["project"] = str(linked)
+        path = self.tmp / "mensajes.json"
+        bot.guardar_mapa(path, self.mapa)
+        self.mapa = bot.cargar_mapa(path, CHAT)
+        self.escribir_estado(questions=[self.question])
+        self.escribir_repos(self.repo)
+        self.proyectar()
+        self.assertEqual(list(self.mapa["messages"]), [f"{CHAT}:1"])
+        self.assertEqual(self.mapa["messages"][f"{CHAT}:1"]["project"], str(self.repo / ".git"))
+
+    def test_fallo_de_persistencia_conserva_el_request_id_del_ciclo(self):
+        self.escribir_estado(questions=[self.question])
+        with patch.object(os, "replace", side_effect=PermissionError):
+            self.assertEqual(self.correr_main(self.api.llamar), 1)
+        events = [json.loads(line) for line in self.stderr.getvalue().splitlines()]
+        enviados, = [e for e in events if e["operation"] == "sendMessage"]
+        fallo, = [e for e in events if e["operation"] == "guardar mensajes.json"]
+        self.assertEqual(fallo["request_id"], enviados["request_id"])
