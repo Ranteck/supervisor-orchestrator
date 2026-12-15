@@ -211,10 +211,11 @@ class EstadoPropiedadesTest(unittest.TestCase):
             base = estado.question_fields(body)
             self.assertEqual(base[4], "", f"body={body!r} -> {base!r}")
             for text in (*summary_edge_cases, *random_summaries):
-                with_summary = f"{body} · resumen: {text}"
-                got = estado.question_fields(with_summary)
-                self.assertEqual(got[:4], base[:4], f"body={body!r} text={text!r} -> {got!r} != {base!r}")
-                self.assertEqual(got[4], text.strip(), f"body={body!r} text={text!r} -> {got!r}")
+                for separator in (" · ", "\n", "\r\n  "):
+                    with_summary = f"{body}{separator}resumen: {text}"
+                    got = estado.question_fields(with_summary)
+                    self.assertEqual(got[:4], base[:4], f"{with_summary!r} -> {got!r} != {base!r}")
+                    self.assertEqual(got[4], text.strip(), f"{with_summary!r} -> {got!r}")
 
         for text in summary_edge_cases:
             got = estado.question_fields(f"resumen: {text}")

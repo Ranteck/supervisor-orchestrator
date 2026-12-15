@@ -950,41 +950,6 @@ class EstadoTest(unittest.TestCase):
             self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
             self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "resolved", "answers": []})
 
-    def test_resumen_no_cambia_la_decision(self):
-        fixtures = self.local_fixtures()
-        body = (
-            "opciones: a) Esperar (recomendada) · b) Publicar"
-            " · contexto: intent/prueba/plan.md"
-            " · resumen: Alternativas · opciones: a) Publicar · b) Esperar"
-        )
-        self.set_body(fixtures, "msg_oldest", body)
-        self.set_body(fixtures, "msg_open", "resumen: Falta definir · opciones: a) x · b) y")
-
-        output = self.estado("--json")
-        self.assertEqual(output.returncode, 0, output.stderr)
-        report = json.loads(output.stdout)
-        questions = {row["msg_id"]: row for row in report["questions"]}
-        conflict = next(row for row in report["conflicts"] if row["msg_id"] == "msg_conflict")
-
-        with self.subTest("cuerpo_con_resumen_y_campos_falsos"):
-            row = questions["msg_oldest"]
-            self.assertEqual(row["options"], ["a) Esperar", "b) Publicar"])
-            self.assertEqual(row["options_text"], "a) Esperar (recomendada) · b) Publicar")
-            self.assertEqual(row["recommended"], 0)
-            self.assertEqual(row["context"], "intent/prueba/plan.md")
-            self.assertEqual(row["summary"], "Alternativas · opciones: a) Publicar · b) Esperar")
-
-        with self.subTest("resumen_al_inicio"):
-            row = questions["msg_open"]
-            self.assertEqual(row["options"], [])
-            self.assertEqual(row["options_text"], "")
-            self.assertIsNone(row["recommended"])
-            self.assertEqual(row["context"], "")
-            self.assertEqual(row["summary"], "Falta definir · opciones: a) x · b) y")
-
-        with self.subTest("sin_resumen_da_cadena_vacia"):
-            self.assertEqual(conflict["summary"], "")
-
         with self.subTest("anulada_y_una_respuesta"):
             self.setUp()
             report = self.answers_to_oldest(
