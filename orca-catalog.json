@@ -13,8 +13,8 @@
       "releases": [
         {
           "version": "0.1.0",
-          "commit": "d117394051fad72bead916b4c3a6658d5a840b30",
-          "contentHash": "031bd6aa4b10719b479abcacbfcb8894dfcec13b8cdf2c0f27e4f162fa8bcddf",
+          "commit": "8c21c86d1cf44260b14d4ea8120d328e31b7ecc6",
+          "contentHash": "265028fb0e85a188ce03d28bac671ca462ec944e11a179005b6e7ce426957eb7",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.306",
           "name": "Supervisar",
