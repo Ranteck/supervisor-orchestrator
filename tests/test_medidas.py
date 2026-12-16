@@ -1883,6 +1883,301 @@ class MedidasTest(unittest.TestCase):
         self.assertEqual(res["por_canal"]["pestaña"], 1)
         self.assertEqual(res["respuestas_denis"], 2)
 
+    def test_terminal_reutilizada_ordena_por_fin_e_inicio_sin_invertir_rango(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+                json.dumps({
+                    "recibido": "2026-12-14T10:10:00Z", "senal": "logs", "servicio": "codex_cli_rs",
+                    "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_reused"},
+                    "nombre": "codex.sse_event", "inicio": "2026-12-14T10:10:00Z",
+                    "atributos": {"conversation.id": "c_a", "model": "gpt-6.2-sol",
+                                  "input_token_count": 100, "output_token_count": 10},
+                }),
+                json.dumps({
+                    "recibido": "2026-12-14T10:25:00Z", "senal": "logs", "servicio": "codex_cli_rs",
+                    "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_reused"},
+                    "nombre": "codex.sse_event", "inicio": "2026-12-14T10:25:00Z",
+                    "atributos": {"conversation.id": "c_b", "model": "gpt-6.2-sol",
+                                  "input_token_count": 250, "output_token_count": 25},
+                }),
+            ]) + "\n", encoding="utf-8")
+
+            mensajes = [
+                _msg("m_a", "alta: intent/demo/intent.md",
+                     f"proyecto: {base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                     from_handle="term_orq", created_at="2026-12-14T10:00:00Z"),
+                {**_msg("m_wd_a", "Worker done: A", from_handle="term_reused", to_handle="run:run_demo",
+                        created_at="2026-12-14T10:15:00Z", msg_type="worker_done"),
+                 "payload": json.dumps({"dispatchId": "ctx_A"})},
+                {**_msg("m_wd_b", "Worker done: B", from_handle="term_reused", to_handle="run:run_demo",
+                        created_at="2026-12-14T10:30:00Z", msg_type="worker_done"),
+                 "payload": json.dumps({"dispatchId": "ctx_B"})},
+            ]
+            # B creada antes (10:00) que A (10:05), pero A termina primero (10:15) y B después (10:30).
+            tasks = [
+                {"id": "t_B", "run_id": "run_demo", "parent_id": None, "task_title": "paso B",
+                 "status": "completed", "created_at": "2026-12-14T10:00:00Z", "completed_at": "2026-12-14T10:30:00Z",
+                 "dispatch_id": "ctx_B"},
+                {"id": "t_A", "run_id": "run_demo", "parent_id": None, "task_title": "paso A",
+                 "status": "completed", "created_at": "2026-12-14T10:05:00Z", "completed_at": "2026-12-14T10:15:00Z",
+                 "dispatch_id": "ctx_A"},
+            ]
+            workers = [
+                {"dispatchId": "ctx_B", "taskId": "t_B", "runId": "run_demo",
+                 "agentTerminalHandle": "term_reused", "dispatchStatus": "completed", "workerState": "succeeded",
+                 "resource": {"releaseCompletedAt": "2026-12-14T10:30:00Z"}},
+                {"dispatchId": "ctx_A", "taskId": "t_A", "runId": "run_demo",
+                 "agentTerminalHandle": "term_reused", "dispatchStatus": "completed", "workerState": "succeeded",
+                 "resource": {"releaseCompletedAt": "2026-12-14T10:15:00Z"}},
+            ]
+            res = medidas.medir_run(
+                "run_demo", mensajes_globales=mensajes, tasks=tasks, workers=workers,
+                otel_dir=otel_dir, root_path=base,
+            )
+            por_id = {t["id"]: t for t in res["tareas"]}
+            self.assertEqual(por_id["t_A"]["tokens"], {"entrada_nueva": 100, "cache_leida": 0, "salida": 10})
+            self.assertEqual(por_id["t_B"]["tokens"], {"entrada_nueva": 250, "cache_leida": 0, "salida": 25})
+
+    def test_fin_uso_prioriza_worker_done_luego_completed_luego_release_y_sin_fin_no_recorta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+                # Caso 1: ctx_1 worker_done 10:05 y release 10:30, ctx_2 desde 10:06 -> 10:20 va a ctx_2
+                json.dumps({
+                    "recibido": "2026-12-14T10:20:00Z", "senal": "logs", "servicio": "codex_cli_rs",
+                    "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_wd"},
+                    "nombre": "codex.sse_event", "inicio": "2026-12-14T10:20:00Z",
+                    "atributos": {"conversation.id": "c_wd", "model": "gpt-6.2-sol",
+                                  "input_token_count": 120, "output_token_count": 12},
+                }),
+                # Caso 2: ctx_3 sin worker_done, completed_at 10:05 y release 10:30, ctx_4 desde 10:06 -> 10:20 va a ctx_4
+                json.dumps({
+                    "recibido": "2026-12-14T10:20:00Z", "senal": "logs", "servicio": "codex_cli_rs",
+                    "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_comp"},
+                    "nombre": "codex.sse_event", "inicio": "2026-12-14T10:20:00Z",
+                    "atributos": {"conversation.id": "c_comp", "model": "gpt-6.2-sol",
+                                  "input_token_count": 220, "output_token_count": 22},
+                }),
+                # Caso 3: uso sin fin en run_1 (cerrado 11:00) no recorta al siguiente uso en run_2 (desde 10:20)
+                json.dumps({
+                    "recibido": "2026-12-14T10:30:00Z", "senal": "logs", "servicio": "codex_cli_rs",
+                    "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_sin_fin"},
+                    "nombre": "codex.sse_event", "inicio": "2026-12-14T10:30:00Z",
+                    "atributos": {"conversation.id": "c_sf", "model": "gpt-6.2-sol",
+                                  "input_token_count": 330, "output_token_count": 33},
+                }),
+            ]) + "\n", encoding="utf-8")
+
+            mensajes = [
+                _msg("m_a1", "alta: intent/uno/intent.md",
+                     f"proyecto: {base}/uno · rama: feat/uno · run: run_1 · perfil: claude-personal",
+                     from_handle="term_orq_1", created_at="2026-12-14T10:00:00Z", run_id="run_1"),
+                {**_msg("m_wd1", "Worker done: t1", from_handle="term_wd", to_handle="run:run_1",
+                        created_at="2026-12-14T10:05:00Z", run_id="run_1", msg_type="worker_done"),
+                 "payload": json.dumps({"dispatchId": "ctx_1"})},
+                {**_msg("m_wd2", "Worker done: t2", from_handle="term_wd", to_handle="run:run_1",
+                        created_at="2026-12-14T10:25:00Z", run_id="run_1", msg_type="worker_done"),
+                 "payload": json.dumps({"dispatchId": "ctx_2"})},
+                _msg("m_c1", "cierre: intent/uno/intent.md", "resultado: terminado · abc",
+                     from_handle="term_orq_1", created_at="2026-12-14T11:00:00Z", run_id="run_1"),
+                _msg("m_a2", "alta: intent/dos/intent.md",
+                     f"proyecto: {base}/dos · rama: feat/dos · run: run_2 · perfil: claude-personal",
+                     from_handle="term_orq_2", created_at="2026-12-14T10:20:00Z", run_id="run_2"),
+            ]
+            tasks_por_run = {
+                "run_1": [
+                    {"id": "t_1", "run_id": "run_1", "parent_id": None, "task_title": "t1",
+                     "status": "completed", "created_at": "2026-12-14T10:00:00Z",
+                     "completed_at": "2026-12-14T10:05:00Z", "dispatch_id": "ctx_1"},
+                    {"id": "t_2", "run_id": "run_1", "parent_id": None, "task_title": "t2",
+                     "status": "completed", "created_at": "2026-12-14T10:06:00Z",
+                     "completed_at": "2026-12-14T10:25:00Z", "dispatch_id": "ctx_2"},
+                    {"id": "t_3", "run_id": "run_1", "parent_id": None, "task_title": "t3",
+                     "status": "completed", "created_at": "2026-12-14T10:00:00Z",
+                     "completed_at": "2026-12-14T10:05:00Z", "dispatch_id": "ctx_3"},
+                    {"id": "t_4", "run_id": "run_1", "parent_id": None, "task_title": "t4",
+                     "status": "completed", "created_at": "2026-12-14T10:06:00Z",
+                     "completed_at": "2026-12-14T10:25:00Z", "dispatch_id": "ctx_4"},
+                    {"id": "t_sf1", "run_id": "run_1", "parent_id": None, "task_title": "sf1",
+                     "status": "in_progress", "created_at": "2026-12-14T10:05:00Z", "dispatch_id": "ctx_sf1"},
+                ],
+                "run_2": [
+                    {"id": "t_sf2", "run_id": "run_2", "parent_id": None, "task_title": "sf2",
+                     "status": "in_progress", "created_at": "2026-12-14T10:25:00Z", "dispatch_id": "ctx_sf2"},
+                ],
+            }
+            workers_por_run = {
+                "run_1": [
+                    {"dispatchId": "ctx_1", "taskId": "t_1", "runId": "run_1",
+                     "agentTerminalHandle": "term_wd", "dispatchStatus": "completed", "workerState": "succeeded",
+                     "resource": {"releaseCompletedAt": "2026-12-14T10:30:00Z"}},
+                    {"dispatchId": "ctx_2", "taskId": "t_2", "runId": "run_1",
+                     "agentTerminalHandle": "term_wd", "dispatchStatus": "completed", "workerState": "succeeded",
+                     "resource": {"releaseCompletedAt": "2026-12-14T10:30:00Z"}},
+                    {"dispatchId": "ctx_3", "taskId": "t_3", "runId": "run_1",
+                     "agentTerminalHandle": "term_comp", "dispatchStatus": "completed", "workerState": "succeeded",
+                     "resource": {"releaseCompletedAt": "2026-12-14T10:30:00Z"}},
+                    {"dispatchId": "ctx_4", "taskId": "t_4", "runId": "run_1",
+                     "agentTerminalHandle": "term_comp", "dispatchStatus": "completed", "workerState": "succeeded",
+                     "resource": {"releaseCompletedAt": "2026-12-14T10:30:00Z"}},
+                    {"dispatchId": "ctx_sf1", "taskId": "t_sf1", "runId": "run_1",
+                     "agentTerminalHandle": "term_sin_fin", "dispatchStatus": "dispatched", "workerState": "working"},
+                ],
+                "run_2": [
+                    {"dispatchId": "ctx_sf2", "taskId": "t_sf2", "runId": "run_2",
+                     "agentTerminalHandle": "term_sin_fin", "dispatchStatus": "dispatched", "workerState": "working"},
+                ],
+            }
+            res = medidas.medir_rango(
+                desde=datetime(2026, 12, 14, 10, 0, 0, tzinfo=timezone.utc),
+                hasta=datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc),
+                mensajes_globales=mensajes, tasks_por_run=tasks_por_run, workers_por_run=workers_por_run,
+                otel_dir=otel_dir, root_path=base,
+            )
+            por_run = {r["run_id"]: {t["id"]: t for t in r["tareas"]} for r in res["runs"]}
+            self.assertEqual(por_run["run_1"]["t_2"]["tokens"], {"entrada_nueva": 120, "cache_leida": 0, "salida": 12})
+            self.assertIsNone(por_run["run_1"]["t_1"]["tokens"]["entrada_nueva"])
+            self.assertEqual(por_run["run_1"]["t_4"]["tokens"], {"entrada_nueva": 220, "cache_leida": 0, "salida": 22})
+            self.assertIsNone(por_run["run_1"]["t_3"]["tokens"]["entrada_nueva"])
+            self.assertEqual(por_run["run_2"]["t_sf2"]["tokens"], {"entrada_nueva": 330, "cache_leida": 0, "salida": 33})
+            self.assertIsNone(por_run["run_1"]["t_sf1"]["tokens"]["entrada_nueva"])
+
+    def test_consulta_a_dos_runs_cerrado_y_abiertos_simultaneos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+
+            def _ev(ts, term, inp, out):
+                return json.dumps({
+                    "recibido": ts, "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": term},
+                    "nombre": "claude_code.api_request", "inicio": ts,
+                    "atributos": {"session.id": f"s_{term}_{ts}", "model": "claude-opus-5-5",
+                                  "input_tokens": inp, "cache_read_tokens": 0, "output_tokens": out, "cost_usd": 0.01},
+                })
+
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+                # Caso 1: consulta a run A (cerrado 11:00) y run B (abierto desde 12:00)
+                _ev("2026-12-14T10:10:00Z", "term_con", 100, 10),
+                _ev("2026-12-14T12:05:00Z", "term_con", 200, 20),
+                # Caso 2: run C (desde 09:00 abierto) y run D (desde 10:00 abierto) simultáneos
+                _ev("2026-12-14T10:10:00Z", "term_con2", 110, 11),
+                _ev("2026-12-14T11:10:00Z", "term_con2", 220, 22),
+                _ev("2026-12-14T12:10:00Z", "term_con2", 330, 33),
+                # Caso 3: worker de A que escribe a run B sigue sin registrarse como consulta
+                _ev("2026-12-14T12:08:00Z", "term_w_a", 500, 50),
+            ]) + "\n", encoding="utf-8")
+
+            mensajes = [
+                _msg("m_aa", "alta: intent/a/intent.md",
+                     f"proyecto: {base}/a · rama: feat/a · run: run_A · perfil: claude-personal",
+                     from_handle="term_orq_a", created_at="2026-12-14T10:00:00Z", run_id="run_A"),
+                _msg("m_ca1", "8.3: consulta A", "ok", from_handle="term_con", to_handle="run:run_A",
+                     created_at="2026-12-14T10:05:00Z", run_id="run_A"),
+                _msg("m_ac", "cierre: intent/a/intent.md", "resultado: terminado · abc",
+                     from_handle="term_orq_a", created_at="2026-12-14T11:00:00Z", run_id="run_A"),
+                _msg("m_ba", "alta: intent/b/intent.md",
+                     f"proyecto: {base}/b · rama: feat/b · run: run_B · perfil: claude-personal",
+                     from_handle="term_orq_b", created_at="2026-12-14T12:00:00Z", run_id="run_B"),
+                _msg("m_cb1", "8.3: consulta B", "ok", from_handle="term_con", to_handle="run:run_B",
+                     created_at="2026-12-14T12:02:00Z", run_id="run_B"),
+                _msg("m_wa_b", "aviso a B", "hola", from_handle="term_w_a", to_handle="run:run_B",
+                     created_at="2026-12-14T12:03:00Z", run_id="run_B"),
+                _msg("m_ca", "alta: intent/c/intent.md",
+                     f"proyecto: {base}/c · rama: feat/c · run: run_C · perfil: claude-personal",
+                     from_handle="term_orq_c", created_at="2026-12-14T09:00:00Z", run_id="run_C"),
+                _msg("m_da", "alta: intent/d/intent.md",
+                     f"proyecto: {base}/d · rama: feat/d · run: run_D · perfil: claude-personal",
+                     from_handle="term_orq_d", created_at="2026-12-14T10:00:00Z", run_id="run_D"),
+                _msg("m_c2_d1", "consulta D1", "ok", from_handle="term_con2", to_handle="run:run_D",
+                     created_at="2026-12-14T10:05:00Z", run_id="run_D"),
+                _msg("m_c2_c1", "consulta C1", "ok", from_handle="term_con2", to_handle="run:run_C",
+                     created_at="2026-12-14T11:05:00Z", run_id="run_C"),
+                _msg("m_c2_d2", "consulta D2", "ok", from_handle="term_con2", to_handle="run:run_D",
+                     created_at="2026-12-14T12:05:00Z", run_id="run_D"),
+            ]
+            tasks_por_run = {
+                "run_A": [{"id": "t_wa", "run_id": "run_A", "parent_id": None, "task_title": "w",
+                           "status": "completed", "created_at": "2026-12-14T10:05:00Z", "dispatch_id": "ctx_wa"}],
+                "run_B": [], "run_C": [], "run_D": [],
+            }
+            workers_por_run = {
+                "run_A": [{"dispatchId": "ctx_wa", "taskId": "t_wa", "runId": "run_A",
+                           "agentTerminalHandle": "term_w_a", "dispatchStatus": "completed", "workerState": "succeeded"}],
+                "run_B": [], "run_C": [], "run_D": [],
+            }
+            res = medidas.medir_rango(
+                desde=datetime(2026, 12, 14, 9, 0, 0, tzinfo=timezone.utc),
+                hasta=datetime(2026, 12, 14, 13, 0, 0, tzinfo=timezone.utc),
+                mensajes_globales=mensajes, tasks_por_run=tasks_por_run, workers_por_run=workers_por_run,
+                otel_dir=otel_dir, root_path=base,
+            )
+            por_run = {r["run_id"]: r for r in res["runs"]}
+            self.assertEqual(por_run["run_A"]["sin_tarea"]["consulta"]["tokens"],
+                             {"entrada_nueva": 100, "cache_leida": 0, "salida": 10})
+            self.assertEqual(por_run["run_B"]["sin_tarea"]["consulta"]["tokens"],
+                             {"entrada_nueva": 200, "cache_leida": 0, "salida": 20})
+            self.assertEqual(por_run["run_C"]["sin_tarea"]["consulta"]["tokens"],
+                             {"entrada_nueva": 220, "cache_leida": 0, "salida": 22})
+            self.assertEqual(por_run["run_D"]["sin_tarea"]["consulta"]["tokens"],
+                             {"entrada_nueva": 440, "cache_leida": 0, "salida": 44})
+
+    def test_tareas_canceladas_sin_dispatch_no_son_vuelta_pero_failed_con_worker_si(self):
+        estructura = medidas.clasificar_tareas_y_vueltas(
+            [
+                {"id": "p_canc", "parent_id": None, "task_title": "paso 1: cancelado",
+                 "status": "failed", "result": "cancelado por cambio de alcance"},
+                {"id": "h1", "parent_id": "p_canc", "task_title": "hija 1",
+                 "status": "failed", "result": "cancelado"},
+                {"id": "h2", "parent_id": "p_canc", "task_title": "hija 2",
+                 "status": "failed", "result": "cancelado"},
+                {"id": "h3", "parent_id": "p_canc", "task_title": "hija 3",
+                 "status": "failed", "result": "cancelado"},
+                {"id": "p_err", "parent_id": None, "task_title": "paso 2: con fallo",
+                 "status": "in_progress"},
+                {"id": "h_con_w", "parent_id": "p_err", "task_title": "hija con worker",
+                 "status": "failed", "dispatch_id": "d_hw"},
+            ],
+            [
+                {"dispatchId": "d_hw", "taskId": "h_con_w", "workerState": "stopped", "dispatchStatus": "failed"},
+            ],
+            {},
+        )
+        self.assertEqual([(v["id"], v["motivo"]) for v in estructura["vueltas"]["items"]],
+                         [("h_con_w", "worker_parado_o_relanzado")])
+        self.assertEqual(estructura["vueltas"]["cantidad"], 1)
+
+    def test_pregunta_posterior_al_cierre_mide_hasta_ahora(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+            ahora = datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc)
+            mensajes = [
+                _msg("m_a", "alta: intent/c/intent.md",
+                     f"proyecto: {base}/c · rama: feat/c · run: run_c · perfil: claude-personal",
+                     from_handle="term_c", created_at="2026-12-14T10:00:00Z", run_id="run_c"),
+                _msg("m_q_antes", "pregunta: ¿Antes?", "opciones: a) sí · b) no",
+                     from_handle="term_c", created_at="2026-12-14T10:10:00Z", run_id="run_c"),
+                _msg("m_cierre", "cierre: intent/c/intent.md", "resultado: terminado · abc",
+                     from_handle="term_c", created_at="2026-12-14T10:30:00Z", run_id="run_c"),
+                _msg("m_q_despues", "pregunta: ¿Después?", "opciones: a) sí · b) no",
+                     from_handle="term_c", created_at="2026-12-14T11:00:00Z", run_id="run_c"),
+            ]
+            rc = medidas.medir_run(
+                "run_c", mensajes_globales=mensajes, tasks=[], workers=[],
+                otel_dir=otel_dir, root_path=base, ahora=ahora, supervisor_run="run_sup",
+            )
+            por_id = {q["id"]: q for q in rc["preguntas"]["preguntas"]}
+            self.assertEqual(por_id["m_q_antes"]["espera_s"], 20 * 60)
+            self.assertEqual(por_id["m_q_despues"]["espera_s"], 60 * 60)
+
 
 if __name__ == "__main__":
     unittest.main()
