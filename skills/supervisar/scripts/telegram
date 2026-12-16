@@ -490,12 +490,21 @@ def _ejecutar_canal(canal_cmd, args):
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         evento("comando /canal", type(error).__name__, logging.ERROR)
         return "No se pudo ejecutar canal."
+    # stderr de canal mezcla eventos JSON (para el log) con líneas para Denis.
+    lineas = res.stderr.splitlines()
+    for linea in lineas:
+        if linea.startswith("{"):
+            LOGGER.info(linea)
     if res.returncode == 0:
-        evento("comando /canal", "ok")
+        evento("comando /canal", "ok", returncode=0)
         return res.stdout.strip() or "Sin salida de canal."
     code = "invalid_argument" if res.returncode == 2 else "canal_error"
     evento("comando /canal", code, logging.WARNING, returncode=res.returncode)
-    return res.stderr.strip() or res.stdout.strip() or "No se pudo consultar o cambiar el canal."
+    if res.returncode in (1, 2) and "Traceback" not in res.stderr:
+        usuario = "\n".join(linea for linea in lineas if linea and not linea.startswith("{"))
+        if usuario:
+            return usuario
+    return "No se pudo consultar o cambiar el canal."
 
 
 def proyectar(lecturas, mapa, telegram, *, canal_path=None, errores=None):

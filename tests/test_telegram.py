@@ -93,6 +93,20 @@ class TelegramTests(unittest.TestCase):
             "with log.open('a', encoding='utf-8') as f:\n"
             "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
             "mode = os.environ.get('CANAL_FIXTURE_MODE', '')\n"
+            "event = json.dumps({'event': 'canal', 'operation': 'leer canal', 'code': 'invalid_canal'})\n"
+            "if mode == 'error_con_evento':\n"
+            "    sys.stderr.write(event + '\\nNo se pudo leer el canal.\\n')\n"
+            "    sys.exit(1)\n"
+            "if mode == 'traceback':\n"
+            "    sys.stderr.write('Traceback (most recent call last):\\n  File \"canal\", line 1\\nBoom: SECRET\\n')\n"
+            "    sys.exit(1)\n"
+            "if mode == 'exit3':\n"
+            "    sys.stderr.write(event + '\\nalgo interno\\n')\n"
+            "    sys.exit(3)\n"
+            "if mode == 'ok_con_evento':\n"
+            "    sys.stderr.write(event + '\\n')\n"
+            "    sys.stdout.write('Canal: panel (entrega)\\n')\n"
+            "    sys.exit(0)\n"
             "if mode == 'error':\n"
             "    sys.stderr.write('No se pudo leer el canal.\\n')\n"
             "    sys.exit(1)\n"
@@ -1209,3 +1223,26 @@ base = Path(''', 1))
         self.assertEqual(len(rechazos), 3)
         for secreto in ("secreto_chat", "secreto_rem", "secreto_grp"):
             self.assertNotIn(secreto, self.stderr.getvalue())
+
+    def test_comando_canal_manda_al_chat_solo_lineas_de_usuario_y_loguea_el_resto(self):
+        casos = (
+            ("error_con_evento", "No se pudo leer el canal.", 1),
+            ("traceback", "No se pudo consultar o cambiar el canal.", 1),
+            ("exit3", "No se pudo consultar o cambiar el canal.", 3),
+            ("ok_con_evento", "Canal: panel (entrega)", 0),
+        )
+        for n, (modo, esperado, rc) in enumerate(casos):
+            with self.subTest(modo=modo), patch.dict(os.environ, {"CANAL_FIXTURE_MODE": modo}):
+                self.calls.clear()
+                self.stderr.truncate(0)
+                self.stderr.seek(0)
+                self.atender(self.mensaje("/canal", update_id=10 + n), {})
+                sent = [params["text"] for method, params in self.calls if method == "sendMessage"]
+                self.assertEqual(sent, [esperado])
+                events = [json.loads(line) for line in self.stderr.getvalue().splitlines()
+                          if line.startswith("{")]
+                if modo != "traceback":
+                    self.assertIn("canal", [e.get("event") for e in events])
+                comando, = [e for e in events if e["operation"] == "comando /canal"]
+                self.assertEqual(comando.get("returncode"), rc)
+                self.assertNotIn("SECRET", self.stderr.getvalue())
