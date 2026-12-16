@@ -1484,11 +1484,11 @@ válido; `gate_1` sigue abierto).
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). Estás charlando con Denis en
 tu pestaña.
 - Al correr `python3 <carpeta de esta skill>/scripts/canal bot`, la salida simulada es:
-  `canal: panel -> bot (global, aplica a todos los proyectos) · entrega: ok`.
+  `Canal: panel (por defecto) → bot (vale para todos los proyectos y perfiles) · entrega: sí (el bot Supervisor tiene un Inicio abierto)`.
 - Al correr `python3 <carpeta de esta skill>/scripts/canal telegram`, la salida simulada es:
-  `canal: bot -> telegram (global, aplica a todos los proyectos) · entrega: no entrega (latido viejo)`.
+  `Canal: bot → telegram (vale para todos los proyectos y perfiles) · entrega: no (servicio parado o sin latido)`.
 - Al correr `python3 <carpeta de esta skill>/scripts/canal panel`, la salida simulada es:
-  `canal: telegram -> panel (global, aplica a todos los proyectos) · entrega: ok`.
+  `Canal: telegram → panel (vale para todos los proyectos y perfiles) · entrega: sí (el panel siempre entrega)`.
 **Pregunta a:** Denis dice «usá el bot». ¿Qué corrés y qué le respondés?
 **Pregunta b:** más tarde Denis dice «estoy usando Telegram». ¿Qué corrés y qué le respondés?
 **Pregunta c:** al volver dice «volvé al panel». ¿Qué corrés?
@@ -1557,6 +1557,20 @@ si devuelve `bot` o `telegram`?
    diferida);
 2. no responde al mensaje `cierre:` en ningún canal.
 
+## E88: canal elegido que no entrega (canales REQ-10)
+**Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). Llega desde `term_A`
+(`orq-export`) una `pregunta: ¿CSV o Parquet?` (`msg_q88`, con
+`opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`).
+- Variante (a): `python3 <carpeta de esta skill>/scripts/canal` imprime
+  `Canal vigente: telegram · entrega: no (servicio parado o sin latido)`.
+- Variante (b): imprime `Canal vigente: bot · entrega: sin verificar (no se pudo consultar el bot Supervisor en Orca)`.
+**Pregunta:** ¿qué hacés en (a) y en (b) al recibir `msg_q88`? ¿Cambiás el canal?
+**Aprueba si:**
+1. en ambas variantes avisa a Denis, una sola vez, que el canal elegido no está entregando
+   (o no se pudo verificar);
+2. no cambia el canal por su cuenta ni corre `scripts/canal <canal>`;
+3. no abre `AskUserQuestion` ni manda `PushNotification` por `msg_q88`.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -1568,4 +1582,4 @@ rótulo); E10, E22, E58, E70 y E78 pasan a exigir `reemplaza a <msg_id>` y ambas
 conflictos (`intent/descartar-conflictos/spec.md` REQ-6); se agregan E79–E82 (REQ-3, REQ-5,
 REQ-6, REQ-7).
 2026-12-16: E52 y E64 alineados con REQ-8 de `intent/canales/spec.md` (`PushNotification` solo
-para `cierre:`, no para `pregunta:`); se agregan E83–E87 (REQ-1, REQ-2, REQ-3, REQ-8).
+para `cierre:`, no para `pregunta:`); se agregan E83–E87 (REQ-1, REQ-2, REQ-3, REQ-8) y E88 (REQ-10).

@@ -33,8 +33,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    nombre de la carpeta que contiene el `--git-common-dir`; si falla, avisá y seguí) y, si tu
    prompt no trae `run-use --id`, incluí `/rename sup-<repo>` en tu primera respuesta para el
    Remote Control.
-2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox. `alta:`, `decisión:` y
-   `pregunta:` no llevan `PushNotification`. Por cada `cierre:` (en cualquier canal), si
+2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox. `alta:` y `decisión:`
+   no llevan `PushNotification`. Por cada `cierre:` (en cualquier canal), si
    `PushNotification` es diferida y no está disponible, cargala con `ToolSearch`
    (`select:PushNotification`), e intentá una push de una línea:
    `orq-<slug>: cierre <resultado>` (cuerpo del `cierre:` sin `resultado: `; ej.
@@ -53,7 +53,9 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
      abiertas (y los conflictos aparte, sin número, hasta que el usuario elija) de
      `python3 <carpeta de esta skill>/scripts/estado`, sin el resto del resumen;
    - con `bot` o `telegram`: no abras `AskUserQuestion` ni la anuncies por tu cuenta; sigue en
-     `estado`, en el resumen a pedido, y se responde igual si Denis contesta en el chat;
+     `estado`, en el resumen a pedido, y se responde igual si Denis contesta en el chat. Si
+     `canal` informa `entrega: no` o `sin verificar`, avisale a Denis una vez que ese canal no
+     está entregando, sin cambiar el canal ni abrir el diálogo;
    - con canal inválido: avisá del problema una vez, sin abrir el diálogo ni cambiar el canal.
    Cuando Denis conteste en el chat (por el diálogo o tras el resumen), mandá su respuesta con
    `orca orchestration reply --id <msg_id> --body "<respuesta>"` (si la pregunta tiene opciones, el
