@@ -463,11 +463,17 @@ class MetricasTest(unittest.TestCase):
         self.assertIn("sin datos: fecha ilegible", out)
 
         # REQ-2: canales y aviso obligatorio de mensajes libres
-        self.assertIn("telegram", out.lower())
-        self.assertIn("panel", out.lower())
-        self.assertIn("pestaña", out.lower())
-        self.assertIn("reglas", out.lower())
-        self.assertIn("ya resuelta (panel)", out)
+        self.assertIn("### Respuestas por canal\n- **Respuestas de Denis:** 5\n", out)
+        for linea_canal in (
+            "- **telegram:** 1",
+            "- **pestaña:** 1",
+            "- **panel:** 1",
+            "- **bot:** 1",
+            "- **supervisor:** 1",
+            "- **reglas:** 1 (no cuenta como Denis)",
+            "- **ya resuelta (panel):** 1 (no cuenta como Denis)",
+        ):
+            self.assertIn(linea_canal, out)
         self.assertIn("Los mensajes libres en una pestaña no se cuentan.", out)
 
         # REQ-3 y REQ-6: tres números de tokens por agente/tarea, sin tarea por rol, sin telemetría y total parcial
@@ -621,6 +627,7 @@ class MetricasTest(unittest.TestCase):
         res_rango = self._correr_metricas("--desde", "2026-12-14", "--hasta", "2026-12-14")
         self.assertEqual(res_rango.returncode, 0, res_rango.stderr)
         self.assertIn("run_demo", res_rango.stdout)
+        self.assertIn("tokens (total parcial):", res_rango.stdout)
         self.assertIn("supervisor", res_rango.stdout.lower())
         self.assertIn("sin atribuir", res_rango.stdout.lower())
 
