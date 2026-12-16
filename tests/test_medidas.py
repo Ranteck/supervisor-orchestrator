@@ -1678,6 +1678,211 @@ class MedidasTest(unittest.TestCase):
             self.assertEqual(r_re["estado"], "abierto")
             self.assertIsNone(r_re["cierre_at"])
 
+    def test_consumo_respaldo_dos_altas_y_post_worker_done_en_abierto_y_cierre(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+
+            def _ev(ts, term, wt, inp, out):
+                return json.dumps({
+                    "recibido": ts, "senal": "logs", "servicio": "claude-code",
+                    "recurso": {
+                        "service.name": "claude-code",
+                        "orca.terminal.handle": term,
+                        "orca.worktree.id": f"repo::{wt}",
+                    },
+                    "nombre": "claude_code.api_request", "inicio": ts,
+                    "atributos": {"session.id": f"s_{term}_{ts}", "model": "claude-opus-5-5",
+                                  "input_tokens": inp, "cache_read_tokens": 0, "output_tokens": out, "cost_usd": 0.01},
+                })
+
+            wt_ab = base / "ab"
+            wt_cer = base / "cer"
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+                # Run abierto [10:00, ahora]:
+                # Antes de primera alta -> sin atribuir
+                _ev("2026-12-14T09:50:00Z", "term_orq_1", wt_ab, 900, 90),
+                # Primera terminal durante su intervalo
+                _ev("2026-12-14T10:05:00Z", "term_orq_1", wt_ab, 100, 10),
+                # Segunda terminal ANTES de su alta (pero después de primera alta) -> suma al run
+                _ev("2026-12-14T10:30:00Z", "term_orq_2", wt_ab, 200, 20),
+                # Primera terminal DESPUÉS de la segunda alta -> suma al run
+                _ev("2026-12-14T11:30:00Z", "term_orq_1", wt_ab, 300, 30),
+                # Worker durante su tarea y DESPUÉS de worker_done (run abierto) -> suma a su tarea
+                _ev("2026-12-14T10:15:00Z", "term_w_ab", wt_ab, 50, 5),
+                _ev("2026-12-14T10:25:00Z", "term_w_ab", wt_ab, 70, 7),
+                # Run cerrado [13:00, 15:00]:
+                _ev("2026-12-14T13:30:00Z", "term_orq_c2", wt_cer, 110, 11),
+                _ev("2026-12-14T14:30:00Z", "term_orq_c1", wt_cer, 120, 12),
+                _ev("2026-12-14T13:25:00Z", "term_w_cer", wt_cer, 40, 4),
+                # Después del cierre (15:00) -> NADA suma al run cerrado
+                _ev("2026-12-14T15:10:00Z", "term_orq_c1", wt_cer, 410, 41),
+                _ev("2026-12-14T15:15:00Z", "term_orq_c2", wt_cer, 420, 42),
+                _ev("2026-12-14T15:20:00Z", "term_w_cer", wt_cer, 430, 43),
+            ]) + "\n", encoding="utf-8")
+
+            mensajes = [
+                _msg("m_ab_a1", "alta: intent/ab/intent.md",
+                     f"proyecto: {wt_ab} · rama: feat/ab · run: run_ab · perfil: claude-personal",
+                     from_handle="term_orq_1", created_at="2026-12-14T10:00:00Z", run_id="run_ab"),
+                _msg("m_ab_a2", "alta: intent/ab/intent.md",
+                     f"proyecto: {wt_ab} · rama: feat/ab · run: run_ab · perfil: claude-personal",
+                     from_handle="term_orq_2", created_at="2026-12-14T11:00:00Z", run_id="run_ab"),
+                {**_msg("m_ab_wd", "Worker done: t_ab", from_handle="term_w_ab", to_handle="run:run_ab",
+                        created_at="2026-12-14T10:20:00Z", run_id="run_ab", msg_type="worker_done"),
+                 "payload": json.dumps({"dispatchId": "ctx_w_ab"})},
+                _msg("m_cer_a1", "alta: intent/cer/intent.md",
+                     f"proyecto: {wt_cer} · rama: feat/cer · run: run_cer · perfil: claude-personal",
+                     from_handle="term_orq_c1", created_at="2026-12-14T13:00:00Z", run_id="run_cer"),
+                _msg("m_cer_a2", "alta: intent/cer/intent.md",
+                     f"proyecto: {wt_cer} · rama: feat/cer · run: run_cer · perfil: claude-personal",
+                     from_handle="term_orq_c2", created_at="2026-12-14T14:00:00Z", run_id="run_cer"),
+                {**_msg("m_cer_wd", "Worker done: t_cer", from_handle="term_w_cer", to_handle="run:run_cer",
+                        created_at="2026-12-14T13:20:00Z", run_id="run_cer", msg_type="worker_done"),
+                 "payload": json.dumps({"dispatchId": "ctx_w_cer"})},
+                _msg("m_cer_c", "cierre: intent/cer/intent.md", "resultado: terminado · abc123",
+                     from_handle="term_orq_c2", created_at="2026-12-14T15:00:00Z", run_id="run_cer"),
+            ]
+            tasks_por_run = {
+                "run_ab": [
+                    {"id": "t_ab", "run_id": "run_ab", "parent_id": None, "task_title": "impl ab",
+                     "status": "completed", "created_at": "2026-12-14T10:10:00Z",
+                     "completed_at": "2026-12-14T10:20:00Z", "dispatch_id": "ctx_w_ab"},
+                ],
+                "run_cer": [
+                    {"id": "t_cer", "run_id": "run_cer", "parent_id": None, "task_title": "impl cer",
+                     "status": "completed", "created_at": "2026-12-14T13:10:00Z",
+                     "completed_at": "2026-12-14T13:20:00Z", "dispatch_id": "ctx_w_cer"},
+                ],
+            }
+            workers_por_run = {
+                "run_ab": [
+                    {"dispatchId": "ctx_w_ab", "taskId": "t_ab", "runId": "run_ab",
+                     "agentTerminalHandle": "term_w_ab", "dispatchStatus": "completed", "workerState": "succeeded",
+                     "resource": {"worktreeId": f"repo::{wt_ab}", "releaseCompletedAt": "2026-12-14T10:20:00Z"}},
+                ],
+                "run_cer": [
+                    {"dispatchId": "ctx_w_cer", "taskId": "t_cer", "runId": "run_cer",
+                     "agentTerminalHandle": "term_w_cer", "dispatchStatus": "completed", "workerState": "succeeded",
+                     "resource": {"worktreeId": f"repo::{wt_cer}", "releaseCompletedAt": "2026-12-14T13:20:00Z"}},
+                ],
+            }
+            repo_wts = {str(base.resolve()), str(wt_ab.resolve()), str(wt_cer.resolve())}
+
+            slug_ab = medidas.medir_run(
+                "run_ab", mensajes_globales=mensajes, tasks=tasks_por_run["run_ab"],
+                workers=workers_por_run["run_ab"], tasks_por_run=tasks_por_run,
+                workers_por_run=workers_por_run, otel_dir=otel_dir,
+                repo_worktrees=repo_wts, root_path=base,
+                t_min=datetime(2026, 12, 14, 10, 0, 0, tzinfo=timezone.utc),
+                t_max=datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc),
+            )
+            slug_cer = medidas.medir_run(
+                "run_cer", mensajes_globales=mensajes, tasks=tasks_por_run["run_cer"],
+                workers=workers_por_run["run_cer"], tasks_por_run=tasks_por_run,
+                workers_por_run=workers_por_run, otel_dir=otel_dir,
+                repo_worktrees=repo_wts, root_path=base,
+                t_min=datetime(2026, 12, 14, 13, 0, 0, tzinfo=timezone.utc),
+                t_max=datetime(2026, 12, 14, 15, 0, 0, tzinfo=timezone.utc),
+            )
+            rango = medidas.medir_rango(
+                desde=datetime(2026, 12, 14, 9, 0, 0, tzinfo=timezone.utc),
+                hasta=datetime(2026, 12, 14, 16, 0, 0, tzinfo=timezone.utc),
+                mensajes_globales=mensajes, tasks_por_run=tasks_por_run,
+                workers_por_run=workers_por_run, otel_dir=otel_dir,
+                repo_worktrees=repo_wts, root_path=base,
+            )
+            rango_por_id = {r["run_id"]: r for r in rango["runs"]}
+
+            self.assertEqual(slug_ab["sin_tarea"]["orquestador"]["tokens"],
+                             {"entrada_nueva": 600, "cache_leida": 0, "salida": 60})
+            self.assertEqual(slug_ab["tareas"][0]["tokens"],
+                             {"entrada_nueva": 120, "cache_leida": 0, "salida": 12})
+            self.assertEqual(slug_ab["tokens"], {"entrada_nueva": 720, "cache_leida": 0, "salida": 72})
+            self.assertEqual(rango_por_id["run_ab"]["tokens"], slug_ab["tokens"])
+            self.assertEqual(rango_por_id["run_ab"]["tareas"][0]["tokens"], slug_ab["tareas"][0]["tokens"])
+
+            self.assertEqual(slug_cer["sin_tarea"]["orquestador"]["tokens"],
+                             {"entrada_nueva": 230, "cache_leida": 0, "salida": 23})
+            self.assertEqual(slug_cer["tareas"][0]["tokens"],
+                             {"entrada_nueva": 40, "cache_leida": 0, "salida": 4})
+            self.assertEqual(slug_cer["tokens"], {"entrada_nueva": 270, "cache_leida": 0, "salida": 27})
+            self.assertEqual(rango_por_id["run_cer"]["tokens"], slug_cer["tokens"])
+            self.assertEqual(rango["sin_atribuir"]["tokens"],
+                             {"entrada_nueva": 900 + 410 + 420 + 430, "cache_leida": 0, "salida": 90 + 41 + 42 + 43})
+
+    def test_ruta_con_nul_no_corta_reporte(self):
+        self.assertEqual(medidas._normalizar_worktree_ruta("/tmp/wt\x00roto"), "/tmp/wt\x00roto")
+        self.assertEqual(medidas._normalizar_worktree_ruta("repo::/tmp/wt\x00roto"), "/tmp/wt\x00roto")
+        self.assertEqual(medidas._normalizar_ruta_local("/tmp/ruta\x00rota"), "/tmp/ruta\x00rota")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+                json.dumps({
+                    "recibido": "2026-12-14T10:05:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_nul",
+                                "orca.worktree.id": "repo::/tmp/wt\x00roto"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:05:00Z",
+                    "atributos": {"session.id": "s_nul", "model": "claude-opus-5-5",
+                                  "input_tokens": 10, "cache_read_tokens": 0, "output_tokens": 1, "cost_usd": 0.001},
+                }),
+                json.dumps({
+                    "recibido": "2026-12-14T10:06:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq",
+                                "orca.worktree.id": f"repo::{base}/demo"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:06:00Z",
+                    "atributos": {"session.id": "s_ok", "model": "claude-opus-5-5",
+                                  "input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 5, "cost_usd": 0.005},
+                }),
+            ]) + "\n", encoding="utf-8")
+            mensajes = [
+                _msg("m_a", "alta: intent/demo/intent.md",
+                     f"proyecto: {base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                     from_handle="term_orq", created_at="2026-12-14T10:00:00Z"),
+            ]
+            res = medidas.medir_run(
+                "run_demo", mensajes_globales=mensajes, tasks=[], workers=[],
+                otel_dir=otel_dir, root_path=base,
+            )
+            self.assertEqual(res["tokens"], {"entrada_nueva": 50, "cache_leida": 0, "salida": 5})
+
+    def test_vuelta_hija_no_failed_con_un_solo_worker_parado(self):
+        estructura = medidas.clasificar_tareas_y_vueltas(
+            [
+                {"id": "p1", "parent_id": None, "task_title": "paso 1: uno", "status": "in_progress"},
+                {"id": "t1", "parent_id": "p1", "task_title": "impl paso 1",
+                 "status": "in_progress", "dispatch_id": "d1"},
+            ],
+            [{"dispatchId": "d1", "taskId": "t1", "workerState": "stopped", "dispatchStatus": "stopped"}],
+            {},
+        )
+        self.assertEqual([(v["id"], v["motivo"]) for v in estructura["vueltas"]["items"]],
+                         [("t1", "worker_parado_o_relanzado")])
+
+    def test_decision_repregunta_anterior_a_definitiva_es_pestana_y_no_rele(self):
+        ahora = datetime(2026, 12, 14, 11, 0, 0, tzinfo=timezone.utc)
+        mensajes = [
+            _msg("msg_orig", "pregunta: ¿Orig?", "opciones: a) sí · b) no", created_at="2026-12-14T10:00:00Z"),
+            _msg("msg_rep", "pregunta: ¿Rep? (reemplaza a msg_orig)", "opciones: a) sí · b) no",
+                 created_at="2026-12-14T10:02:00Z"),
+            _msg("msg_dec_rep", "decisión: msg_rep", "a) sí", from_handle="term_orq_1",
+                 created_at="2026-12-14T10:08:00Z"),
+            _msg("msg_orig_def", "Re: ¿Orig?", "definitiva: b) no", from_handle="run:run_sup",
+                 to_handle="run:run_demo", thread_id="msg_orig", created_at="2026-12-14T10:15:00Z"),
+        ]
+        res = medidas.analizar_preguntas(mensajes, ahora=ahora, orchestrator_handles={"term_orq_1"})
+        por_id = {q["id"]: q for q in res["preguntas"]}
+
+        self.assertFalse(por_id["msg_rep"]["es_rele_definitiva"])
+        self.assertEqual(por_id["msg_rep"]["canal"], "pestaña")
+        self.assertTrue(por_id["msg_rep"]["es_respuesta_denis"])
+        self.assertEqual(res["por_canal"]["pestaña"], 1)
+        self.assertEqual(res["respuestas_denis"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

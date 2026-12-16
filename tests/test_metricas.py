@@ -975,6 +975,32 @@ class MetricasTest(unittest.TestCase):
                     with self.assertRaises(type(exc)):
                         mod.main(["demo"])
 
+    def test_slug_intent_archivado(self):
+        mensajes = [
+            _msg("m_alta", "alta: intent/demo/intent.md",
+                 f"proyecto: {self.worktree} · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                 from_handle="term_orq_1", created_at="2026-12-14T10:00:00Z", run_id="run_demo"),
+        ]
+        (self.fix_dir / "inbox.json").write_text(json.dumps({
+            "id": "fix-inbox", "ok": True, "result": {"messages": mensajes},
+        }), encoding="utf-8")
+        (self.fix_dir / "task-list-run_demo.json").write_text(json.dumps({
+            "id": "t_run_demo", "ok": True, "result": {"tasks": []},
+        }), encoding="utf-8")
+        (self.fix_dir / "worker-list-run_demo.json").write_text(json.dumps({
+            "id": "w_run_demo", "ok": True, "result": {
+                "workers": [],
+                "page": {"limit": 100, "total": 0, "hasMore": False, "nextCursor": None},
+            },
+        }), encoding="utf-8")
+
+        for slug in ("intent/archivo/demo", "intent/archivo/demo/intent.md"):
+            with self.subTest(slug=slug):
+                res = self._correr_metricas(slug, "--json")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                data = json.loads(res.stdout)
+                self.assertEqual([r["run_id"] for r in data["runs"]], ["run_demo"])
+
 
 if __name__ == "__main__":
     unittest.main()
