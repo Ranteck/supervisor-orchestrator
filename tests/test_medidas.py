@@ -1351,6 +1351,131 @@ class MedidasTest(unittest.TestCase):
             self.assertEqual(por_id["t_1"]["tokens"], {"entrada_nueva": 100, "cache_leida": 0, "salida": 10})
             self.assertEqual(por_id["t_2"]["tokens"], {"entrada_nueva": 250, "cache_leida": 0, "salida": 25})
 
+    def test_paso_cancelado_queda_en_pasos_no_aceptado_y_sus_hijas_cuentan_como_vuelta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+                json.dumps({
+                    "recibido": "2026-12-14T10:01:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:01:00Z",
+                    "atributos": {"session.id": "s_orq", "model": "claude-opus-5-5",
+                                  "input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 10, "cost_usd": 0.01},
+                }),
+                json.dumps({
+                    "recibido": "2026-12-14T10:03:00Z", "senal": "logs", "servicio": "codex_cli_rs",
+                    "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_h1"},
+                    "nombre": "codex.sse_event", "inicio": "2026-12-14T10:03:00Z",
+                    "atributos": {"conversation.id": "c_h1", "model": "gpt-6.2-sol",
+                                  "input_token_count": 80, "output_token_count": 8},
+                }),
+            ]) + "\n", encoding="utf-8")
+
+            mensajes = [
+                _msg("m_a", "alta: intent/demo/intent.md",
+                     f"proyecto: {base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                     from_handle="term_orq", created_at="2026-12-14T10:00:00Z"),
+            ]
+            tasks = [
+                {"id": "p_canc", "run_id": "run_demo", "parent_id": None, "task_title": "paso 1: cancelado",
+                 "status": "failed", "result": "cancelado por cambio de alcance",
+                 "created_at": "2026-12-14T10:01:30Z"},
+                {"id": "t_hija", "run_id": "run_demo", "parent_id": "p_canc", "task_title": "impl paso 1",
+                 "status": "failed", "created_at": "2026-12-14T10:02:00Z", "dispatch_id": "ctx_h1"},
+            ]
+            workers = [
+                {"dispatchId": "ctx_h1", "taskId": "t_hija", "runId": "run_demo",
+                 "agentTerminalHandle": "term_h1", "dispatchStatus": "failed", "workerState": "stopped",
+                 "projection": {"outcome": "stopped"}},
+            ]
+            res = medidas.medir_run(
+                "run_demo", mensajes_globales=mensajes, tasks=tasks, workers=workers,
+                otel_dir=otel_dir, root_path=base,
+            )
+            self.assertEqual([p["id"] for p in res["pasos"]], ["p_canc"])
+            self.assertFalse(res["pasos"][0]["aceptado"])
+            self.assertEqual([t["id"] for t in res["tareas"]], ["t_hija"])
+            self.assertEqual(res["cobertura"]["agentes_total"], 2)
+            self.assertEqual(res["cobertura"]["agentes_con_datos"], 2)
+            self.assertEqual(len(res["vueltas"]["items"]), 1)
+            self.assertEqual(res["vueltas"]["items"][0]["id"], "t_hija")
+            self.assertEqual(res["vueltas"]["items"][0]["motivo"], "worker_parado_o_relanzado")
+
+    def test_utf8_invalido_en_registro_y_telemetria_se_salta_y_cuenta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            reg_path = base / "respuestas.jsonl"
+            reg_path.write_bytes(
+                (json.dumps({"reply_id": "m_r1", "canal": "panel"}) + "\n").encode("utf-8")
+                + b"\xff\xfe{\"reply_id\":\"m_bad\"}\n"
+                + (json.dumps({"reply_id": "m_r2", "canal": "bot"}) + "\n").encode("utf-8")
+            )
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+            ev1 = json.dumps({
+                "recibido": "2026-12-14T10:01:00Z", "senal": "logs", "servicio": "claude-code",
+                "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq"},
+                "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:01:00Z",
+                "atributos": {"session.id": "s1", "model": "claude-opus-5-5",
+                              "input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 5, "cost_usd": 0.01},
+            }).encode("utf-8")
+            ev2 = json.dumps({
+                "recibido": "2026-12-14T10:02:00Z", "senal": "logs", "servicio": "claude-code",
+                "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq"},
+                "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:02:00Z",
+                "atributos": {"session.id": "s1", "model": "claude-opus-5-5",
+                              "input_tokens": 70, "cache_read_tokens": 0, "output_tokens": 7, "cost_usd": 0.01},
+            }).encode("utf-8")
+            (otel_dir / "2026-12-14.jsonl").write_bytes(ev1 + b"\n\x80\x81linea_rota\n" + ev2 + b"\n")
+
+            mensajes = [
+                _msg("m_alta", "alta: intent/demo/intent.md",
+                     f"proyecto: {base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                     from_handle="term_orq", created_at="2026-12-14T10:00:00Z"),
+            ]
+            res = medidas.medir_run(
+                "run_demo", mensajes_globales=mensajes, tasks=[], workers=[],
+                otel_dir=otel_dir, root_path=base, registro_path=reg_path,
+            )
+            self.assertEqual(res["tokens"], {"entrada_nueva": 120, "cache_leida": 0, "salida": 12})
+            self.assertEqual(res["cobertura"]["lineas_telemetria_invalidas"], 1)
+            self.assertEqual(res["cobertura"]["lineas_registro_invalidas"], 1)
+
+    def test_analizar_preguntas_omite_respuesta_y_prueba_final_ilegible_no_es_vuelta(self):
+        mensajes = [
+            _msg("m_q1", "pregunta: ¿Ok?", "opciones: a) sí · b) no", created_at="2026-12-14T10:00:00Z"),
+            _msg("m_r1", "Re: ¿Ok?", "a) sí", from_handle="run:run_sup",
+                 to_handle="run:run_demo", thread_id="m_q1", created_at="2026-12-14T10:01:00Z"),
+        ]
+        res_q = medidas.analizar_preguntas(mensajes)
+        self.assertNotIn("respuesta", res_q["preguntas"][0])
+        self.assertEqual(res_q["preguntas"][0]["respuesta_id"], "m_r1")
+
+        # Prueba final completed con result no-JSON ("aprueba · 2c0517d") o sin body -> no verificable, NO vuelta
+        estructura = medidas.clasificar_tareas_y_vueltas(
+            [
+                {"id": "pf_txt", "parent_id": None, "task_title": "prueba final",
+                 "status": "completed", "result": "aprueba · 2c0517d", "dispatch_id": "d1"},
+                {"id": "pf_nobody", "parent_id": None, "task_title": "prueba final",
+                 "status": "completed", "result": json.dumps({"ok": True}), "dispatch_id": "d2"},
+                {"id": "pf_fail_status", "parent_id": None, "task_title": "prueba final",
+                 "status": "failed", "result": "falló", "dispatch_id": "d3"},
+                {"id": "pf_fail_body", "parent_id": None, "task_title": "prueba final",
+                 "status": "completed", "result": json.dumps({"body": "prueba final: rechaza · falta test"}),
+                 "dispatch_id": "d4"},
+            ],
+            [
+                {"dispatchId": d, "taskId": tid, "runId": "run_demo", "agentTerminalHandle": f"t_{tid}",
+                 "dispatchStatus": "completed", "workerState": "succeeded"}
+                for tid, d in [("pf_txt", "d1"), ("pf_nobody", "d2"), ("pf_fail_status", "d3"), ("pf_fail_body", "d4")]
+            ],
+            {},
+        )
+        vueltas_ids = {v["id"] for v in estructura["vueltas"]["items"]}
+        self.assertEqual(vueltas_ids, {"pf_fail_status", "pf_fail_body"})
+
 
 if __name__ == "__main__":
     unittest.main()

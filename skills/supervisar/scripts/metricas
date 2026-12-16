@@ -157,10 +157,21 @@ def _resolver_repo():
         supervisor_run = run_file.read_text(encoding="utf-8").strip()
     except FileNotFoundError as error:
         raise MetricasError("leer run", "missing_run", "falta el archivo supervisar/run") from error
+    except (OSError, UnicodeError) as error:
+        raise MetricasError("leer supervisar/run", "run_read_failed", "no se pudo leer supervisar/run") from error
     if not supervisor_run or not re.fullmatch(r"run_[\w-]+", supervisor_run):
         raise MetricasError("leer run", "invalid_run", "supervisar/run no contiene un run válido")
     sup_term_file = common / "supervisar/terminal"
-    sup_terminal = sup_term_file.read_text(encoding="utf-8").strip() if sup_term_file.is_file() else ""
+    try:
+        sup_terminal = sup_term_file.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        sup_terminal = ""
+    except (OSError, UnicodeError) as error:
+        raise MetricasError(
+            "leer supervisar/terminal",
+            "terminal_read_failed",
+            "no se pudo leer supervisar/terminal",
+        ) from error
     registro_path = common / "supervisar/respuestas.jsonl"
     repo_worktrees = {
         str(Path(line).resolve())
@@ -724,7 +735,7 @@ def main(argv=None):
             extra["request_id"] = error.request_id
         _log(logging.ERROR, "error", error.code, **extra)
         return 1
-    except (OSError, UnicodeError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
+    except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
         _log(
             logging.ERROR,
             "error",

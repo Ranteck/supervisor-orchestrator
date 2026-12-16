@@ -1192,10 +1192,11 @@ def _construir_modelo_traza(slug_entrada):
         orchestrator_handles=sesion_handles,
     )
 
+    msgs_por_id = {m["id"]: m for m in mensajes_run if isinstance(m.get("id"), str)}
     preguntas_detalle = []
     pregunta_ivs = []
     for qm in analisis_preguntas["preguntas"]:
-        primera_resp = qm["respuesta"]
+        primera_resp = msgs_por_id.get(qm["respuesta_id"]) if qm["respuesta_id"] else None
         estado_q = qm["estado"]
         atribucion = "sin atribuir"
         if estado_q == "anulada":

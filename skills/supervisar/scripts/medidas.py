@@ -121,19 +121,20 @@ def leer_registro_respuestas(registro_path):
         return canales, invalidas
     path = Path(registro_path)
     try:
-        fh = path.open("r", encoding="utf-8")
+        fh = path.open("rb")
     except FileNotFoundError:
         return canales, invalidas
     except OSError as error:
         raise MedidasError("leer registro de respuestas", "registry_read_failed",
                            f"no se pudo leer {path}") from error
     with fh:
-        for linea_raw in fh:
-            if not linea_raw.strip():
+        for linea_bytes in fh:
+            if not linea_bytes.strip():
                 continue
             try:
+                linea_raw = linea_bytes.decode("utf-8")
                 dato = json.loads(linea_raw)
-            except ValueError:
+            except (UnicodeDecodeError, ValueError):
                 invalidas += 1
                 continue
             if not isinstance(dato, dict):
@@ -428,7 +429,6 @@ def analizar_preguntas(
             "estado": estado_q,
             "respondida": estado_q == "respondida",
             "tenia_respuestas_antes_de_reemplazo": fue_reemplazada and b["tenia_respuestas"],
-            "respuesta": resp_msg,
             "respuesta_id": resp_msg.get("id") if resp_msg else None,
             "respuesta_at": resp_at_dt,
             "respuesta_delivered_at": resp_del_dt,
@@ -819,17 +819,18 @@ def _streaming_telemetria(otel_dir, t_min, t_max, resolver_dueno):
             if (dia_ini is not None and dia_archivo < dia_ini) or (dia_fin is not None and dia_archivo > dia_fin):
                 continue
         try:
-            fh = path.open("r", encoding="utf-8")
+            fh = path.open("rb")
         except OSError as error:
             raise MedidasError("leer telemetría", "telemetry_read_failed",
                                f"no se pudo leer {path.name}") from error
         with fh:
-            for linea_raw in fh:
-                if not linea_raw.strip():
+            for linea_bytes in fh:
+                if not linea_bytes.strip():
                     continue
                 try:
+                    linea_raw = linea_bytes.decode("utf-8")
                     dato = json.loads(linea_raw)
-                except ValueError:
+                except (UnicodeDecodeError, ValueError):
                     lineas_invalidas += 1
                     continue
                 if not isinstance(dato, dict):
@@ -869,7 +870,7 @@ def _estado_prueba_final(task):
     result = _parsear_payload_dict(task.get("result"))
     body = result.get("body") if isinstance(result, dict) else None
     if not isinstance(body, str) or not body.strip():
-        return "fallida"
+        return "no_verificable"
     heading = body.splitlines()[0]
     if _PRUEBA_APRUEBA_RE.fullmatch(heading):
         return "aprobada"
@@ -898,15 +899,15 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
         title = str(t.get("task_title") or "")
         parent_id = t.get("parent_id")
         cancelada = t.get("status") == "failed" and "cancelado" in str(t.get("result") or "").casefold()
-        if cancelada:
-            continue
         if parent_id is None and _PASO_RE.match(title) and not t.get("dispatch_id") and tid not in workers_por_task:
             res_txt = str(t.get("result") or "").strip()
             pasos[tid] = {
                 "id": tid,
                 "titulo": title,
-                "aceptado": t.get("status") == "completed" and res_txt.startswith("aceptado:"),
+                "aceptado": (not cancelada) and t.get("status") == "completed" and res_txt.startswith("aceptado:"),
             }
+        elif cancelada:
+            continue
         elif parent_id is None and title.strip().lower() == "prueba final":
             pruebas_finales[tid] = {
                 "id": tid,

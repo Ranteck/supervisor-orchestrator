@@ -900,6 +900,74 @@ class MetricasTest(unittest.TestCase):
         self.assertEqual(res_nodir.returncode, 0, res_nodir.stderr)
         self.assertIn("sin colector: no existe la carpeta de telemetría", res_nodir.stdout)
 
+    def test_json_no_expone_respuesta_y_errores_run_terminal_y_bugs(self):
+        mensajes = [
+            _msg("m_alta", "alta: intent/demo/intent.md",
+                 f"proyecto: {self.worktree} · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                 from_handle="term_orq_1", created_at="2026-12-14T10:00:00Z", run_id="run_demo"),
+            _msg("m_q1", "pregunta: ¿Ok?", "opciones: a) sí · b) no",
+                 from_handle="term_orq_1", created_at="2026-12-14T10:01:00Z", run_id="run_demo"),
+            {**_msg("m_r1", "Re: ¿Ok?", "a) sí\nCUERPO_SECRETO_RESPUESTA",
+                    from_handle="run:run_sup", to_handle="run:run_demo",
+                    thread_id="m_q1", created_at="2026-12-14T10:02:00Z", run_id="run_demo"),
+             "payload": json.dumps({"secreto_payload": "VALOR_SECRETO_PAYLOAD"})},
+        ]
+        (self.fix_dir / "inbox.json").write_text(json.dumps({
+            "id": "fix-inbox", "ok": True, "result": {"messages": mensajes},
+        }), encoding="utf-8")
+        (self.fix_dir / "task-list-run_demo.json").write_text(json.dumps({
+            "id": "t", "ok": True, "result": {"tasks": []},
+        }), encoding="utf-8")
+        (self.fix_dir / "worker-list-run_demo.json").write_text(json.dumps({
+            "id": "w", "ok": True, "result": {
+                "workers": [],
+                "page": {"limit": 100, "total": 0, "hasMore": False, "nextCursor": None},
+            },
+        }), encoding="utf-8")
+
+        for args in [("demo", "--json"), ("--desde", "2026-12-14", "--hasta", "2026-12-14", "--json")]:
+            with self.subTest(args=args):
+                res = self._correr_metricas(*args)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertNotIn("CUERPO_SECRETO_RESPUESTA", res.stdout)
+                self.assertNotIn("VALOR_SECRETO_PAYLOAD", res.stdout)
+                data = json.loads(res.stdout)
+                for q in data["runs"][0]["preguntas"]["preguntas"]:
+                    self.assertNotIn("respuesta", q)
+
+        # Error al leer supervisar/terminal -> código y operación propios
+        (self.sup_dir / "terminal").unlink()
+        (self.sup_dir / "terminal").mkdir()
+        res_term_err = self._correr_metricas("demo")
+        self.assertNotEqual(res_term_err.returncode, 0)
+        ev_term = json.loads(res_term_err.stderr.strip())
+        self.assertEqual(ev_term["code"], "terminal_read_failed")
+        self.assertIn("terminal", ev_term["operation"])
+        (self.sup_dir / "terminal").rmdir()
+
+        # Error al leer supervisar/run (UTF-8 inválido) -> código y operación propios
+        (self.sup_dir / "run").write_bytes(b"\xff\xfe")
+        res_run_err = self._correr_metricas("demo")
+        self.assertNotEqual(res_run_err.returncode, 0)
+        ev_run = json.loads(res_run_err.stderr.strip())
+        self.assertEqual(ev_run["code"], "run_read_failed")
+        self.assertIn("run", ev_run["operation"])
+
+        # KeyError / TypeError / ValueError internos no son capturados en silencio
+        import importlib.machinery
+        import importlib.util
+        from unittest import mock
+
+        loader = importlib.machinery.SourceFileLoader("metricas_cli_test", str(METRICAS_PATH))
+        spec = importlib.util.spec_from_loader("metricas_cli_test", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        for exc in (KeyError("bug_key"), TypeError("bug_type"), ValueError("bug_val")):
+            with self.subTest(exc=type(exc).__name__):
+                with mock.patch.object(mod, "_resolver_repo", side_effect=exc):
+                    with self.assertRaises(type(exc)):
+                        mod.main(["demo"])
+
 
 if __name__ == "__main__":
     unittest.main()
