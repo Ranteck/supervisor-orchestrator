@@ -89,7 +89,7 @@ that keep it light:
   passes or you accept the outstanding findings.
   The summary shows accepted and blocked steps, and marks a closure "sin verificar" (unverified)
   when the run lacks that test.
-- **No private notes.** The supervisor rebuilds everything from Orca and `intent/`.
+- **No private notes.** The supervisor rebuilds everything from Orca and `intent/`, except for `.git/supervisar/respuestas.jsonl`, where `responder` records each reply's channel.
 - **Own branch per intent.** With a supervisor, each orchestrator works on `feat/<slug>`. The
   supervisor opens approved orchestrators there, and an orchestrator started on the main worktree
   moves there after checking the destination.
@@ -201,6 +201,13 @@ to use other checkouts containing the pinned commits.
    Answer on either side.
 
 4. Ask the supervisor for "resumen" (summary) to see the state of the project.
+
+5. Ask the supervisor for the metrics of an intent or a UTC date range (running
+   `scripts/metricas <slug>` or `scripts/metricas --desde <fecha> [--hasta <fecha>]`, where
+   omitting `--hasta` runs through now). The report shows question wait times, replies by channel,
+   token usage and estimated cost by task, untasked role, and rework loops (`vueltas`), plus
+   telemetry coverage. Antigravity does not report telemetry, so totals marked "parcial" are not
+   comparable across runs.
 
 ## Telegram questions
 

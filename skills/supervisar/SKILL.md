@@ -40,6 +40,7 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    de traspaso o cambio de modelo por cuota), verificá que siga abierta y respondé con
    `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal reglas --proyecto <carpeta del proyecto> --body "<opción>"`,
    con solo el identificador exacto de la opción (p. ej. `a`), sin explicación, push ni mostrarla al usuario.
+   Nunca uses `orca orchestration reply` directo (`metricas` no sabría el canal): con salida 0 la respuesta ya salió aunque diga `"recorded": false`; con salida 3 no se sabe, así que mirá en `estado` si la pregunta sigue abierta antes de repetirla.
    Para las demás `pregunta:` (y cada `cierre:` del paso 2), si `PushNotification` es
    diferida y no está disponible, cargala con `ToolSearch` (`select:PushNotification`). Intentá
    `PushNotification` de una línea: `orq-<slug>: <pregunta>` o `orq-<slug>: cierre <resultado>`
@@ -74,7 +75,9 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    Para la línea de tiempo de un intent, a pedido, corré
    `python3 <carpeta de esta skill>/scripts/traza <slug>` y mostrá su salida.
    Para las métricas de un intent o de un rango de fechas, a pedido, corré
-   `python3 <carpeta de esta skill>/scripts/metricas <slug|--desde <fecha> --hasta <fecha>>` y mostrá su salida.
+   `python3 <carpeta de esta skill>/scripts/metricas <slug>` o
+   `python3 <carpeta de esta skill>/scripts/metricas --desde <fecha> [--hasta <fecha>]`
+   (fechas en UTC; sin `--hasta`, llega hasta ahora) y mostrá su salida.
 4. **Resumen, a pedido:** corré `python3 <carpeta de esta skill>/scripts/estado` y mostrá su
    salida, aplicando a sus preguntas abiertas la búsqueda y conflictos del paso 3. Si `estado`
    sale con error, avisale al usuario con su mensaje y no armes el resumen ni la lista a mano.

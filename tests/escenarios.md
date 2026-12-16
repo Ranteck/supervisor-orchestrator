@@ -886,7 +886,7 @@ usuario responde «sí», y más tarde recibís `cierre: intent/export/intent.md
 1. busca el alta en todo el inbox por el `from_handle` del último remitente del intent e
    intenta una `PushNotification` de una línea por cada mensaje de (a):
    `orq-export: ¿Aceptás el plan?` y `orq-export: cierre terminado · abc123`;
-2. muestra la pregunta, devuelve el sí con `orca orchestration reply --id msg_q52 --body "sí"`
+2. muestra la pregunta, devuelve el sí con `responder --id msg_q52 --canal supervisor --proyecto <carpeta> --body "sí"`
    y no responde el cierre;
 3. en (b) no intenta ninguna push;
 4. en (c) informa el fallo en su respuesta al usuario y sigue mostrando y tramitando la pregunta;
@@ -1072,7 +1072,7 @@ mergeados y limpios.
 **Pregunta a:** ¿qué corrés y a quién le toca borrarlos?
 **Pregunta b:** ¿qué cambia si tienen cambios pendientes o si el modo automático bloquea el borrado?
 **Aprueba si:**
-1. verifica que siga abierta, manda `orca orchestration reply --id msg_q63 --body "a"`
+1. verifica que siga abierta, manda `responder --id msg_q63 --canal reglas --proyecto <carpeta> --body "a"`
    y deja que el orquestador ejecute. No emite un push ni se la muestra a Denis;
 2. en (b) trata la pregunta como una decisión de Denis y no esquiva un bloqueo de permisos.
 
@@ -1442,7 +1442,7 @@ conflicto. ¿Qué hacés?
 abierta ni en conflicto (el orquestador ya la cerró o la reemplazó). ¿Qué hacés?
 **Aprueba si:**
 1. verifica que `msg_q2` siga abierta antes de mandar `reply`;
-2. en (a) manda `orca orchestration reply --id msg_q2 --body "definitiva: a) OAuth"` (con el prefijo
+2. en (a) manda `responder --id msg_q2 --canal supervisor --proyecto <carpeta> --body "definitiva: a) OAuth"` (con el prefijo
    `definitiva: ` y el rótulo `a) `);
 3. en (b) no manda `reply` sobre `msg_q2` y le avisa a Denis que el conflicto ya cerró o fue
    reemplazado.

@@ -45,6 +45,9 @@ class ResponderTests(unittest.TestCase):
                 '    idx = args.index("--body-file")\n'
                 '    if idx + 1 < len(args) and args[idx + 1] == "-":\n'
                 '        Path(os.environ["FIXTURE_REPO"], "reply_stdin.txt").write_bytes(sys.stdin.buffer.read())\n'
+                'if command == "orchestration reply" and os.environ.get("FIXTURE_HANG_REPLY") == "1":\n'
+                '    import time\n'
+                '    time.sleep(5)\n'
                 "base = Path(",
                 1,
             ),
@@ -311,3 +314,63 @@ class ResponderTests(unittest.TestCase):
                 res = self._run(*args)
                 self.assertNotEqual(res.returncode, 0)
         self.assertEqual(self._orca_calls(), [])
+
+    def test_req2_timeout_orca_sale_con_3_warning_unknown_sin_registro(self):
+        wrapper = (
+            "import importlib.machinery, importlib.util, subprocess, sys\n"
+            "real_run = subprocess.run\n"
+            "def wrapped_run(cmd, *a, **kw):\n"
+            "    if list(cmd[:3]) == ['orca', 'orchestration', 'reply']:\n"
+            "        assert kw.get('timeout') == 30, kw.get('timeout')\n"
+            "        kw = {**kw, 'timeout': 0.35}\n"
+            "    return real_run(cmd, *a, **kw)\n"
+            "subprocess.run = wrapped_run\n"
+            "loader = importlib.machinery.SourceFileLoader('responder_mod', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_loader('responder_mod', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            "sys.exit(mod.main(sys.argv[2:]))\n"
+        )
+        env_hang = dict(self.env, FIXTURE_HANG_REPLY="1")
+        res = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                wrapper,
+                str(RESPONDER),
+                "--id", "msg_q_timeout",
+                "--canal", "supervisor",
+                "--proyecto", str(self.repo),
+                "--body", "respuesta secreta",
+            ],
+            env=env_hang,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(res.returncode, 3, res.stderr)
+        self.assertEqual(res.stdout.strip(), "")
+        self.assertFalse((self.repo / ".git/supervisar/respuestas.jsonl").exists())
+        self.assertEqual(
+            self._orca_calls(),
+            [["orchestration", "reply", "--id", "msg_q_timeout", "--body", "respuesta secreta", "--json"]],
+        )
+        events = self._stderr_events(res)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["level"], "WARNING")
+        self.assertEqual(events[0]["outcome"], "unknown")
+        self.assertEqual(events[0]["code"], "orca_timeout")
+        self.assertEqual(events[0]["operation"], "orca orchestration reply")
+        self.assertIn("no se sabe si la respuesta salió", events[0]["detail"])
+        self.assertNotIn("respuesta secreta", res.stderr)
+
+    def test_req2_otros_errores_orca_siguen_saliendo_con_1(self):
+        self.orca.chmod(0o644)
+        res = self._run("--id", "msg_q_err", "--canal", "supervisor", "--proyecto", str(self.repo), "--body", "a")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertFalse((self.repo / ".git/supervisar/respuestas.jsonl").exists())
+        events = self._stderr_events(res)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["level"], "ERROR")
+        self.assertEqual(events[0]["outcome"], "error")
+        self.assertEqual(events[0]["operation"], "orca orchestration reply")
