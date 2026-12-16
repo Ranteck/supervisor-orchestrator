@@ -211,6 +211,13 @@ sin crear un supervisor.
    - Con la última prueba final aprobada, si la revisión completa cumple o el usuario aceptó lo
      pendiente, primero limpiá y después archivá: `estado` y el panel ocultan las preguntas de un
      intent archivado, así que una pregunta de la limpieza tiene que salir antes del archivo.
+   - Con la última prueba final aprobada, antes de la limpieza: anotá el SHA del destino, mergeá,
+     hacé `Después del merge:` y `Comprobación:` de `## Entrega y vuelta atrás` del plan (si dice
+     `No aplica:`, solo mergeá), anotalo en `avance.md` y commitealo. Si tras `update` y
+     `restart` se cumple la `Señal para volver atrás:` (un hash distinto antes del `update` no
+     cuenta), deshacé según `Cómo deshacer:` (tras un avance rápido,
+     `git revert --no-edit <previo>..<nuevo>`, sin `-m 1`), anotalo en `avance.md` con su línea de
+     causa (paso 8) y mandá una `pregunta:` sin limpiar, archivar ni mandar `cierre:`.
    - Pará cada worker sin `released` con `orca orchestration worker-stop --dispatch <id>`
      antes de la limpieza. Pasá el `ctx_…` del worker tal cual; buscalo en
      `orca orchestration worker-list --run <tu run>` si todavía no lo tenés.
@@ -268,6 +275,7 @@ sin crear un supervisor.
    nada. Con cada `worker_done` de una prueba final, apruebe o falle, aunque la causa sea tuya o
    del entorno, sumá a `intent/<feature>/avance.md` (`intent/avance.md` si es el intent raíz) un
    título `## <fecha> · prueba final · run <run> · <id de la tarea>` con su `body`, y commitealo.
+   Si falló, debajo va `causa: <qué la produjo> · cambio: <qué cambiamos para que no se repita>`.
    Si falla, los arreglos son hijas de esa prueba final, aunque solo haya que limpiar la carpeta,
    con workers nuevos y revisados como un paso, y después va una prueba final nueva; los pasos no
    se reabren, porque `task-update` pisa su `result`.
