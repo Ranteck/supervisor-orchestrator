@@ -663,6 +663,184 @@ class TrazaTest(unittest.TestCase):
         )
         self.assertIn("atribuida a Denis: 0s · sin atribuir: 2m 0s", res.stdout)
 
+    def test_pregunta_ignora_primera_respuesta_invalida_y_toma_la_primera_valida(self):
+        inbox = self.fix_dir / "inbox.json"
+        datos = json.loads(inbox.read_text(encoding="utf-8"))
+        respuesta = next(m for m in datos["result"]["messages"] if m["id"] == "msg_re_1")
+        respuesta.update(body="quizás XML")
+        datos["result"]["messages"].insert(3, {
+            "id": "msg_re_2",
+            "run_id": "run_demo",
+            "delivery_contract": "current_delivery",
+            "from_handle": "run:run_sup",
+            "to_handle": "run:run_demo",
+            "subject": "Re: pregunta: ¿Formato de salida?",
+            "body": "b) JSON",
+            "type": "status",
+            "priority": "normal",
+            "thread_id": "msg_q1",
+            "payload": None,
+            "read": 1,
+            "sequence": 103,
+            "created_at": "2026-12-14T10:05:00Z",
+            "delivered_at": "2026-12-14T10:05:10Z",
+        })
+        inbox.write_text(json.dumps(datos), encoding="utf-8")
+
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(
+            "`msg_re_2` | 2026-12-14T10:05:00Z | 2026-12-14T10:05:10Z | supervisor | sin atribuir | 4m 0s | telegram",
+            res.stdout,
+        )
+        self.assertNotIn("`msg_re_1` | 2026-12-14T10:03:00Z", res.stdout)
+        self.assertIn(
+            "respuesta `msg_re_2` a `msg_q1` (supervisor · atribución: sin atribuir · canal: telegram)",
+            res.stdout,
+        )
+        # 4m 0s de pregunta menos 10s en que el orquestador trabajó (10:03:50..10:04:00) = 3m 50s.
+        self.assertIn("**Pregunta abierta:** 3m 50s", res.stdout)
+
+    def test_pregunta_con_fecha_ilegible_muestra_sin_datos_sin_abortar(self):
+        inbox = self.fix_dir / "inbox.json"
+        datos = json.loads(inbox.read_text(encoding="utf-8"))
+        datos["result"]["messages"].append({
+            "id": "msg_q_bad",
+            "run_id": "run_demo",
+            "delivery_contract": "current_delivery",
+            "from_handle": "term_orq_1",
+            "to_handle": "run:run_sup",
+            "subject": "pregunta: ¿Fecha rota?",
+            "body": "opciones: a) sí · b) no",
+            "type": "status",
+            "priority": "normal",
+            "thread_id": None,
+            "payload": None,
+            "read": 1,
+            "sequence": 100,
+            "created_at": "no-es-fecha",
+            "delivered_at": "no-es-fecha",
+        })
+        inbox.write_text(json.dumps(datos), encoding="utf-8")
+
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("`msg_q_bad` | ¿Fecha rota? | sin datos: fecha ilegible", res.stdout)
+        self.assertIn(
+            "`msg_re_1` | 2026-12-14T10:03:00Z | 2026-12-14T10:03:40Z | supervisor | sin atribuir | 2m 0s | canal sin datos",
+            res.stdout,
+        )
+
+        # Export OTLP también debe tolerar la pregunta sin fecha sin abortar.
+        colector_out = self.base / "colector_bad_date"
+        proc = subprocess.Popen(
+            [sys.executable, str(COLECTOR_PATH)],
+            env=dict(self.env, SUPERVISAR_OTEL_PORT="0", SUPERVISAR_OTEL_DIR=str(colector_out), PYTHONUNBUFFERED="1"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        port = None
+        for linea in proc.stderr:
+            dato = json.loads(linea)
+            if dato.get("event") == "colector.start":
+                port = dato["port"]
+                break
+        self.assertIsNotNone(port)
+        try:
+            r_exp = self._correr_traza("demo", "--exportar", extra_env={"SUPERVISAR_OTEL_PORT": str(port)})
+            self.assertEqual(r_exp.returncode, 0, r_exp.stderr)
+        finally:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGTERM)
+            proc.communicate(timeout=5)
+
+    def test_pregunta_reemplazada_anulada_y_canal_registro(self):
+        inbox = self.fix_dir / "inbox.json"
+        datos = json.loads(inbox.read_text(encoding="utf-8"))
+        datos["result"]["messages"] = [
+            m for m in datos["result"]["messages"] if m["id"] != "msg_re_1"
+        ]
+        datos["result"]["messages"].extend([
+            {
+                "id": "msg_q2",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "pregunta: ¿Cuál formato? (reemplaza a msg_q1)",
+                "body": "opciones: a) Markdown · b) JSON",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:02:00Z",
+                "delivered_at": "2026-12-14T10:02:00Z",
+            },
+            {
+                "id": "msg_r2",
+                "run_id": "run_demo",
+                "from_handle": "term_panel_tmp",
+                "to_handle": "run:run_demo",
+                "subject": "Re: pregunta: ¿Cuál formato?",
+                "body": "a",
+                "type": "status",
+                "thread_id": "msg_q2",
+                "read": 1,
+                "created_at": "2026-12-14T10:05:00Z",
+                "delivered_at": "2026-12-14T10:05:00Z",
+            },
+            {
+                "id": "msg_q3",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "pregunta: ¿Borrar rama?",
+                "body": "opciones: a) sí · b) no",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:01:00Z",
+                "delivered_at": "2026-12-14T10:01:00Z",
+            },
+            {
+                "id": "msg_d3_anul",
+                "run_id": "run_demo",
+                "from_handle": "term_orq_1",
+                "to_handle": "run:run_sup",
+                "subject": "decisión: msg_q3",
+                "body": "anulada: ya no aplica",
+                "type": "status",
+                "thread_id": None,
+                "read": 1,
+                "created_at": "2026-12-14T10:03:00Z",
+                "delivered_at": "2026-12-14T10:03:00Z",
+            },
+            {
+                "id": "msg_r3_def",
+                "run_id": "run_demo",
+                "from_handle": "run:run_sup",
+                "to_handle": "run:run_demo",
+                "subject": "Re: pregunta: ¿Borrar rama?",
+                "body": "definitiva: a) sí",
+                "type": "status",
+                "thread_id": "msg_q3",
+                "read": 1,
+                "created_at": "2026-12-14T10:06:00Z",
+                "delivered_at": "2026-12-14T10:06:00Z",
+            },
+        ])
+        inbox.write_text(json.dumps(datos), encoding="utf-8")
+        (self.repo / ".git/supervisar/respuestas.jsonl").write_text(
+            json.dumps({"reply_id": "msg_r2", "canal": "panel"}) + "\n",
+            encoding="utf-8",
+        )
+
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("`msg_q1` | ¿Formato de salida? | 2026-12-14T10:01:00Z | — | reemplazada | — | reemplazada | sin atribuir | 4m 0s | —", res.stdout)
+        self.assertIn("`msg_r2` | 2026-12-14T10:05:00Z | 2026-12-14T10:05:00Z | supervisor | sin atribuir | 3m 0s | panel", res.stdout)
+        self.assertIn("`msg_d3_anul` | 2026-12-14T10:03:00Z | 2026-12-14T10:03:00Z | orquestador | anulada | 2m 0s | anulada", res.stdout)
+        self.assertNotIn("msg_r3_def", res.stdout)
+
     def test_worker_de_revision_aparece_con_rol_concilio(self):
         ruta = self.fix_dir / "task-list-run_demo.json"
         datos = json.loads(ruta.read_text(encoding="utf-8"))
