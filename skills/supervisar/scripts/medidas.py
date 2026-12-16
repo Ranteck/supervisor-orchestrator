@@ -775,12 +775,23 @@ def _sumar_consumos(items):
     }
     costo_usd = sum(x["costo_usd"] for x in con_costo) if con_costo else None
     sin_tarifa = sorted({m for x in items for m in x.get("sin_tarifa_modelos", ())})
-    parcial = any(not x.get("tiene_tokens") for x in items) if items else False
+    parcial = any((not x.get("tiene_tokens")) or x.get("total_parcial") for x in items) if items else False
+    costo_parcial = (
+        any(
+            x.get("costo_parcial")
+            or bool(x.get("sin_tarifa_modelos"))
+            or (x.get("tiene_tokens") and x.get("costo_usd") is None)
+            for x in items
+        )
+        if items
+        else False
+    )
     return {
         "tokens": tokens,
         "costo_usd": costo_usd,
         "costo_rotulo": "estimación" if costo_usd is not None else None,
         "total_parcial": parcial,
+        "costo_parcial": costo_parcial,
         "sin_tarifa_modelos": sin_tarifa,
     }
 
@@ -948,9 +959,13 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
         if disps_consumos:
             agregado = _sumar_consumos(disps_consumos)
             tiene_tel = any(c["tiene_tokens"] for c in disps_consumos)
+            total_parcial_t = agregado["total_parcial"] or not tiene_tel
+            motivo_sd = motivo_sin_telemetria if total_parcial_t else None
         else:
             agregado = _sumar_consumos([])
             tiene_tel = False
+            total_parcial_t = False
+            motivo_sd = "sin worker"
 
         if tid in pruebas_finales:
             tipo = "prueba_final"
@@ -970,7 +985,6 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
         else:
             tipo = "construccion"
 
-        motivo_sd = None if tiene_tel else motivo_sin_telemetria
         entrada_t = {
             "id": tid,
             "parent_id": parent_id,
@@ -980,7 +994,8 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
             "tokens": agregado["tokens"],
             "costo_usd": agregado["costo_usd"],
             "costo_rotulo": agregado["costo_rotulo"],
-            "total_parcial": agregado["total_parcial"] or not tiene_tel,
+            "total_parcial": total_parcial_t,
+            "costo_parcial": agregado["costo_parcial"],
             "tiene_telemetria": tiene_tel,
             "sin_datos_motivo": motivo_sd,
             "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
@@ -1001,6 +1016,8 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
                 "costo_usd": agregado["costo_usd"],
                 "costo_rotulo": agregado["costo_rotulo"],
                 "total_parcial": entrada_t["total_parcial"],
+                "costo_parcial": agregado["costo_parcial"],
+                "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
                 "_disps_consumos": disps_consumos,
             })
         elif parent_id in pasos and not pasos[parent_id]["aceptado"]:
@@ -1020,6 +1037,8 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
                     "costo_usd": agregado["costo_usd"],
                     "costo_rotulo": agregado["costo_rotulo"],
                     "total_parcial": entrada_t["total_parcial"],
+                    "costo_parcial": agregado["costo_parcial"],
+                    "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
                     "_disps_consumos": disps_consumos,
                 })
         elif parent_id is None and tipo == "arreglo_sin_padre":
@@ -1033,6 +1052,8 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
                 "costo_usd": agregado["costo_usd"],
                 "costo_rotulo": agregado["costo_rotulo"],
                 "total_parcial": entrada_t["total_parcial"],
+                "costo_parcial": agregado["costo_parcial"],
+                "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
                 "_disps_consumos": disps_consumos,
             })
         elif parent_id is None and tid not in pruebas_finales:
@@ -1049,6 +1070,8 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
                         "costo_usd": agregado["costo_usd"],
                         "costo_rotulo": agregado["costo_rotulo"],
                         "total_parcial": entrada_t["total_parcial"],
+                        "costo_parcial": agregado["costo_parcial"],
+                        "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
                         "_disps_consumos": disps_consumos,
                     })
 
@@ -1069,6 +1092,8 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
             "costo_usd": agr_pf["costo_usd"],
             "costo_rotulo": agr_pf["costo_rotulo"],
             "total_parcial": agr_pf["total_parcial"] or not disps_grupo,
+            "costo_parcial": agr_pf["costo_parcial"],
+            "sin_tarifa_modelos": agr_pf["sin_tarifa_modelos"],
             "_disps_consumos": disps_grupo,
         })
 
@@ -1089,6 +1114,8 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
             "costo_usd": suma_vueltas["costo_usd"],
             "costo_rotulo": suma_vueltas["costo_rotulo"],
             "total_parcial": suma_vueltas["total_parcial"],
+            "costo_parcial": suma_vueltas["costo_parcial"],
+            "sin_tarifa_modelos": suma_vueltas["sin_tarifa_modelos"],
         },
     }
 
@@ -1281,6 +1308,7 @@ def _construir_reporte_run(
     lineas_registro_invalidas=0,
     lineas_telemetria_invalidas=0,
     incluir_particion=False,
+    otel_dir_existe=True,
 ):
     primera = runs_info["primera_alta"][run_id]
     ultima = runs_info["ultima_alta"][run_id]
@@ -1313,7 +1341,12 @@ def _construir_reporte_run(
         and (cierre_dt or alta_dt) is not None
         and (cierre_dt or alta_dt).date() < min(otel_dates)
     )
-    motivo_tel = "anterior al colector" if anterior_colector else "sin telemetría"
+    if not otel_dir_existe:
+        motivo_tel = "sin colector: no existe la carpeta de telemetría"
+    elif anterior_colector:
+        motivo_tel = "anterior al colector"
+    else:
+        motivo_tel = "sin telemetría"
 
     consumo_por_dispatch = {}
     orq_consumos = []
@@ -1347,14 +1380,17 @@ def _construir_reporte_run(
             ajenos_consumos.append(cons)
 
     estructura = clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, motivo_sin_telemetria=motivo_tel)
+    tareas_con_worker = [t for t in estructura["tareas"] if t["dispatches"]] if estructura else []
     tareas_consumos = [
         {
             "tokens": t["tokens"],
             "costo_usd": t["costo_usd"],
             "tiene_tokens": t["tiene_telemetria"],
+            "total_parcial": t["total_parcial"],
+            "costo_parcial": t["costo_parcial"],
             "sin_tarifa_modelos": t["sin_tarifa_modelos"],
         }
-        for t in (estructura["tareas"] if estructura else ())
+        for t in tareas_con_worker
     ]
 
     # Sesiones de orquestador del run sin telemetría también cuentan en cobertura.
@@ -1364,15 +1400,15 @@ def _construir_reporte_run(
         cons = finalizados.get(("orquestador", run_id, aid))
         orq_por_alta[aid] = cons["tiene_tokens"] if cons else False
 
-    agentes_total = len(altas) + (len(estructura["tareas"]) if estructura else 0)
-    agentes_con_datos = sum(1 for ok in orq_por_alta.values() if ok) + (
-        sum(1 for t in estructura["tareas"] if t["tiene_telemetria"]) if estructura else 0
+    agentes_total = len(altas) + len(tareas_con_worker)
+    agentes_con_datos = sum(1 for ok in orq_por_alta.values() if ok) + sum(
+        1 for t in tareas_con_worker if t["tiene_telemetria"]
     )
 
     motivos = set()
     if tasks is None or workers is None:
         motivos.add("run_not_found")
-    if agentes_con_datos < agentes_total:
+    if agentes_con_datos < agentes_total or any(t["total_parcial"] for t in tareas_con_worker):
         motivos.add(motivo_tel)
 
     agr_orq = _sumar_consumos(orq_consumos)
@@ -1404,6 +1440,8 @@ def _construir_reporte_run(
         "tokens": total_run["tokens"],
         "costo_usd": total_run["costo_usd"],
         "costo_rotulo": total_run["costo_rotulo"],
+        "costo_parcial": total_run["costo_parcial"],
+        "sin_tarifa_modelos": total_run["sin_tarifa_modelos"],
         "cobertura": {
             "agentes_con_datos": agentes_con_datos,
             "agentes_total": agentes_total,
@@ -1429,12 +1467,12 @@ def _construir_reporte_run(
         part_ajenos = _sumar_consumos(ajenos_consumos)["tokens"]
         part_total = _sumar_consumos(list(finalizados.values()))["tokens"]
         reporte["particion"] = {
-            "tareas": {k: (v or 0) for k, v in part_tareas.items()},
-            "sin_tarea": {k: (v or 0) for k, v in part_sin_tarea.items()},
-            "supervisor": {k: (v or 0) for k, v in part_sup.items()},
-            "sin_atribuir": {k: (v or 0) for k, v in part_sin_atrib.items()},
-            "ajenos": {k: (v or 0) for k, v in part_ajenos.items()},
-            "total": {k: (v or 0) for k, v in part_total.items()},
+            "tareas": part_tareas,
+            "sin_tarea": part_sin_tarea,
+            "supervisor": part_sup,
+            "sin_atribuir": part_sin_atrib,
+            "ajenos": part_ajenos,
+            "total": part_total,
         }
     return reporte
 
@@ -1486,6 +1524,7 @@ def medir_run(
     )
     reg_canales, reg_inv = leer_registro_respuestas(registro_path)
     otel_path = Path(otel_dir) if otel_dir is not None else Path(DIR_OTEL_DEFECTO).expanduser()
+    otel_dir_existe = otel_path.is_dir()
     buckets, tel_inv, otel_dates = _streaming_telemetria(otel_path, t_min, t_max, indice["resolver_dueno"])
     finalizados = {k: _finalizar_bucket(b) for k, b in buckets.items()}
 
@@ -1503,6 +1542,7 @@ def medir_run(
         lineas_registro_invalidas=reg_inv,
         lineas_telemetria_invalidas=tel_inv,
         incluir_particion=True,
+        otel_dir_existe=otel_dir_existe,
     )
 
 
@@ -1569,6 +1609,7 @@ def medir_rango(
     )
     reg_canales, reg_inv = leer_registro_respuestas(registro_path)
     otel_path = Path(otel_dir) if otel_dir is not None else Path(DIR_OTEL_DEFECTO).expanduser()
+    otel_dir_existe = otel_path.is_dir()
     # Supervisor y sin atribuir quedan acotados a [desde, hasta]; un run con alta en el rango conserva todo su consumo.
     base_resolver = indice["resolver_dueno"]
 
@@ -1598,6 +1639,7 @@ def medir_rango(
             lineas_registro_invalidas=reg_inv,
             lineas_telemetria_invalidas=tel_inv,
             incluir_particion=False,
+            otel_dir_existe=otel_dir_existe,
         )
         for rid in seleccionados
     ]
@@ -1617,6 +1659,9 @@ def medir_rango(
             **supervisor_res,
         },
         "sin_atribuir": sin_atrib_res,
+        "motivo_sin_telemetria": (
+            "sin colector: no existe la carpeta de telemetría" if not otel_dir_existe else "sin telemetría"
+        ),
         "lineas_telemetria_invalidas": tel_inv,
         "lineas_registro_invalidas": reg_inv,
     }
