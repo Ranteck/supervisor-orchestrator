@@ -36,6 +36,7 @@ SENALES_PRIORIDAD = ("logs", "traces", "metrics")
 ESTADOS_DISPATCH_PARADO = frozenset({"stopped", "failed", "error", "errored", "cancelled", "timed_out"})
 
 _MIN_UTC = datetime.min.replace(tzinfo=timezone.utc)
+_MAX_UTC = datetime.max.replace(tzinfo=timezone.utc)
 _CONCILIO_RE = re.compile(r"^\s*(?:concilio|code[- ]review|revisi[oó]n)\b", re.IGNORECASE)
 _ARREGLO_RE = re.compile(r"^\s*arreglos?\b", re.IGNORECASE)
 _PASO_RE = re.compile(r"^\s*paso \d+:", re.IGNORECASE)
@@ -591,35 +592,43 @@ def identificar_sesiones_supervisor(
 def _rango_dispatch(w, task, mensajes_run):
     recurso = w.get("resource") or {}
     candidatos_ini = []
-    candidatos_fin = []
+    release_fin = []
+    otros_fin = []
     if task:
         t_ini, _ = parsear_fecha(task.get("created_at"))
         t_fin, _ = parsear_fecha(task.get("completed_at"))
         if t_ini:
             candidatos_ini.append(t_ini)
         if t_fin:
-            candidatos_fin.append(t_fin)
+            otros_fin.append(t_fin)
     for raw in (recurso.get("releaseCompletedAt"), recurso.get("releaseRequestedAt")):
         dt, _ = parsear_fecha(raw)
         if dt:
-            candidatos_fin.append(dt)
+            release_fin.append(dt)
     did = w.get("dispatchId")
     handle = w.get("agentTerminalHandle") or recurso.get("terminalHandle")
     for msg in mensajes_run:
         payload = _parsear_payload_dict(msg.get("payload"))
-        if (did and payload.get("dispatchId") == did) or (handle and msg.get("from_handle") == handle):
+        payload_did = payload.get("dispatchId")
+        if (did and payload_did == did) or (not payload_did and handle and msg.get("from_handle") == handle):
             dt, _ = parsear_fecha(msg.get("created_at"))
             if dt:
-                candidatos_fin.append(dt)
+                if did and payload_did == did:
+                    release_fin.append(dt)
+                else:
+                    otros_fin.append(dt)
     ini = min(candidatos_ini) if candidatos_ini else None
-    fin = max(candidatos_fin) if candidatos_fin else None
+    if release_fin:
+        fin = max(release_fin)
+    elif otros_fin:
+        fin = max(otros_fin)
+    else:
+        fin = None
     return ini, fin
 
 
 def _elegir_intervalo(candidatos, ts):
-    """Elige un único dueño cuando un terminal tuvo más de un uso en el tiempo."""
-    if len(candidatos) == 1:
-        return candidatos[0][2]
+    """Elige un único dueño cuando un terminal tuvo usos acotados en el tiempo."""
     contienen = [
         (idx, item)
         for idx, item in enumerate(candidatos)
@@ -629,19 +638,7 @@ def _elegir_intervalo(candidatos, ts):
         # Si varios intervalos coinciden en el borde, elegir el último iniciado <= ts.
         contienen.sort(key=lambda pair: (pair[1][0] or _MIN_UTC, pair[0]))
         return contienen[-1][1][2]
-    anteriores = [
-        (idx, item)
-        for idx, item in enumerate(candidatos)
-        if item[0] is not None and item[0] <= ts
-    ]
-    if anteriores:
-        anteriores.sort(key=lambda pair: (pair[1][0], pair[0]))
-        return anteriores[-1][1][2]
-    con_ini = [(abs((item[0] - ts).total_seconds()), idx, item) for idx, item in enumerate(candidatos) if item[0]]
-    if con_ini:
-        con_ini.sort(key=lambda triple: (triple[0], triple[1]))
-        return con_ini[0][2][2]
-    return candidatos[-1][2]
+    return None
 
 
 def _nuevo_acumulador_senal():
@@ -1145,10 +1142,13 @@ def _construir_indice_duenos(
     term_owners = defaultdict(list)  # terminal -> [(ini_dt, fin_dt, owner_tuple)]
     worktrees_dedicados = {}         # wt_norm -> set of (run_id, owner_tuple)
     alta_handles_por_run = defaultdict(set)
+    run_windows = {}                 # run_id -> (primera_alta_dt, cierre_dt)
 
     for run_id, altas in altas_por_run.items():
+        primera_alta_dt, _ = parsear_fecha(altas[0][0].get("created_at"))
         cierre_msg = cierres.get(run_id)
         cierre_dt, _ = parsear_fecha(cierre_msg.get("created_at")) if cierre_msg else (None, None)
+        run_windows[run_id] = (primera_alta_dt, cierre_dt)
         for idx, (alta_msg, _, _, wt_res) in enumerate(altas):
             h = alta_msg.get("from_handle")
             if isinstance(h, str) and h:
@@ -1157,6 +1157,8 @@ def _construir_indice_duenos(
                 ini_dt, _ = parsear_fecha(alta_msg.get("created_at"))
                 if idx + 1 < len(altas):
                     fin_dt, _ = parsear_fecha(altas[idx + 1][0].get("created_at"))
+                    if cierre_dt is not None and (fin_dt is None or fin_dt > cierre_dt):
+                        fin_dt = cierre_dt
                 else:
                     fin_dt = cierre_dt
                 owner = ("orquestador", run_id, alta_msg.get("id"))
@@ -1181,6 +1183,10 @@ def _construir_indice_duenos(
             if isinstance(th, str) and th:
                 worker_handles.add(th)
                 ini_dt, fin_dt = _rango_dispatch(w, tasks_by_id.get(w.get("taskId")), mensajes_run)
+                if primera_alta_dt is not None and (ini_dt is None or ini_dt < primera_alta_dt):
+                    ini_dt = primera_alta_dt
+                if cierre_dt is not None and (fin_dt is None or fin_dt > cierre_dt):
+                    fin_dt = cierre_dt
                 term_owners[th].append((ini_dt, fin_dt, owner))
             if wt_norm and wt_norm != root_res:
                 repo_wts.add(wt_norm)
@@ -1211,7 +1217,8 @@ def _construir_indice_duenos(
         rid = dest.removeprefix("run:")
         if rid in altas_por_run and rem not in conocidos_por_run.get(rid, ()) and rem not in sup_handles and rem not in orq_handles:
             if rem not in term_owners:
-                term_owners[rem].append((None, None, ("consulta", rid, rem)))
+                r_ini, r_fin = run_windows.get(rid, (None, None))
+                term_owners[rem].append((r_ini, r_fin, ("consulta", rid, rem)))
 
     for trow in terminals_list or ():
         th = trow.get("handle")
@@ -1227,7 +1234,30 @@ def _construir_indice_duenos(
             rids = {rid for rid, _ in worktrees_dedicados[wt_norm]}
             if len(rids) == 1:
                 rid = next(iter(rids))
-                term_owners[th].append((None, None, ("consulta", rid, th)))
+                r_ini, r_fin = run_windows.get(rid, (None, None))
+                term_owners[th].append((r_ini, r_fin, ("consulta", rid, th)))
+
+    # Si una terminal fue reutilizada, el uso siguiente no empieza antes del fin del uso anterior.
+    for th, usos in term_owners.items():
+        if len(usos) < 2:
+            continue
+        ordenados = sorted(
+            enumerate(usos),
+            key=lambda item: (item[1][0] or _MIN_UTC, item[1][1] or _MAX_UTC, item[0]),
+        )
+        ajustados = []
+        prev_fin = None
+        for _, (u_ini, u_fin, u_own) in ordenados:
+            if prev_fin is not None and (u_ini is None or u_ini < prev_fin):
+                u_ini = prev_fin
+            ajustados.append((u_ini, u_fin, u_own))
+            if u_fin is not None and (prev_fin is None or u_fin > prev_fin):
+                prev_fin = u_fin
+        term_owners[th] = ajustados
+
+    def _en_ventana_run(rid, ts):
+        r_ini, r_fin = run_windows.get(rid, (None, None))
+        return (r_ini is None or r_ini <= ts) and (r_fin is None or ts <= r_fin)
 
     def resolver_dueno(uso, ts):
         term = uso.get("terminal")
@@ -1237,9 +1267,11 @@ def _construir_indice_duenos(
             if term in sup_handles:
                 return ("supervisor", term)
             if term in term_owners:
-                return _elegir_intervalo(term_owners[term], ts)
-            if wt_norm in worktrees_dedicados:
-                rids = {rid for rid, _ in worktrees_dedicados[wt_norm]}
+                owner = _elegir_intervalo(term_owners[term], ts)
+                if owner is not None:
+                    return owner
+            elif wt_norm in worktrees_dedicados:
+                rids = {rid for rid, _ in worktrees_dedicados[wt_norm] if _en_ventana_run(rid, ts)}
                 if len(rids) == 1:
                     return ("consulta", next(iter(rids)), term)
             if isinstance(wt_norm, str) and wt_norm.startswith("/") and wt_norm not in repo_wts:
@@ -1247,7 +1279,7 @@ def _construir_indice_duenos(
             return ("sin_atribuir", term)
 
         if wt_norm in worktrees_dedicados:
-            owners_wt = [own for _, own in worktrees_dedicados[wt_norm]]
+            owners_wt = [own for rid, own in worktrees_dedicados[wt_norm] if _en_ventana_run(rid, ts)]
             if len(owners_wt) == 1:
                 return owners_wt[0]
         if isinstance(wt_norm, str) and wt_norm.startswith("/") and wt_norm not in repo_wts:
@@ -1271,13 +1303,18 @@ def _mensajes_de_run(run_id, mensajes_globales, senders, alta_handles, workers):
     handles = set(alta_handles) | worker_handles | {f"run:{run_id}"}
     run_msgs = []
     for msg in mensajes_globales:
+        mid = msg.get("id")
+        sender_run = senders.get(mid) if isinstance(mid, str) else None
+        if sender_run is not None:
+            if sender_run == run_id:
+                run_msgs.append(msg)
+            continue
         if (
             msg.get("run_id") == run_id
             or msg.get("from_handle") in handles
             or msg.get("to_handle") in handles
             or msg.get("from_handle") in dispatches
             or msg.get("to_handle") in dispatches
-            or senders.get(msg.get("id")) == run_id
         ):
             run_msgs.append(msg)
     preguntas_ids = {m["id"] for m in run_msgs if str(m.get("subject") or "").startswith("pregunta: ") and m.get("id")}
@@ -1329,7 +1366,7 @@ def _construir_reporte_run(
     )
     preguntas_res = analizar_preguntas(
         run_msgs,
-        ahora=ahora,
+        ahora=cierre_dt if cierre_dt is not None else ahora,
         registro_canales=registro_canales,
         lineas_registro_invalidas=lineas_registro_invalidas,
         preguntas_ids=preguntas_ids,
