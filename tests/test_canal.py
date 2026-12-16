@@ -86,6 +86,14 @@ class CanalTests(unittest.TestCase):
             check=False,
         )
 
+    @staticmethod
+    def _eventos(stderr):
+        return [json.loads(l) for l in stderr.splitlines() if l.startswith("{")]
+
+    @staticmethod
+    def _lineas_usuario(stderr):
+        return [l for l in stderr.splitlines() if not l.startswith("{")]
+
     @property
     def canal_file(self):
         return self.home / ".local/state/supervisar/canal"
@@ -103,7 +111,8 @@ class CanalTests(unittest.TestCase):
     def test_sin_archivo_devuelve_panel_por_defecto_sin_crear_archivo(self):
         res = self._run_canal()
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(res.stderr, "")
+        self.assertEqual(self._lineas_usuario(res.stderr), [])
+        self.assertEqual([e["event"] for e in self._eventos(res.stderr)], ["canal"])
         self.assertIn("panel", res.stdout)
         self.assertIn("por defecto", res.stdout)
         self.assertIn("sí", res.stdout)
@@ -111,7 +120,8 @@ class CanalTests(unittest.TestCase):
 
         res_json = self._run_canal("--json")
         self.assertEqual(res_json.returncode, 0, res_json.stderr)
-        self.assertEqual(res_json.stderr, "")
+        self.assertEqual(self._lineas_usuario(res_json.stderr), [])
+        self.assertEqual([e["event"] for e in self._eventos(res_json.stderr)], ["canal"])
         data = json.loads(res_json.stdout)
         self.assertEqual(set(data), {"canal", "origen", "entrega", "motivo"})
         self.assertEqual(data["canal"], "panel")
@@ -170,13 +180,15 @@ class CanalTests(unittest.TestCase):
                 res = self._run_canal()
                 self.assertEqual(res.returncode, 1)
                 self.assertEqual(res.stdout, "")
-                self.assertEqual(len(res.stderr.splitlines()), 1)
+                self.assertEqual(len(self._lineas_usuario(res.stderr)), 1)
                 self.assertIn("inválido", res.stderr)
+                evento, = self._eventos(res.stderr)
+                self.assertEqual((evento["code"], evento["outcome"]), ("invalid_canal", "error"))
                 self.assertEqual(self.canal_file.read_bytes(), crudo)
 
                 res_json = self._run_canal("--json")
                 self.assertEqual(res_json.returncode, 1)
-                self.assertEqual(len(res_json.stderr.splitlines()), 1)
+                self.assertEqual(len(self._lineas_usuario(res_json.stderr)), 1)
                 data = json.loads(res_json.stdout)
                 self.assertIsNone(data["canal"])
                 self.assertEqual(data["origen"], "invalido")
@@ -189,6 +201,14 @@ class CanalTests(unittest.TestCase):
         self.assertEqual(res_fix.returncode, 0, res_fix.stderr)
         self.assertIn("inválido → panel", res_fix.stdout)
         self.assertEqual(self.canal_file.read_bytes(), b"panel\n")
+
+    def test_canal_ilegible_se_distingue_del_contenido_invalido(self):
+        self.canal_file.mkdir(parents=True)
+        res = self._run_canal()
+        self.assertEqual(res.returncode, 1)
+        evento, = self._eventos(res.stderr)
+        self.assertEqual(evento["code"], "IsADirectoryError")
+        self.assertEqual(evento["outcome"], "error")
 
     def test_argumento_invalido_exit_2_sin_tocar_archivo(self):
         for invalido in ("whatsapp", "", "PANEL"):
@@ -235,7 +255,7 @@ class CanalTests(unittest.TestCase):
         res_dir = self._run_canal("telegram")
         self.assertEqual(res_dir.returncode, 1)
         self.assertEqual(res_dir.stdout, "")
-        self.assertEqual(len(res_dir.stderr.splitlines()), 1)
+        self.assertEqual(len(self._lineas_usuario(res_dir.stderr)), 1)
         self.assertTrue(self.canal_file.is_dir())
         self.assertEqual([p.name for p in self.canal_file.parent.iterdir()], ["canal"])
 
@@ -245,7 +265,8 @@ class CanalTests(unittest.TestCase):
         # Ausente
         res_missing = self._run_canal("--json")
         self.assertEqual(res_missing.returncode, 0, res_missing.stderr)
-        self.assertEqual(res_missing.stderr, "")
+        self.assertEqual(self._lineas_usuario(res_missing.stderr), [])
+        self.assertEqual([e["event"] for e in self._eventos(res_missing.stderr)], ["canal"])
         data = json.loads(res_missing.stdout)
         self.assertEqual(data["entrega"], "no")
         self.assertIn("sin latido", data["motivo"])
@@ -254,7 +275,8 @@ class CanalTests(unittest.TestCase):
         self._escribir_latido(185)
         res_stale = self._run_canal("--json")
         self.assertEqual(res_stale.returncode, 0, res_stale.stderr)
-        self.assertEqual(res_stale.stderr, "")
+        self.assertEqual(self._lineas_usuario(res_stale.stderr), [])
+        self.assertEqual([e["event"] for e in self._eventos(res_stale.stderr)], ["canal"])
         data_stale = json.loads(res_stale.stdout)
         self.assertEqual(data_stale["entrega"], "no")
         self.assertIn("servicio parado o sin latido", data_stale["motivo"])
@@ -269,7 +291,8 @@ class CanalTests(unittest.TestCase):
         self._escribir_latido(30)
         res_fresh = self._run_canal("--json")
         self.assertEqual(res_fresh.returncode, 0, res_fresh.stderr)
-        self.assertEqual(res_fresh.stderr, "")
+        self.assertEqual(self._lineas_usuario(res_fresh.stderr), [])
+        self.assertEqual([e["event"] for e in self._eventos(res_fresh.stderr)], ["canal"])
         data_fresh = json.loads(res_fresh.stdout)
         self.assertEqual(data_fresh["entrega"], "si")
 
@@ -305,7 +328,8 @@ class CanalTests(unittest.TestCase):
                 self.orca_mode_file.write_text(mode, encoding="utf-8")
                 res = self._run_canal("--json")
                 self.assertEqual(res.returncode, 0, res.stderr)
-                self.assertEqual(res.stderr, "")
+                self.assertEqual(self._lineas_usuario(res.stderr), [])
+                self.assertEqual([e["event"] for e in self._eventos(res.stderr)], ["canal"])
                 data = json.loads(res.stdout)
                 self.assertEqual(data["canal"], "bot")
                 self.assertEqual(data["entrega"], "sin verificar")

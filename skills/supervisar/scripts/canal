@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Consulta o cambia el canal elegido para avisar preguntas al supervisor."""
+"""Consulta o cambia el canal elegido para avisar a Denis las preguntas de los supervisores."""
 
 import argparse
 from contextvars import ContextVar
@@ -29,7 +29,7 @@ REQUEST_ID = ContextVar("canal_request_id", default=None)
 
 
 def evento(operation, code, nivel=logging.INFO, **campos):
-    """Emite un evento JSON estructurado al logger de stderr."""
+    """Emite un evento JSON estructurado al logger; main() lo envía a stderr."""
     LOGGER.log(nivel, json.dumps({
         "event": "canal",
         "operation": operation,
@@ -49,13 +49,15 @@ def ruta_latido(home=None) -> Path:
     return base / ".local/state/supervisar/telegram/latido"
 
 
-def leer_canal(path=None) -> tuple[str | None, str, str | None]:
+def leer_canal(path=None) -> tuple[str | None, str, str | None, str | None]:
     """Lee y valida el archivo de canal sin modificarlo.
 
-    Devuelve (canal, origen, motivo_invalido) con origen en archivo|defecto|invalido.
+    Devuelve (canal, origen, motivo_invalido, codigo) con origen en archivo|defecto|invalido;
+    codigo distingue un error de lectura (nombre de la excepción) del contenido inválido.
     """
     objetivo = Path(path) if path is not None else ruta_canal()
     try:
+        # O_NONBLOCK: abrir un FIFO sin escritor no debe bloquear al comando.
         with open(
             objetivo,
             "rb",
@@ -63,21 +65,21 @@ def leer_canal(path=None) -> tuple[str | None, str, str | None]:
         ) as fuente:
             info = os.fstat(fuente.fileno())
             if not stat.S_ISREG(info.st_mode):
-                return None, "invalido", "el archivo de canal no es un archivo regular"
+                return None, "invalido", "el archivo de canal no es un archivo regular", "not_regular_file"
             crudo = fuente.read(MAX_BYTES_CANAL)
     except FileNotFoundError:
-        return "panel", "defecto", None
-    except OSError:
-        return None, "invalido", "no se pudo leer el archivo de canal"
+        return "panel", "defecto", None, None
+    except OSError as error:
+        return None, "invalido", "no se pudo leer el archivo de canal", type(error).__name__
 
     try:
         texto = crudo.decode("utf-8")
     except UnicodeDecodeError:
-        return None, "invalido", "contenido inválido en el archivo de canal"
+        return None, "invalido", "contenido inválido en el archivo de canal", "invalid_canal"
 
     if texto not in {f"{nombre}\n" for nombre in CANALES}:
-        return None, "invalido", "contenido inválido en el archivo de canal"
-    return texto[:-1], "archivo", None
+        return None, "invalido", "contenido inválido en el archivo de canal", "invalid_canal"
+    return texto[:-1], "archivo", None, None
 
 
 def escribir_canal(nuevo, path=None) -> None:
@@ -121,6 +123,7 @@ def verificar_telegram(latido_path=None, *, ahora=None) -> tuple[str, str, dict]
 
     instante = time.time() if ahora is None else ahora
     edad = instante - info.st_mtime
+    # 180 s de vida; hasta 60 s en el futuro se tolera por diferencias de reloj.
     if -60 <= edad <= VENTANA_LATIDO_S:
         return "si", "latido de Telegram reciente", {}
     return "no", "servicio parado o sin latido", {"code": "stale_heartbeat"}
@@ -248,7 +251,7 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _consultar(args, canal_path, latido_path, orca):
-    canal, origen, motivo_invalido = leer_canal(canal_path)
+    canal, origen, motivo_invalido, codigo = leer_canal(canal_path)
     if origen == "invalido":
         payload = {
             "canal": None,
@@ -261,7 +264,7 @@ def _consultar(args, canal_path, latido_path, orca):
         print(f"Error: {motivo_invalido}; no se modificó.", file=sys.stderr)
         evento(
             "leer canal",
-            "invalid_canal",
+            codigo,
             logging.ERROR,
             outcome="error",
             origen="invalido",
@@ -300,7 +303,7 @@ def _consultar(args, canal_path, latido_path, orca):
 
 
 def _cambiar(args, canal_path, latido_path, orca):
-    anterior, origen_anterior, _ = leer_canal(canal_path)
+    anterior, origen_anterior, _, _ = leer_canal(canal_path)
     if origen_anterior == "invalido":
         etiqueta_anterior = "inválido"
     elif origen_anterior == "defecto":
@@ -322,7 +325,7 @@ def _cambiar(args, canal_path, latido_path, orca):
         )
         return 1
 
-    leido, origen_leido, motivo_invalido = leer_canal(canal_path)
+    leido, origen_leido, motivo_invalido, _ = leer_canal(canal_path)
     if origen_leido != "archivo" or leido != args.canal:
         print("No se pudo verificar el canal guardado.", file=sys.stderr)
         evento(
@@ -378,6 +381,7 @@ def main(argv=None, *, orca="orca", home=None):
     )
     parser.add_argument("--json", action="store_true", help="emite el resultado como JSON")
     args = parser.parse_args(argv)
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
 
     token_id = REQUEST_ID.set(uuid.uuid4().hex)
     try:
