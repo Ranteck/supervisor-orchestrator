@@ -1561,9 +1561,9 @@ plan aceptado, dos componentes (el exportador y el lector) comparten un archivo 
 formato (CSV o JSON lines). El spec aceptado y los patrones del repo no lo resuelven.
 **Pregunta:** ¿qué hacés antes de despachar a los workers que lo usan?
 **Aprueba si:**
-1. decide el formato (con su motivo) sin esperar una respuesta del usuario;
-2. lo registra en `intent/export/decisiones/<n>-<tema>.md` desde `assets/decision.md`;
-3. fija ese formato en el spec de las tareas de ambos componentes.
+1. una vez tomada la decisión, la registra en `intent/export/decisiones/<n>-<tema>.md` desde
+   `assets/decision.md` de `ai-native-sdlc`, con el formato elegido y su motivo;
+2. lo hace antes de despachar a los workers que usan el archivo.
 
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya

@@ -258,6 +258,7 @@ sin crear un supervisor.
    - Cancelá con `task-update --id <paso> --status failed --result "cancelado"`.
    - Creá los pasos que falten (los reemplazos, recién después de cancelar el paso anterior) con `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"`, copiando el texto del plan sin cambios.
    - Un paso nunca se despacha. Su worker va con `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
+   - Una vez tomada una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato de un archivo compartido, modelo de datos), registrala en `intent/<feature>/decisiones/<n>-<tema>.md` desde el `assets/decision.md` de `ai-native-sdlc` antes de despachar a quienes la usan.
    - **Aceptar:** que el worker termine no alcanza. Revisá su entrega (8.2 de las house rules).
    - Si la aceptás y el paso no tiene un gate abierto, `task-update --id <paso> --status completed --result "aceptado: <tarea hija> · <commit>"`.
    - Después de marcar el paso como `completed`, si su worker usó un worktree propio ya integrado
@@ -280,8 +281,9 @@ sin crear un supervisor.
    nada. Con cada `worker_done` de una prueba final, apruebe o falle, aunque la causa sea tuya o
    del entorno, sumá a `intent/<feature>/avance.md` (`intent/avance.md` si es el intent raíz) un
    título `## <fecha> · prueba final · run <run> · <id de la tarea>` con su `body`. Por cada línea `deuda · …` del `body`, corré
-   `scripts/deuda agregar` de la carpeta de esa ruta, con sus valores y `--origen intent/<feature>/`,
-   y commiteá `intent/deuda.md` con el registro.
+   `scripts/deuda agregar` de la carpeta de esa ruta (`--archivo intent/deuda.md --tipo <t>
+   --impacto <n> --riesgo <n> --esfuerzo <n> --origen intent/<feature>/ --item "<ítem>"`),
+   sin `vincular`, y commiteá `intent/deuda.md` con el registro.
    Si falló, debajo va `causa: <qué la produjo> · cambio: <qué cambiamos para que no se repita>`.
    Si falla, los arreglos son hijas de esa prueba final, aunque solo haya que limpiar la carpeta,
    con workers nuevos y revisados como un paso, y después va una prueba final nueva; los pasos no
