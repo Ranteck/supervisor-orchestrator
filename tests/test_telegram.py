@@ -11,8 +11,9 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 TESTS = Path(__file__).resolve().parent
@@ -434,7 +435,7 @@ base = Path(''', 1))
             stack.enter_context(patch.dict(os.environ, {"PATH": f"{self.tmp}:{os.environ['PATH']}"}))
             stack.enter_context(patch.object(sys, "argv", ["telegram"]))
             if monotonic:
-                stack.enter_context(patch("time.monotonic", side_effect=monotonic))
+                stack.enter_context(patch.object(bot, "time", Mock(wraps=time, monotonic=Mock(side_effect=monotonic))))
             return bot.main()
 
     def test_main_persiste_con_replace_y_relee_periodicamente_y_despues_del_reply(self):
@@ -553,7 +554,8 @@ base = Path(''', 1))
     def test_polling_termina_ante_401_o_404(self):
         self.escribir_estado()
         for code in (401, 404):
-            with self.subTest(code=code), patch.object(bot.time, "sleep", side_effect=KeyboardInterrupt) as sleep:
+            sleep = Mock(side_effect=KeyboardInterrupt)
+            with self.subTest(code=code), patch.object(bot, "time", Mock(wraps=time, sleep=sleep)):
                 def llamar(method, **params):
                     if method == "getUpdates":
                         raise bot.TelegramError(method, code)
@@ -580,7 +582,8 @@ base = Path(''', 1))
             finally:
                 self.api_response = None
 
-        with self.assertLogs(bot.LOGGER, "INFO") as logs, patch.object(bot.time, "sleep") as sleep:
+        sleep = Mock()
+        with self.assertLogs(bot.LOGGER, "INFO") as logs, patch.object(bot, "time", Mock(wraps=time, sleep=sleep)):
             self.correr_main(llamar)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4, 8, 16, 32, 60, 60, 1])
         niveles = [record.levelname for record in logs.records
@@ -635,7 +638,7 @@ base = Path(''', 1))
                 return {"result": result}
             return {"result": {"message_id": 1}}
 
-        with patch.object(bot.time, "time", return_value=now):
+        with patch.object(bot, "time", Mock(wraps=time, time=Mock(return_value=now))):
             self.correr_main(llamar)
         self.assertEqual(offsets, [None, None, 8])
         persisted = json.loads(path.read_text())
@@ -687,8 +690,11 @@ base = Path(''', 1))
                 self.api_response = None
 
         with patch.object(self.api, "llamar", side_effect=llamar), \
-                patch.object(bot.time, "monotonic", return_value=100), \
-                patch.object(bot.time, "sleep", side_effect=lambda seconds: sleeps.append((seconds, len(self.calls)))):
+                patch.object(bot, "time", Mock(
+                    wraps=time,
+                    monotonic=Mock(return_value=100),
+                    sleep=Mock(side_effect=lambda seconds: sleeps.append((seconds, len(self.calls)))),
+                )):
             self.proyectar()
         self.assertEqual([method for method, _ in self.calls],
                          ["sendMessage", "editMessageText", "sendMessage", "sendMessage"])
