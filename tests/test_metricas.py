@@ -198,6 +198,112 @@ class MetricasTest(unittest.TestCase):
         self.assertIn("medidas.medir_run", src)
         self.assertIn("medidas.medir_rango", src)
 
+    def _fixture_workers_cerrados(self, casos, *, medir_orquestador=True):
+        mensajes = [_msg(
+            "m_alta", "alta: intent/demo/intent.md",
+            f"proyecto: {self.worktree} · rama: feat/demo · run: run_demo · perfil: claude-personal",
+            run_id="run_demo",
+        )]
+        workers = []
+        tasks = []
+        for nombre, payload in casos.items():
+            did = f"ctx_{nombre}"
+            handle = f"term_{nombre}"
+            workers.append({
+                "dispatchId": did, "taskId": nombre, "runId": "run_demo",
+                "agentTerminalHandle": handle, "dispatchStatus": "completed", "workerState": "succeeded",
+                "projection": {"provider": None},
+            })
+            tasks.append({
+                "id": nombre, "task_title": nombre, "status": "completed", "dispatch_id": did,
+                "created_at": "2026-12-14T10:02:00Z",
+            })
+            if payload is not None:
+                mensajes.append({**_msg(
+                    f"done_{nombre}", f"Worker done: {nombre}", from_handle=handle,
+                    to_handle="run:run_demo", run_id="run_demo", msg_type="worker_done",
+                    created_at="2026-12-14T10:03:00Z",
+                ), "payload": payload})
+        for nombre, key, rows in (
+            ("inbox", "messages", mensajes),
+            ("task-list-run_demo", "tasks", tasks),
+            ("worker-list-run_demo", "workers", workers),
+        ):
+            result = {key: rows}
+            if key == "workers":
+                result["page"] = {"limit": 100, "total": len(rows), "hasMore": False, "nextCursor": None}
+            (self.fix_dir / f"{nombre}.json").write_text(json.dumps({
+                "id": nombre, "ok": True, "result": result,
+            }), encoding="utf-8")
+        orq = _claude_log("2026-12-14T10:01:00Z", "term_orq_1", self.worktree)
+        (self.otel_dir / "2026-12-14.jsonl").write_text(
+            orq + "\n" if medir_orquestador else "", encoding="utf-8",
+        )
+
+    def test_worker_cerrado_gemini_en_slug_rango_y_json(self):
+        self._fixture_workers_cerrados({"gemini": json.dumps({
+            "dispatchId": "ctx_gemini", "workerSettings": {"configured": {"model": "gemini-4-hydrogen-high"}},
+        })})
+        motivo = "Antigravity no emite telemetría"
+        for args in [("demo",), ("--desde", "2026-12-14", "--hasta", "2026-12-14")]:
+            with self.subTest(args=args):
+                md = self._correr_metricas(*args)
+                self.assertEqual(md.returncode, 0, md.stderr)
+                if args == ("demo",):
+                    self.assertIn(f"**Motivos:** {motivo}", md.stdout)
+                    self.assertRegex(md.stdout, rf"gemini`.*term_gemini \(gemini-4-hydrogen-high\).*{motivo}")
+                else:
+                    self.assertIn(f"cobertura: 1 de 2 agentes ({motivo})", md.stdout)
+                result = self._correr_metricas(*args, "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run = json.loads(result.stdout)["runs"][0]
+                self.assertEqual(run["cobertura"]["motivos"], [motivo])
+                self.assertEqual(run["cobertura"]["agentes_con_datos"], 1)
+                self.assertEqual(run["tareas"][0]["agente"], "term_gemini (gemini-4-hydrogen-high)")
+                self.assertEqual(run["tareas"][0]["sin_datos_motivo"], motivo)
+                self.assertIsNone(run["tareas"][0]["tokens"]["entrada_nueva"])
+
+    def test_workers_cerrados_codex_claude_y_payloads_invalidos(self):
+        modelos = {"codex": "gpt-6.2-sol", "claude": "claude-opus-5-5", "gemini": "gemini-4-hydrogen-high"}
+        invalidos = {
+            "sin_mensaje": None, "json_roto": "{", "no_objeto": "[]", "sin_campo": {},
+            "dispatch_invalido": {"dispatchId": ["ctx_dispatch_invalido"]},
+            "settings_invalidos": {"dispatchId": "ctx_settings_invalidos", "workerSettings": []},
+            "config_invalida": {"dispatchId": "ctx_config_invalida", "workerSettings": {"configured": True}},
+            "modelo_invalido": {"dispatchId": "ctx_modelo_invalido", "workerSettings": {"configured": {"model": 7}}},
+        }
+        self._fixture_workers_cerrados({
+            **{nombre: {"dispatchId": f"ctx_{nombre}", "workerSettings": {"configured": {"model": modelo}}}
+               for nombre, modelo in modelos.items()},
+            **invalidos,
+        })
+        result = self._correr_metricas("demo", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = json.loads(result.stdout)["runs"][0]
+        tareas = {t["id"]: t for t in run["tareas"]}
+        motivo = "Antigravity no emite telemetría"
+        for nombre, modelo in modelos.items():
+            with self.subTest(nombre=nombre):
+                self.assertEqual(tareas[nombre]["agente"], f"term_{nombre} ({modelo})")
+                self.assertEqual(tareas[nombre]["sin_datos_motivo"], motivo if nombre == "gemini" else "sin telemetría")
+        for nombre in invalidos:
+            with self.subTest(nombre=nombre):
+                self.assertEqual(tareas[nombre]["agente"], f"term_{nombre}")
+                self.assertEqual(tareas[nombre]["sin_datos_motivo"], "sin telemetría")
+        self.assertEqual(run["cobertura"]["motivos"], [motivo, "sin telemetría"])
+        eventos = [json.loads(line) for line in result.stderr.splitlines()]
+        self.assertEqual(len(eventos), 1)
+        self.assertEqual(eventos[0]["code"], "partial_data")
+
+    def test_cobertura_conserva_motivo_de_orquestador_sin_tokens(self):
+        self._fixture_workers_cerrados({"gemini": {
+            "dispatchId": "ctx_gemini", "workerSettings": {"configured": {"model": "gemini-4-hydrogen-high"}},
+        }}, medir_orquestador=False)
+        result = self._correr_metricas("demo", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = json.loads(result.stdout)["runs"][0]
+        self.assertEqual(run["cobertura"]["motivos"], ["Antigravity no emite telemetría", "sin telemetría"])
+
     def test_req1_req2_req3_req4_req6_req8_multiples_runs_por_slug_markdown_y_json(self):
         # Registro con respuestas de panel/bot/supervisor/reglas + línea corrupta que se salta sin fallar.
         (self.sup_dir / "respuestas.jsonl").write_text("\n".join([
@@ -368,7 +474,7 @@ class MetricasTest(unittest.TestCase):
         self.assertIn("impl paso 1", out)
         self.assertIn("term_w_impl", out)
         self.assertIn("concilio paso 1", out)
-        self.assertIn("sin datos: sin telemetría", out)
+        self.assertRegex(out, r"concilio paso 1`.*sin datos: Antigravity no emite telemetría")
         self.assertIn("total parcial", out.lower())
         self.assertIn("orquestador", out)
         self.assertIn("consulta", out)
@@ -391,6 +497,7 @@ class MetricasTest(unittest.TestCase):
         self.assertEqual(len(log_events), 1)
         self.assertEqual(log_events[0]["event"], "metricas")
         self.assertEqual(log_events[0]["outcome"], "degraded")
+        self.assertEqual(log_events[0]["modelos_worker_done"], 0)
 
         # 2) Salida --json con el mismo contenido
         res_json = self._correr_metricas("demo", "--json")

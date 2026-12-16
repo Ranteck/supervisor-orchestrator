@@ -22,6 +22,7 @@ estado = medidas.estado
 _SLUG_INVALIDO_RE = re.compile(r"[\x00-\x1f\x7f]")
 _SOLO_FECHA_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _AVISO_MENSAJES_LIBRES = "Los mensajes libres en una pestaña no se cuentan."
+_MOTIVO_ANTIGRAVITY = "Antigravity no emite telemetría"
 
 
 class MetricasError(Exception):
@@ -200,10 +201,25 @@ def _recoger_datos_orca(supervisor_run):
     }
 
 
-def _etiqueta_worker(w):
-    prov = (w.get("projection") or {}).get("provider") or {}
-    prov_id = prov.get("id")
-    model = prov.get("model")
+def _modelos_worker_done(mensajes):
+    modelos = {}
+    for msg in mensajes:
+        if msg.get("type") != "worker_done":
+            continue
+        # Los mensajes anteriores a workerSettings y los payloads inválidos dejan la etiqueta original.
+        payload = medidas._parsear_payload_dict(msg.get("payload"))
+        dispatch_id = payload.get("dispatchId")
+        settings = payload.get("workerSettings")
+        if not isinstance(dispatch_id, str) or not dispatch_id or not isinstance(settings, dict):
+            continue
+        configured = settings.get("configured")
+        model = configured.get("model") if isinstance(configured, dict) else None
+        if isinstance(model, str) and model.strip():
+            modelos[dispatch_id] = model.strip()
+    return modelos
+
+
+def _etiqueta_worker(w, prov_id, model):
     handle = w.get("agentTerminalHandle") or (w.get("resource") or {}).get("terminalHandle")
     prov_txt = " / ".join(part for part in (prov_id, model) if part)
     if handle and prov_txt:
@@ -211,23 +227,42 @@ def _etiqueta_worker(w):
     return prov_txt or handle or ""
 
 
-def _enriquecer_agentes_tareas(reporte, workers):
-    """Agrega el agente/proveedor de cada tarea desde worker-list sin alterar medidas."""
+def _enriquecer_agentes_tareas(reporte, workers, modelos_worker_done):
+    """Completa etiquetas y motivos de cobertura a partir de los datos de Orca."""
     if not reporte.get("tareas"):
         return
     por_dispatch = {w.get("dispatchId"): w for w in (workers or []) if w.get("dispatchId")}
+    tareas_sin_telemetria_antigravity = 0
     for tarea in reporte["tareas"]:
-        etiquetas = []
-        vistos = set()
-        for did in tarea.get("dispatches") or ():
+        etiquetas = {}
+        dispatches = tarea["dispatches"]
+        dispatches_antigravity = 0
+        for did in dispatches:
             w = por_dispatch.get(did)
             if not w:
                 continue
-            label = _etiqueta_worker(w)
-            if label and label not in vistos:
-                vistos.add(label)
-                etiquetas.append(label)
-        tarea["agente"] = ", ".join(etiquetas) if etiquetas else "sin datos"
+            prov = (w.get("projection") or {}).get("provider") or {}
+            prov_id = prov.get("id")
+            model = prov.get("model") if prov else modelos_worker_done.get(did)
+            if prov_id == "antigravity" or (not prov_id and isinstance(model, str) and model.startswith("gemini-")):
+                dispatches_antigravity += 1
+            label = _etiqueta_worker(w, prov_id, model)
+            if label:
+                etiquetas[label] = None
+        tarea["agente"] = ", ".join(etiquetas) or "sin datos"
+        if not tarea["tiene_telemetria"] and dispatches and dispatches_antigravity == len(dispatches):
+            tarea["sin_datos_motivo"] = _MOTIVO_ANTIGRAVITY
+            tareas_sin_telemetria_antigravity += 1
+
+    if tareas_sin_telemetria_antigravity:
+        cobertura = reporte["cobertura"]
+        motivos = set(cobertura["motivos"])
+        agentes_sin_datos = cobertura["agentes_total"] - cobertura["agentes_con_datos"]
+        # La diferencia incluye altas del orquestador, además de tareas sin tokens.
+        if agentes_sin_datos == tareas_sin_telemetria_antigravity:
+            motivos.difference_update(("sin telemetría", "anterior al colector"))
+        motivos.add(_MOTIVO_ANTIGRAVITY)
+        cobertura["motivos"] = sorted(motivos)
 
 
 def _formatear_duracion(segundos):
@@ -585,6 +620,7 @@ def main(argv=None):
         modo, slug, desde_dt, hasta_dt = _validar_argumentos(args, ahora=ahora)
         repo = _resolver_repo()
         orca = _recoger_datos_orca(repo["supervisor_run"])
+        modelos_worker_done = _modelos_worker_done(orca["mensajes_globales"])
         otel_dir = Path(os.environ.get("SUPERVISAR_OTEL_DIR", medidas.DIR_OTEL_DEFECTO)).expanduser()
 
         comun_kwargs = {
@@ -614,7 +650,7 @@ def main(argv=None):
                     t_max=t_max,
                     **comun_kwargs,
                 )
-                _enriquecer_agentes_tareas(rep, orca["workers_por_run"].get(run_id))
+                _enriquecer_agentes_tareas(rep, orca["workers_por_run"].get(run_id), modelos_worker_done)
                 reportes.append(rep)
             payload_json = {"modo": "slug", "slug": slug, "runs": reportes}
             salida = (
@@ -636,11 +672,12 @@ def main(argv=None):
                 mode="slug",
                 slug=slug,
                 runs=len(reportes),
+                modelos_worker_done=len(modelos_worker_done),
             )
         else:
             res = medidas.medir_rango(desde=desde_dt, hasta=hasta_dt, **comun_kwargs)
             for rep in res["runs"]:
-                _enriquecer_agentes_tareas(rep, orca["workers_por_run"].get(rep["run_id"]))
+                _enriquecer_agentes_tareas(rep, orca["workers_por_run"].get(rep["run_id"]), modelos_worker_done)
             payload_json = {"modo": "rango", **res}
             salida = (
                 json.dumps(_serializar_json(payload_json), ensure_ascii=False, indent=2)
@@ -660,6 +697,7 @@ def main(argv=None):
                 "partial_data" if degraded else "ok",
                 mode="rango",
                 runs=len(res["runs"]),
+                modelos_worker_done=len(modelos_worker_done),
             )
         return 0
     except (MetricasError, medidas.MedidasError, estado.ReadError) as error:
