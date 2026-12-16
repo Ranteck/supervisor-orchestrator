@@ -245,10 +245,10 @@ class EstadoTest(unittest.TestCase):
 
     def test_debt_counts_open_and_top_three(self):
         self.write_debt(
-            "| 40 | Migrar a pytest | pruebas | 4 | 4 | 4 | intent/a/ | — |",
-            "| 30 | Quitar copia | código | 3 | 3 | 3 | intent/b/ | intent/b/intent.md |",
-            "| 24 | Actualizar deps | dependencias | 2 | 2 | 2 | intent/c/ | — |",
-            "| 18 | Documentar alta | documentación | 2 | 1 | 1 | intent/d/ | — |",
+            "| 40 | Migrar a pytest | pruebas | 4 | 4 | 1 | intent/a/ | — |",
+            "| 30 | Quitar copia | código | 3 | 3 | 1 | intent/b/ | intent/b/intent.md |",
+            "| 24 | Actualizar deps | dependencias | 4 | 4 | 3 | intent/c/ | — |",
+            "| 18 | Documentar alta | documentación | 3 | 3 | 3 | intent/d/ | — |",
             "| 10 | Limpiar logs | código | 1 | 1 | 1 | intent/e/ | — |",
         )
         output = self.estado("--json")
@@ -271,7 +271,7 @@ class EstadoTest(unittest.TestCase):
 
     def test_debt_invalid_row_degrades(self):
         self.write_debt(
-            "| 40 | Migrar a pytest | pruebas | 4 | 4 | 4 | intent/a/ | — |",
+            "| 40 | Migrar a pytest | pruebas | 4 | 4 | 1 | intent/a/ | — |",
             "| mucho | Fila rota | código | 1 | 1 | 1 | intent/b/ | — |",
         )
         output = self.estado()

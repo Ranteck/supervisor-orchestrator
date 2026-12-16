@@ -29,22 +29,18 @@ class EstadoDeudaAdversarioTest(unittest.TestCase):
         (root / "intent/deuda.md").write_text(HEADER + content, encoding="utf-8")
         return load_debt()(root)
 
-    @unittest.expectedFailure  # se cae: prioridad "²" pasa isdigit() y int() lanza ValueError
     def test_prioridad_superindice_es_fila_ilegible(self):
         result = self.debt("| ² | x | código | 1 | 1 | 1 | intent/a/ | — |\n")
         self.assertEqual(result["invalid"], [5])
 
-    @unittest.expectedFailure  # pierde datos: una fila con sangría se ignora sin aviso ni cuenta
     def test_fila_con_sangria_no_se_ignora_en_silencio(self):
         result = self.debt(" | 5 | x | código | 1 | 1 | 1 | intent/a/ | — |\n")
         self.assertEqual(result["open"] + len(result["invalid"]), 1)
 
-    @unittest.expectedFailure  # engaña: un Intent vacío cuenta como vinculado y el ítem desaparece de "sin intent"
     def test_intent_vacio_cuenta_como_sin_intent(self):
         result = self.debt("| 5 | x | código | 1 | 1 | 1 | intent/a/ |  |\n")
         self.assertEqual(result["open"], 1)
 
-    @unittest.expectedFailure  # engaña: usa la prioridad escrita a mano; `deuda` la recalcula (99 vs 10)
     def test_prioridad_editada_a_mano_se_recalcula(self):
         result = self.debt("| 99 | b | código | 1 | 1 | 1 | intent/a/ | — |\n"
                            "| 30 | a | código | 3 | 3 | 1 | intent/a/ | — |\n")
