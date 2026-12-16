@@ -1,4 +1,5 @@
 import ast
+import unicodedata
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,7 +16,7 @@ def load_debt():
     # `estado` no se puede importar (ejecuta main): se extrae solo la función.
     source = ESTADO.read_text(encoding="utf-8")
     node = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "debt")
-    namespace = {"Path": Path}
+    namespace = {"Path": Path, "unicodedata": unicodedata}
     exec(ast.get_source_segment(source, node), namespace)
     return namespace["debt"]
 

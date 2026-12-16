@@ -280,6 +280,24 @@ class EstadoTest(unittest.TestCase):
         self.assertIn("- 1 ítems sin intent", output.stdout)
         self.assertIn('"outcome":"degraded"', output.stderr)
 
+    def test_debt_latin1_file_degrades_without_failing(self):
+        (self.repo / "intent").mkdir(exist_ok=True)
+        (self.repo / "intent/deuda.md").write_bytes("| Ítem |\n".encode("latin-1"))
+        output = self.estado()
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertIn("intent/deuda.md ilegible", output.stdout)
+        event = json.loads(output.stderr)
+        self.assertEqual((event["outcome"], event["debt_code"]), ("degraded", "unreadable_debt_file"))
+
+    def test_debt_event_keeps_unreadable_notice_and_debt_rows(self):
+        self.write_debt("| mucho | Fila rota | código | 1 | 1 | 1 | intent/b/ | — |")
+        self.env["FIXTURE_FAIL"] = "terminal read"
+        output = self.estado()
+        event = json.loads(output.stderr)
+        self.assertEqual((event["operation"], event["code"]), ("orca terminal read", "unreadable_notice"))
+        self.assertEqual(event["invalid_debt_rows"], [5])
+        self.assertEqual(event["debt_code"], "invalid_debt_row")
+
     def test_text_report(self):
         output = self.estado()
         self.assertEqual(output.returncode, 0, output.stderr)
