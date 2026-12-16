@@ -356,6 +356,36 @@ class GenAITest(unittest.TestCase):
             for literal in prohibidos:
                 self.assertNotIn(literal, contenido, f"{path.name} contiene {literal}")
 
+    def test_req7_atributos_orca_traza_tarea_y_vuelta_permitidos_en_traces(self):
+        esperados = {"orca.task.id", "orca.task.tipo", "orca.vuelta", "orca.vuelta.motivo"}
+        self.assertTrue(esperados.issubset(genai.ATRIBUTOS_ORCA_TRAZA))
+
+        crudos = {
+            genai.GEN_AI_OPERATION_NAME: genai.GEN_AI_OPERACION_CHAT,
+            genai.GEN_AI_USAGE_INPUT_TOKENS: 400,
+            genai.GEN_AI_USAGE_OUTPUT_TOKENS: 80,
+            "orca.task.id": "task_p2_arr1",
+            "orca.task.tipo": "arreglo",
+            "orca.vuelta": True,
+            "orca.vuelta.motivo": "arreglo",
+            # Sensibles siguen descartándose
+            "prompt": "secreto",
+            "user.email": "denis@example.test",
+        }
+        filtrado = genai.permitir("traces", "chat", crudos)
+        self.assertEqual(
+            filtrado,
+            {
+                genai.GEN_AI_OPERATION_NAME: genai.GEN_AI_OPERACION_CHAT,
+                genai.GEN_AI_USAGE_INPUT_TOKENS: 400,
+                genai.GEN_AI_USAGE_OUTPUT_TOKENS: 80,
+                "orca.task.id": "task_p2_arr1",
+                "orca.task.tipo": "arreglo",
+                "orca.vuelta": True,
+                "orca.vuelta.motivo": "arreglo",
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

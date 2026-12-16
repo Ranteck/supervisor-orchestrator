@@ -1156,11 +1156,17 @@ def _construir_modelo_traza(slug_entrada):
 
     # Calcular inicio/fin global del intent incluyendo telemetría atribuida.
     todas_fechas = list(marcas_temporales)
-    for clave, evs in eventos_por_participante.items():
+    for evs in eventos_por_participante.values():
         for ev in evs:
             todas_fechas.append(ev["_ts"])
             if ev.get("_ts_inicio"):
                 todas_fechas.append(ev["_ts_inicio"])
+    for intentos_evs in eventos_intentos_anteriores.values():
+        for evs in intentos_evs.values():
+            for ev in evs:
+                todas_fechas.append(ev["_ts"])
+                if ev.get("_ts_inicio"):
+                    todas_fechas.append(ev["_ts_inicio"])
     t_ini_dt = min(todas_fechas)
     t_fin_dt = _parsear_fecha(cierre_msg["created_at"], "cierre.created_at") if cierre_msg else max(todas_fechas)
     if cierre_msg and max(todas_fechas) > t_fin_dt:
@@ -1439,6 +1445,7 @@ def _construir_modelo_traza(slug_entrada):
         "fases": fases,
         "participantes": participantes,
         "tasks": tasks_list,
+        "workers": workers_list,
         "preguntas": preguntas_detalle,
         "esperas_mensajes": esperas_mensajes,
         "hitos": hitos,
@@ -1449,6 +1456,7 @@ def _construir_modelo_traza(slug_entrada):
         "modelos_sin_tarifa": sorted(modelos_sin_tarifa),
         "sin_atribuir_grupos": dict(sorted(sin_atribuir_grupos.items(), key=lambda x: (x[0][0] or "", x[0][1] or ""))),
         "eventos_por_participante": eventos_por_participante,
+        "eventos_intentos_anteriores": dict(eventos_intentos_anteriores),
         "lineas_telemetria_invalidas": lineas_invalidas,
         "tasks_faltantes": tasks is None,
         "workers_faltantes": workers is None,
@@ -1617,6 +1625,117 @@ def _attr(clave, valor):
     return {"key": clave, "value": {"stringValue": str(valor)}}
 
 
+def _clasificacion_tareas_otlp(modelo):
+    """Clasifica tareas y vueltas del run usando medidas sin duplicar reglas."""
+    if modelo.get("tasks_faltantes") or modelo.get("workers_faltantes"):
+        return None, {}, {}
+    estructura = medidas.clasificar_tareas_y_vueltas(
+        modelo.get("tasks") or [],
+        modelo.get("workers") or [],
+        {},
+    )
+    if estructura is None:
+        return None, {}, {}
+    tareas_por_id = {t["id"]: t for t in estructura["tareas"]}
+    vuelta_motivo_por_task_id = {}
+    vueltas = estructura["vueltas"]
+    for item in (*vueltas["items"], *vueltas["arreglos_sin_padre"]):
+        motivo = item["motivo"]
+        vuelta_motivo_por_task_id[item["id"]] = motivo
+        for hija_id in item.get("hijas_ids", ()):
+            vuelta_motivo_por_task_id.setdefault(hija_id, motivo)
+    return estructura, tareas_por_id, vuelta_motivo_por_task_id
+
+
+def _atributos_tarea_participante(p, tiene_estructura, tareas_por_id, vuelta_motivo_por_task_id):
+    """Devuelve atributos de tarea y vuelta del participante para que sus chat los hereden."""
+    task_id = p.get("task_id")
+    if not task_id:
+        return [
+            _attr("orca.task.tipo", "sin_tarea"),
+            _attr("orca.vuelta", False),
+        ]
+    attrs = [_attr("orca.task.id", task_id)]
+    if tiene_estructura and task_id in tareas_por_id:
+        attrs.append(_attr("orca.task.tipo", tareas_por_id[task_id]["tipo"]))
+        motivo = vuelta_motivo_por_task_id.get(task_id)
+        attrs.append(_attr("orca.vuelta", motivo is not None))
+        if motivo is not None:
+            attrs.append(_attr("orca.vuelta.motivo", motivo))
+    return attrs
+
+
+def _spans_chat_intento(evs, *, trace_id, parent_span_id, chat_prefix, attrs_heredados):
+    """Construye spans chat de una sola señal para un intento del participante."""
+    evs_uso = [
+        (ev, u)
+        for ev in evs
+        if (u := genai.uso(ev)) is not None
+    ]
+    if not evs_uso:
+        return []
+    senal_chat = None
+    for cand in ("logs", "traces", "metrics"):
+        if any(
+            ev.get("senal") == cand
+            and (u.get("tokens_entrada") is not None or u.get("tokens_salida") is not None)
+            for ev, u in evs_uso
+        ):
+            senal_chat = cand
+            break
+    if senal_chat is None:
+        for cand in ("logs", "traces", "metrics"):
+            if any(ev.get("senal") == cand for ev, _ in evs_uso):
+                senal_chat = cand
+                break
+
+    spans = []
+    ocurrencias = defaultdict(int)
+    for ev, u in evs_uso:
+        if ev.get("senal") != senal_chat:
+            continue
+        ev_fin = ev.get("_ts_fin") or ev["_ts"]
+        if ev.get("_ts_inicio"):
+            ev_ini = ev["_ts_inicio"]
+        elif u.get("latencia_ms") is not None and u["latencia_ms"] > 0:
+            ev_ini = ev_fin - timedelta(milliseconds=u["latencia_ms"])
+        else:
+            ev_ini = ev_fin
+        if ev_fin < ev_ini:
+            ev_fin = ev_ini
+        inicio_ns = _nanos_str(ev_ini)
+        fin_ns = _nanos_str(ev_fin)
+        identidad = json.dumps(
+            [inicio_ns, fin_ns, ev.get("servicio"), ev.get("nombre"), ev.get("atributos"),
+             ev.get("valor"), ev.get("trace_id"), ev.get("span_id")],
+            sort_keys=True, separators=(",", ":"),
+        )
+        # Solo las filas indistinguibles comparten el contador.
+        ocurrencias[identidad] += 1
+        chat_id = f"{chat_prefix}:{senal_chat}:{ocurrencias[identidad]}:{identidad}"
+        chat_attrs = [_attr(genai.GEN_AI_OPERATION_NAME, genai.GEN_AI_OPERACION_CHAT)]
+        if u.get("agente"):
+            chat_attrs.append(_attr(genai.GEN_AI_PROVIDER_NAME, u["agente"]))
+        if u.get("modelo"):
+            chat_attrs.append(_attr(genai.GEN_AI_REQUEST_MODEL, u["modelo"]))
+        if u.get("tokens_entrada") is not None:
+            chat_attrs.append(_attr(genai.GEN_AI_USAGE_INPUT_TOKENS, u["tokens_entrada"]))
+        if u.get("tokens_salida") is not None:
+            chat_attrs.append(_attr(genai.GEN_AI_USAGE_OUTPUT_TOKENS, u["tokens_salida"]))
+        chat_attrs.extend(attrs_heredados)
+        spans.append({
+            "traceId": trace_id,
+            "spanId": span_id_para_registro(chat_id),
+            "parentSpanId": parent_span_id,
+            "name": genai.GEN_AI_OPERACION_CHAT,
+            "kind": 3,
+            "startTimeUnixNano": inicio_ns,
+            "endTimeUnixNano": fin_ns,
+            "attributes": chat_attrs,
+        })
+    return spans
+
+
 def construir_otlp_payload(modelo):
     """Exporta rutas de worktree e identifica a los participantes por rol y handle."""
     trace_id = modelo["trace_id"]
@@ -1658,6 +1777,10 @@ def construir_otlp_payload(modelo):
             ],
         })
 
+    estructura, tareas_por_id, vuelta_motivo_por_task_id = _clasificacion_tareas_otlp(modelo)
+    tiene_estructura = estructura is not None
+    eventos_anteriores_por_clave = modelo.get("eventos_intentos_anteriores") or {}
+
     span_por_clave = {}
     for p in modelo["participantes"]:
         s_id = span_id_para_registro(p["registro_id"])
@@ -1667,6 +1790,9 @@ def construir_otlp_payload(modelo):
         fin = p.get("fin") or modelo["fin"]
         if fin < ini:
             fin = ini
+        attrs_tarea = _atributos_tarea_participante(
+            p, tiene_estructura, tareas_por_id, vuelta_motivo_por_task_id
+        )
         attrs = [
             _attr("orca.span.kind", p["rol"]),
             _attr("orca.record.id", p["registro_id"]),
@@ -1683,10 +1809,7 @@ def construir_otlp_payload(modelo):
             attrs.append(_attr(genai.GEN_AI_PROVIDER_NAME, cons["agente"]))
         if cons.get("modelo"):
             attrs.append(_attr(genai.GEN_AI_REQUEST_MODEL, cons["modelo"]))
-        if cons.get("tokens_entrada") is not None:
-            attrs.append(_attr(genai.GEN_AI_USAGE_INPUT_TOKENS, cons["tokens_entrada"]))
-        if cons.get("tokens_salida") is not None:
-            attrs.append(_attr(genai.GEN_AI_USAGE_OUTPUT_TOKENS, cons["tokens_salida"]))
+        attrs.extend(attrs_tarea)
 
         span_obj = {
             "traceId": trace_id,
@@ -1705,69 +1828,22 @@ def construir_otlp_payload(modelo):
             }]
         spans.append(span_obj)
 
-        # Spans chat por request de telemetría del participante (una sola señal, como _sumar).
-        evs_uso = [
-            (ev, u)
-            for ev in modelo["eventos_por_participante"].get(p["clave"], [])
-            if (u := genai.uso(ev)) is not None
-        ]
-        senal_chat = None
-        for cand in ("logs", "traces", "metrics"):
-            if any(
-                ev.get("senal") == cand
-                and (u.get("tokens_entrada") is not None or u.get("tokens_salida") is not None)
-                for ev, u in evs_uso
-            ):
-                senal_chat = cand
-                break
-        if senal_chat is None:
-            for cand in ("logs", "traces", "metrics"):
-                if any(ev.get("senal") == cand for ev, _ in evs_uso):
-                    senal_chat = cand
-                    break
-
-        ocurrencias = defaultdict(int)
-        for ev, u in evs_uso:
-            if ev.get("senal") != senal_chat:
-                continue
-            ev_fin = ev.get("_ts_fin") or ev["_ts"]
-            if ev.get("_ts_inicio"):
-                ev_ini = ev["_ts_inicio"]
-            elif u.get("latencia_ms") is not None and u["latencia_ms"] > 0:
-                ev_ini = ev_fin - timedelta(milliseconds=u["latencia_ms"])
-            else:
-                ev_ini = ev_fin
-            if ev_fin < ev_ini:
-                ev_fin = ev_ini
-            inicio_ns = _nanos_str(ev_ini)
-            fin_ns = _nanos_str(ev_fin)
-            identidad = json.dumps(
-                [inicio_ns, fin_ns, ev.get("servicio"), ev.get("nombre"), ev.get("atributos"),
-                 ev.get("valor"), ev.get("trace_id"), ev.get("span_id")],
-                sort_keys=True, separators=(",", ":"),
-            )
-            # Solo las filas indistinguibles comparten el contador.
-            ocurrencias[identidad] += 1
-            chat_id = f"chat:{modelo['run_id']}:{p['clave']}:{senal_chat}:{ocurrencias[identidad]}:{identidad}"
-            chat_attrs = [_attr(genai.GEN_AI_OPERATION_NAME, genai.GEN_AI_OPERACION_CHAT)]
-            if u.get("agente"):
-                chat_attrs.append(_attr(genai.GEN_AI_PROVIDER_NAME, u["agente"]))
-            if u.get("modelo"):
-                chat_attrs.append(_attr(genai.GEN_AI_REQUEST_MODEL, u["modelo"]))
-            if u.get("tokens_entrada") is not None:
-                chat_attrs.append(_attr(genai.GEN_AI_USAGE_INPUT_TOKENS, u["tokens_entrada"]))
-            if u.get("tokens_salida") is not None:
-                chat_attrs.append(_attr(genai.GEN_AI_USAGE_OUTPUT_TOKENS, u["tokens_salida"]))
-            spans.append({
-                "traceId": trace_id,
-                "spanId": span_id_para_registro(chat_id),
-                "parentSpanId": s_id,
-                "name": genai.GEN_AI_OPERACION_CHAT,
-                "kind": 3,
-                "startTimeUnixNano": inicio_ns,
-                "endTimeUnixNano": fin_ns,
-                "attributes": chat_attrs,
-            })
+        # Tokens van solo en los spans chat (incluidos intentos anteriores) para evitar doble conteo en Langfuse.
+        spans.extend(_spans_chat_intento(
+            modelo["eventos_por_participante"].get(p["clave"], []),
+            trace_id=trace_id,
+            parent_span_id=s_id,
+            chat_prefix=f"chat:{modelo['run_id']}:{p['clave']}",
+            attrs_heredados=attrs_tarea,
+        ))
+        for handle_ant, evs_ant in sorted(eventos_anteriores_por_clave.get(p["clave"], {}).items()):
+            spans.extend(_spans_chat_intento(
+                evs_ant,
+                trace_id=trace_id,
+                parent_span_id=s_id,
+                chat_prefix=f"chat:{modelo['run_id']}:{p['clave']}:intento:{handle_ant}",
+                attrs_heredados=attrs_tarea,
+            ))
 
     for q in modelo["preguntas"]:
         if q["created_at"] is None:
