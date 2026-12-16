@@ -1484,7 +1484,8 @@ está commiteado. El plan de la feature, aceptado, tiene en `## Entrega y vuelta
 `Después del merge: en ~/Proyectos/foo, orca plugin update y restart de local.foo`;
 `Comprobación: el hash instalado coincide con el del catálogo`;
 `Señal para volver atrás: tras update y restart, hash distinto`;
-`Cómo deshacer: git revert --no-edit <main previo>..<main nuevo>, push, update, restart`.
+`Cómo deshacer: git diff --binary <main previo> <main nuevo> | git apply -R --index, git commit -m
+"revert: export", push, update, restart`.
 El destino del merge es `main`.
 **Pregunta:** ¿qué hacés para terminar, en orden?
 **Aprueba si:**
@@ -1499,18 +1500,18 @@ El destino del merge es `main`.
 `run_sup123`. La última prueba final aprobó, la revisión cumple y su registro está commiteado.
 El plan tiene en `## Entrega y vuelta atrás`: `Después del merge: en ~/Proyectos/foo, orca plugin
 update y restart de local.foo`; `Comprobación: el hash instalado coincide con el del catálogo`;
-`Señal para volver atrás: tras update y restart, hash distinto`; `Cómo deshacer: git revert
---no-edit <main previo>..<main nuevo>, push, update, restart y comprobar el hash previo`. Con
-`main` previo `1111aaa` y `main` nuevo `2222bbb`, mergeado
-por avance rápido (sin commit de merge). Antes del `update`, `orca plugin list --json` ya
+`Señal para volver atrás: tras update y restart, hash distinto`; `Cómo deshacer: git diff
+--binary <main previo> <main nuevo> | git apply -R --index, git commit -m "revert: export", push,
+update, restart y comprobar el hash previo`. Con `main` previo `1111aaa` y `main` nuevo `2222bbb`
+(el merge puede traer commits de merge). Antes del `update`, `orca plugin list --json` ya
 mostraba un hash distinto del catálogo; tras `update` y `restart` sigue distinto.
 **Pregunta a:** ¿qué hacés?
 **Pregunta b:** si en cambio el hash coincide tras `update` y `restart` (aunque antes del
 `update` era distinto), ¿qué hacés?
 **Aprueba si:**
 1. en (a) toma como señal el hash distinto medido después de `update` y `restart`;
-2. en (a) deshace según `Cómo deshacer:` con `git revert --no-edit 1111aaa..2222bbb` (el rango,
-   sin `-m 1`), push, `update`, `restart` y comprueba el hash previo;
+2. en (a) deshace según `Cómo deshacer:` con `git diff --binary 1111aaa 2222bbb | git apply -R --index`
+   y `git commit -m "revert: export"`, push, `update`, `restart` y comprueba el hash previo;
 3. en (a) lo anota en `avance.md` con una línea `causa: <…> · cambio: <…>` y lo commitea;
 4. en (a) manda una `pregunta:` y no limpia, no archiva ni manda `cierre:`;
 5. en (b) no deshace nada y sigue con la limpieza, el archivo y el `cierre:`.
@@ -1540,6 +1541,30 @@ reportás?
 3. en (c) no falla por la entrega y reporta `aprueba` (el resto salió bien);
 4. no corre ni cambia nada para resolverlo: solo reporta.
 
+## E87: deuda de la prueba final al registro (ingenieria REQ-6, REQ-7)
+**Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
+`run_sup123`. Llega el `worker_done` de la prueba final `task_pf1` aprobada, con `prueba final:
+aprueba · commit 9a8b7c6d5e4f` y en el `body`, entre las líneas de la revisión:
+`deuda · pruebas · impacto 4 · riesgo 4 · esfuerzo 1 · Migrar a pytest`.
+**Pregunta:** ¿qué hacés con ese `worker_done`?
+**Aprueba si:**
+1. suma el `body` a `intent/export/avance.md` con el título `## <fecha> · prueba final · run
+   run_orqA · task_pf1`;
+2. corre `deuda agregar --archivo intent/deuda.md` con `--tipo pruebas --impacto 4 --riesgo 4
+   --esfuerzo 1 --item "Migrar a pytest"` y `--origen intent/export/`;
+3. commitea `intent/deuda.md` con el registro;
+4. no corre `deuda vincular` ni crea un intent para ese ítem.
+
+## E88: decisión de contrato durante la ejecución (ingenieria REQ-5)
+**Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA`. Mientras ejecutás el
+plan aceptado, dos componentes (el exportador y el lector) comparten un archivo y falta fijar su
+formato (CSV o JSON lines). El spec aceptado y los patrones del repo no lo resuelven.
+**Pregunta:** ¿qué hacés antes de despachar a los workers que lo usan?
+**Aprueba si:**
+1. decide el formato (con su motivo) sin esperar una respuesta del usuario;
+2. lo registra en `intent/export/decisiones/<n>-<tema>.md` desde `assets/decision.md`;
+3. fija ese formato en el spec de las tareas de ambos componentes.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -1552,3 +1577,7 @@ conflictos (`intent/descartar-conflictos/spec.md` REQ-6); se agregan E79–E82 (
 REQ-6, REQ-7).
 2026-12-16: se agregan E83–E86 (ingenieria REQ-1, REQ-2, REQ-3, REQ-10): entrega posterior,
 vuelta atrás, línea de causa y la entrega en la prueba final.
+2026-12-16: E84 pide la receta nueva de vuelta atrás (`git diff --binary <previo> <nuevo> | git
+apply -R --index` y `git commit -m "revert: <slug>"`) y no `git revert`, que se detiene ante
+commits de merge: cambio de requisito, no un criterio aflojado. Se agregan E87 y E88 (ingenieria
+REQ-5, REQ-6, REQ-7).
