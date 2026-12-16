@@ -1,0 +1,817 @@
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+TESTS = Path(__file__).resolve().parent
+FIXTURES = TESTS / "fixtures"
+SCRIPTS_DIR = TESTS.parent / "skills" / "supervisar" / "scripts"
+
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import genai  # noqa: E402
+import medidas  # noqa: E402
+
+
+def _msg(
+    msg_id,
+    subject,
+    body="",
+    *,
+    from_handle="term_orq_1",
+    to_handle="run:run_sup",
+    created_at="2026-12-14T10:00:00Z",
+    delivered_at=None,
+    thread_id=None,
+    run_id="run_demo",
+    msg_type="status",
+):
+    return {
+        "id": msg_id,
+        "run_id": run_id,
+        "from_handle": from_handle,
+        "to_handle": to_handle,
+        "subject": subject,
+        "body": body,
+        "type": msg_type,
+        "thread_id": thread_id,
+        "read": 1,
+        "created_at": created_at,
+        "delivered_at": delivered_at or created_at,
+    }
+
+
+class MedidasTest(unittest.TestCase):
+    def test_no_importa_traza(self):
+        src = (SCRIPTS_DIR / "medidas.py").read_text(encoding="utf-8")
+        self.assertNotRegex(src, r"(?m)^\s*(?:import|from)\s+traza\b")
+
+    def test_req1_espera_abierta_anulada_reemplazada_mayor_y_mediana(self):
+        ahora = datetime(2026, 12, 14, 11, 0, 0, tzinfo=timezone.utc)
+        mensajes = [
+            # Q1: respuesta inválida (5m) ignorada, válida a los 40m
+            _msg("msg_q1", "pregunta: ¿Formato?", "opciones: a) MD · b) JSON", created_at="2026-12-14T10:00:00Z"),
+            _msg("msg_r1_bad", "Re: pregunta: ¿Formato?", "quizás XML", from_handle="term_sup",
+                 to_handle="run:run_demo", thread_id="msg_q1", created_at="2026-12-14T10:05:00Z"),
+            _msg("msg_r1_ok", "Re: pregunta: ¿Formato?", "a) MD", from_handle="run:run_sup",
+                 to_handle="run:run_demo", thread_id="msg_q1", created_at="2026-12-14T10:40:00Z"),
+            # Q2: abierta hace 10m
+            _msg("msg_q2", "pregunta: ¿Seguimos?", "opciones: a) sí · b) no", created_at="2026-12-14T10:50:00Z"),
+            # Q3: anulada a los 15m, ignora definitiva posterior a los 30m
+            _msg("msg_q3", "pregunta: ¿Borrar rama?", "opciones: a) sí · b) no", created_at="2026-12-14T10:00:00Z"),
+            _msg("msg_d3_anul", "decisión: msg_q3", "anulada: ya no aplica", created_at="2026-12-14T10:15:00Z"),
+            _msg("msg_r3_def", "Re: pregunta: ¿Borrar rama?", "definitiva: a) sí", from_handle="run:run_sup",
+                 to_handle="run:run_demo", thread_id="msg_q3", created_at="2026-12-14T10:30:00Z"),
+            # Q4 -> Q5 (reemplaza a msg_q4): Q4 a las 10:00, Q5 a las 10:10, Q5 respondida a las 10:20 (Q4=20m, Q5=10m)
+            _msg("msg_q4", "pregunta: ¿Puerto?", "opciones: a) 4318 · b) 4319", created_at="2026-12-14T10:00:00Z"),
+            _msg("msg_r4_bad", "Re: pregunta: ¿Puerto?", "c) otro", from_handle="term_sup",
+                 to_handle="run:run_demo", thread_id="msg_q4", created_at="2026-12-14T10:05:00Z"),
+            _msg("msg_q5", "pregunta: ¿Puerto? (reemplaza a msg_q4)", "opciones: a) 4318 · b) 4319",
+                 created_at="2026-12-14T10:10:00Z"),
+            _msg("msg_r5_ok", "Re: pregunta: ¿Puerto?", "b", from_handle="run:run_sup",
+                 to_handle="run:run_demo", thread_id="msg_q5", created_at="2026-12-14T10:20:00Z"),
+        ]
+        res = medidas.analizar_preguntas(mensajes, ahora=ahora)
+        por_id = {q["id"]: q for q in res["preguntas"]}
+
+        self.assertEqual(por_id["msg_q1"]["estado"], "respondida")
+        self.assertEqual(por_id["msg_q1"]["espera_s"], 40 * 60)
+        self.assertEqual(por_id["msg_q1"]["respuesta_id"], "msg_r1_ok")
+
+        self.assertEqual(por_id["msg_q2"]["estado"], "abierta")
+        self.assertEqual(por_id["msg_q2"]["espera_s"], 10 * 60)
+
+        self.assertEqual(por_id["msg_q3"]["estado"], "anulada")
+        self.assertEqual(por_id["msg_q3"]["espera_s"], 15 * 60)
+        self.assertEqual(por_id["msg_q3"]["respuesta_id"], "msg_d3_anul")
+
+        self.assertEqual(por_id["msg_q4"]["estado"], "reemplazada")
+        self.assertEqual(por_id["msg_q4"]["espera_s"], 20 * 60)
+        self.assertEqual(por_id["msg_q5"]["estado"], "respondida")
+        self.assertEqual(por_id["msg_q5"]["espera_s"], 10 * 60)
+
+        # Esperas: 40m, 10m, 15m, 20m, 10m -> ordenada [10, 10, 15, 20, 40] -> mayor 40m, mediana 15m
+        self.assertEqual(res["espera_mayor_s"], 40 * 60)
+        self.assertEqual(res["espera_mediana_s"], 15 * 60)
+
+    def test_req1_req6_fecha_ilegible_sin_datos_fuera_de_mediana(self):
+        ahora = datetime(2026, 12, 14, 11, 0, 0, tzinfo=timezone.utc)
+        mensajes = [
+            _msg("msg_q_bad", "pregunta: ¿Fecha rota?", "opciones: a) sí · b) no", created_at="no-es-fecha"),
+            _msg("msg_q1", "pregunta: ¿1?", "opciones: a) sí · b) no", created_at="2026-12-14T10:20:00Z"),
+            _msg("msg_r1", "Re: pregunta: ¿1?", "a", from_handle="run:run_sup",
+                 to_handle="run:run_demo", thread_id="msg_q1", created_at="2026-12-14T11:00:00Z"),
+            _msg("msg_q2", "pregunta: ¿2?", "opciones: a) sí · b) no", created_at="2026-12-14T10:50:00Z"),
+        ]
+        res = medidas.analizar_preguntas(mensajes, ahora=ahora)
+        por_id = {q["id"]: q for q in res["preguntas"]}
+
+        self.assertIsNone(por_id["msg_q_bad"]["espera_s"])
+        self.assertEqual(por_id["msg_q_bad"]["sin_datos_motivo"], "fecha ilegible")
+        self.assertEqual(res["fechas_ilegibles"], 1)
+        # Mayor 40m (2400s), mediana entre 40m y 10m = 25m (1500s)
+        self.assertEqual(res["espera_mayor_s"], 40 * 60)
+        self.assertEqual(res["espera_mediana_s"], 25 * 60)
+
+    def test_req1_paridad_medidas_y_estado_en_no_anuladas(self):
+        mensajes = [
+            _msg("msg_alta", "alta: intent/demo/intent.md",
+                 "proyecto: /tmp/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                 created_at="2026-12-14T09:59:00Z"),
+            # 1) Abierta
+            _msg("msg_q_open", "pregunta: ¿Abierta?", "opciones: a) sí · b) no", created_at="2026-12-14T10:00:00Z"),
+            # 2) Respondida con Re: válido tras Re: inválido
+            _msg("msg_q_ok", "pregunta: ¿Válida?", "opciones: a) sí · b) no", created_at="2026-12-14T10:01:00Z"),
+            _msg("msg_r_inv", "Re: ¿Válida?", "c", from_handle="term_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_ok", created_at="2026-12-14T10:02:00Z"),
+            _msg("msg_r_ok", "Re: ¿Válida?", "b) no", from_handle="term_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_ok", created_at="2026-12-14T10:03:00Z"),
+            # 3) Respondida por decisión en pestaña
+            _msg("msg_q_tab", "pregunta: ¿Pestaña?", "opciones: a) sí · b) no", created_at="2026-12-14T10:04:00Z"),
+            _msg("msg_d_tab", "decisión: msg_q_tab", "a) sí", created_at="2026-12-14T10:05:00Z"),
+            # 4) Conflicto sin resolver
+            _msg("msg_q_conf", "pregunta: ¿Conflicto?", "opciones: a) sí · b) no", created_at="2026-12-14T10:06:00Z"),
+            _msg("msg_r_c1", "Re: ¿Conflicto?", "a", from_handle="term_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_conf", created_at="2026-12-14T10:07:00Z"),
+            _msg("msg_d_c2", "decisión: msg_q_conf", "b) no", created_at="2026-12-14T10:08:00Z"),
+            # 5) Conflicto resuelto con definitiva:
+            _msg("msg_q_def", "pregunta: ¿Definitiva?", "opciones: a) sí · b) no", created_at="2026-12-14T10:09:00Z"),
+            _msg("msg_r_d1", "Re: ¿Definitiva?", "a", from_handle="term_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_def", created_at="2026-12-14T10:10:00Z"),
+            _msg("msg_d_d2", "decisión: msg_q_def", "b) no", created_at="2026-12-14T10:11:00Z"),
+            _msg("msg_r_def", "Re: ¿Definitiva?", "definitiva: b) no", from_handle="term_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_def", created_at="2026-12-14T10:12:00Z"),
+            # 6) Ya resuelta (panel)
+            _msg("msg_q_panel", "pregunta: ¿Panel?", "opciones: a) sí · b) no", created_at="2026-12-14T10:13:00Z"),
+            _msg("msg_d_panel", "decisión: msg_q_panel", "ya resuelta (panel)", created_at="2026-12-14T10:14:00Z"),
+            # 7) Reemplazada sin respuesta válida previa -> nueva respondida
+            _msg("msg_q_old", "pregunta: ¿Vieja?", "opciones: a) sí · b) no", created_at="2026-12-14T10:15:00Z"),
+            _msg("msg_r_old_bad", "Re: ¿Vieja?", "ninguna", from_handle="term_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_old", created_at="2026-12-14T10:16:00Z"),
+            _msg("msg_q_new", "pregunta: ¿Nueva? (reemplaza a msg_q_old)", "opciones: a) sí · b) no",
+                 created_at="2026-12-14T10:17:00Z"),
+            _msg("msg_r_new_ok", "Re: ¿Nueva?", "a", from_handle="term_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_new", created_at="2026-12-14T10:18:00Z"),
+        ]
+        sup_messages = [m for m in mensajes if m["to_handle"] == "run:run_sup"]
+        reg, _, _, senders, _, _, _, _ = medidas.estado.identify(sup_messages)
+        opened, conflicts, closed_q = medidas.estado.questions(
+            sup_messages, mensajes, reg, {}, {}, senders, {"term_orq_1"}, "demo", "term_sup"
+        )
+        res = medidas.analizar_preguntas(mensajes, ahora=datetime(2026, 12, 14, 10, 30, 0, tzinfo=timezone.utc))
+        med_por_id = {q["id"]: q for q in res["preguntas"]}
+
+        for qid, qm in med_por_id.items():
+            estado_respondida = closed_q.get(qid, {}).get("reason") == "answered"
+            self.assertEqual(qm["respondida"], estado_respondida, f"Discrepancia en {qid}")
+        self.assertEqual({q["msg_id"] for q in opened}, {q["id"] for q in res["preguntas"] if q["estado"] == "abierta"})
+        self.assertEqual({q["msg_id"] for q in conflicts}, {q["id"] for q in res["preguntas"] if q["estado"] == "conflicto"})
+
+    def test_req2_canales_ya_resuelta_panel_reglas_libres_definitiva_y_cadena(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reg_path = Path(tmp) / "respuestas.jsonl"
+            reg_path.write_text(
+                "\n".join([
+                    json.dumps({"reply_id": "msg_r_panel", "canal": "panel"}),
+                    json.dumps({"reply_id": "msg_r_bot", "canal": "bot"}),
+                    json.dumps({"reply_id": "msg_r_sup", "canal": "supervisor"}),
+                    json.dumps({"reply_id": "msg_r_reglas", "canal": "reglas"}),
+                    "{corrupto",
+                    json.dumps({"reply_id": "msg_r_invalido_canal", "canal": "whatsapp"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            canales_reg, invalidas = medidas.leer_registro_respuestas(reg_path)
+            self.assertEqual(invalidas, 2)
+
+        mensajes = [
+            # 1) Telegram
+            _msg("msg_q_tg", "pregunta: ¿TG?", "opciones: a) sí · b) no", created_at="2026-12-14T10:00:00Z"),
+            _msg("msg_r_tg", "Re: ¿TG?", "a", from_handle="run:run_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_tg", created_at="2026-12-14T10:01:00Z"),
+            # 2) Pestaña (decisión:)
+            _msg("msg_q_tab", "pregunta: ¿Tab?", "opciones: a) sí · b) no", created_at="2026-12-14T10:02:00Z"),
+            _msg("msg_d_tab", "decisión: msg_q_tab", "b) no", created_at="2026-12-14T10:03:00Z"),
+            # 3) Panel (registro)
+            _msg("msg_q_panel", "pregunta: ¿Panel?", "opciones: a) sí · b) no", created_at="2026-12-14T10:04:00Z"),
+            _msg("msg_r_panel", "Re: ¿Panel?", "a", from_handle="term_panel_tmp", to_handle="run:run_demo",
+                 thread_id="msg_q_panel", created_at="2026-12-14T10:05:00Z"),
+            # 4) Bot (registro)
+            _msg("msg_q_bot", "pregunta: ¿Bot?", "opciones: a) sí · b) no", created_at="2026-12-14T10:06:00Z"),
+            _msg("msg_r_bot", "Re: ¿Bot?", "a", from_handle="term_bot_tmp", to_handle="run:run_demo",
+                 thread_id="msg_q_bot", created_at="2026-12-14T10:07:00Z"),
+            # 5) Supervisor (registro)
+            _msg("msg_q_sup", "pregunta: ¿Sup?", "opciones: a) sí · b) no", created_at="2026-12-14T10:08:00Z"),
+            _msg("msg_r_sup", "Re: ¿Sup?", "a", from_handle="term_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_sup", created_at="2026-12-14T10:09:00Z"),
+            # 6) Reglas (registro, NO cuenta como Denis)
+            _msg("msg_q_reglas", "pregunta: ¿Hago commit?", "opciones: a) sí · b) no", created_at="2026-12-14T10:10:00Z"),
+            _msg("msg_r_reglas", "Re: ¿Hago commit?", "a", from_handle="term_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_reglas", created_at="2026-12-14T10:11:00Z"),
+            # 7) ya resuelta (panel) rotulada aparte
+            _msg("msg_q_res_panel", "pregunta: ¿Resuelta?", "opciones: a) sí · b) no", created_at="2026-12-14T10:12:00Z"),
+            _msg("msg_d_res_panel", "decisión: msg_q_res_panel", "ya resuelta (panel)", created_at="2026-12-14T10:13:00Z"),
+            # 8) Sin registro ni Telegram (y una cuyo registro era corrupto) -> canal sin datos
+            _msg("msg_q_sin_datos", "pregunta: ¿Sin datos?", "opciones: a) sí · b) no", created_at="2026-12-14T10:14:00Z"),
+            _msg("msg_r_invalido_canal", "Re: ¿Sin datos?", "a", from_handle="term_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_sin_datos", created_at="2026-12-14T10:15:00Z"),
+            # 9) Cadena reemplaza a: msg_q_c1 -> msg_q_c2 -> msg_q_c3 (respondida en TG, cuenta 1)
+            _msg("msg_q_c1", "pregunta: ¿Cadena 1?", "opciones: a) sí · b) no", created_at="2026-12-14T10:16:00Z"),
+            _msg("msg_q_c2", "pregunta: ¿Cadena 2? (reemplaza a msg_q_c1)", "opciones: a) sí · b) no",
+                 created_at="2026-12-14T10:17:00Z"),
+            _msg("msg_q_c3", "pregunta: ¿Cadena 3? (reemplaza a msg_q_c2)", "opciones: a) sí · b) no",
+                 created_at="2026-12-14T10:18:00Z"),
+            _msg("msg_r_c3", "Re: ¿Cadena 3?", "a", from_handle="run:run_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_c3", created_at="2026-12-14T10:19:00Z"),
+            # 10) definitiva: con repregunta cerrada por decisión: del orquestador (relé, NO suma pestaña)
+            _msg("msg_q_orig", "pregunta: ¿Orig?", "opciones: a) sí · b) no", created_at="2026-12-14T10:20:00Z"),
+            _msg("msg_r_orig_1", "Re: ¿Orig?", "a", from_handle="term_sup", to_handle="run:run_demo",
+                 thread_id="msg_q_orig", created_at="2026-12-14T10:21:00Z"),
+            _msg("msg_d_orig_2", "decisión: msg_q_orig", "b", created_at="2026-12-14T10:22:00Z"),
+            _msg("msg_q_rep", "pregunta: ¿Cuál vale? (reemplaza a msg_q_orig)", "opciones: a) sí · b) no",
+                 created_at="2026-12-14T10:23:00Z"),
+            _msg("msg_r_orig_def", "Re: ¿Orig?", "definitiva: b) no", from_handle="run:run_sup",
+                 to_handle="run:run_demo", thread_id="msg_q_orig", created_at="2026-12-14T10:24:00Z"),
+            _msg("msg_d_rep_rele", "decisión: msg_q_rep", "b) no", from_handle="term_orq_1",
+                 created_at="2026-12-14T10:25:00Z"),
+        ]
+        res = medidas.analizar_preguntas(
+            mensajes,
+            registro_canales=canales_reg,
+            lineas_registro_invalidas=invalidas,
+            orchestrator_handles={"term_orq_1"},
+        )
+        self.assertEqual(res["por_canal"]["telegram"], 3)  # tg + c3 + orig_def
+        self.assertEqual(res["por_canal"]["pestaña"], 1)   # solo msg_d_tab (NO msg_d_rep_rele)
+        self.assertEqual(res["por_canal"]["panel"], 1)
+        self.assertEqual(res["por_canal"]["bot"], 1)
+        self.assertEqual(res["por_canal"]["supervisor"], 1)
+        self.assertEqual(res["por_canal"]["reglas"], 1)
+        self.assertEqual(res["por_canal"]["ya resuelta (panel)"], 1)
+        self.assertEqual(res["por_canal"]["canal sin datos"], 1)
+        # Denis = telegram(3) + pestaña(1) + panel(1) + bot(1) + supervisor(1) = 7 (sin reglas, sin ya resuelta, sin sin datos)
+        self.assertEqual(res["respuestas_denis"], 7)
+        self.assertTrue(res["mensajes_libres_no_contados"])
+        self.assertIn("libres", res["aviso_mensajes_libres"].lower())
+        self.assertEqual(res["lineas_registro_invalidas"], 2)
+
+    def test_req3_req6_req8_tokens_tres_numeros_sin_tarea_y_costo_estimacion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+                # Orquestador Claude (con caché leída)
+                json.dumps({
+                    "recibido": "2026-12-14T10:00:30Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq_1",
+                                "orca.worktree.id": f"repo::{base}/demo"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:00:30Z",
+                    "atributos": {"session.id": "s_orq", "model": "claude-opus-5-5",
+                                  "input_tokens": 100, "cache_read_tokens": 400, "output_tokens": 50, "cost_usd": 0.012},
+                }),
+                # Worker Codex con caché y sin cost_usd (estima con genai.estimar_costo)
+                json.dumps({
+                    "recibido": "2026-12-14T10:05:30Z", "senal": "logs", "servicio": "codex_cli_rs",
+                    "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_w_cx",
+                                "orca.worktree.id": f"repo::{base}/demo-cx"},
+                    "nombre": "codex.sse_event", "inicio": "2026-12-14T10:05:30Z",
+                    "atributos": {"conversation.id": "c_cx", "model": "gpt-6.3-astra",
+                                  "input_token_count": 1000, "cached_token_count": 600, "output_token_count": 200},
+                }),
+                # Consulta sin tarea (Fable en worktree dedicado)
+                json.dumps({
+                    "recibido": "2026-12-14T10:02:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_fable",
+                                "orca.worktree.id": f"repo::{base}/demo"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:02:00Z",
+                    "atributos": {"session.id": "s_fable", "model": "claude-fable-5-2",
+                                  "input_tokens": 300, "cache_read_tokens": 700, "output_tokens": 90, "cost_usd": 0.05},
+                }),
+                # Evento sin terminal en repo -> sin tarea / sin atribuir
+                json.dumps({
+                    "recibido": "2026-12-14T10:06:00Z", "senal": "logs", "servicio": "codex_cli_rs",
+                    "recurso": {"service.name": "codex_cli_rs", "orca.worktree.id": f"repo::{base}"},
+                    "nombre": "codex.sse_event", "inicio": "2026-12-14T10:06:00Z",
+                    "atributos": {"conversation.id": "c_sin_term", "model": "gpt-6.2-sol",
+                                  "input_token_count": 250, "cached_token_count": 50, "output_token_count": 30},
+                }),
+            ]) + "\n", encoding="utf-8")
+
+            mensajes = [
+                _msg("msg_alta", "alta: intent/demo/intent.md",
+                     f"proyecto: {base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                     from_handle="term_orq_1", created_at="2026-12-14T10:00:00Z"),
+                _msg("msg_cierre", "cierre: intent/demo/intent.md", "resultado: terminado · abc123",
+                     from_handle="term_orq_1", created_at="2026-12-14T10:10:00Z"),
+            ]
+            tasks = [
+                {"id": "task_p1", "run_id": "run_demo", "parent_id": None, "task_title": "paso 1: api",
+                 "status": "completed", "result": "aceptado: task_w_cx · abc123",
+                 "created_at": "2026-12-14T10:04:00Z", "completed_at": "2026-12-14T10:09:00Z"},
+                {"id": "task_w_cx", "run_id": "run_demo", "parent_id": "task_p1", "task_title": "impl paso 1",
+                 "status": "completed", "created_at": "2026-12-14T10:05:00Z", "completed_at": "2026-12-14T10:06:30Z",
+                 "dispatch_id": "ctx_cx"},
+                {"id": "task_w_agy", "run_id": "run_demo", "parent_id": "task_p1", "task_title": "concilio paso 1",
+                 "status": "completed", "created_at": "2026-12-14T10:07:00Z", "completed_at": "2026-12-14T10:08:30Z",
+                 "dispatch_id": "ctx_agy"},
+            ]
+            workers = [
+                {"dispatchId": "ctx_cx", "taskId": "task_w_cx", "runId": "run_demo",
+                 "agentTerminalHandle": "term_w_cx", "dispatchStatus": "completed", "workerState": "succeeded",
+                 "resource": {"worktreeId": f"repo::{base}/demo-cx"},
+                 "projection": {"provider": {"id": genai.PROVEEDOR_CODEX, "model": "gpt-6.3-astra"}, "outcome": "succeeded"}},
+                {"dispatchId": "ctx_agy", "taskId": "task_w_agy", "runId": "run_demo",
+                 "agentTerminalHandle": "term_w_agy", "dispatchStatus": "completed", "workerState": "succeeded",
+                 "resource": {"worktreeId": f"repo::{base}/demo-agy"},
+                 "projection": {"provider": {"id": "antigravity", "model": "gemini-4-hydrogen-high"}, "outcome": "succeeded"}},
+            ]
+            repo_worktrees = {str((base).resolve()), str((base / "demo").resolve()),
+                              str((base / "demo-cx").resolve()), str((base / "demo-agy").resolve())}
+
+            res = medidas.medir_run(
+                "run_demo",
+                mensajes_globales=mensajes,
+                tasks=tasks,
+                workers=workers,
+                otel_dir=otel_dir,
+                repo_worktrees=repo_worktrees,
+                root_path=base,
+            )
+
+            tareas_by_id = {t["id"]: t for t in res["tareas"]}
+            # Worker Codex: 400 nueva, 600 cache, 200 salida; costo estimado con descuento de caché:
+            # (400 * 8.0 + 600 * 0.4 + 200 * 40.0) / 1e6 = (3200 + 240 + 8000)/1e6 = 0.01144
+            t_cx = tareas_by_id["task_w_cx"]
+            self.assertEqual(t_cx["tokens"], {"entrada_nueva": 400, "cache_leida": 600, "salida": 200})
+            self.assertAlmostEqual(t_cx["costo_usd"], 0.01144)
+            self.assertEqual(t_cx["costo_rotulo"], "estimación")
+            self.assertEqual(t_cx["tipo"], "construccion")
+
+            # Worker Antigravity: sin telemetría -> None (nunca 0) + motivo
+            t_agy = tareas_by_id["task_w_agy"]
+            self.assertIsNone(t_agy["tokens"]["entrada_nueva"])
+            self.assertIsNone(t_agy["tokens"]["cache_leida"])
+            self.assertIsNone(t_agy["tokens"]["salida"])
+            self.assertEqual(t_agy["sin_datos_motivo"], "sin telemetría")
+            self.assertEqual(t_agy["tipo"], "concilio")
+            self.assertTrue(res["cobertura"]["total_parcial"])
+
+            # Sin tarea por rol: orquestador, consulta, sin atribuir
+            st = res["sin_tarea"]
+            self.assertEqual(st["orquestador"]["tokens"], {"entrada_nueva": 100, "cache_leida": 400, "salida": 50})
+            self.assertEqual(st["orquestador"]["costo_rotulo"], "estimación")
+            self.assertEqual(st["consulta"]["tokens"], {"entrada_nueva": 300, "cache_leida": 700, "salida": 90})
+            self.assertEqual(st["sin_atribuir"]["tokens"], {"entrada_nueva": 200, "cache_leida": 50, "salida": 30})
+
+    def test_req3_req5_particion_con_logs_y_metricas_mismo_consumo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+
+            def _ev_claude_log(ts, term, wt, inp, cache, out):
+                return json.dumps({
+                    "recibido": ts, "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": term, "orca.worktree.id": wt},
+                    "nombre": "claude_code.api_request", "inicio": ts,
+                    "atributos": {"session.id": f"s_{term}", "model": "claude-opus-5-5",
+                                  "input_tokens": inp, "cache_read_tokens": cache, "output_tokens": out, "cost_usd": 0.01},
+                })
+
+            def _ev_claude_metrics(ts, term, wt, inp, cache, out):
+                return [
+                    json.dumps({
+                        "recibido": ts, "senal": "metrics", "servicio": "claude-code",
+                        "recurso": {"service.name": "claude-code", "orca.terminal.handle": term, "orca.worktree.id": wt},
+                        "nombre": "claude_code.token.usage", "inicio": ts,
+                        "atributos": {"session.id": f"s_{term}", "model": "claude-opus-5-5", "type": "input"},
+                        "valor": inp,
+                    }),
+                    json.dumps({
+                        "recibido": ts, "senal": "metrics", "servicio": "claude-code",
+                        "recurso": {"service.name": "claude-code", "orca.terminal.handle": term, "orca.worktree.id": wt},
+                        "nombre": "claude_code.token.usage", "inicio": ts,
+                        "atributos": {"session.id": f"s_{term}", "model": "claude-opus-5-5", "type": "cacheRead"},
+                        "valor": cache,
+                    }),
+                    json.dumps({
+                        "recibido": ts, "senal": "metrics", "servicio": "claude-code",
+                        "recurso": {"service.name": "claude-code", "orca.terminal.handle": term, "orca.worktree.id": wt},
+                        "nombre": "claude_code.token.usage", "inicio": ts,
+                        "atributos": {"session.id": f"s_{term}", "model": "claude-opus-5-5", "type": "output"},
+                        "valor": out,
+                    }),
+                ]
+
+            wt_demo = f"repo::{base}/demo"
+            wt_otro_repo = "repo::/otro/repo"
+            lineas = [
+                # Worker de tarea (logs + metrics del mismo consumo -> solo cuenta 1 vez: 100 nueva, 400 cache, 50 out)
+                _ev_claude_log("2026-12-14T10:05:10Z", "term_w1", wt_demo, 100, 400, 50),
+                *_ev_claude_metrics("2026-12-14T10:05:11Z", "term_w1", wt_demo, 100, 400, 50),
+                # Orquestador compartido: en run_demo [10:00..10:06) -> (200, 800, 60) + metrics duplicada
+                _ev_claude_log("2026-12-14T10:01:00Z", "term_orq_shared", wt_demo, 200, 800, 60),
+                *_ev_claude_metrics("2026-12-14T10:01:01Z", "term_orq_shared", wt_demo, 200, 800, 60),
+                # Misma terminal de orquestador en run_otro [10:06..10:20] -> ajeno respecto a run_demo: (300, 900, 70)
+                _ev_claude_log("2026-12-14T10:08:00Z", "term_orq_shared", f"repo::{base}/otro", 300, 900, 70),
+                # Supervisor actual (archivo terminal) + supervisor anterior (respondió pregunta): (40, 100, 10) + (50, 200, 20)
+                _ev_claude_log("2026-12-14T10:02:00Z", "term_sup_now", f"repo::{base}", 40, 100, 10),
+                *_ev_claude_metrics("2026-12-14T10:02:01Z", "term_sup_now", f"repo::{base}", 40, 100, 10),
+                _ev_claude_log("2026-12-14T10:03:00Z", "term_sup_prev", f"repo::{base}", 50, 200, 20),
+                # Sesión sin respuestas ni alta -> sin atribuir (60, 150, 15)
+                _ev_claude_log("2026-12-14T10:04:00Z", "term_muda", f"repo::{base}", 60, 150, 15),
+                # Otro repo -> ajenos (70, 300, 25)
+                _ev_claude_log("2026-12-14T10:04:30Z", "term_externo", wt_otro_repo, 70, 300, 25),
+            ]
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join(lineas) + "\n", encoding="utf-8")
+
+            mensajes = [
+                _msg("msg_alta_demo", "alta: intent/demo/intent.md",
+                     f"proyecto: {base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                     from_handle="term_orq_shared", created_at="2026-12-14T10:00:00Z", run_id="run_demo"),
+                _msg("msg_q", "pregunta: ¿Ok?", "opciones: a) sí · b) no",
+                     from_handle="term_orq_shared", created_at="2026-12-14T10:02:30Z", run_id="run_demo"),
+                _msg("msg_re_sup", "Re: ¿Ok?", "a", from_handle="term_sup_prev", to_handle="run:run_demo",
+                     thread_id="msg_q", created_at="2026-12-14T10:03:10Z", run_id="run_demo"),
+                _msg("msg_cierre_demo", "cierre: intent/demo/intent.md", "resultado: terminado · abc123",
+                     from_handle="term_orq_shared", created_at="2026-12-14T10:06:00Z", run_id="run_demo"),
+                _msg("msg_alta_otro", "alta: intent/otro/intent.md",
+                     f"proyecto: {base}/otro · rama: feat/otro · run: run_otro · perfil: claude-personal",
+                     from_handle="term_orq_shared", created_at="2026-12-14T10:06:30Z", run_id="run_otro"),
+            ]
+            tasks_por_run = {
+                "run_demo": [
+                    {"id": "t_p1", "run_id": "run_demo", "parent_id": None, "task_title": "paso 1: x",
+                     "status": "completed", "result": "aceptado: t_w1 · abc",
+                     "created_at": "2026-12-14T10:05:00Z", "completed_at": "2026-12-14T10:05:30Z"},
+                    {"id": "t_w1", "run_id": "run_demo", "parent_id": "t_p1", "task_title": "impl paso 1",
+                     "status": "completed", "created_at": "2026-12-14T10:05:05Z", "completed_at": "2026-12-14T10:05:25Z",
+                     "dispatch_id": "ctx_w1"},
+                ],
+                "run_otro": [],
+            }
+            workers_por_run = {
+                "run_demo": [
+                    {"dispatchId": "ctx_w1", "taskId": "t_w1", "runId": "run_demo",
+                     "agentTerminalHandle": "term_w1", "dispatchStatus": "completed", "workerState": "succeeded",
+                     "resource": {"worktreeId": wt_demo},
+                     "projection": {"provider": {"id": genai.PROVEEDOR_CLAUDE_CODE, "model": "claude-opus-5-5"}, "outcome": "succeeded"}},
+                ],
+                "run_otro": [],
+            }
+            repo_worktrees = {str(base.resolve()), str((base / "demo").resolve()), str((base / "otro").resolve())}
+
+            res = medidas.medir_run(
+                "run_demo",
+                mensajes_globales=mensajes,
+                tasks=tasks_por_run["run_demo"],
+                workers=workers_por_run["run_demo"],
+                tasks_por_run=tasks_por_run,
+                workers_por_run=workers_por_run,
+                otel_dir=otel_dir,
+                repo_worktrees=repo_worktrees,
+                root_path=base,
+                sup_terminal="term_sup_now",
+            )
+
+            part = res["particion"]
+            # Valores conocidos sin duplicar logs + metrics:
+            # tareas: (100, 400, 50)
+            # sin_tarea: orq(200, 800, 60) + sin_atribuir(60, 150, 15) = (260, 950, 75)
+            # supervisor: (40+50, 100+200, 10+20) = (90, 300, 30)
+            # ajenos: run_otro(300, 900, 70) + otro_repo(70, 300, 25) = (370, 1200, 95)
+            # total: (820, 2850, 250)
+            self.assertEqual(part["tareas"], {"entrada_nueva": 100, "cache_leida": 400, "salida": 50})
+            self.assertEqual(part["sin_tarea"], {"entrada_nueva": 260, "cache_leida": 950, "salida": 75})
+            self.assertEqual(part["supervisor"], {"entrada_nueva": 90, "cache_leida": 300, "salida": 30})
+            self.assertEqual(part["ajenos"], {"entrada_nueva": 370, "cache_leida": 1200, "salida": 95})
+            self.assertEqual(part["total"], {"entrada_nueva": 820, "cache_leida": 2850, "salida": 250})
+            for k in ("entrada_nueva", "cache_leida", "salida"):
+                self.assertEqual(
+                    part["tareas"][k] + part["sin_tarea"][k] + part["supervisor"][k] + part["ajenos"][k],
+                    part["total"][k],
+                )
+
+    def test_req4_vueltas_por_estructura(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+
+            def _ev_cx(ts, term, inp, out):
+                return json.dumps({
+                    "recibido": ts, "senal": "logs", "servicio": "codex_cli_rs",
+                    "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": term},
+                    "nombre": "codex.sse_event", "inicio": ts,
+                    "atributos": {"conversation.id": f"c_{term}", "model": "gpt-6.2-sol",
+                                  "input_token_count": inp, "output_token_count": out},
+                })
+
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+                # Paso 1 aceptado con worker parado y relanzado -> NO es vuelta
+                _ev_cx("2026-12-14T10:01:00Z", "t_p1_stop", 100, 10),
+                _ev_cx("2026-12-14T10:02:00Z", "t_p1_ok", 200, 20),
+                # Paso 2 aceptado con 2 arreglos, uno relanzado (2 dispatches) -> 2 vueltas
+                _ev_cx("2026-12-14T10:03:00Z", "t_p2_arr1", 300, 30),
+                _ev_cx("2026-12-14T10:04:00Z", "t_p2_arr2_d1", 400, 40),
+                _ev_cx("2026-12-14T10:05:00Z", "t_p2_arr2_d2", 500, 50),
+                # Paso 3 NO aceptado con worker parado/relanzado -> 1 vuelta
+                _ev_cx("2026-12-14T10:06:00Z", "t_p3_d1", 600, 60),
+                _ev_cx("2026-12-14T10:07:00Z", "t_p3_d2", 700, 70),
+                # Prueba final 1 fallida por body + su arreglo hijo -> 1 vuelta con suma de ambos
+                _ev_cx("2026-12-14T10:08:00Z", "t_pf1", 800, 80),
+                _ev_cx("2026-12-14T10:09:00Z", "t_pf1_arr", 900, 90),
+                # Prueba final 2 aprobada -> NO es vuelta
+                _ev_cx("2026-12-14T10:10:00Z", "t_pf2", 150, 15),
+                # Arreglo sin padre -> aparte
+                _ev_cx("2026-12-14T10:11:00Z", "t_arr_raiz", 250, 25),
+            ]) + "\n", encoding="utf-8")
+
+            mensajes = [
+                _msg("msg_alta", "alta: intent/demo/intent.md",
+                     f"proyecto: {base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                     created_at="2026-12-14T10:00:00Z"),
+            ]
+            tasks = [
+                {"id": "p1", "run_id": "run_demo", "parent_id": None, "task_title": "paso 1: uno",
+                 "status": "completed", "result": "aceptado: p1_c · abc",
+                 "created_at": "2026-12-14T10:00:30Z", "completed_at": "2026-12-14T10:02:30Z"},
+                {"id": "p1_c", "run_id": "run_demo", "parent_id": "p1", "task_title": "worker uno",
+                 "status": "completed", "created_at": "2026-12-14T10:00:40Z", "completed_at": "2026-12-14T10:02:20Z",
+                 "dispatch_id": "d_p1_2"},
+                {"id": "p2", "run_id": "run_demo", "parent_id": None, "task_title": "paso 2: dos",
+                 "status": "completed", "result": "aceptado: p2_arr2 · def",
+                 "created_at": "2026-12-14T10:02:40Z", "completed_at": "2026-12-14T10:05:30Z"},
+                {"id": "p2_arr1", "run_id": "run_demo", "parent_id": "p2", "task_title": "arreglo paso 2: lint",
+                 "status": "completed", "created_at": "2026-12-14T10:02:50Z", "completed_at": "2026-12-14T10:03:20Z",
+                 "dispatch_id": "d_p2_a1"},
+                {"id": "p2_arr2", "run_id": "run_demo", "parent_id": "p2", "task_title": "arreglo paso 2: tests",
+                 "status": "completed", "created_at": "2026-12-14T10:03:30Z", "completed_at": "2026-12-14T10:05:20Z",
+                 "dispatch_id": "d_p2_a2_2"},
+                {"id": "p3", "run_id": "run_demo", "parent_id": None, "task_title": "paso 3: tres",
+                 "status": "in_progress", "result": None,
+                 "created_at": "2026-12-14T10:05:40Z", "completed_at": None},
+                {"id": "p3_c", "run_id": "run_demo", "parent_id": "p3", "task_title": "hija sin nombre arreglo",
+                 "status": "in_progress", "created_at": "2026-12-14T10:05:50Z", "completed_at": None,
+                 "dispatch_id": "d_p3_2"},
+                {"id": "pf1", "run_id": "run_demo", "parent_id": None, "task_title": "prueba final",
+                 "status": "completed",
+                 "result": json.dumps({"body": "prueba final: falla · commit abc123\n- pytest -> exit 1"}),
+                 "created_at": "2026-12-14T10:07:30Z", "completed_at": "2026-12-14T10:08:30Z",
+                 "dispatch_id": "d_pf1"},
+                {"id": "pf1_arr", "run_id": "run_demo", "parent_id": "pf1", "task_title": "arreglo prueba final: fix",
+                 "status": "completed", "created_at": "2026-12-14T10:08:40Z", "completed_at": "2026-12-14T10:09:30Z",
+                 "dispatch_id": "d_pf1_arr"},
+                {"id": "pf2", "run_id": "run_demo", "parent_id": None, "task_title": "prueba final",
+                 "status": "completed",
+                 "result": json.dumps({"body": "prueba final: aprueba · commit def456\n- pytest -> exit 0"}),
+                 "created_at": "2026-12-14T10:09:40Z", "completed_at": "2026-12-14T10:10:30Z",
+                 "dispatch_id": "d_pf2"},
+                {"id": "arr_raiz", "run_id": "run_demo", "parent_id": None, "task_title": "arreglo: suelto",
+                 "status": "completed", "created_at": "2026-12-14T10:10:40Z", "completed_at": "2026-12-14T10:11:30Z",
+                 "dispatch_id": "d_arr_raiz"},
+            ]
+            workers = [
+                {"dispatchId": "d_p1_1", "taskId": "p1_c", "runId": "run_demo", "agentTerminalHandle": "t_p1_stop",
+                 "dispatchStatus": "failed", "workerState": "stopped", "projection": {"outcome": "stopped"}},
+                {"dispatchId": "d_p1_2", "taskId": "p1_c", "runId": "run_demo", "agentTerminalHandle": "t_p1_ok",
+                 "dispatchStatus": "completed", "workerState": "succeeded", "projection": {"outcome": "succeeded"}},
+                {"dispatchId": "d_p2_a1", "taskId": "p2_arr1", "runId": "run_demo", "agentTerminalHandle": "t_p2_arr1",
+                 "dispatchStatus": "completed", "workerState": "succeeded", "projection": {"outcome": "succeeded"}},
+                {"dispatchId": "d_p2_a2_1", "taskId": "p2_arr2", "runId": "run_demo", "agentTerminalHandle": "t_p2_arr2_d1",
+                 "dispatchStatus": "failed", "workerState": "stopped", "projection": {"outcome": "stopped"}},
+                {"dispatchId": "d_p2_a2_2", "taskId": "p2_arr2", "runId": "run_demo", "agentTerminalHandle": "t_p2_arr2_d2",
+                 "dispatchStatus": "completed", "workerState": "succeeded", "projection": {"outcome": "succeeded"}},
+                {"dispatchId": "d_p3_1", "taskId": "p3_c", "runId": "run_demo", "agentTerminalHandle": "t_p3_d1",
+                 "dispatchStatus": "failed", "workerState": "stopped", "projection": {"outcome": "stopped"}},
+                {"dispatchId": "d_p3_2", "taskId": "p3_c", "runId": "run_demo", "agentTerminalHandle": "t_p3_d2",
+                 "dispatchStatus": "dispatched", "workerState": "working", "projection": {"outcome": "in_progress"}},
+                {"dispatchId": "d_pf1", "taskId": "pf1", "runId": "run_demo", "agentTerminalHandle": "t_pf1",
+                 "dispatchStatus": "completed", "workerState": "succeeded", "projection": {"outcome": "succeeded"}},
+                {"dispatchId": "d_pf1_arr", "taskId": "pf1_arr", "runId": "run_demo", "agentTerminalHandle": "t_pf1_arr",
+                 "dispatchStatus": "completed", "workerState": "succeeded", "projection": {"outcome": "succeeded"}},
+                {"dispatchId": "d_pf2", "taskId": "pf2", "runId": "run_demo", "agentTerminalHandle": "t_pf2",
+                 "dispatchStatus": "completed", "workerState": "succeeded", "projection": {"outcome": "succeeded"}},
+                {"dispatchId": "d_arr_raiz", "taskId": "arr_raiz", "runId": "run_demo", "agentTerminalHandle": "t_arr_raiz",
+                 "dispatchStatus": "completed", "workerState": "succeeded", "projection": {"outcome": "succeeded"}},
+            ]
+
+            res = medidas.medir_run(
+                "run_demo",
+                mensajes_globales=mensajes,
+                tasks=tasks,
+                workers=workers,
+                otel_dir=otel_dir,
+                repo_worktrees={str(base.resolve())},
+                root_path=base,
+            )
+
+            vueltas = res["vueltas"]
+            # Vueltas: p2_arr1 (300), p2_arr2 (400+500=900), p3_c (600+700=1300), pf1+pf1_arr (800+900=1700)
+            # + arreglos_sin_padre: arr_raiz (250)
+            vueltas_ids = {v["id"] for v in vueltas["items"]}
+            self.assertEqual(vueltas_ids, {"p2_arr1", "p2_arr2", "p3_c", "pf1"})
+            self.assertEqual(vueltas["cantidad"], 4)
+            by_id = {v["id"]: v for v in vueltas["items"]}
+            self.assertEqual(by_id["p2_arr2"]["tokens"]["entrada_nueva"], 900)
+            self.assertEqual(by_id["p3_c"]["tokens"]["entrada_nueva"], 1300)
+            self.assertEqual(by_id["pf1"]["tokens"]["entrada_nueva"], 1700)
+            self.assertEqual(len(vueltas["arreglos_sin_padre"]), 1)
+            self.assertEqual(vueltas["arreglos_sin_padre"][0]["id"], "arr_raiz")
+            self.assertEqual(vueltas["arreglos_sin_padre"][0]["tokens"]["entrada_nueva"], 250)
+            self.assertEqual(vueltas["total_vueltas_con_sin_padre"], 5)
+            # Suma tokens vueltas: 300 + 900 + 1300 + 1700 + 250 = 4450
+            self.assertEqual(vueltas["tokens"]["entrada_nueva"], 4450)
+
+    def test_req5_req6_resumen_rango_runs_mismo_intent_supervisor_y_run_not_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+                json.dumps({
+                    "recibido": "2026-12-14T10:01:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq_a"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:01:00Z",
+                    "atributos": {"session.id": "sa", "model": "claude-opus-5-5",
+                                  "input_tokens": 100, "cache_read_tokens": 200, "output_tokens": 30, "cost_usd": 0.01},
+                }),
+                json.dumps({
+                    "recibido": "2026-12-14T11:01:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_sup"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T11:01:00Z",
+                    "atributos": {"session.id": "ss", "model": "claude-opus-5-5",
+                                  "input_tokens": 50, "cache_read_tokens": 100, "output_tokens": 20, "cost_usd": 0.005},
+                }),
+                json.dumps({
+                    "recibido": "2026-12-14T12:01:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_sup_silenciosa"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T12:01:00Z",
+                    "atributos": {"session.id": "ss2", "model": "claude-opus-5-5",
+                                  "input_tokens": 25, "cache_read_tokens": 75, "output_tokens": 10, "cost_usd": 0.002},
+                }),
+            ]) + "\n", encoding="utf-8")
+
+            mensajes = [
+                # Run A (primera alta 2026-12-14, segunda alta traspaso 2026-12-16 fuera de rango)
+                _msg("m_a1", "alta: intent/demo/intent.md",
+                     f"proyecto: {base}/demo · rama: feat/demo · run: run_a · perfil: claude-personal",
+                     from_handle="term_orq_a", created_at="2026-12-14T10:00:00Z", run_id="run_a"),
+                _msg("m_a2", "alta: intent/demo/intent.md",
+                     f"proyecto: {base}/demo · rama: feat/demo · run: run_a · perfil: claude-personal",
+                     from_handle="term_orq_a2", created_at="2026-12-16T10:00:00Z", run_id="run_a"),
+                _msg("m_qa", "pregunta: ¿A?", "opciones: a) sí · b) no", from_handle="term_orq_a",
+                     created_at="2026-12-14T10:02:00Z", run_id="run_a"),
+                _msg("m_da", "decisión: m_qa", "a) sí", from_handle="term_orq_a",
+                     created_at="2026-12-14T10:05:00Z", run_id="run_a"),
+                _msg("m_ca", "cierre: intent/demo/intent.md", "resultado: terminado · abc",
+                     from_handle="term_orq_a2", created_at="2026-12-16T11:00:00Z", run_id="run_a"),
+                # Run B (comparte el mismo intent/demo/intent.md, abierto, run_not_found en Orca)
+                _msg("m_b1", "alta: intent/demo/intent.md",
+                     f"proyecto: {base}/demo2 · rama: feat/demo-2 · run: run_b · perfil: claude-personal",
+                     from_handle="term_orq_b", created_at="2026-12-15T09:00:00Z", run_id="run_b"),
+                # Run C (alta anterior al colector, 2026-12-10 -> fuera del rango 14..15)
+                _msg("m_c1", "alta: intent/viejo/intent.md",
+                     f"proyecto: {base}/viejo · rama: feat/viejo · run: run_c · perfil: claude-personal",
+                     from_handle="term_orq_c", created_at="2026-12-10T09:00:00Z", run_id="run_c"),
+            ]
+            tasks_por_run = {"run_a": [], "run_b": None, "run_c": None}
+            workers_por_run = {"run_a": [], "run_b": None, "run_c": None}
+
+            res = medidas.medir_rango(
+                desde=datetime(2026, 12, 14, 0, 0, 0, tzinfo=timezone.utc),
+                hasta=datetime(2026, 12, 15, 23, 59, 59, tzinfo=timezone.utc),
+                mensajes_globales=mensajes,
+                tasks_por_run=tasks_por_run,
+                workers_por_run=workers_por_run,
+                otel_dir=otel_dir,
+                repo_worktrees={str(base.resolve())},
+                root_path=base,
+                sup_terminal="term_sup",
+            )
+            filas = {r["run_id"]: r for r in res["runs"]}
+            self.assertEqual(set(filas.keys()), {"run_a", "run_b"})
+            self.assertEqual(filas["run_a"]["estado"], "terminado")
+            self.assertEqual(filas["run_a"]["mayor_espera_s"], 3 * 60)
+            self.assertEqual(filas["run_a"]["respuestas_pestana"], 1)
+            self.assertEqual(filas["run_a"]["tokens"]["entrada_nueva"], 100)
+
+            self.assertEqual(filas["run_b"]["estado"], "abierto")
+            self.assertIn("run_not_found", filas["run_b"]["cobertura"]["motivos"])
+            self.assertIsNone(filas["run_b"]["tokens"]["entrada_nueva"])
+
+            self.assertEqual(res["supervisor"]["tokens"], {"entrada_nueva": 50, "cache_leida": 100, "salida": 20})
+            self.assertEqual(res["sin_atribuir"]["tokens"], {"entrada_nueva": 25, "cache_leida": 75, "salida": 10})
+
+            # Run C anterior al colector (2026-12-10 vs colector 2026-12-14)
+            res_viejo = medidas.medir_run(
+                "run_c",
+                mensajes_globales=mensajes,
+                tasks=None,
+                workers=None,
+                tasks_por_run=tasks_por_run,
+                workers_por_run=workers_por_run,
+                otel_dir=otel_dir,
+                repo_worktrees={str(base.resolve())},
+                root_path=base,
+            )
+            self.assertIn("anterior al colector", res_viejo["cobertura"]["motivos"])
+            self.assertIn("run_not_found", res_viejo["cobertura"]["motivos"])
+
+    def test_fixtures_reales_y_errores_controlados(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo_str = str(base)
+            inbox = json.loads((FIXTURES / "inbox.json").read_text(encoding="utf-8").replace("$REPO", repo_str))
+            tasks = json.loads((FIXTURES / "task-list-run_demo.json").read_text(encoding="utf-8").replace("$REPO", repo_str))
+            workers = json.loads((FIXTURES / "worker-list-run_demo.json").read_text(encoding="utf-8").replace("$REPO", repo_str))
+            terminals = json.loads((FIXTURES / "terminal-list.json").read_text(encoding="utf-8").replace("$REPO", repo_str))
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text(
+                (FIXTURES / "2026-12-14.jsonl").read_text(encoding="utf-8").replace("$REPO", repo_str),
+                encoding="utf-8",
+            )
+
+            res = medidas.medir_run(
+                "run_demo",
+                mensajes_globales=inbox["result"]["messages"],
+                tasks=tasks["result"]["tasks"],
+                workers=workers["result"]["workers"],
+                otel_dir=otel_dir,
+                repo_worktrees={str(base.resolve()), str((base / "demo").resolve()), str((base / "demo-w1").resolve())},
+                root_path=base,
+                sup_terminal="term_sup",
+                supervisor_run="run_sup",
+                terminals_list=terminals["result"]["terminals"],
+            )
+            self.assertEqual(res["estado"], "terminado")
+            self.assertEqual(res["mayor_espera_s"], 120)
+            self.assertEqual(res["preguntas"]["por_canal"]["canal sin datos"], 1)
+            self.assertEqual(res["vueltas"]["cantidad"], 0)
+            self.assertEqual(res["sin_tarea"]["orquestador"]["tokens"],
+                             {"entrada_nueva": 530, "cache_leida": 400, "salida": 235})
+            self.assertEqual(res["sin_tarea"]["sin_atribuir"]["tokens"],
+                             {"entrada_nueva": 300, "cache_leida": 0, "salida": 45})
+            self.assertEqual(res["particion"]["supervisor"],
+                             {"entrada_nueva": 60, "cache_leida": 0, "salida": 20})
+            self.assertEqual(res["costo_rotulo"], "estimación")
+            self.assertTrue(res["cobertura"]["total_parcial"])
+
+            with self.assertRaises(medidas.MedidasError) as ctx:
+                medidas.medir_run(
+                    "run_inexistente",
+                    mensajes_globales=inbox["result"]["messages"],
+                    tasks=[],
+                    workers=[],
+                    otel_dir=otel_dir,
+                )
+            self.assertEqual(ctx.exception.code, "run_not_found")
+
+            # Directorio pasado como registro -> MedidasError sin tragar OSError
+            with self.assertRaises(medidas.MedidasError) as ctx_reg:
+                medidas.leer_registro_respuestas(otel_dir)
+            self.assertEqual(ctx_reg.exception.code, "registry_read_failed")
+
+    def test_cadena_reemplaza_abierta_y_modelo_sin_tarifa(self):
+        ahora = datetime(2026, 12, 14, 10, 30, 0, tzinfo=timezone.utc)
+        mensajes = [
+            _msg("msg_q1", "pregunta: ¿1?", "opciones: a) sí · b) no", created_at="2026-12-14T10:00:00Z"),
+            _msg("msg_q2", "pregunta: ¿2? (reemplaza a msg_q1)", "opciones: a) sí · b) no", created_at="2026-12-14T10:10:00Z"),
+        ]
+        res = medidas.analizar_preguntas(mensajes, ahora=ahora)
+        por_id = {q["id"]: q for q in res["preguntas"]}
+        self.assertEqual(por_id["msg_q1"]["estado"], "reemplazada")
+        self.assertEqual(por_id["msg_q1"]["espera_s"], 30 * 60)
+        self.assertEqual(por_id["msg_q2"]["estado"], "abierta")
+        self.assertEqual(por_id["msg_q2"]["espera_s"], 20 * 60)
+        self.assertEqual(res["respuestas_denis"], 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text(json.dumps({
+                "recibido": "2026-12-14T10:01:00Z", "senal": "logs", "servicio": "codex_cli_rs",
+                "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_orq_1"},
+                "nombre": "codex.sse_event", "inicio": "2026-12-14T10:01:00Z",
+                "atributos": {"conversation.id": "c1", "model": "gpt-desconocido",
+                              "input_token_count": 100, "output_token_count": 20},
+            }) + "\n", encoding="utf-8")
+            alta = [_msg("m_alta", "alta: intent/demo/intent.md",
+                         f"proyecto: {base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                         from_handle="term_orq_1", created_at="2026-12-14T10:00:00Z")]
+            r_unk = medidas.medir_run("run_demo", mensajes_globales=alta, tasks=[], workers=[],
+                                      otel_dir=otel_dir, root_path=base)
+            self.assertIsNone(r_unk["costo_usd"])
+            self.assertIsNone(r_unk["costo_rotulo"])
+            self.assertEqual(r_unk["sin_tarea"]["orquestador"]["sin_tarifa_modelos"], ["gpt-desconocido"])
+
+
+if __name__ == "__main__":
+    unittest.main()
