@@ -555,6 +555,20 @@ def _runs_para_slug(slug, runs_info, project_name):
     return [rid for _, _, rid in coincidencias]
 
 
+def _ventana_run(run_id, runs_info, ahora):
+    """Calcula [t_min, t_max] desde la primera alta del run hasta su cierre o ahora."""
+    primera_msg = runs_info["primera_alta"][run_id][0]
+    t_min, _ = medidas.parsear_fecha(primera_msg.get("created_at"))
+    cierre_msg = runs_info["cierres"].get(run_id)
+    if cierre_msg is not None:
+        t_max, _ = medidas.parsear_fecha(cierre_msg.get("created_at"))
+        if t_max is None:
+            t_max = ahora
+    else:
+        t_max = ahora
+    return t_min, t_max
+
+
 def main(argv=None):
     logging.basicConfig(format="%(message)s", level=logging.INFO)
     parser = _MetricasParser(
@@ -591,10 +605,13 @@ def main(argv=None):
             run_ids = _runs_para_slug(slug, orca["runs_info"], repo["root"].name)
             reportes = []
             for run_id in run_ids:
+                t_min, t_max = _ventana_run(run_id, orca["runs_info"], ahora)
                 rep = medidas.medir_run(
                     run_id,
                     tasks=orca["tasks_por_run"].get(run_id),
                     workers=orca["workers_por_run"].get(run_id),
+                    t_min=t_min,
+                    t_max=t_max,
                     **comun_kwargs,
                 )
                 _enriquecer_agentes_tareas(rep, orca["workers_por_run"].get(run_id))

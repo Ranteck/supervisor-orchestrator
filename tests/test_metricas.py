@@ -557,6 +557,161 @@ class MetricasTest(unittest.TestCase):
         self.assertEqual(ev_reg_err["code"], "registry_read_failed")
         self.assertTrue(ev_reg_err["operation"])
 
+    def test_slug_acota_telemetria_a_ventana_de_cada_run(self):
+        mensajes = [
+            # Run 1 (cerrado el 2026-12-10 10:00..11:00)
+            _msg("m_v1_alta", "alta: intent/ventana/intent.md",
+                 f"proyecto: {self.repo}/v1 · rama: feat/v1 · run: run_v1 · perfil: claude-personal",
+                 from_handle="term_orq_v1", created_at="2026-12-10T10:00:00Z", run_id="run_v1"),
+            _msg("m_v1_cierre", "cierre: intent/ventana/intent.md", "resultado: terminado · aaa111",
+                 from_handle="term_orq_v1", created_at="2026-12-10T11:00:00Z", run_id="run_v1"),
+            # Run 2 (cerrado el 2026-12-12 14:00..15:00)
+            _msg("m_v2_alta", "alta: intent/ventana/intent.md",
+                 f"proyecto: {self.repo}/v2 · rama: feat/v2 · run: run_v2 · perfil: claude-personal",
+                 from_handle="term_orq_v2", created_at="2026-12-12T14:00:00Z", run_id="run_v2"),
+            _msg("m_v2_cierre", "cierre: intent/ventana/intent.md", "resultado: terminado · bbb222",
+                 from_handle="term_orq_v2", created_at="2026-12-12T15:00:00Z", run_id="run_v2"),
+        ]
+        (self.fix_dir / "inbox.json").write_text(json.dumps({
+            "id": "fix-inbox", "ok": True, "result": {"messages": mensajes},
+        }), encoding="utf-8")
+
+        (self.fix_dir / "task-list-run_v1.json").write_text(json.dumps({
+            "id": "t1", "ok": True, "result": {"tasks": [
+                {"id": "t_v1", "run_id": "run_v1", "parent_id": None, "task_title": "impl v1",
+                 "status": "completed", "dispatch_id": "ctx_v1", "created_at": "2026-12-10T10:10:00Z"},
+            ]},
+        }), encoding="utf-8")
+        (self.fix_dir / "worker-list-run_v1.json").write_text(json.dumps({
+            "id": "w1", "ok": True, "result": {
+                "workers": [
+                    {"dispatchId": "ctx_v1", "taskId": "t_v1", "runId": "run_v1",
+                     "agentTerminalHandle": "term_w_v1", "dispatchStatus": "completed", "workerState": "succeeded",
+                     "resource": {"worktreeId": f"repo::{self.repo}/v1"},
+                     "projection": {"provider": {"id": genai.PROVEEDOR_CLAUDE_CODE, "model": "claude-opus-5-5"}, "outcome": "succeeded"}},
+                ],
+                "page": {"limit": 100, "total": 1, "hasMore": False, "nextCursor": None},
+            },
+        }), encoding="utf-8")
+
+        (self.fix_dir / "task-list-run_v2.json").write_text(json.dumps({
+            "id": "t2", "ok": True, "result": {"tasks": [
+                {"id": "t_v2", "run_id": "run_v2", "parent_id": None, "task_title": "impl v2",
+                 "status": "completed", "dispatch_id": "ctx_v2", "created_at": "2026-12-12T14:10:00Z"},
+            ]},
+        }), encoding="utf-8")
+        (self.fix_dir / "worker-list-run_v2.json").write_text(json.dumps({
+            "id": "w2", "ok": True, "result": {
+                "workers": [
+                    {"dispatchId": "ctx_v2", "taskId": "t_v2", "runId": "run_v2",
+                     "agentTerminalHandle": "term_w_v2", "dispatchStatus": "completed", "workerState": "succeeded",
+                     "resource": {"worktreeId": f"repo::{self.repo}/v2"},
+                     "projection": {"provider": {"id": genai.PROVEEDOR_CLAUDE_CODE, "model": "claude-opus-5-5"}, "outcome": "succeeded"}},
+                ],
+                "page": {"limit": 100, "total": 1, "hasMore": False, "nextCursor": None},
+            },
+        }), encoding="utf-8")
+
+        # Limpiar 2026-12-14.jsonl del setUp y crear varios días alrededor de ambos runs.
+        (self.otel_dir / "2026-12-14.jsonl").unlink()
+        (self.otel_dir / "2026-12-09.jsonl").write_text("\n".join([
+            _claude_log("2026-12-09T12:00:00Z", "term_w_v1", self.repo / "v1", session_id="s_fuera_1", inp=900, cache=0, out=90),
+            _claude_log("2026-12-09T12:05:00Z", "term_suelta_fuera", self.repo, session_id="s_sa_09", inp=500, cache=0, out=50),
+        ]) + "\n", encoding="utf-8")
+        (self.otel_dir / "2026-12-10.jsonl").write_text("\n".join([
+            # Mismo día que run_v1, pero fuera de [10:00, 11:00]
+            _claude_log("2026-12-10T09:30:00Z", "term_suelta_antes", self.repo, session_id="s_sa_antes", inp=300, cache=0, out=30),
+            _claude_log("2026-12-10T11:30:00Z", "term_orq_v1", self.repo / "v1", session_id="s_orq_desp", inp=400, cache=0, out=40),
+            # Dentro de la ventana de run_v1
+            _claude_log("2026-12-10T10:15:00Z", "term_orq_v1", self.repo / "v1", session_id="s_orq_v1", inp=100, cache=200, out=10, cost=0.01),
+            _claude_log("2026-12-10T10:20:00Z", "term_w_v1", self.repo / "v1", session_id="s_w_v1", inp=150, cache=300, out=20, cost=0.02),
+            _claude_log("2026-12-10T10:25:00Z", "term_suelta_v1", self.repo, session_id="s_sa_v1", inp=40, cache=80, out=5, cost=0.002),
+        ]) + "\n", encoding="utf-8")
+        (self.otel_dir / "2026-12-11.jsonl").write_text("\n".join([
+            # Día intermedio fuera de ambos runs
+            _claude_log("2026-12-11T12:00:00Z", "term_orq_v1", self.repo / "v1", session_id="s_fuera_11", inp=700, cache=0, out=70),
+            _claude_log("2026-12-11T12:10:00Z", "term_suelta_mid", self.repo, session_id="s_sa_11", inp=600, cache=0, out=60),
+        ]) + "\n", encoding="utf-8")
+        (self.otel_dir / "2026-12-12.jsonl").write_text("\n".join([
+            # Mismo día que run_v2, fuera de [14:00, 15:00]
+            _claude_log("2026-12-12T13:00:00Z", "term_suelta_12", self.repo, session_id="s_sa_12", inp=350, cache=0, out=35),
+            # Dentro de la ventana de run_v2
+            _claude_log("2026-12-12T14:15:00Z", "term_orq_v2", self.repo / "v2", session_id="s_orq_v2", inp=200, cache=400, out=30, cost=0.03),
+            _claude_log("2026-12-12T14:20:00Z", "term_w_v2", self.repo / "v2", session_id="s_w_v2", inp=250, cache=500, out=40, cost=0.04),
+            _claude_log("2026-12-12T14:25:00Z", "term_suelta_v2", self.repo, session_id="s_sa_v2", inp=60, cache=120, out=8, cost=0.004),
+        ]) + "\n", encoding="utf-8")
+        (self.otel_dir / "2026-12-13.jsonl").write_text("\n".join([
+            # Evento en archivo vecino del día siguiente que cae dentro de run_v2 (margen +/- 1 día)
+            _claude_log("2026-12-12T14:30:00Z", "term_w_v2", self.repo / "v2", session_id="s_w_v2_vecino", inp=25, cache=50, out=4, cost=0.003),
+            # Fuera de la ventana de ambos runs
+            _claude_log("2026-12-13T12:00:00Z", "term_orq_v2", self.repo / "v2", session_id="s_fuera_13", inp=800, cache=0, out=80),
+            _claude_log("2026-12-13T12:10:00Z", "term_suelta_13", self.repo, session_id="s_sa_13", inp=750, cache=0, out=75),
+        ]) + "\n", encoding="utf-8")
+        # Día muy posterior con línea corrupta y eventos fuera de ambos runs: ninguno debe leerlo
+        (self.otel_dir / "2026-12-15.jsonl").write_text("\n".join([
+            "{linea rota fuera de ventana",
+            _claude_log("2026-12-15T10:00:00Z", "term_suelta_15", self.repo, session_id="s_sa_15", inp=999, cache=0, out=99),
+        ]) + "\n", encoding="utf-8")
+
+        res = self._correr_metricas("ventana", "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual([r["run_id"] for r in data["runs"]], ["run_v1", "run_v2"])
+
+        r1, r2 = data["runs"]
+        self.assertEqual(r1["sin_tarea"]["orquestador"]["tokens"], {"entrada_nueva": 100, "cache_leida": 200, "salida": 10})
+        self.assertEqual(r1["tareas"][0]["tokens"], {"entrada_nueva": 150, "cache_leida": 300, "salida": 20})
+        self.assertEqual(r1["tokens"], {"entrada_nueva": 250, "cache_leida": 500, "salida": 30})
+        self.assertEqual(r1["sin_atribuir_ventana"]["tokens"], {"entrada_nueva": 40, "cache_leida": 80, "salida": 5})
+        self.assertEqual(r1["cobertura"]["lineas_telemetria_invalidas"], 0)
+
+        self.assertEqual(r2["sin_tarea"]["orquestador"]["tokens"], {"entrada_nueva": 200, "cache_leida": 400, "salida": 30})
+        self.assertEqual(r2["tareas"][0]["tokens"], {"entrada_nueva": 275, "cache_leida": 550, "salida": 44})
+        self.assertEqual(r2["tokens"], {"entrada_nueva": 475, "cache_leida": 950, "salida": 74})
+        self.assertEqual(r2["sin_atribuir_ventana"]["tokens"], {"entrada_nueva": 60, "cache_leida": 120, "salida": 8})
+        self.assertEqual(r2["cobertura"]["lineas_telemetria_invalidas"], 0)
+
+    def test_slug_run_abierto_acota_desde_primera_alta_hasta_ahora(self):
+        mensajes = [
+            _msg("m_ab_alta", "alta: intent/abierto/intent.md",
+                 f"proyecto: {self.repo}/ab · rama: feat/ab · run: run_ab · perfil: claude-personal",
+                 from_handle="term_orq_ab", created_at="2026-12-14T10:00:00Z", run_id="run_ab"),
+        ]
+        (self.fix_dir / "inbox.json").write_text(json.dumps({
+            "id": "fix-inbox", "ok": True, "result": {"messages": mensajes},
+        }), encoding="utf-8")
+        (self.fix_dir / "task-list-run_ab.json").write_text(json.dumps({
+            "id": "tab", "ok": True, "result": {"tasks": []},
+        }), encoding="utf-8")
+        (self.fix_dir / "worker-list-run_ab.json").write_text(json.dumps({
+            "id": "wab", "ok": True, "result": {
+                "workers": [],
+                "page": {"limit": 100, "total": 0, "hasMore": False, "nextCursor": None},
+            },
+        }), encoding="utf-8")
+
+        (self.otel_dir / "2026-12-13.jsonl").write_text(
+            _claude_log("2026-12-13T10:00:00Z", "term_suelta_prev", self.repo, session_id="s_prev", inp=777, cache=0, out=77) + "\n",
+            encoding="utf-8",
+        )
+        (self.otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+            _claude_log("2026-12-14T09:00:00Z", "term_orq_ab", self.repo / "ab", session_id="s_ab_antes", inp=999, cache=0, out=99),
+            _claude_log("2026-12-14T10:15:00Z", "term_orq_ab", self.repo / "ab", session_id="s_ab_ok", inp=55, cache=110, out=9, cost=0.005),
+            _claude_log("2026-12-14T10:20:00Z", "term_suelta_ab", self.repo, session_id="s_sa_ab", inp=15, cache=30, out=2, cost=0.001),
+        ]) + "\n", encoding="utf-8")
+        (self.otel_dir / "2099-01-01.jsonl").write_text("\n".join([
+            "{linea rota futura",
+            _claude_log("2099-01-01T10:00:00Z", "term_orq_ab", self.repo / "ab", session_id="s_ab_fut", inp=888, cache=0, out=88),
+        ]) + "\n", encoding="utf-8")
+
+        res_ab = self._correr_metricas("abierto", "--json")
+        self.assertEqual(res_ab.returncode, 0, res_ab.stderr)
+        data_ab = json.loads(res_ab.stdout)
+        rab = data_ab["runs"][0]
+        self.assertEqual(rab["sin_tarea"]["orquestador"]["tokens"], {"entrada_nueva": 55, "cache_leida": 110, "salida": 9})
+        self.assertEqual(rab["sin_atribuir_ventana"]["tokens"], {"entrada_nueva": 15, "cache_leida": 30, "salida": 2})
+        self.assertEqual(rab["cobertura"]["lineas_telemetria_invalidas"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
