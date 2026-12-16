@@ -283,6 +283,7 @@ def analizar_preguntas(
     mensajes,
     *,
     ahora=None,
+    cierre=None,
     registro_canales=None,
     lineas_registro_invalidas=0,
     preguntas_ids=None,
@@ -290,6 +291,7 @@ def analizar_preguntas(
 ):
     """Calcula espera y canal por pregunta, y la mayor y mediana del conjunto según las reglas de supervisar."""
     ahora_dt = _normalizar_ahora(ahora)
+    cierre_dt = _normalizar_ahora(cierre) if cierre is not None else None
     reg_canales = registro_canales or {}
     orq_handles = set(orchestrator_handles or ())
     ordenados = sorted(mensajes, key=_orden_mensaje)
@@ -402,7 +404,10 @@ def analizar_preguntas(
                 sin_datos_motivo = None
                 esperas_validas.append(espera_s)
         else:
-            fin_dt = ahora_dt
+            if cierre_dt is not None and ini_dt <= cierre_dt:
+                fin_dt = min(ahora_dt, cierre_dt)
+            else:
+                fin_dt = ahora_dt
             espera_s = max(0.0, (fin_dt - ini_dt).total_seconds())
             sin_datos_motivo = None
             esperas_validas.append(espera_s)
@@ -592,36 +597,36 @@ def identificar_sesiones_supervisor(
 def _rango_dispatch(w, task, mensajes_run):
     recurso = w.get("resource") or {}
     candidatos_ini = []
+    worker_done_fin = []
+    task_fin = []
     release_fin = []
-    otros_fin = []
     if task:
         t_ini, _ = parsear_fecha(task.get("created_at"))
         t_fin, _ = parsear_fecha(task.get("completed_at"))
         if t_ini:
             candidatos_ini.append(t_ini)
         if t_fin:
-            otros_fin.append(t_fin)
+            task_fin.append(t_fin)
     for raw in (recurso.get("releaseCompletedAt"), recurso.get("releaseRequestedAt")):
         dt, _ = parsear_fecha(raw)
         if dt:
             release_fin.append(dt)
     did = w.get("dispatchId")
-    handle = w.get("agentTerminalHandle") or recurso.get("terminalHandle")
     for msg in mensajes_run:
+        if msg.get("type") != "worker_done":
+            continue
         payload = _parsear_payload_dict(msg.get("payload"))
-        payload_did = payload.get("dispatchId")
-        if (did and payload_did == did) or (not payload_did and handle and msg.get("from_handle") == handle):
+        if did and payload.get("dispatchId") == did:
             dt, _ = parsear_fecha(msg.get("created_at"))
             if dt:
-                if did and payload_did == did:
-                    release_fin.append(dt)
-                else:
-                    otros_fin.append(dt)
+                worker_done_fin.append(dt)
     ini = min(candidatos_ini) if candidatos_ini else None
-    if release_fin:
+    if worker_done_fin:
+        fin = max(worker_done_fin)
+    elif task_fin:
+        fin = max(task_fin)
+    elif release_fin:
         fin = max(release_fin)
-    elif otros_fin:
-        fin = max(otros_fin)
     else:
         fin = None
     return ini, fin
@@ -1038,7 +1043,7 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
             hay_parado_o_relanzado = (
                 len(disps) > 1
                 or any(_es_dispatch_parado(w) for w in disps)
-                or t.get("status") == "failed"
+                or (t.get("status") == "failed" and bool(disps))
             )
             if hay_parado_o_relanzado and tid not in vueltas_vistas:
                 vueltas_vistas.add(tid)
@@ -1202,7 +1207,7 @@ def _construir_indice_duenos(
                 ini_dt, fin_dt = _rango_dispatch(w, tasks_by_id.get(w.get("taskId")), mensajes_run)
                 if primera_alta_dt is not None and (ini_dt is None or ini_dt < primera_alta_dt):
                     ini_dt = primera_alta_dt
-                if cierre_dt is not None and (fin_dt is None or fin_dt > cierre_dt):
+                if cierre_dt is not None and fin_dt is not None and fin_dt > cierre_dt:
                     fin_dt = cierre_dt
                 term_owners[th].append((ini_dt, fin_dt, owner))
             if wt_norm and wt_norm != root_res:
@@ -1226,16 +1231,28 @@ def _construir_indice_duenos(
         }
         for run_id in altas_por_run
     }
+    consultas_registradas = set()
+    consulta_msgs = defaultdict(list)
     for msg in mensajes_globales:
         dest = str(msg.get("to_handle") or "")
         rem = msg.get("from_handle")
         if not dest.startswith("run:") or not isinstance(rem, str) or not rem.startswith("term_"):
             continue
         rid = dest.removeprefix("run:")
-        if rid in altas_por_run and rem not in conocidos_por_run.get(rid, ()) and rem not in sup_handles and rem not in orq_handles:
-            if rem not in term_owners:
+        if (
+            rid in altas_por_run
+            and rem not in conocidos_por_run.get(rid, ())
+            and rem not in sup_handles
+            and rem not in orq_handles
+            and rem not in worker_handles
+        ):
+            if (rem, rid) not in consultas_registradas:
+                consultas_registradas.add((rem, rid))
                 r_ini, r_fin = run_windows.get(rid, (None, None))
                 term_owners[rem].append((r_ini, r_fin, ("consulta", rid, rem)))
+            m_dt, _ = parsear_fecha(msg.get("created_at"))
+            if m_dt is not None:
+                consulta_msgs[rem].append((m_dt, _orden_mensaje(msg), rid))
 
     for trow in terminals_list or ():
         th = trow.get("handle")
@@ -1254,19 +1271,27 @@ def _construir_indice_duenos(
                 r_ini, r_fin = run_windows.get(rid, (None, None))
                 term_owners[th].append((r_ini, r_fin, ("consulta", rid, th)))
 
-    # Si una terminal fue reutilizada, el uso siguiente no empieza antes del fin del uso anterior.
+    # Si una terminal fue reutilizada, ordenamos por fin (sin fin, al final; a igual fin, por inicio)
+    # y cada uso empieza como pronto en el fin del anterior, nunca después de su propio fin.
     for th, usos in term_owners.items():
-        if len(usos) < 2:
+        if all(u[2][0] == "consulta" for u in usos):
+            continue
+        if len(usos) == 1:
+            u_ini, u_fin, u_own = usos[0]
+            if u_fin is not None and u_ini is not None and u_ini > u_fin:
+                term_owners[th] = [(u_fin, u_fin, u_own)]
             continue
         ordenados = sorted(
             enumerate(usos),
-            key=lambda item: (item[1][0] or _MIN_UTC, item[1][1] or _MAX_UTC, item[0]),
+            key=lambda item: (item[1][1] is None, item[1][1] or _MAX_UTC, item[1][0] or _MIN_UTC, item[0]),
         )
         ajustados = []
         prev_fin = None
         for _, (u_ini, u_fin, u_own) in ordenados:
             if prev_fin is not None and (u_ini is None or u_ini < prev_fin):
                 u_ini = prev_fin
+            if u_fin is not None and u_ini is not None and u_ini > u_fin:
+                u_ini = u_fin
             ajustados.append((u_ini, u_fin, u_own))
             if u_fin is not None and (prev_fin is None or u_fin > prev_fin):
                 prev_fin = u_fin
@@ -1285,6 +1310,16 @@ def _construir_indice_duenos(
                 return ("supervisor", term)
             if term in term_owners:
                 candidatos = [item for item in term_owners[term] if _en_ventana_run(item[2][1], ts)]
+                if len(candidatos) > 1 and term in consulta_msgs:
+                    rids_abiertos = {item[2][1] for item in candidatos}
+                    prev_msgs = [
+                        (m_dt, m_ord, m_rid)
+                        for m_dt, m_ord, m_rid in consulta_msgs[term]
+                        if m_rid in rids_abiertos and m_dt <= ts
+                    ]
+                    if prev_msgs:
+                        _, _, elegido_rid = max(prev_msgs, key=lambda x: (x[0], x[1]))
+                        return ("consulta", elegido_rid, term)
                 owner = _elegir_intervalo(candidatos, ts)
                 if owner is not None:
                     return owner
@@ -1384,7 +1419,8 @@ def _construir_reporte_run(
     )
     preguntas_res = analizar_preguntas(
         run_msgs,
-        ahora=cierre_dt if cierre_dt is not None else ahora,
+        ahora=ahora,
+        cierre=cierre_dt,
         registro_canales=registro_canales,
         lineas_registro_invalidas=lineas_registro_invalidas,
         preguntas_ids=preguntas_ids,
