@@ -208,9 +208,6 @@ sin crear un supervisor.
    - Para una feature, si la revisión de la última prueba final tiene líneas `no cumple` o
      `no verificable`, mandá una `pregunta:` con los hallazgos y el contexto de `avance.md`
      para decidir cómo resolverlos o si se acepta lo pendiente (pasos 2 y 4).
-   - Con la última prueba final aprobada, si la revisión completa cumple o el usuario aceptó lo
-     pendiente, primero limpiá y después archivá: `estado` y el panel ocultan las preguntas de un
-     intent archivado, así que una pregunta de la limpieza tiene que salir antes del archivo.
    - Con la última prueba final aprobada y la revisión completa cumple o el usuario aceptó lo
      pendiente, antes de la limpieza: anotá el SHA del destino (`<previo>`), mergeá y anotá el SHA
      del destino (`<nuevo>`); hacé `Después del merge:` y `Comprobación:` de
@@ -219,9 +216,13 @@ sin crear un supervisor.
      no deshace el registro; la limpieza y el archivo que siguen también se commitean en el destino;
      pusheá el destino. Con `no cumple` o `no verificable` sin aceptar, va primero la `pregunta:` de
      los hallazgos y no se mergea. Si, con los pasos posteriores ya hechos, se cumple la
-     `Señal para volver atrás:` del plan, deshacé según `Cómo deshacer:` (tras un avance rápido,
-     `git revert --no-edit <previo>..<nuevo>`, sin `-m 1`), anotalo en `avance.md` con su línea de
+     `Señal para volver atrás:` del plan, deshacé según `Cómo deshacer:` (revierte el cambio neto,
+     haya o no commits de merge: `git diff --binary <previo> <nuevo> | git apply -R --index` y
+     `git commit -m "revert: <slug>"`), anotalo en `avance.md` con su línea de
      causa (paso 8) y mandá una `pregunta:` sin limpiar, archivar ni mandar `cierre:`.
+   - Después del merge y sus pasos posteriores, primero limpiá y después archivá: `estado` y el
+     panel ocultan las preguntas de un intent archivado, así que una pregunta de la limpieza tiene
+     que salir antes del archivo.
    - Pará cada worker sin `released` con `orca orchestration worker-stop --dispatch <id>`
      antes de la limpieza. Pasá el `ctx_…` del worker tal cual; buscalo en
      `orca orchestration worker-list --run <tu run>` si todavía no lo tenés.
@@ -257,6 +258,7 @@ sin crear un supervisor.
    - Cancelá con `task-update --id <paso> --status failed --result "cancelado"`.
    - Creá los pasos que falten (los reemplazos, recién después de cancelar el paso anterior) con `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"`, copiando el texto del plan sin cambios.
    - Un paso nunca se despacha. Su worker va con `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
+   - Una vez tomada una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato de un archivo compartido, modelo de datos), registrala en `intent/<feature>/decisiones/<n>-<tema>.md` desde el `assets/decision.md` de `ai-native-sdlc` antes de despachar a quienes la usan.
    - **Aceptar:** que el worker termine no alcanza. Revisá su entrega (8.2 de las house rules).
    - Si la aceptás y el paso no tiene un gate abierto, `task-update --id <paso> --status completed --result "aceptado: <tarea hija> · <commit>"`.
    - Después de marcar el paso como `completed`, si su worker usó un worktree propio ya integrado
@@ -278,7 +280,10 @@ sin crear un supervisor.
    para un worker nuevo que no trabajó en el intent, en una carpeta limpia donde vos no corrés
    nada. Con cada `worker_done` de una prueba final, apruebe o falle, aunque la causa sea tuya o
    del entorno, sumá a `intent/<feature>/avance.md` (`intent/avance.md` si es el intent raíz) un
-   título `## <fecha> · prueba final · run <run> · <id de la tarea>` con su `body`, y commitealo.
+   título `## <fecha> · prueba final · run <run> · <id de la tarea>` con su `body`. Por cada línea `deuda · …` del `body`, corré
+   `scripts/deuda agregar` de la carpeta de esa ruta (`--archivo intent/deuda.md --tipo <t>
+   --impacto <n> --riesgo <n> --esfuerzo <n> --origen intent/<feature>/ --item "<ítem>"`),
+   sin `vincular`, y commiteá `intent/deuda.md` con el registro.
    Si falló, debajo va `causa: <qué la produjo> · cambio: <qué cambiamos para que no se repita>`.
    Si falla, los arreglos son hijas de esa prueba final, aunque solo haya que limpiar la carpeta,
    con workers nuevos y revisados como un paso, y después va una prueba final nueva; los pasos no
