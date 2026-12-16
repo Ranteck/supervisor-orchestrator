@@ -468,6 +468,33 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.stdout, "")
         self.assertEqual(json.loads(output.stderr)["code"], "truncated")
 
+    def test_global_inbox_over_ten_thousand_messages_produces_summary(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        payload["result"]["messages"].extend(
+            {
+                "id": f"msg_noise_{index}",
+                "created_at": "2026-01-02T12:15:00Z",
+                "subject": "nota",
+                "body": "",
+                "from_handle": "term_sup",
+                "thread_id": None,
+            }
+            for index in range(10_000)
+        )
+        inbox.write_text(json.dumps(payload))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual([(q["msg_id"], q["orchestrator"]) for q in report["questions"]],
+                         [("msg_oldest", "orq-export"), ("msg_open", "orq-legacy")])
+        text = self.estado()
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertIn("1. `msg_oldest`", text.stdout)
+        self.assertIn("2. `msg_open`", text.stdout)
+
     def test_invalid_registrations_only_degrade_summary(self):
         self.add_live_tab(self.local_fixtures(), "term_bad")
         self.env["FIXTURE_INBOX"] = "invalid_registration"
