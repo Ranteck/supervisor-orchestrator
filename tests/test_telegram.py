@@ -1246,3 +1246,14 @@ base = Path(''', 1))
                 comando, = [e for e in events if e["operation"] == "comando /canal"]
                 self.assertEqual(comando.get("returncode"), rc)
                 self.assertNotIn("SECRET", self.stderr.getvalue())
+
+    def test_comando_canal_con_el_script_real_y_home_temporal(self):
+        real = TESTS.parent / "skills/supervisar/scripts/canal"
+        with patch.object(bot, "CANAL", real), patch.dict(os.environ, {"HOME": str(self.tmp)}):
+            self.atender(self.mensaje("/canal panel", update_id=10), {})
+            self.canal_path.write_text("whatsapp\n", encoding="utf-8")
+            self.atender(self.mensaje("/canal", update_id=11), {})
+        enviados = [params["text"] for method, params in self.calls if method == "sendMessage"]
+        self.assertIn("telegram → panel", enviados[0])
+        self.assertEqual(enviados[1], "Error: contenido inválido en el archivo de canal; no se modificó.")
+        self.assertEqual(self.canal_path.read_text(encoding="utf-8"), "whatsapp\n")
