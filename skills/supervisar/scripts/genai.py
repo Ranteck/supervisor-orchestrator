@@ -418,6 +418,17 @@ def _tokens_entrada(senal, nombre, atributos, valor):
     return None
 
 
+def _tokens_cache(senal, nombre, atributos, valor):
+    if senal == "metrics" and nombre == "claude_code.token.usage":
+        if atributos.get("type") == "cacheRead":
+            return _numero_entero(valor)
+        return None
+    for clave in ("cached_token_count", "cache_read_tokens", GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS):
+        if clave in atributos:
+            return _numero_entero(atributos.get(clave))
+    return None
+
+
 def _tokens_salida(senal, nombre, atributos, valor):
     if senal == "metrics" and nombre == "claude_code.token.usage":
         if atributos.get("type") == "output":
@@ -503,7 +514,7 @@ def uso(linea):
 
     agente = _identificar_agente(servicio, nombre, atributos)
     tokens_in = _tokens_entrada(senal, nombre, atributos, valor)
-    tokens_cache = _numero_entero(atributos.get("cached_token_count")) if agente == PROVEEDOR_CODEX else None
+    tokens_cache = _tokens_cache(senal, nombre, atributos, valor)
     if tokens_in is None or (tokens_cache is not None and not 0 <= tokens_cache <= tokens_in):
         tokens_cache = None
     tokens_out = _tokens_salida(senal, nombre, atributos, valor)
