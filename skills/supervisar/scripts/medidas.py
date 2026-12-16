@@ -464,7 +464,7 @@ def _normalizar_worktree_ruta(worktree_id):
         texto = resto
     try:
         return str(Path(texto).expanduser().resolve())
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return texto
 
 
@@ -477,7 +477,7 @@ def _normalizar_ruta_local(raw_path):
             pass
     try:
         return str(path.resolve())
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return str(path)
 
 
@@ -628,7 +628,11 @@ def _rango_dispatch(w, task, mensajes_run):
 
 
 def _elegir_intervalo(candidatos, ts):
-    """Elige un único dueño cuando un terminal tuvo usos acotados en el tiempo."""
+    """Elige un único dueño entre los usos de la terminal cuyo run sigue activo en ts."""
+    if not candidatos:
+        return None
+    if len(candidatos) == 1:
+        return candidatos[0][2]
     contienen = [
         (idx, item)
         for idx, item in enumerate(candidatos)
@@ -638,7 +642,19 @@ def _elegir_intervalo(candidatos, ts):
         # Si varios intervalos coinciden en el borde, elegir el último iniciado <= ts.
         contienen.sort(key=lambda pair: (pair[1][0] or _MIN_UTC, pair[0]))
         return contienen[-1][1][2]
-    return None
+    anteriores = [
+        (idx, item)
+        for idx, item in enumerate(candidatos)
+        if item[0] is not None and item[0] <= ts
+    ]
+    if anteriores:
+        anteriores.sort(key=lambda pair: (pair[1][0], pair[0]))
+        return anteriores[-1][1][2]
+    con_ini = [(abs((item[0] - ts).total_seconds()), idx, item) for idx, item in enumerate(candidatos) if item[0] is not None]
+    if con_ini:
+        con_ini.sort(key=lambda triple: (triple[0], triple[1]))
+        return con_ini[0][2][2]
+    return candidatos[-1][2]
 
 
 def _nuevo_acumulador_senal():
@@ -1268,7 +1284,8 @@ def _construir_indice_duenos(
             if term in sup_handles:
                 return ("supervisor", term)
             if term in term_owners:
-                owner = _elegir_intervalo(term_owners[term], ts)
+                candidatos = [item for item in term_owners[term] if _en_ventana_run(item[2][1], ts)]
+                owner = _elegir_intervalo(candidatos, ts)
                 if owner is not None:
                     return owner
             elif wt_norm in worktrees_dedicados:
