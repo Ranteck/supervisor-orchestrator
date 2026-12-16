@@ -1177,7 +1177,6 @@ def _construir_modelo_traza(slug_entrada):
     t_ini = t_ini_dt.timestamp()
     t_fin = t_fin_dt.timestamp()
 
-    # Preguntas y sus respuestas evaluadas con medidas.analizar_preguntas.
     registro_path = root / ".git/supervisar/respuestas.jsonl"
     try:
         reg_canales, reg_inv = medidas.leer_registro_respuestas(registro_path)

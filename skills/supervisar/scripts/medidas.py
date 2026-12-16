@@ -58,7 +58,7 @@ class MedidasError(Exception):
 
 
 def _cargar_estado():
-    """Carga los lectores de estado sin ejecutar su CLI ni editar el script."""
+    """Importa estado, que no tiene extensión .py, sin ejecutar su CLI."""
     estado_path = SCRIPTS_DIR / "estado"
     loader = importlib.machinery.SourceFileLoader("supervisar_estado", str(estado_path))
     spec = importlib.util.spec_from_loader("supervisar_estado", loader)
@@ -288,7 +288,7 @@ def analizar_preguntas(
     preguntas_ids=None,
     orchestrator_handles=None,
 ):
-    """Calcula espera, mayor, mediana y canal por pregunta según las reglas de supervisar."""
+    """Calcula espera y canal por pregunta, y la mayor y mediana del conjunto según las reglas de supervisar."""
     ahora_dt = _normalizar_ahora(ahora)
     reg_canales = registro_canales or {}
     orq_handles = set(orchestrator_handles or ())
@@ -495,7 +495,7 @@ def _parsear_payload_dict(raw):
 
 
 def identificar_runs(sup_messages):
-    """Indexa altas válidas (primera y todas), cierres y senders por run_id."""
+    """Indexa altas válidas (primera y todas), cierres y mapa senders (id de mensaje -> run_id)."""
     altas_por_run = defaultdict(list)
     primera_alta = {}
     ultima_alta = {}
@@ -560,7 +560,7 @@ def identificar_sesiones_supervisor(
     orchestrator_handles=None,
     worker_handles=None,
 ):
-    """Identifica terminales del supervisor por archivo terminal y respuestas a preguntas (F1)."""
+    """Identifica terminales del supervisor por archivo terminal y respuestas a preguntas."""
     excluidos = set(orchestrator_handles or ()) | set(worker_handles or ())
     handles = set()
     if isinstance(sup_terminal, str) and sup_terminal.strip():
@@ -861,7 +861,7 @@ def _es_dispatch_parado(w):
 
 
 def _estado_prueba_final(task):
-    """Clasifica una tarea raíz 'prueba final' según el encabezado de su body (como estado:task_status)."""
+    """Clasifica una tarea raíz 'prueba final' por su estado/body; a diferencia de estado:task_status, no coteja el commit del cierre ni exige líneas de chequeo."""
     status = task.get("status")
     if status == "failed":
         return "fallida"
@@ -878,7 +878,7 @@ def _estado_prueba_final(task):
 
 
 def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_sin_telemetria="sin telemetría"):
-    """Clasifica pasos, tareas hijas, tokens por tarea y vueltas por estructura (D2, REQ-3, REQ-4)."""
+    """Clasifica pasos, tareas hijas, tokens por tarea y vueltas por estructura."""
     if tasks is None or workers is None:
         return None
 
@@ -928,7 +928,7 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
     arreglos_sin_padre = []
     vueltas_vistas = set()
 
-    # Incluir tareas con dispatches o tareas ejecutables (excluyendo pasos contenedores sin dispatch).
+    # Excluir pasos contenedores (aceptados, abiertos o cancelados); tareas sin worker figuran con motivo "sin worker" y no afectan cobertura.
     candidatas_ids = []
     vistos = set()
     for t in tasks:
@@ -1002,7 +1002,7 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
         tareas_out.append(entrada_t)
         consumo_por_task[tid] = entrada_t
 
-        # Clasificación de vueltas por estructura (D2) sin contar dos veces una tarea.
+        # Clasificación de vueltas por estructura sin contar dos veces una tarea.
         if parent_id in pasos and tipo == "arreglo":
             vueltas_vistas.add(tid)
             vueltas_items.append({
@@ -1600,7 +1600,7 @@ def medir_rango(
     registro_path=None,
     ahora=None,
 ):
-    """Compara runs por su primera alta válida en [desde, hasta] más la línea supervisor (REQ-5)."""
+    """Compara runs por su primera alta válida en [desde, hasta] más la línea supervisor."""
     desde_dt = _normalizar_ahora(desde)
     hasta_dt = _normalizar_ahora(hasta)
     sup_messages = (
