@@ -16,7 +16,11 @@ from unittest.mock import patch
 
 
 TESTS = Path(__file__).resolve().parent
-SCRIPT = TESTS.parent / "skills/supervisar/scripts/telegram"
+SCRIPTS = TESTS.parent / "skills/supervisar/scripts"
+SCRIPT = SCRIPTS / "telegram"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+import medidas  # noqa: E402
 SPEC = importlib.util.spec_from_loader(
     "telegram_bot", importlib.machinery.SourceFileLoader("telegram_bot", str(SCRIPT))
 )
@@ -798,3 +802,39 @@ base = Path(''', 1))
         enviados, = [e for e in events if e["operation"] == "sendMessage"]
         fallo, = [e for e in events if e["operation"] == "guardar mensajes.json"]
         self.assertEqual(fallo["request_id"], enviados["request_id"])
+
+    def test_from_run_es_la_marca_del_canal_telegram(self):
+        self.escribir_estado(questions=[self.question])
+        self.preparar_reply()
+        lecturas = self.leer()
+        self.proyectar()
+        self.atender(self.callback(), lecturas)
+
+        replies = self.replies()
+        self.assertEqual(len(replies), 1)
+        reply_args = replies[0]
+        self.assertEqual(reply_args[reply_args.index("--from") + 1], "run:run_farol")
+        self.assertFalse((self.repo / ".git/supervisar/respuestas.jsonl").exists())
+
+        mensajes = [
+            {
+                "id": "msg_farol",
+                "subject": "pregunta: ¿Exportar?",
+                "body": "opciones: a) Listar · b) Exportar",
+                "from_handle": "term_orq",
+                "to_handle": "run:run_farol",
+                "created_at": "2026-12-14T10:00:00Z",
+            },
+            {
+                "id": "msg_reply",
+                "subject": "Re: pregunta: ¿Exportar?",
+                "body": (self.tmp / "reply.txt").read_text(),
+                "from_handle": reply_args[reply_args.index("--from") + 1],
+                "to_handle": "run:run_orq",
+                "thread_id": "msg_farol",
+                "created_at": "2026-12-14T10:01:00Z",
+            },
+        ]
+        analisis = medidas.analizar_preguntas(mensajes)
+        self.assertEqual(analisis["por_canal"]["telegram"], 1)
+        self.assertEqual(analisis["respuestas_denis"], 1)

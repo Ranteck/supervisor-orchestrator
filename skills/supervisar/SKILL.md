@@ -38,8 +38,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 3. **Preguntas:** si una `pregunta:` de un orquestador con instrucciones viejas la resuelven
    estas reglas (commit, push, PR, merge, archivo, limpieza, cierre de pestaña, mudanza, perfil
    de traspaso o cambio de modelo por cuota), verificá que siga abierta y respondé con
-   `orca orchestration reply --id <msg_id> --body "<opción>"`, con solo el identificador exacto
-   de la opción (p. ej. `a`), sin explicación, push ni mostrarla al usuario.
+   `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal reglas --proyecto <carpeta del proyecto> --body "<opción>"`,
+   con solo el identificador exacto de la opción (p. ej. `a`), sin explicación, push ni mostrarla al usuario.
    Para las demás `pregunta:` (y cada `cierre:` del paso 2), si `PushNotification` es
    diferida y no está disponible, cargala con `ToolSearch` (`select:PushNotification`). Intentá
    `PushNotification` de una línea: `orq-<slug>: <pregunta>` o `orq-<slug>: cierre <resultado>`
@@ -48,8 +48,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    cuyo intent tiene a ese `from_handle` como último remitente en todo el inbox (no solo los últimos
    100); si no aparece, `orq-?`, sin adivinar. Si falla la carga o la llamada, avisalo al usuario y
    seguí. Mostrale la pregunta y mandá su respuesta con
-   `orca orchestration reply --id <msg_id> --body "<respuesta>"` (si la pregunta tiene opciones, el
-   cuerpo del `reply` empieza con el rótulo: `a` o `a) <texto de Denis>`). La acción respondida la ejecuta
+   `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal supervisor --proyecto <carpeta del proyecto> --body "<respuesta>"`
+   (si la pregunta tiene opciones, el cuerpo del `reply` empieza con el rótulo: `a` o `a) <texto de Denis>`). La acción respondida la ejecuta
    el orquestador. Cada vez que muestres una, cerrá con la lista numerada de preguntas abiertas (y
    los conflictos aparte, sin número, hasta que el usuario elija) de
    `python3 <carpeta de esta skill>/scripts/estado`, sin el resto del resumen; corré
@@ -64,8 +64,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    traspaso, confirmá a qué `msg_id` va cada respuesta. Antes de cada `reply`, verificá que siga
    abierta; si ya tiene otra respuesta, mostrá las dos y preguntá. Ante un conflicto, cuando Denis
    elija cuál vale, verificá en `estado` que siga abierto y mandá
-   `orca orchestration reply --id <msg_id> --body 'definitiva: <elección>'` (con su rótulo si
-   eligió una opción; escapá las comillas simples como en `send`); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
+   `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal supervisor --proyecto <carpeta del proyecto> --body 'definitiva: <elección>'`
+   (con su rótulo si eligió una opción; escapá las comillas simples como en `send`); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
    Si `estado` lista un caído (releelo si llega `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<perfil> --resume <sesión>"`
    (o `orca orchestration run-use --id <run>` en una sesión nueva si dice «sin sesión»). Esperá el OK explícito de Denis para retomarlo.
    Si llega `vigía: orquestador quieto`, mostrale al usuario el run y el resultado del despertar
@@ -73,6 +73,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    texto sin enviar.
    Para la línea de tiempo de un intent, a pedido, corré
    `python3 <carpeta de esta skill>/scripts/traza <slug>` y mostrá su salida.
+   Para las métricas de un intent o de un rango de fechas, a pedido, corré
+   `python3 <carpeta de esta skill>/scripts/metricas <slug|--desde <fecha> --hasta <fecha>>` y mostrá su salida.
 4. **Resumen, a pedido:** corré `python3 <carpeta de esta skill>/scripts/estado` y mostrá su
    salida, aplicando a sus preguntas abiertas la búsqueda y conflictos del paso 3. Si `estado`
    sale con error, avisale al usuario con su mensaje y no armes el resumen ni la lista a mano.
