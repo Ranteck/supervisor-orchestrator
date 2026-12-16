@@ -1,0 +1,376 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TESTS = Path(__file__).resolve().parent
+SCRIPTS_DIR = TESTS.parent / "skills" / "supervisar" / "scripts"
+RESPONDER = SCRIPTS_DIR / "responder"
+
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import medidas  # noqa: E402
+
+
+class ResponderTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        self._git(self.repo, "init", "-q", "-b", "main")
+        self._git(self.repo, "config", "user.name", "Fixture")
+        self._git(self.repo, "config", "user.email", "fixture@example.test")
+        self._git(self.repo, "commit", "-q", "--allow-empty", "-m", "init")
+
+        self.worktree = self.base / "wt"
+        self._git(self.repo, "worktree", "add", "-q", "-b", "feat/demo", str(self.worktree))
+
+        self.orca_dir = self.base / "orca_bin"
+        self.orca_dir.mkdir()
+        self.orca = self.orca_dir / "orca"
+        shutil.copy2(TESTS / "orca/orca", self.orca)
+        script = self.orca.read_text(encoding="utf-8")
+        self.orca.write_text(
+            script.replace(
+                "base = Path(",
+                'if command == "orchestration reply" and "--body-file" in args:\n'
+                '    idx = args.index("--body-file")\n'
+                '    if idx + 1 < len(args) and args[idx + 1] == "-":\n'
+                '        Path(os.environ["FIXTURE_REPO"], "reply_stdin.txt").write_bytes(sys.stdin.buffer.read())\n'
+                'if command == "orchestration reply" and os.environ.get("FIXTURE_HANG_REPLY") == "1":\n'
+                '    import time\n'
+                '    time.sleep(5)\n'
+                "base = Path(",
+                1,
+            ),
+            encoding="utf-8",
+        )
+        self.orca.chmod(0o755)
+
+        self.reply_fixture = self.orca_dir / "orchestration-reply.json"
+        self._set_reply_payload({"id": "req_orca_1", "ok": True, "result": {"messageId": "msg_reply_1"}})
+
+        self.log = self.base / "orca.log"
+        self.env = dict(
+            os.environ,
+            PATH=f"{self.orca_dir}:{os.environ['PATH']}",
+            FIXTURE_LOG=str(self.log),
+            FIXTURE_REPO=str(self.base),
+            FIXTURE_FAIL="",
+        )
+
+    def _git(self, cwd, *args):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+
+    def _set_reply_payload(self, payload):
+        self.reply_fixture.write_text(json.dumps(payload), encoding="utf-8")
+
+    def _run(self, *args, input_text=None, env=None):
+        return subprocess.run(
+            [sys.executable, str(RESPONDER), *args],
+            input=input_text,
+            env=env or self.env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    def _orca_calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def _stderr_events(self, res):
+        return [json.loads(line) for line in res.stderr.splitlines() if line.strip()]
+
+    def test_req2_responde_canales_y_resuelve_git_common_dir_desde_worktree(self):
+        reg_path = self.repo / ".git/supervisar/respuestas.jsonl"
+        for idx, canal in enumerate(("panel", "bot", "supervisor", "reglas"), start=1):
+            reply_id = f"msg_r_{idx}"
+            self._set_reply_payload({"id": f"req_{idx}", "ok": True, "result": {"messageId": reply_id}})
+            proyecto = self.worktree if canal == "supervisor" else self.repo
+            cuerpo = f"a) respuesta secreta {idx}"
+            res = self._run(
+                "--id", f"msg_q_{idx}",
+                "--canal", canal,
+                "--proyecto", str(proyecto),
+                "--body", cuerpo,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            out = json.loads(res.stdout)
+            self.assertEqual(out["reply_id"], reply_id)
+            self.assertEqual(out["canal"], canal)
+            self.assertTrue(out["recorded"])
+            events = self._stderr_events(res)
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["code"], "ok")
+            self.assertEqual(events[0]["level"], "INFO")
+            self.assertNotIn(cuerpo, res.stderr)
+
+        lineas = [json.loads(l) for l in reg_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(
+            lineas,
+            [
+                {"reply_id": "msg_r_1", "canal": "panel"},
+                {"reply_id": "msg_r_2", "canal": "bot"},
+                {"reply_id": "msg_r_3", "canal": "supervisor"},
+                {"reply_id": "msg_r_4", "canal": "reglas"},
+            ],
+        )
+        self.assertEqual(
+            self._orca_calls()[0],
+            ["orchestration", "reply", "--id", "msg_q_1", "--body", "a) respuesta secreta 1", "--json"],
+        )
+
+    def test_req2_dos_replies_a_una_pregunta_quedan_con_su_canal(self):
+        self._set_reply_payload({"ok": True, "result": {"messageId": "msg_r1"}})
+        r1 = self._run("--id", "msg_q1", "--canal", "bot", "--proyecto", str(self.repo), "--body", "a")
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+
+        self._set_reply_payload({"ok": True, "result": {"messageId": "msg_r2"}})
+        r2 = self._run("--id", "msg_q1", "--canal", "panel", "--proyecto", str(self.repo), "--body", "b")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+
+        reg_path = self.repo / ".git/supervisar/respuestas.jsonl"
+        canales, invalidas = medidas.leer_registro_respuestas(reg_path)
+        self.assertEqual(invalidas, 0)
+        self.assertEqual(canales, {"msg_r1": "bot", "msg_r2": "panel"})
+
+    def test_req2_body_con_guion_y_body_file_y_stdin(self):
+        res_dash = self._run("--id", "msg_q1", "--canal", "panel", "--proyecto", str(self.repo), "--body=--help")
+        self.assertEqual(res_dash.returncode, 0, res_dash.stderr)
+
+        body_file = self.base / "cuerpo.txt"
+        body_file.write_text("b) usar parquet\n", encoding="utf-8")
+        self._set_reply_payload({"ok": True, "result": {"messageId": "msg_r_file"}})
+        res_file = self._run(
+            "--id", "msg_q2", "--canal", "supervisor", "--proyecto", str(self.repo), "--body-file", str(body_file)
+        )
+        self.assertEqual(res_file.returncode, 0, res_file.stderr)
+
+        self._set_reply_payload({"ok": True, "result": {"messageId": "msg_r_stdin"}})
+        res_stdin = self._run(
+            "--id", "msg_q3", "--canal", "bot", "--proyecto", str(self.repo), "--body-file", "-",
+            input_text="c) desde stdin\n",
+        )
+        self.assertEqual(res_stdin.returncode, 0, res_stdin.stderr)
+
+        self.assertEqual(
+            self._orca_calls(),
+            [
+                ["orchestration", "reply", "--id", "msg_q1", "--body=--help", "--json"],
+                ["orchestration", "reply", "--id", "msg_q2", "--body-file", str(body_file), "--json"],
+                ["orchestration", "reply", "--id", "msg_q3", "--body-file", "-", "--json"],
+            ],
+        )
+        self.assertEqual((self.base / "reply_stdin.txt").read_text(encoding="utf-8"), "c) desde stdin\n")
+
+    def test_req2_registro_sin_permiso_envia_reply_y_sale_con_cero(self):
+        if os.geteuid() == 0:
+            self.skipTest("root ignora permisos de escritura")
+        sup_dir = self.repo / ".git/supervisar"
+        sup_dir.mkdir(parents=True, exist_ok=True)
+        reg_path = sup_dir / "respuestas.jsonl"
+        reg_path.write_text("", encoding="utf-8")
+        reg_path.chmod(0o444)
+        self.addCleanup(lambda: reg_path.exists() and reg_path.chmod(0o644))
+
+        with self.subTest("archivo_solo_lectura"):
+            res = self._run("--id", "msg_q1", "--canal", "panel", "--proyecto", str(self.repo), "--body", "a) sí")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(len(self._orca_calls()), 1)
+            out = json.loads(res.stdout)
+            self.assertEqual(out["reply_id"], "msg_reply_1")
+            self.assertFalse(out["recorded"])
+            events = self._stderr_events(res)
+            self.assertEqual(events[0]["level"], "WARNING")
+            self.assertEqual(events[0]["code"], "registry_write_failed")
+            self.assertEqual(reg_path.read_text(encoding="utf-8"), "")
+
+        reg_path.chmod(0o644)
+        reg_path.unlink()
+        sup_dir.chmod(0o555)
+        self.addCleanup(lambda: sup_dir.exists() and sup_dir.chmod(0o755))
+        with self.subTest("directorio_solo_lectura"):
+            res = self._run("--id", "msg_q2", "--canal", "bot", "--proyecto", str(self.repo), "--body", "b")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(len(self._orca_calls()), 2)
+            self.assertFalse(reg_path.exists())
+            events = self._stderr_events(res)
+            self.assertEqual(events[0]["level"], "WARNING")
+            self.assertEqual(events[0]["code"], "registry_write_failed")
+
+    def test_req2_reply_fallido_sale_distinto_de_cero_sin_escribir_linea(self):
+        env_fail = dict(self.env, FIXTURE_FAIL="orchestration reply")
+        res = self._run(
+            "--id", "msg_q1", "--canal", "supervisor", "--proyecto", str(self.repo),
+            "--body", "texto confidencial", env=env_fail,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse((self.repo / ".git/supervisar/respuestas.jsonl").exists())
+        events = self._stderr_events(res)
+        self.assertEqual(events[0]["level"], "ERROR")
+        self.assertEqual(events[0]["operation"], "orca orchestration reply")
+        self.assertEqual(events[0]["orca_code"], "fixture_error")
+        self.assertNotIn("texto confidencial", res.stderr)
+
+        self._set_reply_payload({"id": "req_fail", "ok": False, "error": {"code": "message_not_found"}})
+        res_ok_false = self._run("--id", "msg_q1", "--canal", "panel", "--proyecto", str(self.repo), "--body", "a")
+        self.assertNotEqual(res_ok_false.returncode, 0)
+        self.assertFalse((self.repo / ".git/supervisar/respuestas.jsonl").exists())
+
+    def test_req2_sin_message_id_no_escribe_nada_y_avisa(self):
+        for label, payload in (
+            ("sin_campo", '{"id": "req_1", "ok": true, "result": {}}'),
+            ("vacio", '{"id": "req_2", "ok": true, "result": {"messageId": "  "}}'),
+            ("no_json", "not-json"),
+        ):
+            with self.subTest(case=label):
+                self.reply_fixture.write_text(payload, encoding="utf-8")
+                res = self._run("--id", "msg_q1", "--canal", "bot", "--proyecto", str(self.repo), "--body", "a")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertFalse((self.repo / ".git/supervisar/respuestas.jsonl").exists())
+                events = self._stderr_events(res)
+                self.assertEqual(events[0]["level"], "WARNING")
+
+    def test_req2_req6_linea_corrupta_se_salta_y_cuenta_sin_datos(self):
+        sup_dir = self.repo / ".git/supervisar"
+        sup_dir.mkdir(parents=True, exist_ok=True)
+        reg_path = sup_dir / "respuestas.jsonl"
+        reg_path.write_text("{corrupto\n", encoding="utf-8")
+
+        self._set_reply_payload({"ok": True, "result": {"messageId": "msg_r_ok"}})
+        res = self._run("--id", "msg_q1", "--canal", "supervisor", "--proyecto", str(self.repo), "--body", "a")
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        canales, invalidas = medidas.leer_registro_respuestas(reg_path)
+        self.assertEqual(invalidas, 1)
+        self.assertEqual(canales, {"msg_r_ok": "supervisor"})
+
+        mensajes = [
+            {
+                "id": "msg_q1",
+                "subject": "pregunta: ¿Uno?",
+                "body": "opciones: a) sí · b) no",
+                "from_handle": "term_orq",
+                "to_handle": "run:run_sup",
+                "created_at": "2026-12-14T10:00:00Z",
+            },
+            {
+                "id": "msg_r_ok",
+                "subject": "Re: ¿Uno?",
+                "body": "a",
+                "from_handle": "term_sup",
+                "to_handle": "run:run_demo",
+                "thread_id": "msg_q1",
+                "created_at": "2026-12-14T10:01:00Z",
+            },
+            {
+                "id": "msg_q2",
+                "subject": "pregunta: ¿Dos?",
+                "body": "opciones: a) sí · b) no",
+                "from_handle": "term_orq",
+                "to_handle": "run:run_sup",
+                "created_at": "2026-12-14T10:02:00Z",
+            },
+            {
+                "id": "msg_r_sin_dato",
+                "subject": "Re: ¿Dos?",
+                "body": "b",
+                "from_handle": "term_sup",
+                "to_handle": "run:run_demo",
+                "thread_id": "msg_q2",
+                "created_at": "2026-12-14T10:03:00Z",
+            },
+        ]
+        analisis = medidas.analizar_preguntas(
+            mensajes, registro_canales=canales, lineas_registro_invalidas=invalidas
+        )
+        self.assertEqual(analisis["por_canal"]["supervisor"], 1)
+        self.assertEqual(analisis["por_canal"]["canal sin datos"], 1)
+        self.assertEqual(analisis["lineas_registro_invalidas"], 1)
+
+    def test_validacion_temprana_no_llama_orca(self):
+        no_git = self.base / "no_git"
+        no_git.mkdir()
+        cases = [
+            ("--id", "msg_q1", "--canal", "whatsapp", "--proyecto", str(self.repo), "--body", "a"),
+            ("--id", "--bad", "--canal", "panel", "--proyecto", str(self.repo), "--body", "a"),
+            ("--id", "msg_q1", "--canal", "panel", "--proyecto", str(self.base / "ausente"), "--body", "a"),
+            ("--id", "msg_q1", "--canal", "panel", "--proyecto", str(no_git), "--body", "a"),
+            ("--id", "msg_q1", "--canal", "panel", "--proyecto", str(self.repo), "--body", ""),
+            ("--id", "msg_q1", "--canal", "panel", "--proyecto", str(self.repo), "--body-file", str(self.base / "no.txt")),
+        ]
+        for args in cases:
+            with self.subTest(args=args):
+                res = self._run(*args)
+                self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(self._orca_calls(), [])
+
+    def test_req2_timeout_orca_sale_con_3_warning_unknown_sin_registro(self):
+        wrapper = (
+            "import importlib.machinery, importlib.util, subprocess, sys\n"
+            "real_run = subprocess.run\n"
+            "def wrapped_run(cmd, *a, **kw):\n"
+            "    if list(cmd[:3]) == ['orca', 'orchestration', 'reply']:\n"
+            "        assert kw.get('timeout') == 30, kw.get('timeout')\n"
+            "        kw = {**kw, 'timeout': 0.35}\n"
+            "    return real_run(cmd, *a, **kw)\n"
+            "subprocess.run = wrapped_run\n"
+            "loader = importlib.machinery.SourceFileLoader('responder_mod', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_loader('responder_mod', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            "sys.exit(mod.main(sys.argv[2:]))\n"
+        )
+        env_hang = dict(self.env, FIXTURE_HANG_REPLY="1")
+        res = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                wrapper,
+                str(RESPONDER),
+                "--id", "msg_q_timeout",
+                "--canal", "supervisor",
+                "--proyecto", str(self.repo),
+                "--body", "respuesta secreta",
+            ],
+            env=env_hang,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(res.returncode, 3, res.stderr)
+        self.assertEqual(res.stdout.strip(), "")
+        self.assertFalse((self.repo / ".git/supervisar/respuestas.jsonl").exists())
+        self.assertEqual(
+            self._orca_calls(),
+            [["orchestration", "reply", "--id", "msg_q_timeout", "--body", "respuesta secreta", "--json"]],
+        )
+        events = self._stderr_events(res)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["level"], "WARNING")
+        self.assertEqual(events[0]["outcome"], "unknown")
+        self.assertEqual(events[0]["code"], "orca_timeout")
+        self.assertEqual(events[0]["operation"], "orca orchestration reply")
+        self.assertIn("no se sabe si la respuesta salió", events[0]["detail"])
+        self.assertNotIn("respuesta secreta", res.stderr)
+
+    def test_req2_otros_errores_orca_siguen_saliendo_con_1(self):
+        self.orca.chmod(0o644)
+        res = self._run("--id", "msg_q_err", "--canal", "supervisor", "--proyecto", str(self.repo), "--body", "a")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertFalse((self.repo / ".git/supervisar/respuestas.jsonl").exists())
+        events = self._stderr_events(res)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["level"], "ERROR")
+        self.assertEqual(events[0]["outcome"], "error")
+        self.assertEqual(events[0]["operation"], "orca orchestration reply")

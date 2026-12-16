@@ -25,6 +25,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import genai  # noqa: E402
+import medidas  # noqa: E402
 
 
 def _cargar_estado():
@@ -110,7 +111,7 @@ def _parsear_fecha(valor, campo="timestamp"):
 
 
 def _orden_mensaje(msg):
-    dt = _parsear_fecha(msg.get("created_at"), "msg.created_at")
+    dt, _ = medidas.parsear_fecha(msg.get("created_at"))
     return (dt is None, dt or datetime.min.replace(tzinfo=timezone.utc), msg.get("id") or "")
 
 
@@ -813,6 +814,18 @@ def _construir_modelo_traza(slug_entrada):
         for w in workers_list
     } - {None, ""}
 
+    sup_handles = medidas.identificar_sesiones_supervisor(
+        mail,
+        sup_terminal=sup_terminal,
+        supervisor_run=supervisor,
+        orchestrator_handles={
+            alta[0]["from_handle"]
+            for altas in medidas.identificar_runs(sup_messages)["altas_por_run"].values()
+            for alta in altas
+        },
+        worker_handles=worker_handles,
+    )
+
     # Mensajes pertenecientes a este run o a sus participantes.
     handles_conocidos = set(sesion_handles) | worker_handles | {f"run:{run_id}"}
     dispatches_conocidos = {f"dispatch:{d}" for d in workers_by_dispatch}
@@ -838,7 +851,7 @@ def _construir_modelo_traza(slug_entrada):
         )
         if es_de_run:
             mensajes_run.append(msg)
-            if dest == f"run:{run_id}" and rem.startswith("term_") and rem not in handles_conocidos and rem != sup_terminal:
+            if dest == f"run:{run_id}" and rem.startswith("term_") and rem not in handles_conocidos and rem not in sup_handles:
                 if rem in otros_orquestadores:
                     otros_orquestadores_handles.add(rem)
                 else:
@@ -869,10 +882,10 @@ def _construir_modelo_traza(slug_entrada):
     # Calcular ventana temporal base antes de leer telemetría.
     marcas_temporales = []
     for msg in mensajes_run:
-        dt = _parsear_fecha(msg.get("created_at"), "msg.created_at")
+        dt, _ = medidas.parsear_fecha(msg.get("created_at"))
         if dt:
             marcas_temporales.append(dt)
-        dt_del = _parsear_fecha(msg.get("delivered_at"), "msg.delivered_at")
+        dt_del, _ = medidas.parsear_fecha(msg.get("delivered_at"))
         if dt_del:
             marcas_temporales.append(dt_del)
     for t in tasks_list:
@@ -1044,7 +1057,7 @@ def _construir_modelo_traza(slug_entrada):
             and t_handle not in por_handle
             and t_handle not in handles_intentos_anteriores
             and t_handle not in otros_orquestadores
-            and t_handle != sup_terminal
+            and t_handle not in sup_handles
         ):
             consultas_sin_tarea_handles.add(t_handle)
 
@@ -1063,7 +1076,7 @@ def _construir_modelo_traza(slug_entrada):
             and term not in por_handle
             and term not in handles_intentos_anteriores
             and term not in otros_orquestadores
-            and term != sup_terminal
+            and term not in sup_handles
             and wt_norm in worktrees_dedicados
         ):
             consultas_sin_tarea_handles.add(term)
@@ -1071,7 +1084,7 @@ def _construir_modelo_traza(slug_entrada):
     for handle in sorted(otros_orquestadores_handles):
         info = otros_orquestadores[handle]
         msgs_h = [m for m in mensajes_run if m["from_handle"] == handle or m["to_handle"] == handle]
-        fechas_h = [_parsear_fecha(m["created_at"]) for m in msgs_h]
+        fechas_h = [medidas.parsear_fecha(m.get("created_at"))[0] for m in msgs_h]
         fechas_h = [f for f in fechas_h if f is not None]
         wt_otro = _normalizar_worktree_ruta(info.get("worktree")) or worktree_principal_res
         p = {
@@ -1093,7 +1106,7 @@ def _construir_modelo_traza(slug_entrada):
     for handle in sorted(consultas_sin_tarea_handles):
         evs_h = [ev for ev in telemetria if _extraer_worktrees_y_terminales(ev)[0] == handle]
         msgs_h = [m for m in mensajes_run if m["from_handle"] == handle or m["to_handle"] == handle]
-        fechas_h = [ev["_ts"] for ev in evs_h] + [_parsear_fecha(m["created_at"]) for m in msgs_h]
+        fechas_h = [ev["_ts"] for ev in evs_h] + [medidas.parsear_fecha(m.get("created_at"))[0] for m in msgs_h]
         fechas_h = [f for f in fechas_h if f is not None]
         p = {
             "id": handle,
@@ -1155,11 +1168,17 @@ def _construir_modelo_traza(slug_entrada):
 
     # Calcular inicio/fin global del intent incluyendo telemetría atribuida.
     todas_fechas = list(marcas_temporales)
-    for clave, evs in eventos_por_participante.items():
+    for evs in eventos_por_participante.values():
         for ev in evs:
             todas_fechas.append(ev["_ts"])
             if ev.get("_ts_inicio"):
                 todas_fechas.append(ev["_ts_inicio"])
+    for intentos_evs in eventos_intentos_anteriores.values():
+        for evs in intentos_evs.values():
+            for ev in evs:
+                todas_fechas.append(ev["_ts"])
+                if ev.get("_ts_inicio"):
+                    todas_fechas.append(ev["_ts_inicio"])
     t_ini_dt = min(todas_fechas)
     t_fin_dt = _parsear_fecha(cierre_msg["created_at"], "cierre.created_at") if cierre_msg else max(todas_fechas)
     if cierre_msg and max(todas_fechas) > t_fin_dt:
@@ -1170,56 +1189,61 @@ def _construir_modelo_traza(slug_entrada):
     t_ini = t_ini_dt.timestamp()
     t_fin = t_fin_dt.timestamp()
 
-    # Preguntas y sus respuestas por ID.
-    respuestas_por_pregunta = defaultdict(list)
-    for msg in mensajes_run:
-        if msg.get("thread_id") in preguntas_ids and msg["id"] not in preguntas_ids and msg["subject"].startswith("Re:"):
-            respuestas_por_pregunta[msg["thread_id"]].append(msg)
-        elif msg["subject"].startswith("decisión: "):
-            objetivo = msg["subject"].removeprefix("decisión: ")
-            if objetivo in preguntas_ids:
-                respuestas_por_pregunta[objetivo].append(msg)
+    registro_path = root / ".git/supervisar/respuestas.jsonl"
+    try:
+        reg_canales, reg_inv = medidas.leer_registro_respuestas(registro_path)
+    except medidas.MedidasError as error:
+        raise TrazaError(error.operation, error.code, str(error), trace_id=trace_id) from error
+    analisis_preguntas = medidas.analizar_preguntas(
+        mensajes_run,
+        ahora=t_fin_dt,
+        registro_canales=reg_canales,
+        lineas_registro_invalidas=reg_inv,
+        preguntas_ids=preguntas_ids,
+        orchestrator_handles=sesion_handles,
+    )
 
+    msgs_por_id = {m["id"]: m for m in mensajes_run if isinstance(m.get("id"), str)}
     preguntas_detalle = []
     pregunta_ivs = []
-    for msg in mensajes_run:
-        if msg["id"] not in preguntas_ids:
-            continue
-        q_ini = _parsear_fecha(msg["created_at"], "pregunta.created_at")
-        resps = sorted(respuestas_por_pregunta.get(msg["id"], []), key=_orden_mensaje)
-        primera_resp = resps[0] if resps else None
-        q_fin = _parsear_fecha(primera_resp["created_at"], "respuesta.created_at") if primera_resp else t_fin_dt
+    for qm in analisis_preguntas["preguntas"]:
+        primera_resp = msgs_por_id.get(qm["respuesta_id"]) if qm["respuesta_id"] else None
+        estado_q = qm["estado"]
         atribucion = "sin atribuir"
-        if primera_resp is None:
-            origen_resp = "abierta"
-        elif primera_resp["subject"].startswith("decisión: ") and primera_resp["body"].strip().lower().startswith("anulada:"):
+        if estado_q == "anulada":
             origen_resp = "orquestador"
             atribucion = "anulada"
+        elif primera_resp is None:
+            origen_resp = estado_q
         elif _es_evidencia_denis(primera_resp, set(sesion_handles)):
-            origen_resp = "Denis (pestaña)" if primera_resp["subject"].startswith("decisión: ") else "Denis"
+            origen_resp = "Denis (pestaña)" if str(primera_resp.get("subject") or "").startswith("decisión: ") else "Denis"
             atribucion = "Denis"
         else:
             origen_resp = "supervisor"
-        dur_q = max(0, int(round((q_fin - q_ini).total_seconds())))
+        dur_q = int(round(qm["espera_s"])) if qm["espera_s"] is not None else None
         preguntas_detalle.append({
-            "id": msg["id"],
-            "asunto": msg["subject"].removeprefix("pregunta: ").strip() or msg["subject"],
-            "from_handle": msg["from_handle"],
-            "created_at": q_ini,
-            "delivered_at": _parsear_fecha(msg.get("delivered_at"), "pregunta.delivered_at"),
+            "id": qm["id"],
+            "asunto": qm["asunto"],
+            "from_handle": qm["from_handle"],
+            "created_at": qm["created_at"],
+            "delivered_at": qm["delivered_at"],
             "respuesta": primera_resp,
-            "respuesta_id": primera_resp["id"] if primera_resp else None,
-            "respuesta_at": q_fin if primera_resp else None,
-            "respuesta_delivered_at": (
-                _parsear_fecha(primera_resp.get("delivered_at"), "respuesta.delivered_at")
-                if primera_resp else None
-            ),
+            "respuesta_id": qm["respuesta_id"],
+            "respuesta_at": qm["respuesta_at"],
+            "respuesta_delivered_at": qm["respuesta_delivered_at"],
             "origen_respuesta": origen_resp,
             "atribucion": atribucion,
             "duracion_s": dur_q,
+            "estado": estado_q,
+            "canal": qm["canal"],
+            "sin_datos_motivo": qm["sin_datos_motivo"],
+            "reemplazada_por": qm["reemplazada_por"],
+            "reemplazo_final_id": qm["reemplazo_final_id"],
+            "es_rele_definitiva": qm["es_rele_definitiva"],
         })
-        if q_fin > q_ini:
-            pregunta_ivs.append((q_ini.timestamp(), q_fin.timestamp(), atribucion))
+        if qm["created_at"] is not None and qm["espera_s"] is not None and qm["espera_s"] > 0:
+            ini_ts = qm["created_at"].timestamp()
+            pregunta_ivs.append((ini_ts, ini_ts + qm["espera_s"], atribucion))
 
     # Mensajes a participantes del intent -> agente quieto (retenido + avisado sin reacción).
     quieto_ivs = []
@@ -1249,11 +1273,11 @@ def _construir_modelo_traza(slug_entrada):
             continue
         if dest not in handles_conocidos and dest not in dispatches_conocidos:
             continue
-        c_dt = _parsear_fecha(msg.get("created_at"), "msg.created_at")
+        c_dt, _ = medidas.parsear_fecha(msg.get("created_at"))
         if not c_dt:
             continue
         d_raw = msg.get("delivered_at")
-        d_dt = _parsear_fecha(d_raw, "msg.delivered_at") if d_raw is not None else None
+        d_dt, _ = medidas.parsear_fecha(d_raw) if d_raw is not None else (None, None)
         dest_handle = _handle_destinatario(dest, d_dt or c_dt)
 
         retenido_fin = d_dt if d_dt is not None else t_fin_dt
@@ -1281,12 +1305,12 @@ def _construir_modelo_traza(slug_entrada):
             if reaccion_dt is None and dest_handle:
                 # Sin un evento posterior a la entrega, usar la próxima acción en Orca o el fin como cota.
                 acciones_orca = [
-                    _parsear_fecha(m["created_at"]) for m in mensajes_run
-                    if m["from_handle"] == dest_handle and _parsear_fecha(m["created_at"]) >= d_dt
+                    medidas.parsear_fecha(m.get("created_at"))[0] for m in mensajes_run
+                    if m["from_handle"] == dest_handle
                 ]
                 if cierre_msg and dest_handle in sesion_handles:
                     acciones_orca.append(_parsear_fecha(cierre_msg["created_at"]))
-                acciones_orca = [a for a in acciones_orca if a is not None]
+                acciones_orca = [a for a in acciones_orca if a is not None and a >= d_dt]
                 reaccion_dt = min(acciones_orca) if acciones_orca else t_fin_dt
                 cota_reaccion = True
             if reaccion_dt and reaccion_dt > d_dt:
@@ -1397,11 +1421,13 @@ def _construir_modelo_traza(slug_entrada):
             dur_txt = f" · {_formatear_duracion(p['duracion_s'])}{cota_txt}" if p.get("duracion_s") is not None else ""
             hitos.append((p["inicio"], 2, f"{p['rol']} `{p['nombre']}` (`{p['handle']}`){dur_txt}"))
     for q in preguntas_detalle:
-        hitos.append((q["created_at"], 3, f"pregunta `{q['id']}` · {q['asunto']}"))
+        if q["created_at"] is not None:
+            hitos.append((q["created_at"], 3, f"pregunta `{q['id']}` · {q['asunto']}"))
         if q["respuesta_at"]:
+            canal_txt = f" · canal: {q['canal']}" if q.get("canal") else ""
             hitos.append((
                 q["respuesta_at"], 4,
-                f"respuesta `{q['respuesta_id']}` a `{q['id']}` ({q['origen_respuesta']} · atribución: {q['atribucion']})"
+                f"respuesta `{q['respuesta_id']}` a `{q['id']}` ({q['origen_respuesta']} · atribución: {q['atribucion']}{canal_txt})"
             ))
     for esp in esperas_mensajes:
         if esp["retenido_s"] > 0 or esp["delivered_at"] is None:
@@ -1431,6 +1457,7 @@ def _construir_modelo_traza(slug_entrada):
         "fases": fases,
         "participantes": participantes,
         "tasks": tasks_list,
+        "workers": workers_list,
         "preguntas": preguntas_detalle,
         "esperas_mensajes": esperas_mensajes,
         "hitos": hitos,
@@ -1441,6 +1468,7 @@ def _construir_modelo_traza(slug_entrada):
         "modelos_sin_tarifa": sorted(modelos_sin_tarifa),
         "sin_atribuir_grupos": dict(sorted(sin_atribuir_grupos.items(), key=lambda x: (x[0][0] or "", x[0][1] or ""))),
         "eventos_por_participante": eventos_por_participante,
+        "eventos_intentos_anteriores": dict(eventos_intentos_anteriores),
         "lineas_telemetria_invalidas": lineas_invalidas,
         "tasks_faltantes": tasks is None,
         "workers_faltantes": workers is None,
@@ -1493,16 +1521,27 @@ def render_markdown(modelo):
     ])
     if modelo["preguntas"]:
         lines.extend([
-            "| ID | Pregunta | Enviada | Respuesta | Respondida | Entregada | Origen | Atribución | Duración |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| ID | Pregunta | Enviada | Respuesta | Respondida | Entregada | Origen | Atribución | Duración | Canal |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ])
         for q in modelo["preguntas"]:
+            sin_datos_txt = f"sin datos: {q['sin_datos_motivo']}" if q.get("sin_datos_motivo") else "sin datos"
+            env_at = _iso_utc(q["created_at"]) if q["created_at"] else sin_datos_txt
             resp_id = f"`{q['respuesta_id']}`" if q["respuesta_id"] else "—"
-            resp_at = _iso_utc(q["respuesta_at"]) if q["respuesta_at"] else "abierta"
+            if q["respuesta_at"]:
+                resp_at = _iso_utc(q["respuesta_at"])
+            elif q["respuesta_id"] is not None:
+                resp_at = sin_datos_txt
+            elif q.get("estado") in ("reemplazada", "conflicto"):
+                resp_at = q["estado"]
+            else:
+                resp_at = "abierta"
             ent_at = _iso_utc(q["respuesta_delivered_at"]) if q["respuesta_delivered_at"] else ("—" if q["respuesta_id"] is None else "retenido")
+            dur_txt = _formatear_duracion(q["duracion_s"]) if q["duracion_s"] is not None else sin_datos_txt
+            canal_txt = q.get("canal") or "—"
             lines.append(
-                f"| `{q['id']}` | {q['asunto']} | {_iso_utc(q['created_at'])} | {resp_id} | {resp_at}"
-                f" | {ent_at} | {q['origen_respuesta']} | {q['atribucion']} | {_formatear_duracion(q['duracion_s'])} |"
+                f"| `{q['id']}` | {q['asunto']} | {env_at} | {resp_id} | {resp_at}"
+                f" | {ent_at} | {q['origen_respuesta']} | {q['atribucion']} | {dur_txt} | {canal_txt} |"
             )
     else:
         lines.append("- Sin preguntas registradas.")
@@ -1598,6 +1637,121 @@ def _attr(clave, valor):
     return {"key": clave, "value": {"stringValue": str(valor)}}
 
 
+def _clasificacion_tareas_otlp(modelo):
+    """Clasifica tareas y vueltas del run usando medidas sin duplicar reglas."""
+    if modelo.get("tasks_faltantes") or modelo.get("workers_faltantes"):
+        return None, {}, {}
+    estructura = medidas.clasificar_tareas_y_vueltas(
+        modelo.get("tasks") or [],
+        modelo.get("workers") or [],
+        {},
+    )
+    if estructura is None:
+        return None, {}, {}
+    tareas_por_id = {t["id"]: t for t in estructura["tareas"]}
+    vuelta_motivo_por_task_id = {}
+    vueltas = estructura["vueltas"]
+    for item in (*vueltas["items"], *vueltas["arreglos_sin_padre"]):
+        motivo = item["motivo"]
+        vuelta_motivo_por_task_id[item["id"]] = motivo
+        for hija_id in item.get("hijas_ids", ()):
+            vuelta_motivo_por_task_id.setdefault(hija_id, motivo)
+    return estructura, tareas_por_id, vuelta_motivo_por_task_id
+
+
+def _atributos_tarea_participante(p, tiene_estructura, tareas_por_id, vuelta_motivo_por_task_id):
+    """Devuelve atributos de tarea y vuelta del participante para que sus chat los hereden."""
+    task_id = p.get("task_id")
+    if not task_id:
+        return [
+            _attr("orca.task.tipo", "sin_tarea"),
+            _attr("orca.vuelta", False),
+        ]
+    attrs = [_attr("orca.task.id", task_id)]
+    if tiene_estructura and task_id in tareas_por_id:
+        attrs.append(_attr("orca.task.tipo", tareas_por_id[task_id]["tipo"]))
+        motivo = vuelta_motivo_por_task_id.get(task_id)
+        attrs.append(_attr("orca.vuelta", motivo is not None))
+        if motivo is not None:
+            attrs.append(_attr("orca.vuelta.motivo", motivo))
+    return attrs
+
+
+def _spans_chat_intento(evs, *, trace_id, parent_span_id, chat_prefix, attrs_heredados):
+    """Construye spans chat de una sola señal para un intento del participante."""
+    evs_uso = [
+        (ev, u)
+        for ev in evs
+        if (u := genai.uso(ev)) is not None
+    ]
+    if not evs_uso:
+        return []
+    senal_chat = None
+    for cand in ("logs", "traces", "metrics"):
+        if any(
+            ev.get("senal") == cand
+            and (u.get("tokens_entrada") is not None or u.get("tokens_salida") is not None)
+            for ev, u in evs_uso
+        ):
+            senal_chat = cand
+            break
+    if senal_chat is None:
+        for cand in ("logs", "traces", "metrics"):
+            if any(ev.get("senal") == cand for ev, _ in evs_uso):
+                senal_chat = cand
+                break
+
+    spans = []
+    ocurrencias = defaultdict(int)
+    for ev, u in evs_uso:
+        if ev.get("senal") != senal_chat:
+            continue
+        ev_fin = ev.get("_ts_fin") or ev["_ts"]
+        if ev.get("_ts_inicio"):
+            ev_ini = ev["_ts_inicio"]
+        elif u.get("latencia_ms") is not None and u["latencia_ms"] > 0:
+            ev_ini = ev_fin - timedelta(milliseconds=u["latencia_ms"])
+        else:
+            ev_ini = ev_fin
+        if ev_fin < ev_ini:
+            ev_fin = ev_ini
+        inicio_ns = _nanos_str(ev_ini)
+        fin_ns = _nanos_str(ev_fin)
+        identidad = json.dumps(
+            [inicio_ns, fin_ns, ev.get("servicio"), ev.get("nombre"), ev.get("atributos"),
+             ev.get("valor"), ev.get("trace_id"), ev.get("span_id")],
+            sort_keys=True, separators=(",", ":"),
+        )
+        # Solo las filas indistinguibles comparten el contador.
+        ocurrencias[identidad] += 1
+        chat_id = f"{chat_prefix}:{senal_chat}:{ocurrencias[identidad]}:{identidad}"
+        chat_attrs = [_attr(genai.GEN_AI_OPERATION_NAME, genai.GEN_AI_OPERACION_CHAT)]
+        if u.get("agente"):
+            chat_attrs.append(_attr(genai.GEN_AI_PROVIDER_NAME, u["agente"]))
+        if u.get("modelo"):
+            chat_attrs.append(_attr(genai.GEN_AI_REQUEST_MODEL, u["modelo"]))
+        if u.get("tokens_entrada") is not None:
+            chat_attrs.append(_attr(genai.GEN_AI_USAGE_INPUT_TOKENS, u["tokens_entrada"]))
+        if u.get("tokens_cache") is not None:
+            chat_attrs.append(_attr(genai.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, u["tokens_cache"]))
+        if u.get("tokens_salida") is not None:
+            chat_attrs.append(_attr(genai.GEN_AI_USAGE_OUTPUT_TOKENS, u["tokens_salida"]))
+        if u.get("costo_usd") is not None:
+            chat_attrs.append(_attr(genai.GEN_AI_USAGE_COST, float(u["costo_usd"])))
+        chat_attrs.extend(attrs_heredados)
+        spans.append({
+            "traceId": trace_id,
+            "spanId": span_id_para_registro(chat_id),
+            "parentSpanId": parent_span_id,
+            "name": genai.GEN_AI_OPERACION_CHAT,
+            "kind": 3,
+            "startTimeUnixNano": inicio_ns,
+            "endTimeUnixNano": fin_ns,
+            "attributes": chat_attrs,
+        })
+    return spans
+
+
 def construir_otlp_payload(modelo):
     """Exporta rutas de worktree e identifica a los participantes por rol y handle."""
     trace_id = modelo["trace_id"]
@@ -1639,6 +1793,10 @@ def construir_otlp_payload(modelo):
             ],
         })
 
+    estructura, tareas_por_id, vuelta_motivo_por_task_id = _clasificacion_tareas_otlp(modelo)
+    tiene_estructura = estructura is not None
+    eventos_anteriores_por_clave = modelo.get("eventos_intentos_anteriores") or {}
+
     span_por_clave = {}
     for p in modelo["participantes"]:
         s_id = span_id_para_registro(p["registro_id"])
@@ -1648,6 +1806,9 @@ def construir_otlp_payload(modelo):
         fin = p.get("fin") or modelo["fin"]
         if fin < ini:
             fin = ini
+        attrs_tarea = _atributos_tarea_participante(
+            p, tiene_estructura, tareas_por_id, vuelta_motivo_por_task_id
+        )
         attrs = [
             _attr("orca.span.kind", p["rol"]),
             _attr("orca.record.id", p["registro_id"]),
@@ -1664,10 +1825,7 @@ def construir_otlp_payload(modelo):
             attrs.append(_attr(genai.GEN_AI_PROVIDER_NAME, cons["agente"]))
         if cons.get("modelo"):
             attrs.append(_attr(genai.GEN_AI_REQUEST_MODEL, cons["modelo"]))
-        if cons.get("tokens_entrada") is not None:
-            attrs.append(_attr(genai.GEN_AI_USAGE_INPUT_TOKENS, cons["tokens_entrada"]))
-        if cons.get("tokens_salida") is not None:
-            attrs.append(_attr(genai.GEN_AI_USAGE_OUTPUT_TOKENS, cons["tokens_salida"]))
+        attrs.extend(attrs_tarea)
 
         span_obj = {
             "traceId": trace_id,
@@ -1686,72 +1844,32 @@ def construir_otlp_payload(modelo):
             }]
         spans.append(span_obj)
 
-        # Spans chat por request de telemetría del participante (una sola señal, como _sumar).
-        evs_uso = [
-            (ev, u)
-            for ev in modelo["eventos_por_participante"].get(p["clave"], [])
-            if (u := genai.uso(ev)) is not None
-        ]
-        senal_chat = None
-        for cand in ("logs", "traces", "metrics"):
-            if any(
-                ev.get("senal") == cand
-                and (u.get("tokens_entrada") is not None or u.get("tokens_salida") is not None)
-                for ev, u in evs_uso
-            ):
-                senal_chat = cand
-                break
-        if senal_chat is None:
-            for cand in ("logs", "traces", "metrics"):
-                if any(ev.get("senal") == cand for ev, _ in evs_uso):
-                    senal_chat = cand
-                    break
-
-        ocurrencias = defaultdict(int)
-        for ev, u in evs_uso:
-            if ev.get("senal") != senal_chat:
-                continue
-            ev_fin = ev.get("_ts_fin") or ev["_ts"]
-            if ev.get("_ts_inicio"):
-                ev_ini = ev["_ts_inicio"]
-            elif u.get("latencia_ms") is not None and u["latencia_ms"] > 0:
-                ev_ini = ev_fin - timedelta(milliseconds=u["latencia_ms"])
-            else:
-                ev_ini = ev_fin
-            if ev_fin < ev_ini:
-                ev_fin = ev_ini
-            inicio_ns = _nanos_str(ev_ini)
-            fin_ns = _nanos_str(ev_fin)
-            identidad = json.dumps(
-                [inicio_ns, fin_ns, ev.get("servicio"), ev.get("nombre"), ev.get("atributos"),
-                 ev.get("valor"), ev.get("trace_id"), ev.get("span_id")],
-                sort_keys=True, separators=(",", ":"),
-            )
-            # Solo las filas indistinguibles comparten el contador.
-            ocurrencias[identidad] += 1
-            chat_id = f"chat:{modelo['run_id']}:{p['clave']}:{senal_chat}:{ocurrencias[identidad]}:{identidad}"
-            chat_attrs = [_attr(genai.GEN_AI_OPERATION_NAME, genai.GEN_AI_OPERACION_CHAT)]
-            if u.get("agente"):
-                chat_attrs.append(_attr(genai.GEN_AI_PROVIDER_NAME, u["agente"]))
-            if u.get("modelo"):
-                chat_attrs.append(_attr(genai.GEN_AI_REQUEST_MODEL, u["modelo"]))
-            if u.get("tokens_entrada") is not None:
-                chat_attrs.append(_attr(genai.GEN_AI_USAGE_INPUT_TOKENS, u["tokens_entrada"]))
-            if u.get("tokens_salida") is not None:
-                chat_attrs.append(_attr(genai.GEN_AI_USAGE_OUTPUT_TOKENS, u["tokens_salida"]))
-            spans.append({
-                "traceId": trace_id,
-                "spanId": span_id_para_registro(chat_id),
-                "parentSpanId": s_id,
-                "name": genai.GEN_AI_OPERACION_CHAT,
-                "kind": 3,
-                "startTimeUnixNano": inicio_ns,
-                "endTimeUnixNano": fin_ns,
-                "attributes": chat_attrs,
-            })
+        # Tokens van solo en los spans chat (incluidos intentos anteriores) para evitar doble conteo en Langfuse.
+        spans.extend(_spans_chat_intento(
+            modelo["eventos_por_participante"].get(p["clave"], []),
+            trace_id=trace_id,
+            parent_span_id=s_id,
+            chat_prefix=f"chat:{modelo['run_id']}:{p['clave']}",
+            attrs_heredados=attrs_tarea,
+        ))
+        for handle_ant, evs_ant in sorted(eventos_anteriores_por_clave.get(p["clave"], {}).items()):
+            spans.extend(_spans_chat_intento(
+                evs_ant,
+                trace_id=trace_id,
+                parent_span_id=s_id,
+                chat_prefix=f"chat:{modelo['run_id']}:{p['clave']}:intento:{handle_ant}",
+                attrs_heredados=attrs_tarea,
+            ))
 
     for q in modelo["preguntas"]:
-        fin_q = q["respuesta_at"] or modelo["fin"]
+        if q["created_at"] is None:
+            continue
+        fin_q = q["respuesta_at"]
+        if fin_q is None:
+            if q.get("estado") == "reemplazada" and q.get("duracion_s") is not None:
+                fin_q = min(modelo["fin"], q["created_at"] + timedelta(seconds=q["duracion_s"]))
+            else:
+                fin_q = modelo["fin"]
         if fin_q < q["created_at"]:
             fin_q = q["created_at"]
         spans.append({
