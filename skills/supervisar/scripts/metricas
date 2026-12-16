@@ -1,0 +1,666 @@
+#!/usr/bin/env python3
+"""Muestra métricas de espera, canales, tokens, vueltas y cobertura desde Orca y telemetría."""
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import logging
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import sys
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import medidas  # noqa: E402
+
+estado = medidas.estado
+
+_SLUG_INVALIDO_RE = re.compile(r"[\x00-\x1f\x7f]")
+_SOLO_FECHA_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_AVISO_MENSAJES_LIBRES = "Los mensajes libres en una pestaña no se cuentan."
+
+
+class MetricasError(Exception):
+    """Error controlado con operación y código para el log estructurado."""
+
+    def __init__(self, operation, code, message, *, request_id=None):
+        super().__init__(message)
+        self.operation = operation
+        self.code = code
+        self.request_id = request_id
+
+
+class _MetricasParser(argparse.ArgumentParser):
+    """ArgumentParser que delega errores de sintaxis al formato estructurado del CLI."""
+
+    def error(self, message):
+        raise MetricasError("validar argumentos", "invalid_args", message)
+
+
+def _log(level, outcome, code, **extra):
+    payload = {
+        "event": "metricas",
+        "pid": os.getpid(),
+        "outcome": outcome,
+        "code": code,
+        **extra,
+    }
+    logging.log(level, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+
+def _iso_utc(dt):
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _validar_slug(raw_slug):
+    if not isinstance(raw_slug, str):
+        raise MetricasError("validar slug", "invalid_slug", "el slug debe ser texto")
+    slug = raw_slug.strip()
+    if not slug or _SLUG_INVALIDO_RE.search(slug):
+        raise MetricasError("validar slug", "invalid_slug", "slug vacío o con caracteres de control")
+    if ".." in PurePosixPath(slug).parts:
+        raise MetricasError("validar slug", "invalid_slug", "el slug no puede contener '..'")
+    return slug
+
+
+def _slug_de_intent(intent_path, project_name):
+    if intent_path == "intent/intent.md":
+        return project_name
+    return str(PurePosixPath(intent_path).parent.relative_to("intent")).replace("/", "-")
+
+
+def _feature_de_intent(intent_path):
+    if intent_path == "intent/intent.md":
+        return ""
+    return str(PurePosixPath(intent_path).parent.relative_to("intent"))
+
+
+def _coincide_slug(entrada, intent_path, project_name):
+    normalizado = entrada.strip().strip("/")
+    if normalizado.startswith("intent/archivo/"):
+        sufijo = normalizado.removeprefix("intent/archivo/")
+        if sufijo.endswith("/intent.md"):
+            sufijo = sufijo.removesuffix("/intent.md")
+        normalizado = f"intent/{sufijo}/intent.md" if sufijo else "intent/intent.md"
+    slug = _slug_de_intent(intent_path, project_name)
+    feature = _feature_de_intent(intent_path)
+    candidatos = {
+        intent_path,
+        slug,
+        f"intent/{slug}/intent.md",
+        f"intent/{slug}",
+    }
+    if feature:
+        candidatos.update({feature, f"intent/{feature}", f"intent/{feature}/intent.md"})
+    return normalizado in candidatos
+
+
+def _parsear_fecha_cli(raw_value, field_name, *, fin_de_dia):
+    if not isinstance(raw_value, str) or not raw_value.strip():
+        raise MetricasError("validar rango", "invalid_date", f"fecha inválida en {field_name}")
+    texto = raw_value.strip()
+    dt, motivo = medidas.parsear_fecha(texto)
+    if dt is None:
+        raise MetricasError("validar rango", "invalid_date", f"fecha inválida en {field_name}: {motivo}")
+    if fin_de_dia and _SOLO_FECHA_RE.fullmatch(texto):
+        dt = dt + timedelta(days=1) - timedelta(microseconds=1)
+    return dt
+
+
+def _validar_argumentos(args, ahora=None):
+    has_slug = args.slug is not None
+    has_range = args.desde is not None or args.hasta is not None
+    if has_slug and has_range:
+        raise MetricasError(
+            "validar argumentos",
+            "mutually_exclusive_args",
+            "indicá un slug o --desde/--hasta, no ambos",
+        )
+    if not has_slug and not has_range:
+        raise MetricasError(
+            "validar argumentos",
+            "missing_target",
+            "indicá un slug o --desde",
+        )
+    if args.hasta is not None and args.desde is None:
+        raise MetricasError(
+            "validar argumentos",
+            "missing_desde",
+            "--hasta requiere --desde",
+        )
+    if has_slug:
+        return "slug", _validar_slug(args.slug), None, None
+    desde_dt = _parsear_fecha_cli(args.desde, "--desde", fin_de_dia=False)
+    if args.hasta is not None:
+        hasta_dt = _parsear_fecha_cli(args.hasta, "--hasta", fin_de_dia=True)
+    else:
+        hasta_dt = ahora or datetime.now(timezone.utc)
+    if desde_dt > hasta_dt:
+        raise MetricasError(
+            "validar rango",
+            "invalid_range",
+            "--desde no puede ser posterior a --hasta",
+        )
+    return "rango", None, desde_dt, hasta_dt
+
+
+def _resolver_repo():
+    common = Path(estado.git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    root = common.parent
+    run_file = common / "supervisar/run"
+    try:
+        supervisor_run = run_file.read_text(encoding="utf-8").strip()
+    except FileNotFoundError as error:
+        raise MetricasError("leer run", "missing_run", "falta el archivo supervisar/run") from error
+    if not supervisor_run or not re.fullmatch(r"run_[\w-]+", supervisor_run):
+        raise MetricasError("leer run", "invalid_run", "supervisar/run no contiene un run válido")
+    sup_term_file = common / "supervisar/terminal"
+    sup_terminal = sup_term_file.read_text(encoding="utf-8").strip() if sup_term_file.is_file() else ""
+    registro_path = common / "supervisar/respuestas.jsonl"
+    repo_worktrees = {
+        str(Path(line).resolve())
+        for field in estado.git("worktree", "list", "--porcelain", "-z").split("\0")
+        if (line := field.removeprefix("worktree ")) != field and line
+    }
+    return {
+        "root": root,
+        "supervisor_run": supervisor_run,
+        "sup_terminal": sup_terminal,
+        "registro_path": registro_path,
+        "repo_worktrees": repo_worktrees,
+    }
+
+
+def _recoger_datos_orca(supervisor_run):
+    mensajes_globales = estado.inbox()
+    terminals_list = estado.orca_rows("terminal", "list", "--limit", "10000", key="terminals", limit=10000)
+    sup_messages = [m for m in mensajes_globales if m.get("to_handle") == f"run:{supervisor_run}"]
+    runs_info = medidas.identificar_runs(sup_messages)
+    tasks_por_run = {}
+    workers_por_run = {}
+    for run_id in runs_info["primera_alta"]:
+        tasks_por_run[run_id] = estado.orca_rows(
+            "orchestration", "task-list", "--run", run_id, "--full",
+            key="tasks", missing_run=True,
+        )
+        workers_por_run[run_id] = estado.orca_rows(
+            "orchestration", "worker-list", "--run", run_id, "--full",
+            "--limit", "100", key="workers", missing_run=True, limit=100, paginate=True,
+        )
+    return {
+        "mensajes_globales": mensajes_globales,
+        "terminals_list": terminals_list,
+        "runs_info": runs_info,
+        "tasks_por_run": tasks_por_run,
+        "workers_por_run": workers_por_run,
+    }
+
+
+def _etiqueta_worker(w):
+    prov = (w.get("projection") or {}).get("provider") or {}
+    prov_id = prov.get("id")
+    model = prov.get("model")
+    handle = w.get("agentTerminalHandle") or (w.get("resource") or {}).get("terminalHandle")
+    prov_txt = " / ".join(part for part in (prov_id, model) if part)
+    if handle and prov_txt:
+        return f"{handle} ({prov_txt})"
+    return prov_txt or handle or ""
+
+
+def _enriquecer_agentes_tareas(reporte, workers):
+    """Agrega el agente/proveedor de cada tarea desde worker-list sin alterar medidas."""
+    if not reporte.get("tareas"):
+        return
+    por_dispatch = {w.get("dispatchId"): w for w in (workers or []) if w.get("dispatchId")}
+    for tarea in reporte["tareas"]:
+        etiquetas = []
+        vistos = set()
+        for did in tarea.get("dispatches") or ():
+            w = por_dispatch.get(did)
+            if not w:
+                continue
+            label = _etiqueta_worker(w)
+            if label and label not in vistos:
+                vistos.add(label)
+                etiquetas.append(label)
+        tarea["agente"] = ", ".join(etiquetas) if etiquetas else "sin datos"
+
+
+def _formatear_duracion(segundos):
+    total = max(0, int(segundos))
+    if total < 60:
+        return f"{total}s"
+    minutos, seg = divmod(total, 60)
+    if minutos < 60:
+        return f"{minutos} min" if seg == 0 else f"{minutos}m {seg}s"
+    horas, mins = divmod(minutos, 60)
+    return f"{horas}h {mins}m" if seg == 0 else f"{horas}h {mins}m {seg}s"
+
+
+def _fmt_tokens_3(tokens, *, motivo=None):
+    ent = tokens.get("entrada_nueva")
+    cache = tokens.get("cache_leida")
+    sal = tokens.get("salida")
+    if ent is None and sal is None:
+        return f"sin datos: {motivo}" if motivo else "sin datos"
+    ent_txt = str(ent) if ent is not None else "sin datos"
+    cache_txt = str(cache) if cache is not None else "sin datos"
+    sal_txt = str(sal) if sal is not None else "sin datos"
+    return f"entrada nueva: {ent_txt} · caché: {cache_txt} · salida: {sal_txt}"
+
+
+def _fmt_costo(costo_usd, costo_rotulo, *, sin_tarifa=None, motivo_sin_datos=None):
+    if costo_usd is not None:
+        rotulo = costo_rotulo or "estimación"
+        return f"${costo_usd:.4f} ({rotulo})"
+    if sin_tarifa:
+        return f"sin datos: sin tarifa ({', '.join(sin_tarifa)})"
+    if motivo_sin_datos:
+        return f"sin datos: {motivo_sin_datos}"
+    return "sin datos"
+
+
+def _motivo_sin_datos_run(reporte):
+    motivos = reporte["cobertura"]["motivos"]
+    if "run_not_found" in motivos:
+        return "run_not_found"
+    if motivos:
+        return ", ".join(motivos)
+    return "sin telemetría"
+
+
+def _fmt_espera_resumen(espera_s, preguntas):
+    if espera_s is not None:
+        return _formatear_duracion(espera_s)
+    if not preguntas:
+        return "sin datos: sin preguntas"
+    return "sin datos: fecha ilegible"
+
+
+def _fmt_espera_pregunta(q):
+    if q["espera_s"] is None:
+        return f"sin datos: {q.get('sin_datos_motivo') or 'fecha ilegible'}"
+    dur = _formatear_duracion(q["espera_s"])
+    est = q["estado"]
+    if est == "respondida":
+        return dur
+    if est == "resuelta_panel":
+        return f"resuelta (panel), {dur}"
+    return f"{est}, {dur}"
+
+
+def _render_run_markdown(reporte, *, nivel_titulo=1):
+    h1 = "#" * nivel_titulo
+    h2 = "#" * (nivel_titulo + 1)
+    preg = reporte["preguntas"]
+    cob = reporte["cobertura"]
+    motivo_run = _motivo_sin_datos_run(reporte)
+
+    alta_txt = (
+        _iso_utc(reporte["primera_alta_at"])
+        if reporte["primera_alta_at"] is not None
+        else f"sin datos: {reporte.get('alta_motivo') or 'fecha ilegible'}"
+    )
+    lines = [
+        f"{h1} Run `{reporte['run_id']}`",
+        "",
+        f"- **Intent:** `{reporte['intent']}`",
+        f"- **Estado:** {reporte['estado']}",
+        f"- **Primera alta:** {alta_txt}",
+    ]
+    if reporte.get("cierre_at") is not None:
+        lines.append(f"- **Cierre:** {_iso_utc(reporte['cierre_at'])}")
+
+    lines.extend([
+        "",
+        f"{h2} Espera",
+        f"- **Mayor:** {_fmt_espera_resumen(reporte['mayor_espera_s'], preg['preguntas'])}",
+        f"- **Mediana:** {_fmt_espera_resumen(reporte['mediana_espera_s'], preg['preguntas'])}",
+    ])
+    if preg["preguntas"]:
+        for q in preg["preguntas"]:
+            canal_txt = f" · canal: {q['canal']}" if q.get("canal") else ""
+            lines.append(
+                f"- `{q['id']}` · {q['asunto']} · {_fmt_espera_pregunta(q)}{canal_txt}"
+            )
+    else:
+        lines.append("- Sin preguntas registradas.")
+
+    lines.extend([
+        "",
+        f"{h2} Respuestas por canal",
+        f"- **Respuestas de Denis:** {preg['respuestas_denis']}",
+    ])
+    algun_canal = False
+    for canal in medidas.ORDEN_CANALES:
+        cnt = preg["por_canal"].get(canal, 0)
+        if cnt:
+            algun_canal = True
+            extra = " (no cuenta como Denis)" if canal in ("reglas", "ya resuelta (panel)") else ""
+            lines.append(f"- **{canal}:** {cnt}{extra}")
+    if not algun_canal:
+        lines.append("- Sin respuestas registradas.")
+    lines.append(f"- _{preg.get('aviso_mensajes_libres') or _AVISO_MENSAJES_LIBRES}_")
+
+    parcial_rotulo = " (total parcial)" if cob["total_parcial"] else ""
+    lines.extend([
+        "",
+        f"{h2} Tokens y costo",
+        f"- **Total del run{parcial_rotulo}:** "
+        f"{_fmt_tokens_3(reporte['tokens'], motivo=motivo_run)} · "
+        f"costo: {_fmt_costo(reporte['costo_usd'], reporte['costo_rotulo'], motivo_sin_datos=motivo_run)}",
+        "",
+        f"{h2} Por agente y tarea",
+    ])
+    if reporte["tareas"] is None:
+        lines.append("- sin datos: run_not_found")
+    elif not reporte["tareas"]:
+        lines.append("- Sin tareas registradas.")
+    else:
+        for t in reporte["tareas"]:
+            parcial_t = " (parcial)" if t["total_parcial"] and t["tiene_telemetria"] else ""
+            tok_t = _fmt_tokens_3(t["tokens"], motivo=t.get("sin_datos_motivo"))
+            cost_t = _fmt_costo(
+                t["costo_usd"],
+                t["costo_rotulo"],
+                sin_tarifa=t.get("sin_tarifa_modelos"),
+                motivo_sin_datos=t.get("sin_datos_motivo"),
+            )
+            lines.append(
+                f"- `{t['titulo']}` ({t['tipo']} · agente: {t.get('agente', 'sin datos')}){parcial_t}"
+                f" · {tok_t} · costo: {cost_t}"
+            )
+
+    lines.extend(["", f"{h2} Sin tarea (por rol)"])
+    for rol in ("orquestador", "consulta"):
+        bloque = reporte["sin_tarea"][rol]
+        tok_r = _fmt_tokens_3(bloque["tokens"], motivo=bloque.get("sin_datos_motivo"))
+        cost_r = _fmt_costo(
+            bloque["costo_usd"],
+            bloque["costo_rotulo"],
+            sin_tarifa=bloque.get("sin_tarifa_modelos"),
+            motivo_sin_datos=bloque.get("sin_datos_motivo"),
+        )
+        lines.append(f"- **{rol}:** {tok_r} · costo: {cost_r}")
+
+    sa_v = reporte.get("sin_atribuir_ventana")
+    if sa_v and (sa_v["tokens"]["entrada_nueva"] is not None or sa_v["tokens"]["salida"] is not None):
+        lines.append(
+            f"- **{sa_v['rotulo']}:** {_fmt_tokens_3(sa_v['tokens'])} · "
+            f"costo: {_fmt_costo(sa_v['costo_usd'], sa_v['costo_rotulo'], sin_tarifa=sa_v.get('sin_tarifa_modelos'))}"
+        )
+
+    lines.extend(["", f"{h2} Vueltas"])
+    vueltas = reporte["vueltas"]
+    if vueltas is None:
+        lines.append("- sin datos: run_not_found")
+    elif vueltas["total_vueltas_con_sin_padre"] == 0:
+        lines.append("- Sin vueltas registradas.")
+    else:
+        parcial_v = " (parcial)" if vueltas["total_parcial"] else ""
+        lines.append(
+            f"- **Vueltas{parcial_v}:** {vueltas['cantidad']} · "
+            f"{_fmt_tokens_3(vueltas['tokens'], motivo=motivo_run)} · "
+            f"costo: {_fmt_costo(vueltas['costo_usd'], vueltas['costo_rotulo'], motivo_sin_datos=motivo_run)}"
+        )
+        for v in vueltas["items"]:
+            lines.append(
+                f"- `{v['titulo']}` ({v['motivo']}) · "
+                f"{_fmt_tokens_3(v['tokens'], motivo=motivo_run)} · "
+                f"costo: {_fmt_costo(v['costo_usd'], v['costo_rotulo'], motivo_sin_datos=motivo_run)}"
+            )
+        if vueltas["arreglos_sin_padre"]:
+            lines.append(f"- **Arreglos sin paso padre (aparte):** {len(vueltas['arreglos_sin_padre'])}")
+            for a in vueltas["arreglos_sin_padre"]:
+                lines.append(
+                    f"  - `{a['titulo']}` · {_fmt_tokens_3(a['tokens'], motivo=motivo_run)} · "
+                    f"costo: {_fmt_costo(a['costo_usd'], a['costo_rotulo'], motivo_sin_datos=motivo_run)}"
+                )
+
+    lines.extend([
+        "",
+        f"{h2} Cobertura",
+        f"- **Agentes:** {cob['agentes_con_datos']} de {cob['agentes_total']} agentes con datos",
+        f"- **Total:** {'parcial' if cob['total_parcial'] else 'completo'}",
+    ])
+    if cob["motivos"]:
+        lines.append(f"- **Motivos:** {', '.join(cob['motivos'])}")
+    if cob["lineas_telemetria_invalidas"]:
+        lines.append(f"- **Líneas de telemetría inválidas:** {cob['lineas_telemetria_invalidas']}")
+    if cob["lineas_registro_invalidas"]:
+        lines.append(f"- **Líneas inválidas en registro de respuestas:** {cob['lineas_registro_invalidas']}")
+
+    return "\n".join(lines)
+
+
+def _render_slug_markdown(slug, reportes):
+    lines = [f"# Métricas: {slug}"]
+    for rep in reportes:
+        lines.extend(["", _render_run_markdown(rep, nivel_titulo=2)])
+    return "\n".join(lines)
+
+
+def _render_rango_markdown(res):
+    lines = [
+        "# Resumen de métricas",
+        "",
+        f"- **Rango:** {_iso_utc(res['desde'])} .. {_iso_utc(res['hasta'])}",
+        "",
+        "## Runs",
+    ]
+    if not res["runs"]:
+        lines.append("- Sin runs con alta válida en el rango.")
+    else:
+        for r in res["runs"]:
+            cob = r["cobertura"]
+            motivo_run = _motivo_sin_datos_run(r)
+            alta_txt = (
+                _iso_utc(r["primera_alta_at"])
+                if r["primera_alta_at"] is not None
+                else f"sin datos: {r.get('alta_motivo') or 'fecha ilegible'}"
+            )
+            espera_txt = _fmt_espera_resumen(r["mayor_espera_s"], r["preguntas"]["preguntas"])
+            tiene_tok = r["tokens"]["entrada_nueva"] is not None or r["tokens"]["salida"] is not None
+            parcial_txt = " (total parcial)" if cob["total_parcial"] and tiene_tok else ""
+            tok_txt = _fmt_tokens_3(r["tokens"], motivo=motivo_run)
+            cost_txt = _fmt_costo(r["costo_usd"], r["costo_rotulo"], motivo_sin_datos=motivo_run)
+            vueltas = r["vueltas"]
+            if vueltas is None:
+                vueltas_txt = "sin datos: run_not_found"
+            elif vueltas["total_vueltas_con_sin_padre"] == 0:
+                vueltas_txt = "0 vueltas"
+            else:
+                parcial_v = "parcial · " if vueltas["total_parcial"] else ""
+                vueltas_txt = (
+                    f"{vueltas['total_vueltas_con_sin_padre']} "
+                    f"({parcial_v}{_fmt_tokens_3(vueltas['tokens'], motivo=motivo_run)})"
+                )
+            motivos_txt = f" ({', '.join(cob['motivos'])})" if cob["motivos"] else ""
+            cob_txt = f"{cob['agentes_con_datos']} de {cob['agentes_total']} agentes{motivos_txt}"
+            lines.append(
+                f"- `{r['run_id']}` (`{r['intent']}`) · estado: {r['estado']} · alta: {alta_txt}"
+                f" · mayor espera: {espera_txt} · pestaña: {r['respuestas_pestana']}"
+                f" · tokens{parcial_txt}: {tok_txt} · costo: {cost_txt}"
+                f" · vueltas: {vueltas_txt} · cobertura: {cob_txt}"
+            )
+
+    if res.get("runs_fecha_ilegible"):
+        lines.extend(["", "## Runs con fecha ilegible"])
+        for item in res["runs_fecha_ilegible"]:
+            lines.append(f"- `{item['run_id']}`: sin datos ({item['motivo']})")
+
+    sup = res["supervisor"]
+    ses_txt = ", ".join(f"`{h}`" for h in sup["sesiones"]) if sup["sesiones"] else "ninguna"
+    sup_tok = _fmt_tokens_3(sup["tokens"], motivo="sin telemetría")
+    sup_cost = _fmt_costo(
+        sup["costo_usd"],
+        sup["costo_rotulo"],
+        sin_tarifa=sup.get("sin_tarifa_modelos"),
+        motivo_sin_datos="sin telemetría",
+    )
+
+    sa = res["sin_atribuir"]
+    sa_tok = _fmt_tokens_3(sa["tokens"], motivo="sin telemetría")
+    sa_cost = _fmt_costo(
+        sa["costo_usd"],
+        sa["costo_rotulo"],
+        sin_tarifa=sa.get("sin_tarifa_modelos"),
+        motivo_sin_datos="sin telemetría",
+    )
+
+    lines.extend([
+        "",
+        "## Fuera de los runs",
+        f"- **supervisor** (sesiones: {ses_txt}): {sup_tok} · costo: {sup_cost}",
+        f"- **sin atribuir**: {sa_tok} · costo: {sa_cost}",
+        "",
+        f"- _{_AVISO_MENSAJES_LIBRES}_",
+    ])
+    if res["lineas_telemetria_invalidas"]:
+        lines.append(f"- **Líneas de telemetría inválidas:** {res['lineas_telemetria_invalidas']}")
+    if res["lineas_registro_invalidas"]:
+        lines.append(f"- **Líneas inválidas en registro de respuestas:** {res['lineas_registro_invalidas']}")
+
+    return "\n".join(lines)
+
+
+def _serializar_json(obj):
+    if isinstance(obj, datetime):
+        return _iso_utc(obj)
+    if isinstance(obj, Path):
+        return str(obj)
+    if isinstance(obj, dict):
+        return {k: _serializar_json(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_serializar_json(v) for v in obj]
+    if isinstance(obj, tuple):
+        return [_serializar_json(v) for v in obj]
+    return obj
+
+
+def _runs_para_slug(slug, runs_info, project_name):
+    coincidencias = []
+    for run_id, ultima in runs_info["ultima_alta"].items():
+        if _coincide_slug(slug, ultima[2], project_name):
+            primera_msg = runs_info["primera_alta"][run_id][0]
+            dt, _ = medidas.parsear_fecha(primera_msg.get("created_at"))
+            coincidencias.append((dt is None, dt or datetime.min.replace(tzinfo=timezone.utc), run_id))
+    if not coincidencias:
+        raise MetricasError("buscar intent", "intent_not_found", f"no se encontró un alta para {slug!r}")
+    coincidencias.sort()
+    return [rid for _, _, rid in coincidencias]
+
+
+def main(argv=None):
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    parser = _MetricasParser(
+        description="Muestra métricas por run (slug) o resumen por rango de fechas desde Orca y telemetría."
+    )
+    parser.add_argument("slug", nargs="?", help="slug o ruta del intent (p. ej. telegram)")
+    parser.add_argument("--desde", help="fecha inicial ISO o YYYY-MM-DD (UTC por defecto)")
+    parser.add_argument("--hasta", help="fecha final ISO o YYYY-MM-DD (incluye el día completo)")
+    parser.add_argument("--json", action="store_true", help="emite el mismo contenido en JSON")
+
+    try:
+        args = parser.parse_args(argv)
+        ahora = datetime.now(timezone.utc)
+        modo, slug, desde_dt, hasta_dt = _validar_argumentos(args, ahora=ahora)
+        repo = _resolver_repo()
+        orca = _recoger_datos_orca(repo["supervisor_run"])
+        otel_dir = Path(os.environ.get("SUPERVISAR_OTEL_DIR", medidas.DIR_OTEL_DEFECTO)).expanduser()
+
+        comun_kwargs = {
+            "mensajes_globales": orca["mensajes_globales"],
+            "tasks_por_run": orca["tasks_por_run"],
+            "workers_por_run": orca["workers_por_run"],
+            "otel_dir": otel_dir,
+            "repo_worktrees": repo["repo_worktrees"],
+            "root_path": repo["root"],
+            "sup_terminal": repo["sup_terminal"],
+            "supervisor_run": repo["supervisor_run"],
+            "terminals_list": orca["terminals_list"],
+            "registro_path": repo["registro_path"],
+            "ahora": ahora,
+        }
+
+        if modo == "slug":
+            run_ids = _runs_para_slug(slug, orca["runs_info"], repo["root"].name)
+            reportes = []
+            for run_id in run_ids:
+                rep = medidas.medir_run(
+                    run_id,
+                    tasks=orca["tasks_por_run"].get(run_id),
+                    workers=orca["workers_por_run"].get(run_id),
+                    **comun_kwargs,
+                )
+                _enriquecer_agentes_tareas(rep, orca["workers_por_run"].get(run_id))
+                reportes.append(rep)
+            payload_json = {"modo": "slug", "slug": slug, "runs": reportes}
+            salida = (
+                json.dumps(_serializar_json(payload_json), ensure_ascii=False, indent=2)
+                if args.json
+                else _render_slug_markdown(slug, reportes)
+            )
+            degraded = any(
+                r["cobertura"]["total_parcial"]
+                or r["cobertura"]["lineas_telemetria_invalidas"]
+                or r["cobertura"]["lineas_registro_invalidas"]
+                for r in reportes
+            )
+            print(salida)
+            _log(
+                logging.WARNING if degraded else logging.INFO,
+                "degraded" if degraded else "success",
+                "partial_data" if degraded else "ok",
+                mode="slug",
+                slug=slug,
+                runs=len(reportes),
+            )
+        else:
+            res = medidas.medir_rango(desde=desde_dt, hasta=hasta_dt, **comun_kwargs)
+            for rep in res["runs"]:
+                _enriquecer_agentes_tareas(rep, orca["workers_por_run"].get(rep["run_id"]))
+            payload_json = {"modo": "rango", **res}
+            salida = (
+                json.dumps(_serializar_json(payload_json), ensure_ascii=False, indent=2)
+                if args.json
+                else _render_rango_markdown(res)
+            )
+            degraded = bool(
+                res["lineas_telemetria_invalidas"]
+                or res["lineas_registro_invalidas"]
+                or res["runs_fecha_ilegible"]
+                or any(r["cobertura"]["total_parcial"] for r in res["runs"])
+            )
+            print(salida)
+            _log(
+                logging.WARNING if degraded else logging.INFO,
+                "degraded" if degraded else "success",
+                "partial_data" if degraded else "ok",
+                mode="rango",
+                runs=len(res["runs"]),
+            )
+        return 0
+    except (MetricasError, medidas.MedidasError, estado.ReadError) as error:
+        extra = {"operation": error.operation, "detail": str(error)}
+        if getattr(error, "request_id", None):
+            extra["request_id"] = error.request_id
+        _log(logging.ERROR, "error", error.code, **extra)
+        return 1
+    except (OSError, UnicodeError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
+        _log(
+            logging.ERROR,
+            "error",
+            type(error).__name__,
+            operation="ejecutar metricas",
+            detail="error inesperado al construir las métricas",
+        )
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
