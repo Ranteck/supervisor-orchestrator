@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""Consulta o cambia el canal elegido para avisar preguntas al supervisor."""
+
+import argparse
+from contextvars import ContextVar
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+import time
+import uuid
+
+
+CANALES = ("panel", "bot", "telegram")
+# shortcut: nombre del bot fijo Supervisor, upgrade si Denis cambia botName.
+BOT_NOMBRE = "Supervisor"
+VENTANA_LATIDO_S = 180
+MAX_BYTES_CANAL = 64
+TIMEOUT_ORCA_S = 15
+
+LOGGER = logging.getLogger("supervisar.canal")
+LOGGER.addHandler(logging.NullHandler())
+REQUEST_ID = ContextVar("canal_request_id", default=None)
+
+
+def evento(operation, code, nivel=logging.INFO, **campos):
+    """Emite un evento JSON estructurado al logger de stderr."""
+    LOGGER.log(nivel, json.dumps({
+        "event": "canal",
+        "operation": operation,
+        "code": code,
+        "request_id": REQUEST_ID.get() or uuid.uuid4().hex,
+        **campos,
+    }, ensure_ascii=False, separators=(",", ":")))
+
+
+def ruta_canal(home=None) -> Path:
+    base = Path(home) if home is not None else Path.home()
+    return base / ".local/state/supervisar/canal"
+
+
+def ruta_latido(home=None) -> Path:
+    base = Path(home) if home is not None else Path.home()
+    return base / ".local/state/supervisar/telegram/latido"
+
+
+def leer_canal(path=None) -> tuple[str | None, str, str | None]:
+    """Lee y valida el archivo de canal sin modificarlo.
+
+    Devuelve (canal, origen, motivo_invalido) con origen en archivo|defecto|invalido.
+    """
+    objetivo = Path(path) if path is not None else ruta_canal()
+    try:
+        with open(
+            objetivo,
+            "rb",
+            opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK),
+        ) as fuente:
+            info = os.fstat(fuente.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return None, "invalido", "el archivo de canal no es un archivo regular"
+            crudo = fuente.read(MAX_BYTES_CANAL)
+    except FileNotFoundError:
+        return "panel", "defecto", None
+    except OSError:
+        return None, "invalido", "no se pudo leer el archivo de canal"
+
+    try:
+        texto = crudo.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "invalido", "contenido inválido en el archivo de canal"
+
+    if texto not in {f"{nombre}\n" for nombre in CANALES}:
+        return None, "invalido", "contenido inválido en el archivo de canal"
+    return texto[:-1], "archivo", None
+
+
+def escribir_canal(nuevo, path=None) -> None:
+    """Valida y escribe el canal elegido de forma atómica con LF final."""
+    if nuevo not in CANALES:
+        raise ValueError(f"canal inválido: {nuevo}")
+    objetivo = Path(path) if path is not None else ruta_canal()
+    objetivo.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = NamedTemporaryFile(
+        mode="wb",
+        dir=objetivo.parent,
+        prefix=".canal.",
+        delete=False,
+    )
+    ruta_tmp = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(f"{nuevo}\n".encode("utf-8"))
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(ruta_tmp, objetivo)
+    finally:
+        ruta_tmp.unlink(missing_ok=True)
+
+
+def verificar_telegram(latido_path=None, *, ahora=None) -> tuple[str, str, dict]:
+    """Comprueba si el latido de Telegram tiene menos de 3 minutos."""
+    objetivo = Path(latido_path) if latido_path is not None else ruta_latido()
+    try:
+        info = os.stat(objetivo)
+    except (FileNotFoundError, NotADirectoryError):
+        return "no", "servicio parado o sin latido", {"code": "missing_heartbeat"}
+    except OSError as error:
+        return (
+            "sin verificar",
+            "no se pudo verificar el latido de Telegram",
+            {"code": type(error).__name__},
+        )
+    if not stat.S_ISREG(info.st_mode):
+        return "no", "servicio parado o sin latido", {"code": "invalid_heartbeat"}
+
+    instante = time.time() if ahora is None else ahora
+    edad = instante - info.st_mtime
+    if -60 <= edad <= VENTANA_LATIDO_S:
+        return "si", "latido de Telegram reciente", {}
+    return "no", "servicio parado o sin latido", {"code": "stale_heartbeat"}
+
+
+def _diagnostico_orca(stdout_text, returncode=None):
+    diag = {}
+    if returncode is not None:
+        diag["returncode"] = returncode
+    try:
+        payload = json.loads(stdout_text or "null")
+    except ValueError:
+        diag["code"] = "invalid_json"
+        return diag
+    if not isinstance(payload, dict):
+        diag["code"] = "invalid_json"
+        return diag
+    req_id = payload.get("id")
+    if isinstance(req_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", req_id):
+        diag["orca_request_id"] = req_id
+    err = payload.get("error")
+    code = err.get("code") if isinstance(err, dict) else None
+    if isinstance(code, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", code):
+        diag["orca_code"] = code
+    diag["code"] = "orca_failed"
+    return diag
+
+
+def verificar_bot(orca="orca") -> tuple[str, str, dict]:
+    """Consulta en Orca si el bot Supervisor tiene un Inicio abierto."""
+    try:
+        resultado = subprocess.run(
+            [orca, "bot", "chats", "--bot", BOT_NOMBRE, "--json"],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=TIMEOUT_ORCA_S,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+        return (
+            "sin verificar",
+            "no se pudo consultar el bot Supervisor en Orca",
+            {"code": type(error).__name__},
+        )
+
+    if resultado.returncode != 0:
+        return (
+            "sin verificar",
+            "no se pudo consultar el bot Supervisor en Orca",
+            _diagnostico_orca(resultado.stdout, resultado.returncode),
+        )
+
+    try:
+        payload = json.loads(resultado.stdout)
+    except ValueError:
+        return (
+            "sin verificar",
+            "no se pudo consultar el bot Supervisor en Orca",
+            {"code": "invalid_json"},
+        )
+
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        return (
+            "sin verificar",
+            "no se pudo consultar el bot Supervisor en Orca",
+            _diagnostico_orca(resultado.stdout),
+        )
+
+    result = payload.get("result")
+    chats = result.get("chats") if isinstance(result, dict) else None
+    if not isinstance(chats, list):
+        return (
+            "sin verificar",
+            "no se pudo consultar el bot Supervisor en Orca",
+            {"code": "invalid_chats"},
+        )
+
+    inicios = []
+    for chat in chats:
+        if (
+            not isinstance(chat, dict)
+            or not isinstance(chat.get("id"), str)
+            or type(chat.get("closed")) is not bool
+        ):
+            return (
+                "sin verificar",
+                "no se pudo consultar el bot Supervisor en Orca",
+                {"code": "invalid_chat_row"},
+            )
+        if chat.get("home") is True and chat.get("homeOf") == "owner" and chat["closed"] is False:
+            inicios.append(chat["id"])
+
+    if len(inicios) == 1 and inicios[0] not in ("", "new"):
+        return "si", f"el bot {BOT_NOMBRE} tiene un Inicio abierto", {}
+    if not inicios:
+        return "no", f"el bot {BOT_NOMBRE} no tiene un Inicio abierto", {}
+    return (
+        "sin verificar",
+        f"respuesta ambigua al consultar el bot {BOT_NOMBRE}",
+        {"code": "ambiguous_home"},
+    )
+
+
+def verificar_entrega(canal, *, latido_path=None, orca="orca", ahora=None) -> tuple[str, str, dict]:
+    """Determina si el canal indicado entrega hoy avisos a Denis."""
+    if canal == "panel":
+        return "si", "el panel siempre entrega", {}
+    if canal == "telegram":
+        return verificar_telegram(latido_path, ahora=ahora)
+    if canal == "bot":
+        return verificar_bot(orca)
+    raise ValueError(f"canal inválido: {canal}")
+
+
+def _formatear_entrega(entrega):
+    return "sí" if entrega == "si" else entrega
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        if "invalid choice" in message:
+            print("Canal inválido. Elegí panel, bot o telegram.", file=sys.stderr)
+        else:
+            print("Uso: canal [panel|bot|telegram]", file=sys.stderr)
+        self.exit(2)
+
+
+def _consultar(args, canal_path, latido_path, orca):
+    canal, origen, motivo_invalido = leer_canal(canal_path)
+    if origen == "invalido":
+        payload = {
+            "canal": None,
+            "origen": "invalido",
+            "entrega": "no",
+            "motivo": motivo_invalido,
+        }
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False))
+        print(f"Error: {motivo_invalido}; no se modificó.", file=sys.stderr)
+        evento(
+            "leer canal",
+            "invalid_canal",
+            logging.ERROR,
+            outcome="error",
+            origen="invalido",
+            detail=motivo_invalido,
+        )
+        return 1
+
+    entrega, motivo, diag = verificar_entrega(canal, latido_path=latido_path, orca=orca)
+    if origen == "defecto":
+        motivo = "sin archivo de canal; el panel siempre entrega"
+    payload = {
+        "canal": canal,
+        "origen": origen,
+        "entrega": entrega,
+        "motivo": motivo,
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        sufijo = " (por defecto)" if origen == "defecto" else ""
+        print(f"Canal vigente: {canal}{sufijo} · entrega: {_formatear_entrega(entrega)} ({motivo})")
+
+    degradado = entrega != "si"
+    extra = {k: v for k, v in diag.items() if k != "code"}
+    evento(
+        "consultar canal",
+        diag.get("code", "ok") if degradado else "ok",
+        logging.WARNING if degradado else logging.INFO,
+        outcome="degraded" if degradado else "success",
+        canal=canal,
+        origen=origen,
+        entrega=entrega,
+        **extra,
+    )
+    return 0
+
+
+def _cambiar(args, canal_path, latido_path, orca):
+    anterior, origen_anterior, _ = leer_canal(canal_path)
+    if origen_anterior == "invalido":
+        etiqueta_anterior = "inválido"
+    elif origen_anterior == "defecto":
+        etiqueta_anterior = f"{anterior} (por defecto)"
+    else:
+        etiqueta_anterior = anterior
+
+    try:
+        escribir_canal(args.canal, canal_path)
+    except OSError as error:
+        print("No se pudo guardar el canal; el archivo anterior quedó intacto.", file=sys.stderr)
+        evento(
+            "escribir canal",
+            type(error).__name__,
+            logging.ERROR,
+            outcome="error",
+            canal=args.canal,
+            detail="no se pudo guardar el archivo de canal",
+        )
+        return 1
+
+    leido, origen_leido, motivo_invalido = leer_canal(canal_path)
+    if origen_leido != "archivo" or leido != args.canal:
+        print("No se pudo verificar el canal guardado.", file=sys.stderr)
+        evento(
+            "releer canal",
+            "readback_mismatch",
+            logging.ERROR,
+            outcome="error",
+            canal=args.canal,
+            detail=motivo_invalido or "el archivo releído no coincide con el canal guardado",
+        )
+        return 1
+
+    entrega, motivo, diag = verificar_entrega(leido, latido_path=latido_path, orca=orca)
+    payload = {
+        "canal": leido,
+        "origen": origen_leido,
+        "entrega": entrega,
+        "motivo": motivo,
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(
+            f"Canal: {etiqueta_anterior} → {leido} (vale para todos los proyectos y perfiles)"
+            f" · entrega: {_formatear_entrega(entrega)} ({motivo})"
+        )
+
+    degradado = entrega != "si"
+    extra = {k: v for k, v in diag.items() if k != "code"}
+    evento(
+        "cambiar canal",
+        diag.get("code", "ok") if degradado else "ok",
+        logging.WARNING if degradado else logging.INFO,
+        outcome="degraded" if degradado else "success",
+        anterior=anterior if origen_anterior != "invalido" else "invalido",
+        canal=leido,
+        entrega=entrega,
+        **extra,
+    )
+    return 0
+
+
+def main(argv=None, *, orca="orca", home=None):
+    parser = _Parser(
+        description="Consulta o cambia el canal vigente para avisar preguntas de supervisores.",
+    )
+    parser.add_argument(
+        "canal",
+        nargs="?",
+        choices=CANALES,
+        default=None,
+        help="canal a activar: panel, bot o telegram",
+    )
+    parser.add_argument("--json", action="store_true", help="emite el resultado como JSON")
+    args = parser.parse_args(argv)
+
+    token_id = REQUEST_ID.set(uuid.uuid4().hex)
+    try:
+        canal_path = ruta_canal(home)
+        latido_path = ruta_latido(home)
+        if args.canal is None:
+            return _consultar(args, canal_path, latido_path, orca)
+        return _cambiar(args, canal_path, latido_path, orca)
+    finally:
+        REQUEST_ID.reset(token_id)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

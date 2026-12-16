@@ -1,0 +1,331 @@
+from contextlib import redirect_stderr
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+
+TESTS = Path(__file__).resolve().parent
+SCRIPT = TESTS.parent / "skills/supervisar/scripts/canal"
+SPEC = importlib.util.spec_from_loader(
+    "canal_cli", importlib.machinery.SourceFileLoader("canal_cli", str(SCRIPT))
+)
+canal_mod = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = canal_mod
+SPEC.loader.exec_module(canal_mod)
+
+
+class CanalTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.bin_dir = self.tmp / "bin"
+        self.bin_dir.mkdir()
+        self.fake_orca = self.bin_dir / "orca"
+        self.orca_response_file = self.tmp / "orca_chats.json"
+        self.orca_mode_file = self.tmp / "orca_mode.txt"
+        self.orca_mode_file.write_text("ok", encoding="utf-8")
+        self._write_fake_orca(chats=[{
+            "id": "chat_home_1",
+            "title": "Home",
+            "lastActivityAt": 1797445161133,
+            "home": True,
+            "homeOf": "owner",
+            "self": False,
+            "closed": False,
+        }])
+
+    def _write_fake_orca(self, *, chats=None):
+        payload = {"id": "req_fake_1", "ok": True, "result": {"bot": "Supervisor", "chats": chats or []}}
+        self.orca_response_file.write_text(json.dumps(payload), encoding="utf-8")
+        self.fake_orca.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "mode = Path(os.environ['FAKE_ORCA_MODE']).read_text(encoding='utf-8').strip()\n"
+            "if sys.argv[1:] != ['bot', 'chats', '--bot', 'Supervisor', '--json']:\n"
+            "    sys.stderr.write('unexpected args\\n')\n"
+            "    sys.exit(2)\n"
+            "if mode == 'fail_secret':\n"
+            "    sys.stdout.write('{\"id\":\"req_err_1\",\"ok\":false,\"error\":{\"code\":\"daemon_unreachable\"}}\\n')\n"
+            "    sys.stderr.write('SECRET_TOKEN_XYZ\\n')\n"
+            "    sys.exit(1)\n"
+            "if mode == 'bad_json':\n"
+            "    sys.stdout.write('{not-json\\n')\n"
+            "    sys.exit(0)\n"
+            "if mode == 'malformed_row':\n"
+            "    sys.stdout.write('{\"ok\":true,\"result\":{\"chats\":[{\"id\":123}]}}\\n')\n"
+            "    sys.exit(0)\n"
+            "sys.stdout.write(Path(os.environ['FAKE_ORCA_RESP']).read_text(encoding='utf-8'))\n",
+            encoding="utf-8",
+        )
+        self.fake_orca.chmod(0o755)
+
+    def _run_canal(self, *args):
+        env = dict(
+            os.environ,
+            HOME=str(self.home),
+            PATH=f"{self.bin_dir}:{os.environ.get('PATH', '')}",
+            FAKE_ORCA_RESP=str(self.orca_response_file),
+            FAKE_ORCA_MODE=str(self.orca_mode_file),
+        )
+        return subprocess.run(
+            [str(SCRIPT), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    @property
+    def canal_file(self):
+        return self.home / ".local/state/supervisar/canal"
+
+    @property
+    def latido_file(self):
+        return self.home / ".local/state/supervisar/telegram/latido"
+
+    def _escribir_latido(self, edad_segundos):
+        self.latido_file.parent.mkdir(parents=True, exist_ok=True)
+        self.latido_file.write_text("", encoding="utf-8")
+        instante = time.time() - edad_segundos
+        os.utime(self.latido_file, (instante, instante))
+
+    def test_sin_archivo_devuelve_panel_por_defecto_sin_crear_archivo(self):
+        res = self._run_canal()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stderr, "")
+        self.assertIn("panel", res.stdout)
+        self.assertIn("por defecto", res.stdout)
+        self.assertIn("sí", res.stdout)
+        self.assertFalse(self.canal_file.exists())
+
+        res_json = self._run_canal("--json")
+        self.assertEqual(res_json.returncode, 0, res_json.stderr)
+        self.assertEqual(res_json.stderr, "")
+        data = json.loads(res_json.stdout)
+        self.assertEqual(set(data), {"canal", "origen", "entrega", "motivo"})
+        self.assertEqual(data["canal"], "panel")
+        self.assertEqual(data["origen"], "defecto")
+        self.assertEqual(data["entrega"], "si")
+        self.assertTrue(data["motivo"])
+
+    def test_guardar_y_releer_desde_otro_proceso(self):
+        self._escribir_latido(10)
+        res_set = self._run_canal("telegram")
+        self.assertEqual(res_set.returncode, 0, res_set.stderr)
+        self.assertIn("panel (por defecto) → telegram", res_set.stdout)
+        self.assertIn("todos los proyectos y perfiles", res_set.stdout)
+        self.assertIn("sí", res_set.stdout)
+        self.assertEqual(self.canal_file.read_bytes(), b"telegram\n")
+        self.assertEqual([p.name for p in self.canal_file.parent.iterdir() if p.name.startswith(".canal")], [])
+
+        res_get = self._run_canal()
+        self.assertEqual(res_get.returncode, 0, res_get.stderr)
+        self.assertIn("telegram", res_get.stdout)
+        self.assertNotIn("por defecto", res_get.stdout)
+
+        res_json = self._run_canal("--json")
+        self.assertEqual(res_json.returncode, 0, res_json.stderr)
+        data = json.loads(res_json.stdout)
+        self.assertEqual(data["canal"], "telegram")
+        self.assertEqual(data["origen"], "archivo")
+        self.assertEqual(data["entrega"], "si")
+
+        res_bot = self._run_canal("bot", "--json")
+        self.assertEqual(res_bot.returncode, 0, res_bot.stderr)
+        data_bot = json.loads(res_bot.stdout)
+        self.assertEqual(data_bot["canal"], "bot")
+        self.assertEqual(data_bot["origen"], "archivo")
+        self.assertEqual(data_bot["entrega"], "si")
+
+        res_panel = self._run_canal("panel")
+        self.assertEqual(res_panel.returncode, 0, res_panel.stderr)
+        self.assertIn("bot → panel", res_panel.stdout)
+        self.assertEqual(self.canal_file.read_bytes(), b"panel\n")
+
+    def test_contenido_invalido_informado_sin_reescribir(self):
+        self.canal_file.parent.mkdir(parents=True, exist_ok=True)
+        for crudo in (
+            b"",
+            b"telegram",
+            b"telegram\n\n",
+            b"telegram ",
+            b"telegram\r\n",
+            b"whatsapp\n",
+            b"\xff\xfe\n",
+        ):
+            with self.subTest(crudo=crudo):
+                self.canal_file.write_bytes(crudo)
+
+                res = self._run_canal()
+                self.assertEqual(res.returncode, 1)
+                self.assertEqual(res.stdout, "")
+                self.assertEqual(len(res.stderr.splitlines()), 1)
+                self.assertIn("inválido", res.stderr)
+                self.assertEqual(self.canal_file.read_bytes(), crudo)
+
+                res_json = self._run_canal("--json")
+                self.assertEqual(res_json.returncode, 1)
+                self.assertEqual(len(res_json.stderr.splitlines()), 1)
+                data = json.loads(res_json.stdout)
+                self.assertIsNone(data["canal"])
+                self.assertEqual(data["origen"], "invalido")
+                self.assertEqual(data["entrega"], "no")
+                self.assertTrue(data["motivo"])
+                self.assertEqual(self.canal_file.read_bytes(), crudo)
+
+        # Un cambio explícito corrige un archivo inválido.
+        res_fix = self._run_canal("panel")
+        self.assertEqual(res_fix.returncode, 0, res_fix.stderr)
+        self.assertIn("inválido → panel", res_fix.stdout)
+        self.assertEqual(self.canal_file.read_bytes(), b"panel\n")
+
+    def test_argumento_invalido_exit_2_sin_tocar_archivo(self):
+        for invalido in ("whatsapp", "", "PANEL"):
+            with self.subTest(arg=invalido):
+                res = self._run_canal(invalido)
+                self.assertEqual(res.returncode, 2)
+                self.assertEqual(res.stdout, "")
+                self.assertEqual(len(res.stderr.splitlines()), 1)
+                self.assertIn("panel, bot o telegram", res.stderr)
+                self.assertFalse(self.canal_file.exists())
+
+        self.canal_file.parent.mkdir(parents=True, exist_ok=True)
+        self.canal_file.write_bytes(b"bot\n")
+        res = self._run_canal("discord")
+        self.assertEqual(res.returncode, 2)
+        self.assertEqual(len(res.stderr.splitlines()), 1)
+        self.assertEqual(self.canal_file.read_bytes(), b"bot\n")
+
+    def test_error_de_escritura_deja_archivo_anterior_intacto(self):
+        self.canal_file.parent.mkdir(parents=True, exist_ok=True)
+        self.canal_file.write_bytes(b"bot\n")
+
+        stderr = io.StringIO()
+        log_out = io.StringIO()
+        logger = canal_mod.logging.Logger("test.canal")
+        logger.addHandler(canal_mod.logging.StreamHandler(log_out))
+        with redirect_stderr(stderr), \
+                patch.object(canal_mod, "LOGGER", logger), \
+                patch.object(canal_mod.os, "replace", side_effect=PermissionError("denied")):
+            rc = canal_mod.main(["telegram"], orca=str(self.fake_orca), home=self.home)
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.canal_file.read_bytes(), b"bot\n")
+        self.assertEqual([p.name for p in self.canal_file.parent.iterdir()], ["canal"])
+        self.assertEqual(len(stderr.getvalue().splitlines()), 1)
+        self.assertIn("No se pudo guardar", stderr.getvalue())
+        event = json.loads(log_out.getvalue())
+        self.assertEqual(event["outcome"], "error")
+        self.assertEqual(event["code"], "PermissionError")
+
+        # Si el destino es un directorio, también falla limpio sin temporales residuales.
+        self.canal_file.unlink()
+        self.canal_file.mkdir()
+        res_dir = self._run_canal("telegram")
+        self.assertEqual(res_dir.returncode, 1)
+        self.assertEqual(res_dir.stdout, "")
+        self.assertEqual(len(res_dir.stderr.splitlines()), 1)
+        self.assertTrue(self.canal_file.is_dir())
+        self.assertEqual([p.name for p in self.canal_file.parent.iterdir()], ["canal"])
+
+    def test_telegram_latido_viejo_ausente_y_reciente(self):
+        self._run_canal("telegram")
+
+        # Ausente
+        res_missing = self._run_canal("--json")
+        self.assertEqual(res_missing.returncode, 0, res_missing.stderr)
+        self.assertEqual(res_missing.stderr, "")
+        data = json.loads(res_missing.stdout)
+        self.assertEqual(data["entrega"], "no")
+        self.assertIn("sin latido", data["motivo"])
+
+        # Viejo (> 3 min)
+        self._escribir_latido(185)
+        res_stale = self._run_canal("--json")
+        self.assertEqual(res_stale.returncode, 0, res_stale.stderr)
+        self.assertEqual(res_stale.stderr, "")
+        data_stale = json.loads(res_stale.stdout)
+        self.assertEqual(data_stale["entrega"], "no")
+        self.assertIn("servicio parado o sin latido", data_stale["motivo"])
+
+        # Exacto 3 min (<= 180 s) todavía entrega
+        self._escribir_latido(0)
+        mtime_exacto = self.latido_file.stat().st_mtime
+        entrega_exacto, _, _ = canal_mod.verificar_telegram(self.latido_file, ahora=mtime_exacto + 180)
+        self.assertEqual(entrega_exacto, "si")
+
+        # Reciente (< 3 min)
+        self._escribir_latido(30)
+        res_fresh = self._run_canal("--json")
+        self.assertEqual(res_fresh.returncode, 0, res_fresh.stderr)
+        self.assertEqual(res_fresh.stderr, "")
+        data_fresh = json.loads(res_fresh.stdout)
+        self.assertEqual(data_fresh["entrega"], "si")
+
+    def test_bot_sin_inicio_o_cerrado_no_entrega(self):
+        self._run_canal("bot")
+        for chats in (
+            [],
+            [{
+                "id": "chat_other",
+                "home": False,
+                "closed": False,
+            }],
+            [{
+                "id": "chat_closed",
+                "home": True,
+                "homeOf": "owner",
+                "closed": True,
+            }],
+        ):
+            with self.subTest(chats=chats):
+                self._write_fake_orca(chats=chats)
+                res = self._run_canal("--json")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                data = json.loads(res.stdout)
+                self.assertEqual(data["canal"], "bot")
+                self.assertEqual(data["entrega"], "no")
+                self.assertIn("Inicio", data["motivo"])
+
+    def test_consulta_bot_fallida_devuelve_sin_verificar_y_sin_secretos(self):
+        self._run_canal("bot")
+        for mode in ("fail_secret", "bad_json", "malformed_row"):
+            with self.subTest(mode=mode):
+                self.orca_mode_file.write_text(mode, encoding="utf-8")
+                res = self._run_canal("--json")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(res.stderr, "")
+                data = json.loads(res.stdout)
+                self.assertEqual(data["canal"], "bot")
+                self.assertEqual(data["entrega"], "sin verificar")
+                self.assertNotIn("SECRET_TOKEN_XYZ", res.stdout)
+                self.assertNotIn("SECRET_TOKEN_XYZ", res.stderr)
+
+        # Comando orca inexistente o con timeout también devuelve sin verificar.
+        entrega, _, diag = canal_mod.verificar_bot(orca=str(self.tmp / "missing-orca"))
+        self.assertEqual(entrega, "sin verificar")
+        self.assertEqual(diag["code"], "FileNotFoundError")
+
+        with patch.object(
+            canal_mod.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(["orca"], 15),
+        ):
+            entrega_t, _, diag_t = canal_mod.verificar_bot(orca=str(self.fake_orca))
+        self.assertEqual(entrega_t, "sin verificar")
+        self.assertEqual(diag_t["code"], "TimeoutExpired")
+
+
+if __name__ == "__main__":
+    unittest.main()
