@@ -116,8 +116,8 @@ class TelegramError(Exception):
 
     @property
     def api_caida(self):
-        """Falla la API o el acceso, no un mensaje puntual (un 4xx como 400 o 403)."""
-        return not (isinstance(self.code, int) and 400 <= self.code < 500 and self.code not in (401, 429))
+        """Falla la API o el acceso al chat (401, 403, 429, 5xx, red), no un mensaje puntual (otro 4xx, como 400)."""
+        return not (isinstance(self.code, int) and 400 <= self.code < 500 and self.code not in (401, 403, 429))
 
 
 class Telegram:

@@ -1310,6 +1310,28 @@ base = Path(''', 1))
             pass
         self.assertEqual(existe_en_el_poll, [False])
 
+    def test_latido_no_se_escribe_si_el_envio_falla_con_403(self):
+        self.escribir_estado(questions=[self.question])
+        existe_en_el_poll = []
+        real = self.api.llamar
+
+        def llamar(method, **params):
+            if method == "getUpdates":
+                existe_en_el_poll.append(self.latido_path.exists())
+                raise KeyboardInterrupt
+            if method == "sendMessage":
+                self.api_response = (403, {"ok": False, "description": "Forbidden: bot was blocked by the user"})
+            try:
+                return real(method, **params)
+            finally:
+                self.api_response = None
+
+        try:
+            self.correr_main(llamar)
+        except KeyboardInterrupt:
+            pass
+        self.assertEqual(existe_en_el_poll, [False])
+
     def test_canal_invalido_se_registra_una_vez_por_ciclo(self):
         otro = self.crear_repo("estacion", "run_estacion")
         self.escribir_repos(self.repo, otro)
