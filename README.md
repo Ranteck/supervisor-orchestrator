@@ -15,6 +15,7 @@ which `orca` commands to run.
 - [Related repos](#related-repos)
 - [Installation](#installation)
 - [Usage](#usage)
+- [Question channels](#question-channels)
 - [Telegram questions](#telegram-questions)
 - [Common problems](#common-problems)
 - [Why it works better on Orca](#why-it-works-better-on-orca)
@@ -93,8 +94,8 @@ that keep it light:
 - **Own branch per intent.** With a supervisor, each orchestrator works on `feat/<slug>`. The
   supervisor opens approved orchestrators there, and an orchestrator started on the main worktree
   moves there after checking the destination.
-- **Push on decisions and closures.** For each `pregunta:` that needs your decision or `cierre:`, the supervisor sends a
-  one-line push notification with `orq-<slug>` and the question or outcome.
+- **Push on closures.** For each `cierre:`, the supervisor sends a one-line push notification with
+  `orq-<slug>` and the outcome (across all channels); `pregunta:` never sends push notifications.
 - **Clean exit.** An orchestrator removes a worker's own merged worktree when it accepts the
   delivery. At the end it stops any live workers, removes clean, merged worktrees and local
   branches, and closes its tab after reporting the closure. The supervisor processes "Para cerrar"
@@ -202,9 +203,28 @@ to use other checkouts containing the pinned commits.
 
 4. Ask the supervisor for "resumen" (summary) to see the state of the project.
 
+## Question channels
+
+Orchestrator questions notify you through a single chosen channel so every alert does not fire everywhere at once. The three channels and their recommended uses are:
+
+- **`panel`** — when you are already in a terminal with a single project (*"cuando estoy ya en una terminal con un solo proyecto"*).
+- **`bot`** (Orca's `Supervisor` bot) — when you are working on several projects at the same time (*"si estoy con varios proyectos al mismo tiempo"*).
+- **`telegram`** — when you are away (*"si estoy afuera"*).
+
+You choose a channel by naming it to the supervisor in chat (for example, `"use the bot"`, `"usá Telegram"`, `"volvé al panel"`), or from your configured Telegram chat with `/canal <panel|bot|telegram>` (which works even when Telegram is not the active channel). If you do not name a channel (for example, `"estoy afuera"`), the supervisor asks which one you want without changing it. You can also switch directly from the shell with `scripts/canal <panel|bot|telegram>`.
+
+The choice is saved in `~/.local/state/supervisar/canal`, applies globally across all projects and Claude Code profiles (`claude` and `claude-personal`), and persists across restarts. If no choice has been saved yet, `panel` is the default.
+
+- **Only the chosen channel notifies.** With `panel`, the supervisor opens `AskUserQuestion` dialogs as usual. With `bot` or `telegram`, only that channel sends the question; the supervisor does not open `AskUserQuestion` dialogs and does not send push notifications for orchestrator questions (`pregunta:` never triggers push notifications in any channel; `cierre:` push notifications still run across all channels).
+- **The panel always shows everything.** Regardless of the chosen channel, Orca's **Preguntas pendientes** panel shows and lets you answer all open questions and conflicts, and displays the active channel (`Avisos por: …`).
+
+Run `scripts/canal` without arguments (or `/canal` in Telegram) to check the active channel and whether it is delivering: `panel` always delivers; `bot` checks via `orca bot chats --bot Supervisor --json` that the `Supervisor` bot has an open Home chat; and `telegram` checks that `~/.local/state/supervisar/telegram/latido` was updated within the last 3 minutes.
+
+> **Updating together:** Keep the skill, the Orca plugin, and the Telegram service on matching versions. After pulling `main`, update the plugin and restart the Telegram user service together (`orca plugin update ranteck.supervisar-orca --json` and `systemctl --user restart supervisar-telegram`, or `orca plugin update --all`). An older component ignores `~/.local/state/supervisar/canal` and keeps sending notifications outside the chosen channel.
+
 ## Telegram questions
 
-You can receive open supervisor questions and answer them from Telegram without opening Orca remotely.
+You can receive open supervisor questions and answer them from Telegram without opening Orca remotely. The service only publishes new questions when `telegram` is the chosen channel (`~/.local/state/supervisar/canal`).
 
 1. Create a bot with `@BotFather` on Telegram and copy the bot token.
 2. Create the configuration directory and file with restricted permissions (`0700` and `0600`) and a placeholder `chat_id = 0`:
@@ -233,6 +253,8 @@ You can receive open supervisor questions and answer them from Telegram without 
    ```sh
    systemctl --user enable --now supervisar-telegram
    ```
+
+From the configured private chat (`chat_id`), `/canal` reports the active channel and delivery status, and `/canal <panel|bot|telegram>` switches channels even when Telegram is not active; messages from any other chat are ignored. When updating after pulling `main`, run `systemctl --user restart supervisar-telegram` together with `orca plugin update` so all pieces enforce the chosen channel.
 
 If you manually delete a Telegram message for an open question, the bot will leave it deleted until the question changes.
 
