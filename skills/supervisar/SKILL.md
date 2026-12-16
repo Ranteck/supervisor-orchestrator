@@ -213,11 +213,11 @@ sin crear un supervisor.
      intent archivado, así que una pregunta de la limpieza tiene que salir antes del archivo.
    - Con la última prueba final aprobada, antes de la limpieza: anotá el SHA del destino, mergeá,
      hacé `Después del merge:` y `Comprobación:` de `## Entrega y vuelta atrás` del plan (si dice
-     `No aplica:`, solo mergeá), anotalo en `avance.md` y commitealo. Si tras `update` y
-     `restart` se cumple la `Señal para volver atrás:` (un hash distinto antes del `update` no
-     cuenta), deshacé según `Cómo deshacer:` (tras un avance rápido,
-     `git revert --no-edit <previo>..<nuevo>`, sin `-m 1`), anotalo en `avance.md` con su línea de
-     causa (paso 8) y mandá una `pregunta:` sin limpiar, archivar ni mandar `cierre:`.
+     `No aplica:`, solo mergeá), anotalo en `avance.md` y commitealo. Si, con los pasos posteriores
+     ya hechos, se cumple la `Señal para volver atrás:` del plan, deshacé según `Cómo deshacer:`
+     (tras un avance rápido, `git revert --no-edit <previo>..<nuevo>`, sin `-m 1`), anotalo en
+     `avance.md` con su línea de causa (paso 8) y mandá una `pregunta:` sin limpiar, archivar ni
+     mandar `cierre:`.
    - Pará cada worker sin `released` con `orca orchestration worker-stop --dispatch <id>`
      antes de la limpieza. Pasá el `ctx_…` del worker tal cual; buscalo en
      `orca orchestration worker-list --run <tu run>` si todavía no lo tenés.
