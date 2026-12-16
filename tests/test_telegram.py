@@ -971,10 +971,13 @@ base = Path(''', 1))
         self.escribir_canal("panel\n")
         current_time = 0
         polls = 0
+        avisos_tras_poll = []
         real = self.api.llamar
 
         def llamar(method, **params):
             nonlocal polls, current_time
+            if method == "sendMessage":
+                avisos_tras_poll.append(polls)
             if method != "getUpdates":
                 return real(method, **params)
             polls += 1
@@ -1009,6 +1012,8 @@ base = Path(''', 1))
         self.assertEqual(sleeps, [8])
         notices = [params["text"] for method, params in self.calls if method == "sendMessage"]
         self.assertEqual(notices, [bot.ORCA_NO_DISPONIBLE])
+        # Sale en el ciclo posterior al segundo poll, no en el que esperó el retry_after con canal bot.
+        self.assertEqual(avisos_tras_poll, [2])
 
     def test_con_otro_canal_lo_publicado_responde_mas_toques_ediciones_y_cierres(self):
         libre = dict(self.question, msg_id="msg_libre", options=[], recommended=None, summary="")
