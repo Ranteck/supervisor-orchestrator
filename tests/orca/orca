@@ -33,7 +33,7 @@ if name == "orchestration-inbox":
             if row["subject"].startswith("alta: "):
                 row["body"] = row["body"].replace("$REPO/", f"~/{Path(os.environ['FIXTURE_REPO']).name}/")
     elif scenario in {"old_registration", "at_limit"}:
-        count = 10_000 - len(messages) if scenario == "at_limit" else 100
+        count = 30_000 - len(messages) if scenario == "at_limit" else 100
         messages.extend(
             dict(id=f"msg_noise_{n}", created_at="2026-01-02T12:15:00Z",
                  subject="nota", body="", from_handle="term_sup", to_handle="run:run_sup")

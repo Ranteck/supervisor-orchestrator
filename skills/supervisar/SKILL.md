@@ -135,7 +135,7 @@ sin crear un supervisor.
    | Cuándo | `--subject` | `--body` |
    | --- | --- | --- |
    | al arrancar o retomar (también tras un traspaso), aunque tu memoria diga que otra sesión ya lo dio de alta | `alta: <ruta del intent>` | `proyecto: <ruta> · rama: <rama> · run: <tu run> · sesión: <$CLAUDE_CODE_SESSION_ID> · perfil: <claude|claude-personal>` |
-   | cada decisión que estas reglas no resuelven, una por mensaje, antes de preguntar en tu pestaña. Si se agota la cuota, cambiá de modelo según la tabla de reparto del `CLAUDE.md` global; preguntá solo si no queda cuota en ningún modelo del mismo nivel o más bajo | `pregunta: <la pregunta, en una línea>` | `opciones: a) <texto> · b) <texto> · … · contexto: <archivo donde se decide>` |
+   | cada decisión que estas reglas no resuelven, una por mensaje, antes de preguntar en tu pestaña. Si se agota la cuota, cambiá de modelo según la tabla de reparto del `CLAUDE.md` global; preguntá solo si no queda cuota en ningún modelo del mismo nivel o más bajo | `pregunta: <la pregunta, en una línea>` | `opciones: a) <texto> · b) <texto> · … · contexto: <archivo donde se decide> · resumen: <opcional y al final, una línea de hasta 500 caracteres, sin " · ", sin secretos>` |
    | solo por una respuesta en tu pestaña que aplicás, al cerrar una repregunta tras `definitiva:`, o al retirar una pregunta (una por pregunta) | `decisión: <id del mensaje de la pregunta>` | `<respuesta textual>` (si tiene opciones, empieza con `<rótulo>) `; para retirar, `anulada: <motivo>`) |
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 

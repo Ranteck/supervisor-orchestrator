@@ -171,3 +171,52 @@ class EstadoPropiedadesTest(unittest.TestCase):
                 events, with_options, replaced, excluded,
                 shuffle_replies, f"seed={SEED} iter={iteration}",
             )
+
+    def test_resumen_preserva_opciones_recomendada_y_contexto(self):
+        valid_bodies = [
+            "",
+            "contexto: intent/x/plan.md",
+            "opciones: a) sí · b) no",
+            "opciones: a) Esperar (recomendada) · b) Publicar · contexto: intent/prueba/plan.md",
+            "opciones: 1) [recomendada] seguir; 2) frenar · contexto: algo",
+            "opciones: a (aprobada), b (con cambios: decí cuáles) · contexto: intent/x/plan.md",
+            "opciones: a (seguir (Recomendado)), b (esperar)",
+            "opciones: a, b, c · nota: urgente · contexto: x",
+            "opciones: a) cambiar formato\nb) esperar · contexto: intent/y/plan.md",
+            "opciones: sí, mergeo; o no, espero · contexto: texto libre",
+            "opciones: a) ver resumen: detalle · b) no · contexto: intent/z/plan.md",
+        ]
+        summary_edge_cases = [
+            "",
+            "   ",
+            "Una línea simple",
+            "Alternativas · opciones: a) Publicar · b) Esperar",
+            " · opciones: a) X (recomendado) · b) Y · contexto: otro.md",
+            "resumen: anidado · contexto: falso · opciones: 1) uno · 2) dos",
+            "texto\ncon\nsaltos\ny · opciones: a) uno",
+            "(recomendada) [recomendado] · resumen: otro",
+        ]
+        tokens = [
+            " · ", "\n", " ", "opciones: ", "contexto: ", "resumen: ", "nota: ",
+            "a) Publicar", "b) Esperar (recomendada)", "1) seguir [recomendado]",
+            "intent/otro/plan.md", "texto", "detalle", ":", "(", ")",
+        ]
+        rng = random.Random(SEED)
+        random_summaries = [
+            "".join(rng.choice(tokens) for _ in range(rng.randint(1, 10)))
+            for _ in range(250)
+        ]
+
+        for body in valid_bodies:
+            base = estado.question_fields(body)
+            self.assertEqual(base[4], "", f"body={body!r} -> {base!r}")
+            for text in (*summary_edge_cases, *random_summaries):
+                for separator in (" · ", "\n", "\r\n  "):
+                    with_summary = f"{body}{separator}resumen: {text}"
+                    got = estado.question_fields(with_summary)
+                    self.assertEqual(got[:4], base[:4], f"{with_summary!r} -> {got!r} != {base!r}")
+                    self.assertEqual(got[4], text.strip(), f"{with_summary!r} -> {got!r}")
+
+        for text in summary_edge_cases:
+            got = estado.question_fields(f"resumen: {text}")
+            self.assertEqual(got, ([], "", None, "", text.strip()))
