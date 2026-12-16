@@ -66,6 +66,10 @@ ATRIBUTOS_ORCA_TRAZA = frozenset({
     "orca.record.id",
     "orca.bounded",
     "orca.attribution",
+    "orca.task.id",
+    "orca.task.tipo",
+    "orca.vuelta",
+    "orca.vuelta.motivo",
 })
 
 ATRIBUTOS_ORCA = ATRIBUTOS_ORCA_RECURSO | ATRIBUTOS_ORCA_TRAZA
