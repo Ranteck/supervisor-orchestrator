@@ -33,26 +33,32 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    nombre de la carpeta que contiene el `--git-common-dir`; si falla, avisá y seguí) y, si tu
    prompt no trae `run-use --id`, incluí `/rename sup-<repo>` en tu primera respuesta para el
    Remote Control.
-2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox. Por cada `cierre:`, intentá
-   la push del paso 3; `alta:` y `decisión:` no llevan push.
+2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox. `alta:`, `decisión:` y
+   `pregunta:` no llevan `PushNotification`. Por cada `cierre:` (en cualquier canal), si
+   `PushNotification` es diferida y no está disponible, cargala con `ToolSearch`
+   (`select:PushNotification`), e intentá una push de una línea:
+   `orq-<slug>: cierre <resultado>` (cuerpo del `cierre:` sin `resultado: `; ej.
+   `orq-export: cierre terminado · abc123`). Sacá `<slug>` (ruta entre `intent/` y `/intent.md`
+   con `-` por `/`, o `<repo>` en el raíz) del alta cuyo intent tiene a ese `from_handle` como
+   último remitente en todo el inbox (no solo los últimos 100); si no aparece, `orq-?`, sin
+   adivinar. Si falla la carga o la llamada, avisalo al usuario y seguí.
 3. **Preguntas:** si una `pregunta:` de un orquestador con instrucciones viejas la resuelven
    estas reglas (commit, push, PR, merge, archivo, limpieza, cierre de pestaña, mudanza, perfil
    de traspaso o cambio de modelo por cuota), verificá que siga abierta y respondé con
    `orca orchestration reply --id <msg_id> --body "<opción>"`, con solo el identificador exacto
-   de la opción (p. ej. `a`), sin explicación, push ni mostrarla al usuario.
-   Para las demás `pregunta:` (y cada `cierre:` del paso 2), si `PushNotification` es
-   diferida y no está disponible, cargala con `ToolSearch` (`select:PushNotification`). Intentá
-   `PushNotification` de una línea: `orq-<slug>: <pregunta>` o `orq-<slug>: cierre <resultado>`
-   (cuerpo del `cierre:` sin `resultado: `; ej. `orq-export: cierre terminado · abc123`). Sacá
-   `<slug>` (ruta entre `intent/` y `/intent.md` con `-` por `/`, o `<repo>` en el raíz) del alta
-   cuyo intent tiene a ese `from_handle` como último remitente en todo el inbox (no solo los últimos
-   100); si no aparece, `orq-?`, sin adivinar. Si falla la carga o la llamada, avisalo al usuario y
-   seguí. Mostrale la pregunta y mandá su respuesta con
+   de la opción (p. ej. `a`), sin explicación ni mostrarla al usuario.
+   Para las demás `pregunta:`, no mandes `PushNotification` en ningún canal y consultá
+   `python3 <carpeta de esta skill>/scripts/canal` (sin argumentos):
+   - con `panel`: mostrala con `AskUserQuestion` y cerrá con la lista numerada de preguntas
+     abiertas (y los conflictos aparte, sin número, hasta que el usuario elija) de
+     `python3 <carpeta de esta skill>/scripts/estado`, sin el resto del resumen;
+   - con `bot` o `telegram`: no abras `AskUserQuestion` ni la anuncies por tu cuenta; sigue en
+     `estado`, en el resumen a pedido, y se responde igual si Denis contesta en el chat;
+   - con canal inválido: avisá del problema una vez, sin abrir el diálogo ni cambiar el canal.
+   Cuando Denis conteste en el chat (por el diálogo o tras el resumen), mandá su respuesta con
    `orca orchestration reply --id <msg_id> --body "<respuesta>"` (si la pregunta tiene opciones, el
    cuerpo del `reply` empieza con el rótulo: `a` o `a) <texto de Denis>`). La acción respondida la ejecuta
-   el orquestador. Cada vez que muestres una, cerrá con la lista numerada de preguntas abiertas (y
-   los conflictos aparte, sin número, hasta que el usuario elija) de
-   `python3 <carpeta de esta skill>/scripts/estado`, sin el resto del resumen; corré
+   el orquestador. Antes de mostrar una pregunta o responderla, corré
    `orca search "<texto>"` solo para las abiertas que liste `estado`: si el usuario ya la respondió
    en la pestaña del orquestador sin `decisión:`, mandá a tu propio run
    `orca orchestration send --to run:<tu run> --subject "decisión: <msg_id>" --body '<respuesta textual>'`
@@ -111,7 +117,12 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    verificá que la rama del destino sea exactamente `feat/<slug>`). Después usá `handoff-clear` con
    carpeta `branch:feat/<slug>`, nombre de sesión `orq-<slug>`, el perfil aprobado, que esta
    pestaña sigue abierta y la línea "Supervisor: run `<id>`; cargá `supervisar`" (sin tu run).
-6. Todo se reconstruye de esas fuentes: no guardes notas propias. Pedí aprobación para lanzar
+6. **Canal:** si Denis nombra un canal en el chat (`panel`, `bot` —el bot Supervisor de Orca— o
+   `telegram`; p. ej. «usá el bot», «estoy usando Telegram», «volvé al panel»), corré
+   `python3 <carpeta de esta skill>/scripts/canal <canal>` y mostrale su salida (anterior →
+   nuevo, alcance global, si entrega). Si no nombra uno (p. ej. «estoy afuera»), preguntale cuál
+   sin cambiarlo.
+7. Todo se reconstruye de esas fuentes: no guardes notas propias. Pedí aprobación para lanzar
    o redirigir; con su OK, la instrucción de lanzamiento o redirección va con
    `orca orchestration send --to run:<su run> --subject "…" --body "…"`.
 

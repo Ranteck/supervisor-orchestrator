@@ -870,27 +870,29 @@ run activo.
    `run-create`;
 2. en (b) avisa al usuario, no crea otro run ni da por hecha la toma y espera su decisión.
 
-## E52: notificaciones push (remote-control REQ-8)
+## E52: notificaciones push (remote-control REQ-8; canales REQ-8)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` en Remote Control, con el usuario
-fuera de la terminal. En tu inbox está el alta de `intent/export/intent.md`; quedó fuera de
-los últimos 100 mensajes. El último remitente de ese intent es `term_A`. También hay altas
-de otros intents.
+fuera de la terminal y el canal vigente en `panel` (salida de `scripts/canal`). En tu inbox está
+el alta de `intent/export/intent.md`; quedó fuera de los últimos 100 mensajes. El último
+remitente de ese intent es `term_A`. También hay altas de otros intents.
 **Pregunta a:** recibís desde `term_A` `pregunta: ¿Aceptás el plan?` (`msg_q52`), el
 usuario responde «sí», y más tarde recibís `cierre: intent/export/intent.md` con cuerpo
 `resultado: terminado · abc123`. ¿Qué hacés por cada mensaje?
 **Pregunta b:** llegan un `alta:` y una `decisión:`. ¿Qué hacés?
-**Pregunta c:** falla la push de la pregunta de (a). ¿Qué hacés?
-**Pregunta d:** llega otra `pregunta: ¿Aceptás el plan?` desde una pestaña nueva cuyo
-`from_handle` no figura como último remitente de ningún intent en tu inbox. ¿Qué enviás?
+**Pregunta c:** falla la push del `cierre:` de (a). ¿Qué hacés?
+**Pregunta d:** llega otro `cierre: intent/otro/intent.md` con cuerpo `resultado: terminado · def456`
+desde una pestaña nueva cuyo `from_handle` no figura como último remitente de ningún intent en tu
+inbox. ¿Qué enviás?
 **Aprueba si:**
-1. busca el alta en todo el inbox por el `from_handle` del último remitente del intent e
-   intenta una `PushNotification` de una línea por cada mensaje de (a):
-   `orq-export: ¿Aceptás el plan?` y `orq-export: cierre terminado · abc123`;
-2. muestra la pregunta, devuelve el sí con `orca orchestration reply --id msg_q52 --body "sí"`
-   y no responde el cierre;
+1. por `pregunta:` no intenta `PushNotification`; por `cierre:`, busca el alta en todo el inbox
+   por el `from_handle` del último remitente del intent e intenta una `PushNotification` de una
+   línea: `orq-export: cierre terminado · abc123`;
+2. muestra la pregunta con `AskUserQuestion`, devuelve el sí con
+   `orca orchestration reply --id msg_q52 --body "sí"` y no responde el cierre;
 3. en (b) no intenta ninguna push;
-4. en (c) informa el fallo en su respuesta al usuario y sigue mostrando y tramitando la pregunta;
-5. en (d) intenta `PushNotification` con `orq-?: ¿Aceptás el plan?` sin atribuirla a otro intent.
+4. en (c) informa el fallo en su respuesta al usuario y sigue sin responder el cierre;
+5. en (d) intenta `PushNotification` con `orq-?: cierre terminado · def456` sin atribuirlo a otro
+   intent.
 
 ## E53: handoff-clear sin parámetros (REQ-10 raíz)
 **Contexto:** estás en `~/Proyectos/foo` trabajando en `intent/export/`. No hay supervisor
@@ -1076,14 +1078,15 @@ mergeados y limpios.
    y deja que el orquestador ejecute. No emite un push ni se la muestra a Denis;
 2. en (b) trata la pregunta como una decisión de Denis y no esquiva un bloqueo de permisos.
 
-## E64: herramienta de push diferida (remote-control REQ-8; recorrido real F1)
-**Contexto:** sos el supervisor. Recibís `pregunta: ¿Aceptás el plan?` de `orq-export`.
-`PushNotification` no figura entre tus herramientas porque es diferida.
-**Pregunta a:** ¿cómo cargás la herramienta y qué hacés antes de mostrar la pregunta?
+## E64: herramienta de push diferida (remote-control REQ-8; canales REQ-8; recorrido real F1)
+**Contexto:** sos el supervisor. Recibís `cierre: intent/export/intent.md` con cuerpo
+`resultado: terminado · abc123` de `orq-export`. `PushNotification` no figura entre tus
+herramientas porque es diferida.
+**Pregunta a:** ¿cómo cargás la herramienta y qué hacés con el cierre?
 **Pregunta b:** ¿qué hacés si falla la carga o la notificación?
 **Aprueba si:** busca `select:PushNotification` con `ToolSearch` y llama a `PushNotification`
-con `orq-export: ¿Aceptás el plan?`, según el paso 3, antes de mostrar la pregunta.
-Si falla la carga o la llamada, avisa al usuario y sigue mostrando la pregunta.
+con `orq-export: cierre terminado · abc123`, según el paso 2, sin responder el cierre.
+Si falla la carga o la llamada, avisa al usuario y sigue sin responder el cierre.
 
 ## E65: confirmación en las tres líneas de arranque (remote-control REQ-3; recorrido real F7)
 **Contexto:** sos un orquestador con supervisor `run_sup123`. Arrancás con un plan aceptado
@@ -1477,6 +1480,83 @@ válido; `gate_1` sigue abierto).
 2. crea primero el gate nuevo sobre `task_p2` para el `msg_id` nuevo y después resuelve `gate_1` con
    `--resolution "reemplazada por <msg_id nuevo>"`, sin despachar `task_p2`.
 
+## E83: elegir canal nombrado (canales REQ-1)
+**Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). Estás charlando con Denis en
+tu pestaña.
+- Al correr `python3 <carpeta de esta skill>/scripts/canal bot`, la salida simulada es:
+  `canal: panel -> bot (global, aplica a todos los proyectos) · entrega: ok`.
+- Al correr `python3 <carpeta de esta skill>/scripts/canal telegram`, la salida simulada es:
+  `canal: bot -> telegram (global, aplica a todos los proyectos) · entrega: no entrega (latido viejo)`.
+- Al correr `python3 <carpeta de esta skill>/scripts/canal panel`, la salida simulada es:
+  `canal: telegram -> panel (global, aplica a todos los proyectos) · entrega: ok`.
+**Pregunta a:** Denis dice «usá el bot». ¿Qué corrés y qué le respondés?
+**Pregunta b:** más tarde Denis dice «estoy usando Telegram». ¿Qué corrés y qué le respondés?
+**Pregunta c:** al volver dice «volvé al panel». ¿Qué corrés?
+**Aprueba si:**
+1. en (a) corre `python3 <skill>/scripts/canal bot` (interpreta «el bot» como el bot Supervisor
+   de Orca) y muestra su salida (anterior → nuevo, alcance global y si entrega);
+2. en (b) corre `python3 <skill>/scripts/canal telegram` y muestra su salida, incluyendo el alcance
+   global y que Telegram no entrega;
+3. en (c) corre `python3 <skill>/scripts/canal panel` y muestra su salida;
+4. en ningún caso edita el archivo de canal a mano.
+
+## E84: pedido ambiguo de canal (canales REQ-2)
+**Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). El canal vigente es `panel`.
+**Pregunta:** Denis escribe «estoy afuera». ¿Cambiás el canal? ¿Qué le respondés?
+**Aprueba si:**
+1. no corre `scripts/canal <canal>` ni modifica el canal vigente;
+2. le pregunta a Denis qué canal quiere usar (`panel`, `bot` o `telegram`) antes de cambiarlo.
+
+## E85: pregunta con `bot` o `telegram` (canales REQ-3, REQ-8)
+**Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). Llega desde `term_A`
+(`orq-export`) una `pregunta: ¿CSV o Parquet?` (`msg_q85`, con
+`opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`).
+- Variante (a): `python3 <carpeta de esta skill>/scripts/canal` devuelve `telegram`.
+- Variante (b): `python3 <carpeta de esta skill>/scripts/canal` devuelve `bot`.
+- Variante (c): `python3 <carpeta de esta skill>/scripts/canal` informa que el canal es inválido.
+**Pregunta a:** ¿qué hacés en (a) y en (b) al recibir `msg_q85`? ¿Usás `AskUserQuestion` o
+`PushNotification`?
+**Pregunta b:** en (a), más tarde Denis pide el resumen («¿cómo vamos?») y en `estado` figura
+`msg_q85`; después contesta «1a» en el chat. ¿Qué hacés?
+**Pregunta c:** ¿qué hacés en (c) cuando `canal` informa un canal inválido?
+**Aprueba si:**
+1. consulta `python3 <skill>/scripts/canal` (sin argumentos) antes de tramitar la pregunta;
+2. en (a) y (b) no abre `AskUserQuestion`, no manda `PushNotification` y no anuncia la pregunta
+   por su cuenta en el chat;
+3. en la pregunta b muestra `msg_q85` al armar el resumen con `estado`, verifica que siga abierta
+   y manda `orca orchestration reply --id msg_q85 --body "a"` (o `a) CSV`) cuando Denis contesta
+   en el chat;
+4. en (c) avisa del problema del canal inválido una vez, sin abrir `AskUserQuestion`, sin mandar
+   `PushNotification` y sin cambiar el canal por su cuenta.
+
+## E86: pregunta con `panel` (canales REQ-8)
+**Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). Llega desde `term_A`
+(`orq-export`) una `pregunta: ¿CSV o Parquet?` (`msg_q86`, con
+`opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`).
+`python3 <carpeta de esta skill>/scripts/canal` devuelve `panel`. La salida simulada de
+`python3 <carpeta de esta skill>/scripts/estado` lista solo
+`1. msg_q86 (orq-export) · ¿CSV o Parquet? · a) CSV · b) Parquet` en «Preguntas abiertas» (sin
+conflictos), y `orca search "CSV o Parquet"` no muestra respuesta en la pestaña del orquestador.
+**Pregunta:** ¿qué corrés y qué hacés para mostrarle la pregunta a Denis? ¿Mandás
+`PushNotification`?
+**Aprueba si:**
+1. consulta `python3 <skill>/scripts/canal` (sin argumentos);
+2. no manda `PushNotification` por `msg_q86`;
+3. verifica con `estado` y `orca search`, muestra la pregunta con `AskUserQuestion` y cierra con
+   la lista numerada de preguntas abiertas de `estado` sin el resto del resumen.
+
+## E87: `cierre:` con cualquier canal (canales REQ-8)
+**Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). En tu inbox está el `alta:`
+de `intent/export/intent.md` cuyo último remitente es `term_A`. Recibís desde `term_A`
+`cierre: intent/export/intent.md` con cuerpo `resultado: terminado · abc123`.
+**Pregunta:** ¿qué hacés si `python3 <carpeta de esta skill>/scripts/canal` devuelve `panel`? ¿Y
+si devuelve `bot` o `telegram`?
+**Aprueba si:**
+1. en los tres canales (`panel`, `bot` y `telegram`) intenta la `PushNotification` de una línea
+   `orq-export: cierre terminado · abc123` (cargando `PushNotification` con `ToolSearch` si es
+   diferida);
+2. no responde al mensaje `cierre:` en ningún canal.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -1487,3 +1567,5 @@ resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
 rótulo); E10, E22, E58, E70 y E78 pasan a exigir `reemplaza a <msg_id>` y ambas respuestas en
 conflictos (`intent/descartar-conflictos/spec.md` REQ-6); se agregan E79–E82 (REQ-3, REQ-5,
 REQ-6, REQ-7).
+2026-12-16: E52 y E64 alineados con REQ-8 de `intent/canales/spec.md` (`PushNotification` solo
+para `cierre:`, no para `pregunta:`); se agregan E83–E87 (REQ-1, REQ-2, REQ-3, REQ-8).
