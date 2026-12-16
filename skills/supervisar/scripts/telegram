@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from http.client import HTTPException
 import json
 import logging
@@ -28,6 +29,8 @@ LOGGER = logging.getLogger("supervisar.telegram")
 REQUEST_ID = ContextVar("telegram_request_id", default=None)
 NIVEL_POLLING = ContextVar("telegram_polling_level", default=None)
 ESTADO = Path(__file__).resolve().with_name("estado")
+CANAL = Path(__file__).resolve().with_name("canal")
+CANALES_VALIDOS = {"panel", "bot", "telegram"}
 CIERRES = {
     "answered": "respondida", "resolved": "resuelta", "replaced": "reemplazada",
     "closed": "orquestador cerrado", "superseded": "orquestador reemplazado",
@@ -118,13 +121,18 @@ class Telegram:
         self._token = token
         self._esperar_hasta = 0
 
+    def esperar(self) -> bool:
+        espera = self._esperar_hasta - time.monotonic()
+        slept = espera > 0
+        if slept:
+            time.sleep(espera)
+        self._esperar_hasta = 0
+        return slept
+
     def llamar(self, metodo, **params) -> dict:
         if not re.fullmatch(r"[A-Za-z]+", metodo):
             raise ValueError("método de Telegram inválido")
-        espera = self._esperar_hasta - time.monotonic()
-        if espera > 0:
-            time.sleep(espera)
-        self._esperar_hasta = 0
+        self.esperar()
         request = urllib.request.Request(
             f"{self._url}/{metodo}", data=json.dumps(params).encode(),
             headers={"Content-Type": "application/json"},
@@ -439,12 +447,64 @@ def editar_mensaje(telegram, chat_id, message_id, display, keyboard):
     return True
 
 
-def proyectar(lecturas, mapa, telegram):
+def _resolver_canal_path(canal_path=None):
+    return Path(canal_path) if canal_path is not None else Path.home() / ".local/state/supervisar/canal"
+
+
+def leer_canal(path) -> str | None:
+    try:
+        with Path(path).open("rb") as source:
+            raw = source.read(32)
+    except FileNotFoundError:
+        return "panel"
+    except OSError as error:
+        evento("leer canal", type(error).__name__, logging.WARNING)
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        evento("leer canal", "invalid_channel", logging.WARNING)
+        return None
+    if text.endswith("\n"):
+        nombre = text[:-1]
+        if nombre in CANALES_VALIDOS:
+            return nombre
+    evento("leer canal", "invalid_channel", logging.WARNING)
+    return None
+
+
+def _parsear_comando_canal(texto):
+    if not isinstance(texto, str):
+        return None
+    partes = texto.strip().split()
+    if not partes or not re.fullmatch(r"/canal(?:@[A-Za-z0-9_]+)?", partes[0]):
+        return None
+    return partes[1:]
+
+
+def _ejecutar_canal(canal_cmd, args):
+    try:
+        res = subprocess.run(
+            [str(canal_cmd), *args], check=False, capture_output=True, encoding="utf-8", timeout=30,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        evento("comando /canal", type(error).__name__, logging.ERROR)
+        return "No se pudo ejecutar canal."
+    if res.returncode == 0:
+        evento("comando /canal", "ok")
+        return res.stdout.strip() or "Sin salida de canal."
+    code = "invalid_argument" if res.returncode == 2 else "canal_error"
+    evento("comando /canal", code, logging.WARNING, returncode=res.returncode)
+    return res.stderr.strip() or res.stdout.strip() or "No se pudo consultar o cambiar el canal."
+
+
+def proyectar(lecturas, mapa, telegram, *, canal_path=None, errores=None):
     """Proyecta una lectura completa del listado de proyectos."""
-    return _proyectar(lecturas, mapa, telegram, completa=True)
+    return _proyectar(lecturas, mapa, telegram, completa=True, canal_path=canal_path, errores=errores)
 
 
-def _proyectar(lecturas, mapa, telegram, *, completa):
+def _proyectar(lecturas, mapa, telegram, *, completa, canal_path=None, errores=None):
+    canal_file = _resolver_canal_path(canal_path)
     chat_id = mapa["chat_id"]
     messages = mapa["messages"]
     if completa:
@@ -505,7 +565,9 @@ def _proyectar(lecturas, mapa, telegram, *, completa):
             if any(entry.get(name) != value for name, value in current.items()):
                 try:
                     existe = editar_mensaje(telegram, chat_id, int(message_id), display, keyboard)
-                except TelegramError:
+                except TelegramError as error:
+                    if errores is not None:
+                        errores.append(error)
                     # El cliente registró el fallo. Conservá el mensaje para reintentar la edición.
                     publicadas.add(msg_id)
                     continue
@@ -525,11 +587,17 @@ def _proyectar(lecturas, mapa, telegram, *, completa):
         for msg_id, pregunta in abiertas.items():
             if msg_id in publicadas:
                 continue
+            if leer_canal(canal_file) != "telegram":
+                break
+            if telegram.esperar() and leer_canal(canal_file) != "telegram":
+                break
             text = texto_pregunta(lectura.nombre, pregunta)
             display, keyboard = texto_telegram(text), teclado(pregunta)
             try:
                 result = telegram.llamar("sendMessage", chat_id=chat_id, text=display, reply_markup=keyboard)
-            except TelegramError:
+            except TelegramError as error:
+                if errores is not None:
+                    errores.append(error)
                 continue  # El cliente registró el fallo. Los demás mensajes siguen.
             message_id = result["result"]["message_id"]
             messages[f"{chat_id}:{message_id}"] = dict(
@@ -547,7 +615,7 @@ def pregunta_abierta(lectura, msg_id):
     return next((q for q in lectura.questions if q["msg_id"] == msg_id), None)
 
 
-def responder(update, mapa, lecturas, telegram, orca):
+def responder(update, mapa, lecturas, telegram, orca, *, canal_path=None, canal_cmd=None):
     chat = mapa["chat_id"]
     callback = campos(update.get("callback_query"))
     if callback:
@@ -561,8 +629,12 @@ def responder(update, mapa, lecturas, telegram, orca):
         source = message = campos(update.get("message"))
         message_id = campos(message.get("reply_to_message")).get("message_id")
         callback_id = None
+    cuerpo = message.get("text") if callback_id is None else None
+    canal_args = _parsear_comando_canal(cuerpo) if callback_id is None else None
     ids = (campos(message.get("chat")).get("id"), campos(source.get("from")).get("id"))
     if any(type(value) is not int or value != chat for value in ids):
+        if canal_args is not None:
+            evento("comando /canal", "unauthorized_chat", logging.WARNING)
         return
 
     def avisar(text):
@@ -572,7 +644,11 @@ def responder(update, mapa, lecturas, telegram, orca):
             params = {"text": text, "show_alert": True} if text else {}
             telegram.llamar("answerCallbackQuery", callback_query_id=callback_id, **params)
 
-    cuerpo = message.get("text") if callback_id is None else None
+    if canal_args is not None:
+        canal_script = Path(canal_cmd) if canal_cmd is not None else CANAL
+        avisar(texto_telegram(_ejecutar_canal(canal_script, canal_args)))
+        return
+
     if callback_id is None and (not isinstance(cuerpo, str) or not cuerpo):
         return
     entry = mapa["messages"].get(f"{chat}:{message_id}") if type(message_id) is int else None
@@ -618,7 +694,7 @@ def responder(update, mapa, lecturas, telegram, orca):
             if not existe:
                 del mapa["messages"][f"{chat}:{message_id}"]
                 avisar("La pregunta ya no está disponible.")
-                _proyectar({proyecto: fresca}, mapa, telegram, completa=False)
+                _proyectar({proyecto: fresca}, mapa, telegram, completa=False, canal_path=canal_path)
             else:
                 entry["display"] = display
                 avisar("")
@@ -650,14 +726,15 @@ def responder(update, mapa, lecturas, telegram, orca):
         # Un timeout también pudo haber enviado el reply. Esta lectura no cuenta para reabrir.
         posterior = leer_proyecto_seguro(lectura.root, fresca.nombre, common=Path(proyecto))
         if posterior is not None:
-            _proyectar({proyecto: posterior}, mapa, telegram, completa=False)
+            _proyectar({proyecto: posterior}, mapa, telegram, completa=False, canal_path=canal_path)
 
 
-def atender(update, mapa, lecturas_frescas, telegram, orca):
+def atender(update, mapa, lecturas_frescas, telegram, orca, *, canal_path=None, canal_cmd=None):
     update_id = campos(update).get("update_id")
     if type(update_id) is int and update_id >= mapa.get("offset", 0):
         mapa["offset"] = update_id + 1
-        responder(update, mapa, lecturas_frescas, telegram, orca)
+        responder(update, mapa, lecturas_frescas, telegram, orca,
+                  canal_path=canal_path, canal_cmd=canal_cmd)
     return mapa
 
 
@@ -720,54 +797,77 @@ def cargar_mapa(path, chat_id):
     return {"chat_id": chat_id, "messages": messages, "offset": offset, "last_update_at": last_update_at}
 
 
-def guardar_mapa(path, mapa):
+def _escribir_atomico(path, operation, writer):
+    path = Path(path)
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
         temp_path = Path(tmp.name)
         try:
             with tmp:
-                json.dump(mapa, tmp, ensure_ascii=False)
+                writer(tmp)
                 tmp.flush()
                 os.fsync(tmp.fileno())
             os.replace(temp_path, path)
         finally:
             temp_path.unlink(missing_ok=True)
     except OSError as error:
-        fallo = ErrorLectura("guardar mensajes.json", type(error).__name__)
+        fallo = ErrorLectura(operation, type(error).__name__)
         if REQUEST_ID.get() is not None:
             fallo.detalles["request_id"] = REQUEST_ID.get()
         raise fallo from error
 
 
-def servir(path, chat_id, telegram, orca="orca"):
+def guardar_mapa(path, mapa):
+    _escribir_atomico(path, "guardar mensajes.json", lambda tmp: json.dump(mapa, tmp, ensure_ascii=False))
+
+
+def guardar_latido(path):
+    marca = datetime.now(timezone.utc).isoformat(timespec="seconds") + "\n"
+    _escribir_atomico(path, "guardar latido", lambda tmp: tmp.write(marca))
+
+
+def servir(path, chat_id, telegram, orca="orca", *, canal_path=None, latido_path=None, canal_cmd=None):
+    canal_file = _resolver_canal_path(canal_path)
+    latido_file = Path(latido_path) if latido_path is not None else Path(path).parent / "latido"
+    canal_script = Path(canal_cmd) if canal_cmd is not None else CANAL
     telegram.llamar("getMe")
     mapa = cargar_mapa(path, chat_id)
     siguiente = time.monotonic()
     avisado = False
     fallos_polling = 0
     demora = 1
+    error_api_entre_ciclos = False
     while True:
         if time.monotonic() >= siguiente:
             siguiente = time.monotonic() + INTERVALO_ESTADO
             with unidad_de_trabajo():
+                leer_canal(canal_file)
                 try:
                     lecturas = leer_proyectos(orca)
                 except ErrorLectura:
                     lecturas = None  # El fallo global no confirma la ausencia de un proyecto.
                 fallo = lecturas is None or any(lectura.error for lectura in lecturas.values())
+                errores_api = []
                 if fallo and not avisado:
-                    try:
-                        telegram.llamar("sendMessage", chat_id=chat_id, text=ORCA_NO_DISPONIBLE)
-                    except TelegramError:
-                        avisado = False  # El cliente registró el fallo. Reintenta el aviso.
-                    else:
-                        avisado = True
+                    if leer_canal(canal_file) == "telegram":
+                        slept = telegram.esperar()
+                        if not slept or leer_canal(canal_file) == "telegram":
+                            try:
+                                telegram.llamar("sendMessage", chat_id=chat_id, text=ORCA_NO_DISPONIBLE)
+                            except TelegramError as error:
+                                errores_api.append(error)
+                                avisado = False  # El cliente registró el fallo. Reintenta el aviso.
+                            else:
+                                avisado = True
                 elif not fallo:
                     avisado = False
                 if lecturas is not None:
-                    proyectar(lecturas, mapa, telegram)
+                    proyectar(lecturas, mapa, telegram, canal_path=canal_file, errores=errores_api)
                 guardar_mapa(path, mapa)
+                if not errores_api and fallos_polling == 0 and not error_api_entre_ciclos:
+                    guardar_latido(latido_file)
+                error_api_entre_ciclos = False
 
         timeout = max(0, ceil(siguiente - time.monotonic()))
         offset = mapa["offset"]
@@ -802,9 +902,10 @@ def servir(path, chat_id, telegram, orca="orca"):
         for update in updates:
             with unidad_de_trabajo():
                 try:
-                    atender(update, mapa, lecturas, telegram, orca)
+                    atender(update, mapa, lecturas, telegram, orca,
+                            canal_path=canal_file, canal_cmd=canal_script)
                 except TelegramError:
-                    pass  # La API registró el fallo y el offset evita reenviar el reply.
+                    error_api_entre_ciclos = True  # La API registró el fallo y el offset evita reenviar el reply.
                 finally:
                     guardar_mapa(path, mapa)
 

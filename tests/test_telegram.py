@@ -65,6 +65,11 @@ class TelegramTests(unittest.TestCase):
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.api = bot.Telegram(TOKEN, self.url)
 
+        self.enterContext(patch.object(Path, "home", return_value=self.tmp))
+        self.canal_path = self.tmp / ".local/state/supervisar/canal"
+        self.latido_path = self.tmp / ".local/state/supervisar/telegram/latido"
+        self.escribir_canal("telegram\n")
+
         scripts = self.tmp / "scripts"
         scripts.mkdir()
         shutil.copy2(SCRIPT, scripts / "telegram")
@@ -79,6 +84,29 @@ class TelegramTests(unittest.TestCase):
         )
         estado.chmod(0o755)
         self.enterContext(patch.object(bot, "ESTADO", estado))
+        self.canal_script = scripts / "canal"
+        self.canal_script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "log = Path(os.environ['FIXTURE_REPO']) / 'canal.log'\n"
+            "with log.open('a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "mode = os.environ.get('CANAL_FIXTURE_MODE', '')\n"
+            "if mode == 'error':\n"
+            "    sys.stderr.write('No se pudo leer el canal.\\n')\n"
+            "    sys.exit(1)\n"
+            "args = sys.argv[1:]\n"
+            "if not args:\n"
+            "    sys.stdout.write('Canal: panel (entrega)\\n')\n"
+            "    sys.exit(0)\n"
+            "if args == ['invalido'] or len(args) > 1 or args[0] not in ('panel', 'bot', 'telegram'):\n"
+            "    sys.stderr.write('Uso: canal [--json] [panel|bot|telegram]\\n')\n"
+            "    sys.exit(2)\n"
+            "sys.stdout.write(f'panel -> {args[0]}\\n')\n"
+        )
+        self.canal_script.chmod(0o755)
+        self.enterContext(patch.object(bot, "CANAL", self.canal_script))
 
         self.orca = self.tmp / "orca"
         shutil.copy2(TESTS / "orca/orca", self.orca)
@@ -114,6 +142,10 @@ class TelegramTests(unittest.TestCase):
         data = dict(questions=[], conflicts=[], caidos=[], closed_questions={})
         data.update(changes)
         ((repo or self.repo) / "estado.json").write_text(json.dumps(data))
+
+    def escribir_canal(self, content):
+        self.canal_path.parent.mkdir(parents=True, exist_ok=True)
+        self.canal_path.write_text(content, encoding="utf-8")
 
     def leer(self):
         return bot.leer_proyectos(str(self.orca))
@@ -272,8 +304,8 @@ class TelegramTests(unittest.TestCase):
             "message": {"message_id": message_id, "chat": {"id": chat}},
         }}
 
-    def mensaje(self, text, reply_to=None, update_id=10):
-        message = {"from": {"id": CHAT}, "chat": {"id": CHAT}, "text": text}
+    def mensaje(self, text, reply_to=None, update_id=10, *, chat=CHAT, sender=CHAT):
+        message = {"from": {"id": sender}, "chat": {"id": chat}, "text": text}
         if reply_to is not None:
             message["reply_to_message"] = {"message_id": reply_to}
         return {"update_id": update_id, "message": message}
@@ -804,3 +836,376 @@ base = Path(''', 1))
         enviados, = [e for e in events if e["operation"] == "sendMessage"]
         fallo, = [e for e in events if e["operation"] == "guardar mensajes.json"]
         self.assertEqual(fallo["request_id"], enviados["request_id"])
+
+    def test_publica_solo_con_canal_telegram(self):
+        self.escribir_estado(questions=[self.question])
+        for caso, valor in (
+            ("panel", "panel\n"),
+            ("bot", "bot\n"),
+            ("sin archivo", None),
+            ("sin_lf", "telegram"),
+            ("crlf", "telegram\r\n"),
+            ("desconocido", "otro\n"),
+            ("vacio", ""),
+            ("solo_lf", "\n"),
+        ):
+            with self.subTest(caso=caso):
+                if valor is None:
+                    self.canal_path.unlink(missing_ok=True)
+                else:
+                    self.escribir_canal(valor)
+                self.proyectar()
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.mapa["messages"], {})
+
+        self.canal_path.unlink(missing_ok=True)
+        self.canal_path.mkdir()
+        self.proyectar()
+        self.assertEqual(self.calls, [])
+        events = [json.loads(line) for line in self.stderr.getvalue().splitlines()]
+        self.assertTrue(any(e["operation"] == "leer canal" for e in events))
+        self.canal_path.rmdir()
+
+        self.escribir_canal("telegram\n")
+        self.proyectar()
+        self.assertEqual([method for method, _ in self.calls], ["sendMessage"])
+        self.assertEqual(len(self.mapa["messages"]), 1)
+
+    def test_cambio_a_telegram_publica_abiertas_en_proximo_ciclo_sin_duplicar(self):
+        otra = dict(self.question, msg_id="msg_otra", question="¿Otra?")
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        self.escribir_canal("bot\n")
+        self.escribir_estado(questions=[self.question, otra])
+        self.proyectar()
+        self.assertEqual([method for method, _ in self.calls], ["sendMessage"])
+        self.escribir_canal("telegram\n")
+        self.proyectar()
+        self.assertEqual([method for method, _ in self.calls], ["sendMessage", "sendMessage"])
+        self.assertEqual({e["msg_id"] for e in self.mapa["messages"].values()}, {"msg_farol", "msg_otra"})
+
+    def test_cambio_de_canal_durante_lote_corta_lo_no_empezado(self):
+        q2 = dict(self.question, msg_id="msg_2", question="¿Segunda?")
+        q3 = dict(self.question, msg_id="msg_3", question="¿Tercera?")
+        self.escribir_estado(questions=[self.question, q2, q3])
+        real = self.api.llamar
+
+        def llamar(method, **params):
+            res = real(method, **params)
+            if method == "sendMessage":
+                self.escribir_canal("bot\n")
+            return res
+
+        with patch.object(self.api, "llamar", side_effect=llamar):
+            self.proyectar()
+        self.assertEqual([method for method, _ in self.calls], ["sendMessage"])
+        self.assertEqual({e["msg_id"] for e in self.mapa["messages"].values()}, {"msg_farol"})
+
+    def test_cambio_durante_retry_after_corta_envio_y_aviso_sin_marcar(self):
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        nueva = dict(self.question, msg_id="msg_nueva", question="¿Nueva?")
+        self.escribir_estado(questions=[nueva], closed_questions={"msg_farol": {"reason": "answered"}})
+        real = self.api.llamar
+
+        def llamar(method, **params):
+            if method == "editMessageText":
+                self.api_response = 429, {"ok": False, "description": "Too Many Requests",
+                                          "parameters": {"retry_after": 10}}
+            try:
+                return real(method, **params)
+            finally:
+                self.api_response = None
+
+        with patch.object(self.api, "llamar", side_effect=llamar), \
+                patch.object(bot, "time", Mock(
+                    wraps=time,
+                    monotonic=Mock(return_value=100),
+                    sleep=Mock(side_effect=lambda _: self.escribir_canal("panel\n")),
+                )):
+            self.proyectar()
+        self.assertEqual([method for method, _ in self.calls], ["sendMessage", "editMessageText"])
+        self.assertEqual({e["msg_id"] for e in self.mapa["messages"].values()}, {"msg_farol"})
+
+        self.calls.clear()
+        self.mapa["messages"].clear()
+        self.escribir_canal("telegram\n")
+        q2 = dict(self.question, msg_id="msg_q2", question="¿Q2?")
+        self.escribir_estado(questions=[nueva, q2])
+        self.api._esperar_hasta = 0
+
+        def llamar_429(method, **params):
+            if method == "sendMessage" and params["text"].endswith("¿Nueva?"):
+                self.api_response = 429, {"ok": False, "description": "Too Many Requests",
+                                          "parameters": {"retry_after": 5}}
+            try:
+                return real(method, **params)
+            finally:
+                self.api_response = None
+
+        with patch.object(self.api, "llamar", side_effect=llamar_429), \
+                patch.object(bot, "time", Mock(
+                    wraps=time,
+                    monotonic=Mock(return_value=100),
+                    sleep=Mock(side_effect=lambda _: self.escribir_canal("bot\n")),
+                )):
+            self.proyectar()
+        self.assertEqual([method for method, _ in self.calls], ["sendMessage"])
+        self.assertNotIn("msg_q2", {e["msg_id"] for e in self.mapa["messages"].values()})
+
+    def test_aviso_error_lectura_respeta_canal_y_retry_after_sin_marcar_avisado(self):
+        self.escribir_canal("panel\n")
+        current_time = 0
+        polls = 0
+        real = self.api.llamar
+
+        def llamar(method, **params):
+            nonlocal polls, current_time
+            if method != "getUpdates":
+                return real(method, **params)
+            polls += 1
+            if polls == 1:
+                current_time = 30
+                self.escribir_canal("telegram\n")
+                self.api._esperar_hasta = current_time + 8
+                return {"result": []}
+            if polls == 2:
+                current_time = 60
+                self.escribir_canal("telegram\n")
+                return {"result": []}
+            raise KeyboardInterrupt
+
+        sleeps = []
+
+        def on_sleep(seconds):
+            sleeps.append(seconds)
+            if polls == 1:
+                self.escribir_canal("bot\n")
+
+        with patch.dict(os.environ, {"FIXTURE_FAIL": "repo list"}), \
+                patch.object(bot, "time", Mock(
+                    wraps=time,
+                    monotonic=Mock(side_effect=lambda: current_time),
+                    sleep=Mock(side_effect=on_sleep),
+                )):
+            try:
+                self.correr_main(llamar)
+            except KeyboardInterrupt:
+                pass
+        self.assertEqual(sleeps, [8])
+        notices = [params["text"] for method, params in self.calls if method == "sendMessage"]
+        self.assertEqual(notices, [bot.ORCA_NO_DISPONIBLE])
+
+    def test_con_otro_canal_lo_publicado_responde_mas_toques_ediciones_y_cierres(self):
+        libre = dict(self.question, msg_id="msg_libre", options=[], recommended=None, summary="")
+        self.escribir_estado(questions=[self.question, libre])
+        self.preparar_reply()
+        self.proyectar()
+        self.escribir_canal("bot\n")
+        nueva = dict(self.question, msg_id="msg_nueva", question="¿No publicar?")
+        self.escribir_estado(questions=[self.question, libre, nueva])
+        self.proyectar()
+        self.assertEqual([method for method, _ in self.calls], ["sendMessage", "sendMessage"])
+
+        self.atender(self.callback("m", update_id=10, message_id=1), self.leer())
+        self.assertEqual(self.calls[-2][0], "editMessageText")
+        self.assertIn(self.question["summary"], self.calls[-2][1]["text"])
+        self.assertEqual(self.calls[-1][0], "answerCallbackQuery")
+
+        self.escribir_estado(conflicts=[self.question], questions=[libre, nueva])
+        self.proyectar()
+        self.assertEqual(self.calls[-1][0], "editMessageText")
+        self.assertIn("conflicto", self.calls[-1][1]["text"])
+
+        self.escribir_estado(questions=[self.question, libre, nueva])
+        self.proyectar()
+        self.assertEqual(self.calls[-1][0], "editMessageText")
+        self.assertEqual(self.calls[-1][1]["reply_markup"]["inline_keyboard"][0][0]["text"], "a) Listar")
+
+        def responder_cerrando():
+            self.atender(self.callback("r:1", update_id=11, message_id=1), self.leer())
+
+        real_ejecutar = bot.ejecutar
+
+        def ejecutar_y_cerrar(*args, **kwargs):
+            res = real_ejecutar(*args, **kwargs)
+            if len(args[0]) >= 2 and args[0][:2] == [str(self.orca), "orchestration"]:
+                self.escribir_estado(questions=[libre, nueva],
+                                     closed_questions={"msg_farol": {"reason": "answered"}})
+            return res
+
+        with patch.object(bot, "ejecutar", side_effect=ejecutar_y_cerrar):
+            responder_cerrando()
+        self.assertEqual(self.calls[-1][0], "editMessageText")
+        self.assertIn("respondida", self.calls[-1][1]["text"])
+        self.assertEqual([m for m, _ in self.calls].count("sendMessage"), 2)
+
+        self.escribir_estado(questions=[dict(libre, question="¿Cambiada?"), nueva])
+        self.proyectar()
+        self.assertEqual(self.calls[-1][0], "editMessageText")
+        self.assertIn("actualizada", self.calls[-1][1]["text"])
+        self.assertEqual([m for m, _ in self.calls].count("sendMessage"), 2)
+
+        libre_nuevo = dict(libre, msg_id="msg_libre_2", question="¿Libre 2?")
+        self.escribir_canal("telegram\n")
+        self.escribir_estado(questions=[libre_nuevo])
+        self.proyectar()
+        self.escribir_canal("bot\n")
+        self.escribir_estado(questions=[libre_nuevo, nueva])
+        self.atender(self.mensaje("respuesta libre", reply_to=3, update_id=12), self.leer())
+        self.assertEqual(len(self.replies()), 2)
+        self.assertEqual([m for m, _ in self.calls].count("sendMessage"), 3)
+
+    def test_reproyeccion_mas_sin_mensaje_no_republica_en_otro_canal(self):
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        self.escribir_canal("panel\n")
+        real = self.api.llamar
+
+        def llamar(method, **params):
+            if method == "editMessageText":
+                self.api_response = 400, {"ok": False, "description": "Bad Request: message to edit not found"}
+            try:
+                return real(method, **params)
+            finally:
+                self.api_response = None
+
+        with patch.object(self.api, "llamar", side_effect=llamar):
+            self.atender(self.callback("m", update_id=10, message_id=1), self.leer())
+        self.assertEqual([m for m, _ in self.calls], ["sendMessage", "editMessageText", "answerCallbackQuery"])
+        self.assertNotIn(f"{CHAT}:1", self.mapa["messages"])
+
+    def test_latido_se_reescribe_solo_tras_ciclo_sin_errores_de_telegram(self):
+        self.escribir_canal("panel\n")
+        current_time = 0
+        polls = 0
+        real = self.api.llamar
+        mtimes = []
+
+        def llamar(method, **params):
+            nonlocal polls, current_time
+            if method != "getUpdates":
+                return real(method, **params)
+            polls += 1
+            if polls == 1:
+                mtimes.append(self.latido_path.stat().st_mtime_ns)
+                current_time = 30
+                self.escribir_canal("telegram\n")
+                self.escribir_estado(questions=[self.question])
+                self.api_response = 500, {"ok": False, "description": "Internal Server Error"}
+                try:
+                    return real(method, **params)
+                finally:
+                    self.api_response = None
+            if polls == 2:
+                # El ciclo t=30 corrió con fallos_polling > 0 (y sendMessage 500 si intentó): no actualiza latido.
+                mtimes.append(self.latido_path.stat().st_mtime_ns)
+                return {"result": []}
+            if polls == 3:
+                time.sleep(0.01)
+                current_time = 60
+                return {"result": []}
+            if polls == 4:
+                mtimes.append(self.latido_path.stat().st_mtime_ns)
+                raise KeyboardInterrupt
+            raise KeyboardInterrupt
+
+        def on_llamar(method, **params):
+            if method == "sendMessage" and polls < 2:
+                self.api_response = 500, {"ok": False, "description": "Internal Server Error"}
+                try:
+                    return real(method, **params)
+                finally:
+                    self.api_response = None
+            return llamar(method, **params)
+
+        with patch.object(os, "replace", wraps=os.replace) as replace, \
+                patch.object(bot, "time", Mock(
+                    wraps=time,
+                    monotonic=Mock(side_effect=lambda: current_time),
+                    sleep=Mock(),
+                )):
+            try:
+                self.correr_main(on_llamar)
+            except KeyboardInterrupt:
+                pass
+            latido_replaces = [call for call in replace.call_args_list
+                               if Path(call.args[1]) == self.latido_path and Path(call.args[0]) != self.latido_path]
+            self.assertEqual(len(latido_replaces), 2)
+        self.assertEqual(mtimes[0], mtimes[1])
+        self.assertGreater(mtimes[2], mtimes[1])
+
+    def test_latido_omite_si_atender_tuvo_error_telegram(self):
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        self.escribir_canal("panel\n")
+        current_time = 0
+        polls = 0
+        mtimes = []
+        real = self.api.llamar
+
+        def llamar(method, **params):
+            nonlocal polls, current_time
+            if method == "getUpdates":
+                polls += 1
+                if polls == 1:
+                    mtimes.append(self.latido_path.stat().st_mtime_ns)
+                    return {"result": [self.mensaje("hola", update_id=10)]}
+                if polls == 2:
+                    current_time = 30
+                    return {"result": []}
+                if polls == 3:
+                    mtimes.append(self.latido_path.stat().st_mtime_ns)
+                    time.sleep(0.01)
+                    current_time = 60
+                    return {"result": []}
+                if polls == 4:
+                    mtimes.append(self.latido_path.stat().st_mtime_ns)
+                    raise KeyboardInterrupt
+            if method == "sendMessage" and polls == 1:
+                self.api_response = 500, {"ok": False, "description": "Internal Server Error"}
+                try:
+                    return real(method, **params)
+                finally:
+                    self.api_response = None
+            return real(method, **params)
+
+        with patch.object(bot, "time", Mock(wraps=time, monotonic=Mock(side_effect=lambda: current_time))):
+            try:
+                self.correr_main(llamar)
+            except KeyboardInterrupt:
+                pass
+        self.assertEqual(mtimes[0], mtimes[1])
+        self.assertGreater(mtimes[2], mtimes[1])
+
+    def test_comando_canal_autorizado_y_rechazo_de_otro_chat(self):
+        self.escribir_canal("panel\n")
+        canal_log = self.tmp / "canal.log"
+        # Funciona con otro canal elegido e incluso sin lecturas de Orca.
+        self.atender(self.mensaje("/canal", update_id=10), {})
+        self.atender(self.mensaje("/canal bot", update_id=11), None)
+        self.atender(self.mensaje("/canal@MiBot telegram", update_id=12), {})
+        self.atender(self.mensaje("/canal invalido", update_id=13), {})
+        with patch.dict(os.environ, {"CANAL_FIXTURE_MODE": "error"}):
+            self.atender(self.mensaje("/canal", update_id=14), {})
+
+        # Otros chats y remitentes no cambian nada ni responden, y registran rechazo sin texto.
+        self.atender(self.mensaje("/canal bot secreto_chat", update_id=15, chat=999, sender=999), {})
+        self.atender(self.mensaje("/canal panel secreto_rem", update_id=16, chat=CHAT, sender=999), {})
+        self.atender(self.mensaje("/canal telegram secreto_grp", update_id=17, chat=-100, sender=CHAT), {})
+
+        sent = [params["text"] for method, params in self.calls if method == "sendMessage"]
+        self.assertEqual(sent, [
+            "Canal: panel (entrega)",
+            "panel -> bot",
+            "panel -> telegram",
+            "Uso: canal [--json] [panel|bot|telegram]",
+            "No se pudo leer el canal.",
+        ])
+        logged_calls = [json.loads(line) for line in canal_log.read_text().splitlines()]
+        self.assertEqual(logged_calls, [[], ["bot"], ["telegram"], ["invalido"], []])
+        events = [json.loads(line) for line in self.stderr.getvalue().splitlines()]
+        rechazos = [e for e in events if e["operation"] == "comando /canal" and e["code"] == "unauthorized_chat"]
+        self.assertEqual(len(rechazos), 3)
+        for secreto in ("secreto_chat", "secreto_rem", "secreto_grp"):
+            self.assertNotIn(secreto, self.stderr.getvalue())
