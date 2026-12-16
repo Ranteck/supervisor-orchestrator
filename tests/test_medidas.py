@@ -361,12 +361,14 @@ class MedidasTest(unittest.TestCase):
             self.assertEqual(t_agy["tipo"], "concilio")
             self.assertTrue(res["cobertura"]["total_parcial"])
 
-            # Sin tarea por rol: orquestador, consulta, sin atribuir
+            # Sin tarea del run por rol: orquestador y consulta (sin_atribuir va aparte a nivel de ventana)
             st = res["sin_tarea"]
+            self.assertEqual(set(st.keys()), {"orquestador", "consulta"})
             self.assertEqual(st["orquestador"]["tokens"], {"entrada_nueva": 100, "cache_leida": 400, "salida": 50})
             self.assertEqual(st["orquestador"]["costo_rotulo"], "estimación")
             self.assertEqual(st["consulta"]["tokens"], {"entrada_nueva": 300, "cache_leida": 700, "salida": 90})
-            self.assertEqual(st["sin_atribuir"]["tokens"], {"entrada_nueva": 200, "cache_leida": 50, "salida": 30})
+            self.assertEqual(res["sin_atribuir_ventana"]["tokens"], {"entrada_nueva": 200, "cache_leida": 50, "salida": 30})
+            self.assertEqual(res["sin_atribuir_ventana"]["alcance"], "ventana")
 
     def test_req3_req5_particion_con_logs_y_metricas_mismo_consumo(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -482,18 +484,20 @@ class MedidasTest(unittest.TestCase):
             part = res["particion"]
             # Valores conocidos sin duplicar logs + metrics:
             # tareas: (100, 400, 50)
-            # sin_tarea: orq(200, 800, 60) + sin_atribuir(60, 150, 15) = (260, 950, 75)
+            # sin_tarea: orq(200, 800, 60)
             # supervisor: (40+50, 100+200, 10+20) = (90, 300, 30)
+            # sin_atribuir: (60, 150, 15)
             # ajenos: run_otro(300, 900, 70) + otro_repo(70, 300, 25) = (370, 1200, 95)
             # total: (820, 2850, 250)
             self.assertEqual(part["tareas"], {"entrada_nueva": 100, "cache_leida": 400, "salida": 50})
-            self.assertEqual(part["sin_tarea"], {"entrada_nueva": 260, "cache_leida": 950, "salida": 75})
+            self.assertEqual(part["sin_tarea"], {"entrada_nueva": 200, "cache_leida": 800, "salida": 60})
             self.assertEqual(part["supervisor"], {"entrada_nueva": 90, "cache_leida": 300, "salida": 30})
+            self.assertEqual(part["sin_atribuir"], {"entrada_nueva": 60, "cache_leida": 150, "salida": 15})
             self.assertEqual(part["ajenos"], {"entrada_nueva": 370, "cache_leida": 1200, "salida": 95})
             self.assertEqual(part["total"], {"entrada_nueva": 820, "cache_leida": 2850, "salida": 250})
             for k in ("entrada_nueva", "cache_leida", "salida"):
                 self.assertEqual(
-                    part["tareas"][k] + part["sin_tarea"][k] + part["supervisor"][k] + part["ajenos"][k],
+                    part["tareas"][k] + part["sin_tarea"][k] + part["supervisor"][k] + part["sin_atribuir"][k] + part["ajenos"][k],
                     part["total"][k],
                 )
 
@@ -723,6 +727,147 @@ class MedidasTest(unittest.TestCase):
             self.assertIn("anterior al colector", res_viejo["cobertura"]["motivos"])
             self.assertIn("run_not_found", res_viejo["cobertura"]["motivos"])
 
+    def test_req3_req5_sin_atribuir_no_se_repite_en_runs_y_cierra_particion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            otel_dir = base / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+                # Orquestador run_1
+                json.dumps({
+                    "recibido": "2026-12-14T10:01:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq_1",
+                                "orca.worktree.id": f"repo::{base}/r1"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:01:00Z",
+                    "atributos": {"session.id": "s_o1", "model": "claude-opus-5-5",
+                                  "input_tokens": 100, "cache_read_tokens": 200, "output_tokens": 20, "cost_usd": 0.01},
+                }),
+                # Worker run_1
+                json.dumps({
+                    "recibido": "2026-12-14T10:03:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_w1",
+                                "orca.worktree.id": f"repo::{base}/r1"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:03:00Z",
+                    "atributos": {"session.id": "s_w1", "model": "claude-opus-5-5",
+                                  "input_tokens": 150, "cache_read_tokens": 300, "output_tokens": 30, "cost_usd": 0.02},
+                }),
+                # Orquestador run_2
+                json.dumps({
+                    "recibido": "2026-12-14T11:01:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq_2",
+                                "orca.worktree.id": f"repo::{base}/r2"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T11:01:00Z",
+                    "atributos": {"session.id": "s_o2", "model": "claude-opus-5-5",
+                                  "input_tokens": 40, "cache_read_tokens": 80, "output_tokens": 10, "cost_usd": 0.005},
+                }),
+                # Supervisor
+                json.dumps({
+                    "recibido": "2026-12-14T11:30:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_sup"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T11:30:00Z",
+                    "atributos": {"session.id": "s_sup", "model": "claude-opus-5-5",
+                                  "input_tokens": 50, "cache_read_tokens": 100, "output_tokens": 12, "cost_usd": 0.006},
+                }),
+                # Consumo sin atribuir en la ventana
+                json.dumps({
+                    "recibido": "2026-12-14T12:00:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_suelta",
+                                "orca.worktree.id": f"repo::{base}"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T12:00:00Z",
+                    "atributos": {"session.id": "s_sa", "model": "claude-opus-5-5",
+                                  "input_tokens": 75, "cache_read_tokens": 125, "output_tokens": 15, "cost_usd": 0.008},
+                }),
+                # Ajeno (otro repo)
+                json.dumps({
+                    "recibido": "2026-12-14T12:30:00Z", "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_ext",
+                                "orca.worktree.id": "repo::/otro/repo"},
+                    "nombre": "claude_code.api_request", "inicio": "2026-12-14T12:30:00Z",
+                    "atributos": {"session.id": "s_ext", "model": "claude-opus-5-5",
+                                  "input_tokens": 25, "cache_read_tokens": 55, "output_tokens": 5, "cost_usd": 0.003},
+                }),
+            ]) + "\n", encoding="utf-8")
+
+            mensajes = [
+                _msg("m_1", "alta: intent/r1/intent.md",
+                     f"proyecto: {base}/r1 · rama: feat/r1 · run: run_1 · perfil: claude-personal",
+                     from_handle="term_orq_1", created_at="2026-12-14T10:00:00Z", run_id="run_1"),
+                _msg("m_2", "alta: intent/r2/intent.md",
+                     f"proyecto: {base}/r2 · rama: feat/r2 · run: run_2 · perfil: claude-personal",
+                     from_handle="term_orq_2", created_at="2026-12-14T11:00:00Z", run_id="run_2"),
+            ]
+            tasks_por_run = {
+                "run_1": [
+                    {"id": "t_p1", "run_id": "run_1", "parent_id": None, "task_title": "paso 1: uno",
+                     "status": "completed", "result": "aceptado: t_w1 · abc",
+                     "created_at": "2026-12-14T10:02:00Z", "completed_at": "2026-12-14T10:04:00Z"},
+                    {"id": "t_w1", "run_id": "run_1", "parent_id": "t_p1", "task_title": "impl paso 1",
+                     "status": "completed", "created_at": "2026-12-14T10:02:30Z", "completed_at": "2026-12-14T10:03:30Z",
+                     "dispatch_id": "ctx_w1"},
+                ],
+                "run_2": [],
+            }
+            workers_por_run = {
+                "run_1": [
+                    {"dispatchId": "ctx_w1", "taskId": "t_w1", "runId": "run_1",
+                     "agentTerminalHandle": "term_w1", "dispatchStatus": "completed", "workerState": "succeeded",
+                     "resource": {"worktreeId": f"repo::{base}/r1"},
+                     "projection": {"provider": {"id": genai.PROVEEDOR_CLAUDE_CODE, "model": "claude-opus-5-5"}, "outcome": "succeeded"}},
+                ],
+                "run_2": [],
+            }
+            repo_worktrees = {str(base.resolve()), str((base / "r1").resolve()), str((base / "r2").resolve())}
+
+            res_rango = medidas.medir_rango(
+                desde=datetime(2026, 12, 14, 0, 0, 0, tzinfo=timezone.utc),
+                hasta=datetime(2026, 12, 14, 23, 59, 59, tzinfo=timezone.utc),
+                mensajes_globales=mensajes,
+                tasks_por_run=tasks_por_run,
+                workers_por_run=workers_por_run,
+                otel_dir=otel_dir,
+                repo_worktrees=repo_worktrees,
+                root_path=base,
+                sup_terminal="term_sup",
+            )
+            self.assertEqual(len(res_rango["runs"]), 2)
+            self.assertEqual(res_rango["sin_atribuir"]["tokens"], {"entrada_nueva": 75, "cache_leida": 125, "salida": 15})
+            for fila in res_rango["runs"]:
+                self.assertEqual(set(fila["sin_tarea"].keys()), {"orquestador", "consulta"})
+                self.assertNotIn("sin_atribuir", fila["sin_tarea"])
+                self.assertNotIn("sin_atribuir", fila)
+                self.assertNotIn("sin_atribuir_ventana", fila)
+
+            res_run = medidas.medir_run(
+                "run_1",
+                mensajes_globales=mensajes,
+                tasks=tasks_por_run["run_1"],
+                workers=workers_por_run["run_1"],
+                tasks_por_run=tasks_por_run,
+                workers_por_run=workers_por_run,
+                otel_dir=otel_dir,
+                repo_worktrees=repo_worktrees,
+                root_path=base,
+                sup_terminal="term_sup",
+            )
+            self.assertEqual(set(res_run["sin_tarea"].keys()), {"orquestador", "consulta"})
+            self.assertNotIn("sin_atribuir", res_run["sin_tarea"])
+            self.assertEqual(res_run["sin_atribuir_ventana"]["tokens"], {"entrada_nueva": 75, "cache_leida": 125, "salida": 15})
+            self.assertEqual(res_run["sin_atribuir_ventana"]["alcance"], "ventana")
+            self.assertIn("ventana", res_run["sin_atribuir_ventana"]["rotulo"].lower())
+
+            part = res_run["particion"]
+            self.assertEqual(part["tareas"], {"entrada_nueva": 150, "cache_leida": 300, "salida": 30})
+            self.assertEqual(part["sin_tarea"], {"entrada_nueva": 100, "cache_leida": 200, "salida": 20})
+            self.assertEqual(part["supervisor"], {"entrada_nueva": 50, "cache_leida": 100, "salida": 12})
+            self.assertEqual(part["sin_atribuir"], {"entrada_nueva": 75, "cache_leida": 125, "salida": 15})
+            self.assertEqual(part["ajenos"], {"entrada_nueva": 65, "cache_leida": 135, "salida": 15})
+            self.assertEqual(part["total"], {"entrada_nueva": 440, "cache_leida": 860, "salida": 92})
+            for k in ("entrada_nueva", "cache_leida", "salida"):
+                self.assertEqual(
+                    part["tareas"][k] + part["sin_tarea"][k] + part["supervisor"][k] + part["sin_atribuir"][k] + part["ajenos"][k],
+                    part["total"][k],
+                )
+
     def test_fixtures_reales_y_errores_controlados(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -756,7 +901,10 @@ class MedidasTest(unittest.TestCase):
             self.assertEqual(res["vueltas"]["cantidad"], 0)
             self.assertEqual(res["sin_tarea"]["orquestador"]["tokens"],
                              {"entrada_nueva": 530, "cache_leida": 400, "salida": 235})
-            self.assertEqual(res["sin_tarea"]["sin_atribuir"]["tokens"],
+            self.assertNotIn("sin_atribuir", res["sin_tarea"])
+            self.assertEqual(res["sin_atribuir_ventana"]["tokens"],
+                             {"entrada_nueva": 300, "cache_leida": 0, "salida": 45})
+            self.assertEqual(res["particion"]["sin_atribuir"],
                              {"entrada_nueva": 300, "cache_leida": 0, "salida": 45})
             self.assertEqual(res["particion"]["supervisor"],
                              {"entrada_nueva": 60, "cache_leida": 0, "salida": 20})

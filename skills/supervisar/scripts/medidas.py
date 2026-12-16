@@ -1377,11 +1377,9 @@ def _construir_reporte_run(
 
     agr_orq = _sumar_consumos(orq_consumos)
     agr_con = _sumar_consumos(consulta_consumos)
-    agr_sa = _sumar_consumos(sin_atribuir_consumos)
     sin_tarea = {
         "orquestador": {**agr_orq, "sin_datos_motivo": motivo_tel if agr_orq["tokens"]["entrada_nueva"] is None else None},
         "consulta": {**agr_con, "sin_datos_motivo": motivo_tel if agr_con["tokens"]["entrada_nueva"] is None else None},
-        "sin_atribuir": {**agr_sa, "sin_datos_motivo": motivo_tel if agr_sa["tokens"]["entrada_nueva"] is None else None},
     }
 
     run_items = [*tareas_consumos, *orq_consumos, *consulta_consumos]
@@ -1417,15 +1415,24 @@ def _construir_reporte_run(
     }
 
     if incluir_particion:
+        agr_sa = _sumar_consumos(sin_atribuir_consumos)
+        reporte["sin_atribuir_ventana"] = {
+            **agr_sa,
+            "alcance": "ventana",
+            "rotulo": "sin atribuir de la ventana (no del run)",
+            "sin_datos_motivo": motivo_tel if agr_sa["tokens"]["entrada_nueva"] is None else None,
+        }
         part_tareas = _sumar_consumos(tareas_consumos)["tokens"]
-        part_sin_tarea = _sumar_consumos([*orq_consumos, *consulta_consumos, *sin_atribuir_consumos])["tokens"]
+        part_sin_tarea = _sumar_consumos([*orq_consumos, *consulta_consumos])["tokens"]
         part_sup = _sumar_consumos(sup_consumos)["tokens"]
+        part_sin_atrib = _sumar_consumos(sin_atribuir_consumos)["tokens"]
         part_ajenos = _sumar_consumos(ajenos_consumos)["tokens"]
         part_total = _sumar_consumos(list(finalizados.values()))["tokens"]
         reporte["particion"] = {
             "tareas": {k: (v or 0) for k, v in part_tareas.items()},
             "sin_tarea": {k: (v or 0) for k, v in part_sin_tarea.items()},
             "supervisor": {k: (v or 0) for k, v in part_sup.items()},
+            "sin_atribuir": {k: (v or 0) for k, v in part_sin_atrib.items()},
             "ajenos": {k: (v or 0) for k, v in part_ajenos.items()},
             "total": {k: (v or 0) for k, v in part_total.items()},
         }
