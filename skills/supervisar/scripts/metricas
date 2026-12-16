@@ -157,10 +157,21 @@ def _resolver_repo():
         supervisor_run = run_file.read_text(encoding="utf-8").strip()
     except FileNotFoundError as error:
         raise MetricasError("leer run", "missing_run", "falta el archivo supervisar/run") from error
+    except (OSError, UnicodeError) as error:
+        raise MetricasError("leer supervisar/run", "run_read_failed", "no se pudo leer supervisar/run") from error
     if not supervisor_run or not re.fullmatch(r"run_[\w-]+", supervisor_run):
         raise MetricasError("leer run", "invalid_run", "supervisar/run no contiene un run válido")
     sup_term_file = common / "supervisar/terminal"
-    sup_terminal = sup_term_file.read_text(encoding="utf-8").strip() if sup_term_file.is_file() else ""
+    try:
+        sup_terminal = sup_term_file.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        sup_terminal = ""
+    except (OSError, UnicodeError) as error:
+        raise MetricasError(
+            "leer supervisar/terminal",
+            "terminal_read_failed",
+            "no se pudo leer supervisar/terminal",
+        ) from error
     registro_path = common / "supervisar/respuestas.jsonl"
     repo_worktrees = {
         str(Path(line).resolve())
@@ -258,8 +269,11 @@ def _enriquecer_agentes_tareas(reporte, workers, modelos_worker_done):
         cobertura = reporte["cobertura"]
         motivos = set(cobertura["motivos"])
         agentes_sin_datos = cobertura["agentes_total"] - cobertura["agentes_con_datos"]
+        tareas_parciales_con_tel = sum(
+            1 for t in reporte["tareas"] if t["dispatches"] and t["total_parcial"] and t["tiene_telemetria"]
+        )
         # La diferencia incluye altas del orquestador, además de tareas sin tokens.
-        if agentes_sin_datos == tareas_sin_telemetria_antigravity:
+        if agentes_sin_datos == tareas_sin_telemetria_antigravity and not tareas_parciales_con_tel:
             motivos.difference_update(("sin telemetría", "anterior al colector"))
         motivos.add(_MOTIVO_ANTIGRAVITY)
         cobertura["motivos"] = sorted(motivos)
@@ -288,9 +302,13 @@ def _fmt_tokens_3(tokens, *, motivo=None):
     return f"entrada nueva: {ent_txt} · caché: {cache_txt} · salida: {sal_txt}"
 
 
-def _fmt_costo(costo_usd, costo_rotulo, *, sin_tarifa=None, motivo_sin_datos=None):
+def _fmt_costo(costo_usd, costo_rotulo, *, costo_parcial=False, sin_tarifa=None, motivo_sin_datos=None):
     if costo_usd is not None:
         rotulo = costo_rotulo or "estimación"
+        if costo_parcial:
+            if sin_tarifa:
+                return f"${costo_usd:.4f} ({rotulo} parcial: sin tarifa {', '.join(sin_tarifa)})"
+            return f"${costo_usd:.4f} ({rotulo} parcial)"
         return f"${costo_usd:.4f} ({rotulo})"
     if sin_tarifa:
         return f"sin datos: sin tarifa ({', '.join(sin_tarifa)})"
@@ -387,7 +405,7 @@ def _render_run_markdown(reporte, *, nivel_titulo=1):
         f"{h2} Tokens y costo",
         f"- **Total del run{parcial_rotulo}:** "
         f"{_fmt_tokens_3(reporte['tokens'], motivo=motivo_run)} · "
-        f"costo: {_fmt_costo(reporte['costo_usd'], reporte['costo_rotulo'], motivo_sin_datos=motivo_run)}",
+        f"costo: {_fmt_costo(reporte['costo_usd'], reporte['costo_rotulo'], costo_parcial=reporte.get('costo_parcial', False), sin_tarifa=reporte.get('sin_tarifa_modelos'), motivo_sin_datos=motivo_run)}",
         "",
         f"{h2} Por agente y tarea",
     ])
@@ -402,6 +420,7 @@ def _render_run_markdown(reporte, *, nivel_titulo=1):
             cost_t = _fmt_costo(
                 t["costo_usd"],
                 t["costo_rotulo"],
+                costo_parcial=t.get("costo_parcial", False),
                 sin_tarifa=t.get("sin_tarifa_modelos"),
                 motivo_sin_datos=t.get("sin_datos_motivo"),
             )
@@ -417,6 +436,7 @@ def _render_run_markdown(reporte, *, nivel_titulo=1):
         cost_r = _fmt_costo(
             bloque["costo_usd"],
             bloque["costo_rotulo"],
+            costo_parcial=bloque.get("costo_parcial", False),
             sin_tarifa=bloque.get("sin_tarifa_modelos"),
             motivo_sin_datos=bloque.get("sin_datos_motivo"),
         )
@@ -426,7 +446,7 @@ def _render_run_markdown(reporte, *, nivel_titulo=1):
     if sa_v and (sa_v["tokens"]["entrada_nueva"] is not None or sa_v["tokens"]["salida"] is not None):
         lines.append(
             f"- **{sa_v['rotulo']}:** {_fmt_tokens_3(sa_v['tokens'])} · "
-            f"costo: {_fmt_costo(sa_v['costo_usd'], sa_v['costo_rotulo'], sin_tarifa=sa_v.get('sin_tarifa_modelos'))}"
+            f"costo: {_fmt_costo(sa_v['costo_usd'], sa_v['costo_rotulo'], costo_parcial=sa_v.get('costo_parcial', False), sin_tarifa=sa_v.get('sin_tarifa_modelos'))}"
         )
 
     lines.extend(["", f"{h2} Vueltas"])
@@ -440,20 +460,20 @@ def _render_run_markdown(reporte, *, nivel_titulo=1):
         lines.append(
             f"- **Vueltas{parcial_v}:** {vueltas['cantidad']} · "
             f"{_fmt_tokens_3(vueltas['tokens'], motivo=motivo_run)} · "
-            f"costo: {_fmt_costo(vueltas['costo_usd'], vueltas['costo_rotulo'], motivo_sin_datos=motivo_run)}"
+            f"costo: {_fmt_costo(vueltas['costo_usd'], vueltas['costo_rotulo'], costo_parcial=vueltas.get('costo_parcial', False), sin_tarifa=vueltas.get('sin_tarifa_modelos'), motivo_sin_datos=motivo_run)}"
         )
         for v in vueltas["items"]:
             lines.append(
                 f"- `{v['titulo']}` ({v['motivo']}) · "
                 f"{_fmt_tokens_3(v['tokens'], motivo=motivo_run)} · "
-                f"costo: {_fmt_costo(v['costo_usd'], v['costo_rotulo'], motivo_sin_datos=motivo_run)}"
+                f"costo: {_fmt_costo(v['costo_usd'], v['costo_rotulo'], costo_parcial=v.get('costo_parcial', False), sin_tarifa=v.get('sin_tarifa_modelos'), motivo_sin_datos=motivo_run)}"
             )
         if vueltas["arreglos_sin_padre"]:
             lines.append(f"- **Arreglos sin paso padre (aparte):** {len(vueltas['arreglos_sin_padre'])}")
             for a in vueltas["arreglos_sin_padre"]:
                 lines.append(
                     f"  - `{a['titulo']}` · {_fmt_tokens_3(a['tokens'], motivo=motivo_run)} · "
-                    f"costo: {_fmt_costo(a['costo_usd'], a['costo_rotulo'], motivo_sin_datos=motivo_run)}"
+                    f"costo: {_fmt_costo(a['costo_usd'], a['costo_rotulo'], costo_parcial=a.get('costo_parcial', False), sin_tarifa=a.get('sin_tarifa_modelos'), motivo_sin_datos=motivo_run)}"
                 )
 
     lines.extend([
@@ -502,7 +522,13 @@ def _render_rango_markdown(res):
             tiene_tok = r["tokens"]["entrada_nueva"] is not None or r["tokens"]["salida"] is not None
             parcial_txt = " (total parcial)" if cob["total_parcial"] and tiene_tok else ""
             tok_txt = _fmt_tokens_3(r["tokens"], motivo=motivo_run)
-            cost_txt = _fmt_costo(r["costo_usd"], r["costo_rotulo"], motivo_sin_datos=motivo_run)
+            cost_txt = _fmt_costo(
+                r["costo_usd"],
+                r["costo_rotulo"],
+                costo_parcial=r.get("costo_parcial", False),
+                sin_tarifa=r.get("sin_tarifa_modelos"),
+                motivo_sin_datos=motivo_run,
+            )
             vueltas = r["vueltas"]
             if vueltas is None:
                 vueltas_txt = "sin datos: run_not_found"
@@ -528,23 +554,26 @@ def _render_rango_markdown(res):
         for item in res["runs_fecha_ilegible"]:
             lines.append(f"- `{item['run_id']}`: sin datos ({item['motivo']})")
 
+    motivo_sa = res.get("motivo_sin_telemetria", "sin telemetría")
     sup = res["supervisor"]
     ses_txt = ", ".join(f"`{h}`" for h in sup["sesiones"]) if sup["sesiones"] else "ninguna"
-    sup_tok = _fmt_tokens_3(sup["tokens"], motivo="sin telemetría")
+    sup_tok = _fmt_tokens_3(sup["tokens"], motivo=motivo_sa)
     sup_cost = _fmt_costo(
         sup["costo_usd"],
         sup["costo_rotulo"],
+        costo_parcial=sup.get("costo_parcial", False),
         sin_tarifa=sup.get("sin_tarifa_modelos"),
-        motivo_sin_datos="sin telemetría",
+        motivo_sin_datos=motivo_sa,
     )
 
     sa = res["sin_atribuir"]
-    sa_tok = _fmt_tokens_3(sa["tokens"], motivo="sin telemetría")
+    sa_tok = _fmt_tokens_3(sa["tokens"], motivo=motivo_sa)
     sa_cost = _fmt_costo(
         sa["costo_usd"],
         sa["costo_rotulo"],
+        costo_parcial=sa.get("costo_parcial", False),
         sin_tarifa=sa.get("sin_tarifa_modelos"),
-        motivo_sin_datos="sin telemetría",
+        motivo_sin_datos=motivo_sa,
     )
 
     lines.extend([
@@ -706,7 +735,7 @@ def main(argv=None):
             extra["request_id"] = error.request_id
         _log(logging.ERROR, "error", error.code, **extra)
         return 1
-    except (OSError, UnicodeError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
+    except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
         _log(
             logging.ERROR,
             "error",

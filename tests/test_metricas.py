@@ -463,11 +463,17 @@ class MetricasTest(unittest.TestCase):
         self.assertIn("sin datos: fecha ilegible", out)
 
         # REQ-2: canales y aviso obligatorio de mensajes libres
-        self.assertIn("telegram", out.lower())
-        self.assertIn("panel", out.lower())
-        self.assertIn("pestaña", out.lower())
-        self.assertIn("reglas", out.lower())
-        self.assertIn("ya resuelta (panel)", out)
+        self.assertIn("### Respuestas por canal\n- **Respuestas de Denis:** 5\n", out)
+        for linea_canal in (
+            "- **telegram:** 1",
+            "- **pestaña:** 1",
+            "- **panel:** 1",
+            "- **bot:** 1",
+            "- **supervisor:** 1",
+            "- **reglas:** 1 (no cuenta como Denis)",
+            "- **ya resuelta (panel):** 1 (no cuenta como Denis)",
+        ):
+            self.assertIn(linea_canal, out)
         self.assertIn("Los mensajes libres en una pestaña no se cuentan.", out)
 
         # REQ-3 y REQ-6: tres números de tokens por agente/tarea, sin tarea por rol, sin telemetría y total parcial
@@ -621,6 +627,7 @@ class MetricasTest(unittest.TestCase):
         res_rango = self._correr_metricas("--desde", "2026-12-14", "--hasta", "2026-12-14")
         self.assertEqual(res_rango.returncode, 0, res_rango.stderr)
         self.assertIn("run_demo", res_rango.stdout)
+        self.assertIn("tokens (total parcial):", res_rango.stdout)
         self.assertIn("supervisor", res_rango.stdout.lower())
         self.assertIn("sin atribuir", res_rango.stdout.lower())
 
@@ -818,6 +825,181 @@ class MetricasTest(unittest.TestCase):
         self.assertEqual(rab["sin_tarea"]["orquestador"]["tokens"], {"entrada_nueva": 55, "cache_leida": 110, "salida": 9})
         self.assertEqual(rab["sin_atribuir_ventana"]["tokens"], {"entrada_nueva": 15, "cache_leida": 30, "salida": 2})
         self.assertEqual(rab["cobertura"]["lineas_telemetria_invalidas"], 0)
+
+    def test_costo_parcial_sin_worker_y_sin_colector_en_markdown(self):
+        mensajes = [
+            _msg("m_alta", "alta: intent/demo/intent.md",
+                 f"proyecto: {self.worktree} · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                 from_handle="term_orq_1", created_at="2026-12-14T10:00:00Z", run_id="run_demo"),
+        ]
+        (self.fix_dir / "inbox.json").write_text(json.dumps({
+            "id": "fix-inbox", "ok": True, "result": {"messages": mensajes},
+        }), encoding="utf-8")
+        (self.fix_dir / "task-list-run_demo.json").write_text(json.dumps({
+            "id": "t", "ok": True, "result": {"tasks": [
+                {"id": "t_p1", "run_id": "run_demo", "parent_id": None, "task_title": "paso 1: x",
+                 "status": "completed", "result": "aceptado: t_arr · abc", "created_at": "2026-12-14T10:01:00Z"},
+                {"id": "t_arr", "run_id": "run_demo", "parent_id": "t_p1", "task_title": "arreglo paso 1",
+                 "status": "completed", "dispatch_id": "ctx_arr", "created_at": "2026-12-14T10:02:00Z"},
+                {"id": "t_sin_w", "run_id": "run_demo", "parent_id": "t_p1", "task_title": "impl pendiente",
+                 "status": "pending", "created_at": "2026-12-14T10:03:00Z"},
+            ]},
+        }), encoding="utf-8")
+        (self.fix_dir / "worker-list-run_demo.json").write_text(json.dumps({
+            "id": "w", "ok": True, "result": {
+                "workers": [
+                    {"dispatchId": "ctx_arr", "taskId": "t_arr", "runId": "run_demo",
+                     "agentTerminalHandle": "term_w_arr", "dispatchStatus": "completed", "workerState": "succeeded",
+                     "resource": {"worktreeId": f"repo::{self.worktree}"},
+                     "projection": {"provider": {"id": genai.PROVEEDOR_CODEX, "model": "gpt-6.2-sol"}, "outcome": "succeeded"}},
+                ],
+                "page": {"limit": 100, "total": 1, "hasMore": False, "nextCursor": None},
+            },
+        }), encoding="utf-8")
+        (self.fix_dir / "terminal-list.json").write_text(json.dumps({
+            "id": "term", "ok": True, "result": {"terminals": [
+                {"handle": "term_sup", "worktreePath": str(self.repo)},
+            ]},
+        }), encoding="utf-8")
+
+        def _cx_mod(ts, term, mod, inp, out):
+            return json.dumps({
+                "recibido": ts, "senal": "logs", "servicio": "codex_cli_rs",
+                "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": term},
+                "nombre": "codex.sse_event", "inicio": ts,
+                "atributos": {"conversation.id": f"c_{term}_{mod}", "model": mod,
+                              "input_token_count": inp, "output_token_count": out},
+            })
+
+        (self.otel_dir / "2026-12-14.jsonl").write_text("\n".join([
+            _claude_log("2026-12-14T10:01:00Z", "term_orq_1", self.worktree, session_id="s_orq", inp=100, cache=200, out=20, cost=0.1),
+            _cx_mod("2026-12-14T10:02:30Z", "term_w_arr", "gpt-6.2-sol", 100, 10),
+            _cx_mod("2026-12-14T10:02:40Z", "term_w_arr", "gpt-desconocido", 50, 5),
+            _cx_mod("2026-12-14T10:05:00Z", "term_sup", "gpt-6.2-sol", 100, 10),
+            _cx_mod("2026-12-14T10:05:10Z", "term_sup", "gpt-desconocido", 40, 4),
+            _cx_mod("2026-12-14T10:06:00Z", "term_sa", "gpt-6.2-sol", 100, 10),
+            _cx_mod("2026-12-14T10:06:10Z", "term_sa", "gpt-desconocido", 30, 3),
+        ]) + "\n", encoding="utf-8")
+
+        res_slug = self._correr_metricas("demo")
+        self.assertEqual(res_slug.returncode, 0, res_slug.stderr)
+        out_slug = res_slug.stdout
+        self.assertIn("(estimación parcial: sin tarifa gpt-desconocido)", out_slug)
+        self.assertIn("2 de 2 agentes", out_slug)
+        self.assertNotIn("total parcial", out_slug)
+        self.assertIn("impl pendiente", out_slug)
+        self.assertIn("sin datos: sin worker", out_slug)
+
+        res_rango = self._correr_metricas("--desde", "2026-12-14", "--hasta", "2026-12-14")
+        self.assertEqual(res_rango.returncode, 0, res_rango.stderr)
+        out_rango = res_rango.stdout
+        self.assertIn("(estimación parcial: sin tarifa gpt-desconocido)", out_rango)
+        self.assertNotIn("total parcial", out_rango)
+        # Supervisor y sin atribuir también muestran el aviso de tarifa parcial
+        sup_line = next(l for l in out_rango.splitlines() if "**supervisor**" in l)
+        sa_line = next(l for l in out_rango.splitlines() if "**sin atribuir**" in l)
+        self.assertIn("(estimación parcial: sin tarifa gpt-desconocido)", sup_line)
+        self.assertIn("(estimación parcial: sin tarifa gpt-desconocido)", sa_line)
+
+        # Carpeta de telemetría inexistente
+        shutil.rmtree(self.otel_dir)
+        res_nodir = self._correr_metricas("demo")
+        self.assertEqual(res_nodir.returncode, 0, res_nodir.stderr)
+        self.assertIn("sin colector: no existe la carpeta de telemetría", res_nodir.stdout)
+
+    def test_json_no_expone_respuesta_y_errores_run_terminal_y_bugs(self):
+        mensajes = [
+            _msg("m_alta", "alta: intent/demo/intent.md",
+                 f"proyecto: {self.worktree} · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                 from_handle="term_orq_1", created_at="2026-12-14T10:00:00Z", run_id="run_demo"),
+            _msg("m_q1", "pregunta: ¿Ok?", "opciones: a) sí · b) no",
+                 from_handle="term_orq_1", created_at="2026-12-14T10:01:00Z", run_id="run_demo"),
+            {**_msg("m_r1", "Re: ¿Ok?", "a) sí\nCUERPO_SECRETO_RESPUESTA",
+                    from_handle="run:run_sup", to_handle="run:run_demo",
+                    thread_id="m_q1", created_at="2026-12-14T10:02:00Z", run_id="run_demo"),
+             "payload": json.dumps({"secreto_payload": "VALOR_SECRETO_PAYLOAD"})},
+        ]
+        (self.fix_dir / "inbox.json").write_text(json.dumps({
+            "id": "fix-inbox", "ok": True, "result": {"messages": mensajes},
+        }), encoding="utf-8")
+        (self.fix_dir / "task-list-run_demo.json").write_text(json.dumps({
+            "id": "t", "ok": True, "result": {"tasks": []},
+        }), encoding="utf-8")
+        (self.fix_dir / "worker-list-run_demo.json").write_text(json.dumps({
+            "id": "w", "ok": True, "result": {
+                "workers": [],
+                "page": {"limit": 100, "total": 0, "hasMore": False, "nextCursor": None},
+            },
+        }), encoding="utf-8")
+
+        for args in [("demo", "--json"), ("--desde", "2026-12-14", "--hasta", "2026-12-14", "--json")]:
+            with self.subTest(args=args):
+                res = self._correr_metricas(*args)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertNotIn("CUERPO_SECRETO_RESPUESTA", res.stdout)
+                self.assertNotIn("VALOR_SECRETO_PAYLOAD", res.stdout)
+                data = json.loads(res.stdout)
+                for q in data["runs"][0]["preguntas"]["preguntas"]:
+                    self.assertNotIn("respuesta", q)
+
+        # Error al leer supervisar/terminal -> código y operación propios
+        (self.sup_dir / "terminal").unlink()
+        (self.sup_dir / "terminal").mkdir()
+        res_term_err = self._correr_metricas("demo")
+        self.assertNotEqual(res_term_err.returncode, 0)
+        ev_term = json.loads(res_term_err.stderr.strip())
+        self.assertEqual(ev_term["code"], "terminal_read_failed")
+        self.assertIn("terminal", ev_term["operation"])
+        (self.sup_dir / "terminal").rmdir()
+
+        # Error al leer supervisar/run (UTF-8 inválido) -> código y operación propios
+        (self.sup_dir / "run").write_bytes(b"\xff\xfe")
+        res_run_err = self._correr_metricas("demo")
+        self.assertNotEqual(res_run_err.returncode, 0)
+        ev_run = json.loads(res_run_err.stderr.strip())
+        self.assertEqual(ev_run["code"], "run_read_failed")
+        self.assertIn("run", ev_run["operation"])
+
+        # KeyError / TypeError / ValueError internos no son capturados en silencio
+        import importlib.machinery
+        import importlib.util
+        from unittest import mock
+
+        loader = importlib.machinery.SourceFileLoader("metricas_cli_test", str(METRICAS_PATH))
+        spec = importlib.util.spec_from_loader("metricas_cli_test", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        for exc in (KeyError("bug_key"), TypeError("bug_type"), ValueError("bug_val")):
+            with self.subTest(exc=type(exc).__name__):
+                with mock.patch.object(mod, "_resolver_repo", side_effect=exc):
+                    with self.assertRaises(type(exc)):
+                        mod.main(["demo"])
+
+    def test_slug_intent_archivado(self):
+        mensajes = [
+            _msg("m_alta", "alta: intent/demo/intent.md",
+                 f"proyecto: {self.worktree} · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                 from_handle="term_orq_1", created_at="2026-12-14T10:00:00Z", run_id="run_demo"),
+        ]
+        (self.fix_dir / "inbox.json").write_text(json.dumps({
+            "id": "fix-inbox", "ok": True, "result": {"messages": mensajes},
+        }), encoding="utf-8")
+        (self.fix_dir / "task-list-run_demo.json").write_text(json.dumps({
+            "id": "t_run_demo", "ok": True, "result": {"tasks": []},
+        }), encoding="utf-8")
+        (self.fix_dir / "worker-list-run_demo.json").write_text(json.dumps({
+            "id": "w_run_demo", "ok": True, "result": {
+                "workers": [],
+                "page": {"limit": 100, "total": 0, "hasMore": False, "nextCursor": None},
+            },
+        }), encoding="utf-8")
+
+        for slug in ("intent/archivo/demo", "intent/archivo/demo/intent.md"):
+            with self.subTest(slug=slug):
+                res = self._correr_metricas(slug, "--json")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                data = json.loads(res.stdout)
+                self.assertEqual([r["run_id"] for r in data["runs"]], ["run_demo"])
 
 
 if __name__ == "__main__":

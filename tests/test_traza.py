@@ -1233,14 +1233,20 @@ class TrazaTest(unittest.TestCase):
         for sp in no_chat:
             attrs = self._attrs_dict(sp)
             self.assertNotIn(genai.GEN_AI_USAGE_INPUT_TOKENS, attrs, sp["name"])
+            self.assertNotIn(genai.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, attrs, sp["name"])
             self.assertNotIn(genai.GEN_AI_USAGE_OUTPUT_TOKENS, attrs, sp["name"])
+            self.assertNotIn(genai.GEN_AI_USAGE_COST, attrs, sp["name"])
 
         chat_spans = [s for s in spans if s["name"] == genai.GEN_AI_OPERACION_CHAT]
         self.assertGreater(len(chat_spans), 0)
+        caches_presentes = []
         for sp in chat_spans:
             attrs = self._attrs_dict(sp)
             self.assertEqual(attrs.get("orca.task.tipo"), "sin_tarea")
             self.assertIs(attrs.get("orca.vuelta"), False)
+            if genai.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS in attrs:
+                caches_presentes.append(attrs[genai.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS])
+        self.assertEqual(caches_presentes, [400])
 
         inbox_msgs = json.loads((self.fix_dir / "inbox.json").read_text(encoding="utf-8"))["result"]["messages"]
         tasks = json.loads((self.fix_dir / "task-list-run_demo.json").read_text(encoding="utf-8"))["result"]["tasks"]
@@ -1260,11 +1266,17 @@ class TrazaTest(unittest.TestCase):
             supervisor_run="run_sup",
         )
         total_in_medidas = rep_medidas["tokens"]["entrada_nueva"] + rep_medidas["tokens"]["cache_leida"]
+        total_cache_medidas = rep_medidas["tokens"]["cache_leida"]
         total_out_medidas = rep_medidas["tokens"]["salida"]
         total_in_payload = sum(self._attrs_dict(s).get(genai.GEN_AI_USAGE_INPUT_TOKENS, 0) for s in spans)
+        total_cache_payload = sum(self._attrs_dict(s).get(genai.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, 0) for s in spans)
         total_out_payload = sum(self._attrs_dict(s).get(genai.GEN_AI_USAGE_OUTPUT_TOKENS, 0) for s in spans)
+        total_cost_payload = sum(self._attrs_dict(s).get(genai.GEN_AI_USAGE_COST, 0.0) for s in spans)
+        self.assertIn(genai.GEN_AI_USAGE_COST, genai.ATRIBUTOS_GEN_AI)
         self.assertEqual(total_in_payload, total_in_medidas)
+        self.assertEqual(total_cache_payload, total_cache_medidas)
         self.assertEqual(total_out_payload, total_out_medidas)
+        self.assertAlmostEqual(total_cost_payload, rep_medidas["costo_usd"])
 
     def test_req7_export_tarea_vuelta_intentos_anteriores_y_colector(self):
         inbox_path = self.fix_dir / "inbox.json"
@@ -1372,20 +1384,29 @@ class TrazaTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-        def _ev_cx(ts, term, inp, out):
+        def _ev_cx(ts, term, inp, out, *, cache=None, cost=None):
+            atributos = {
+                "conversation.id": f"c_{term}",
+                "model": "gpt-6.2-sol",
+                "input_token_count": inp,
+                "output_token_count": out,
+            }
+            if cache is not None:
+                atributos["cached_token_count"] = cache
+            if cost is not None:
+                atributos["cost_usd"] = cost
             return json.dumps({
                 "recibido": ts, "senal": "logs", "servicio": "codex_cli_rs",
                 "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": term},
                 "nombre": "codex.sse_event", "inicio": ts,
-                "atributos": {"conversation.id": f"c_{term}", "model": "gpt-6.2-sol",
-                              "input_token_count": inp, "output_token_count": out},
+                "atributos": atributos,
             })
 
         (self.otel_dir / "2026-12-14.jsonl").write_text("\n".join([
             _ev_cx("2026-12-14T10:00:30Z", "term_orq_1", 100, 10),
             # Paso 1 aceptado con intento anterior parado -> no es vuelta, pero sus tokens sí se exportan
             _ev_cx("2026-12-14T10:02:00Z", "term_p1_d1", 150, 15),
-            _ev_cx("2026-12-14T10:03:00Z", "term_p1_d2", 200, 20),
+            _ev_cx("2026-12-14T10:03:00Z", "term_p1_d2", 200, 20, cache=50, cost=0.02),
             # Paso 2 arreglo -> vuelta
             _ev_cx("2026-12-14T10:05:00Z", "term_p2_arr", 300, 30),
             # Paso 3 no aceptado con intento anterior parado -> vuelta en ambos intentos
@@ -1429,14 +1450,20 @@ class TrazaTest(unittest.TestCase):
         chats = [r for r in exportados if r["nombre"] == genai.GEN_AI_OPERACION_CHAT]
         no_chats = [r for r in exportados if r["nombre"] != genai.GEN_AI_OPERACION_CHAT]
 
-        # Ningún span no-chat tiene tokens
+        # Ningún span no-chat tiene tokens ni costo
         for r in no_chats:
             self.assertNotIn(genai.GEN_AI_USAGE_INPUT_TOKENS, r["atributos"], r["nombre"])
+            self.assertNotIn(genai.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, r["atributos"], r["nombre"])
             self.assertNotIn(genai.GEN_AI_USAGE_OUTPUT_TOKENS, r["atributos"], r["nombre"])
+            self.assertNotIn(genai.GEN_AI_USAGE_COST, r["atributos"], r["nombre"])
 
         # Todos los chat (incluidos intentos anteriores term_p1_d1 y term_p3_d1) fueron preservados por el colector
         self.assertEqual(len(chats), 9)
         por_in = {r["atributos"][genai.GEN_AI_USAGE_INPUT_TOKENS]: r["atributos"] for r in chats}
+        self.assertEqual(por_in[200][genai.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS], 50)
+        self.assertAlmostEqual(por_in[200][genai.GEN_AI_USAGE_COST], 0.02)
+        self.assertNotIn(genai.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, por_in[300])
+        self.assertNotIn(genai.GEN_AI_USAGE_COST, por_in[300])
         self.assertEqual(por_in[100]["orca.task.tipo"], "sin_tarea")
         self.assertIs(por_in[100]["orca.vuelta"], False)
         self.assertEqual(por_in[150]["orca.task.id"], "p1_c")
@@ -1475,8 +1502,10 @@ class TrazaTest(unittest.TestCase):
             supervisor_run="run_sup",
         )
         sum_in = sum(r["atributos"][genai.GEN_AI_USAGE_INPUT_TOKENS] for r in chats)
+        sum_cache = sum(r["atributos"].get(genai.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, 0) for r in chats)
         sum_out = sum(r["atributos"][genai.GEN_AI_USAGE_OUTPUT_TOKENS] for r in chats)
         self.assertEqual(sum_in, rep_medidas["tokens"]["entrada_nueva"] + rep_medidas["tokens"]["cache_leida"])
+        self.assertEqual(sum_cache, rep_medidas["tokens"]["cache_leida"])
         self.assertEqual(sum_out, rep_medidas["tokens"]["salida"])
 
         sum_vueltas_in = sum(

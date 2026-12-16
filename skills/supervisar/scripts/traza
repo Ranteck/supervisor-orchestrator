@@ -1177,7 +1177,6 @@ def _construir_modelo_traza(slug_entrada):
     t_ini = t_ini_dt.timestamp()
     t_fin = t_fin_dt.timestamp()
 
-    # Preguntas y sus respuestas evaluadas con medidas.analizar_preguntas.
     registro_path = root / ".git/supervisar/respuestas.jsonl"
     try:
         reg_canales, reg_inv = medidas.leer_registro_respuestas(registro_path)
@@ -1192,10 +1191,11 @@ def _construir_modelo_traza(slug_entrada):
         orchestrator_handles=sesion_handles,
     )
 
+    msgs_por_id = {m["id"]: m for m in mensajes_run if isinstance(m.get("id"), str)}
     preguntas_detalle = []
     pregunta_ivs = []
     for qm in analisis_preguntas["preguntas"]:
-        primera_resp = qm["respuesta"]
+        primera_resp = msgs_por_id.get(qm["respuesta_id"]) if qm["respuesta_id"] else None
         estado_q = qm["estado"]
         atribucion = "sin atribuir"
         if estado_q == "anulada":
@@ -1720,8 +1720,12 @@ def _spans_chat_intento(evs, *, trace_id, parent_span_id, chat_prefix, attrs_her
             chat_attrs.append(_attr(genai.GEN_AI_REQUEST_MODEL, u["modelo"]))
         if u.get("tokens_entrada") is not None:
             chat_attrs.append(_attr(genai.GEN_AI_USAGE_INPUT_TOKENS, u["tokens_entrada"]))
+        if u.get("tokens_cache") is not None:
+            chat_attrs.append(_attr(genai.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, u["tokens_cache"]))
         if u.get("tokens_salida") is not None:
             chat_attrs.append(_attr(genai.GEN_AI_USAGE_OUTPUT_TOKENS, u["tokens_salida"]))
+        if u.get("costo_usd") is not None:
+            chat_attrs.append(_attr(genai.GEN_AI_USAGE_COST, float(u["costo_usd"])))
         chat_attrs.extend(attrs_heredados)
         spans.append({
             "traceId": trace_id,
