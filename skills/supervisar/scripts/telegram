@@ -114,6 +114,11 @@ class TelegramError(Exception):
         detalle = {"description": self.description} if self.description else {}
         evento(self.operation, self.code, nivel, **detalle)
 
+    @property
+    def api_caida(self):
+        """Falla la API o el acceso, no un mensaje puntual (un 4xx como 400 o 403)."""
+        return not (isinstance(self.code, int) and 400 <= self.code < 500 and self.code not in (401, 429))
+
 
 class Telegram:
     def __init__(self, token, base_url="https://api.telegram.org"):
@@ -874,7 +879,8 @@ def servir(path, chat_id, telegram, orca="orca", *, canal_path=None, latido_path
                 if lecturas is not None:
                     proyectar(lecturas, mapa, telegram, canal_path=canal_file, errores=errores_api)
                 guardar_mapa(path, mapa)
-                if not errores_api and fallos_polling == 0 and not error_api_entre_ciclos:
+                if not any(error.api_caida for error in errores_api) \
+                        and fallos_polling == 0 and not error_api_entre_ciclos:
                     guardar_latido(latido_file)
                 error_api_entre_ciclos = False
 
@@ -913,8 +919,10 @@ def servir(path, chat_id, telegram, orca="orca", *, canal_path=None, latido_path
                 try:
                     atender(update, mapa, lecturas, telegram, orca,
                             canal_path=canal_file, canal_cmd=canal_script)
-                except TelegramError:
-                    error_api_entre_ciclos = True  # La API registró el fallo y el offset evita reenviar el reply.
+                except TelegramError as error:
+                    # La API registró el fallo y el offset evita reenviar el reply. Frena el
+                    # latido del próximo ciclo salvo un 4xx de un mensaje puntual (la API responde).
+                    error_api_entre_ciclos = error_api_entre_ciclos or error.api_caida
                 finally:
                     guardar_mapa(path, mapa)
 

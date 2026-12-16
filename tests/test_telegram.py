@@ -1257,3 +1257,48 @@ base = Path(''', 1))
         self.assertIn("telegram → panel", enviados[0])
         self.assertEqual(enviados[1], "Error: contenido inválido en el archivo de canal; no se modificó.")
         self.assertEqual(self.canal_path.read_text(encoding="utf-8"), "whatsapp\n")
+
+    def test_latido_se_escribe_aunque_un_mensaje_falle_con_4xx_persistente(self):
+        self.escribir_estado(questions=[self.question])
+        existe_en_el_poll = []
+        real = self.api.llamar
+
+        def llamar(method, **params):
+            if method == "getUpdates":
+                existe_en_el_poll.append(self.latido_path.exists())
+                raise KeyboardInterrupt
+            if method == "sendMessage":
+                self.api_response = (400, {"ok": False, "description": "Bad Request: chat not found"})
+            try:
+                return real(method, **params)
+            finally:
+                self.api_response = None
+
+        try:
+            self.correr_main(llamar)
+        except KeyboardInterrupt:
+            pass
+        self.assertIn("sendMessage", [m for m, _ in self.calls])
+        self.assertEqual(existe_en_el_poll, [True])
+
+    def test_latido_no_se_escribe_si_el_envio_falla_con_5xx(self):
+        self.escribir_estado(questions=[self.question])
+        existe_en_el_poll = []
+        real = self.api.llamar
+
+        def llamar(method, **params):
+            if method == "getUpdates":
+                existe_en_el_poll.append(self.latido_path.exists())
+                raise KeyboardInterrupt
+            if method == "sendMessage":
+                self.api_response = (500, {"ok": False, "description": "Internal Server Error"})
+            try:
+                return real(method, **params)
+            finally:
+                self.api_response = None
+
+        try:
+            self.correr_main(llamar)
+        except KeyboardInterrupt:
+            pass
+        self.assertEqual(existe_en_el_poll, [False])
