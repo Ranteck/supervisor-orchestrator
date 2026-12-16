@@ -42,6 +42,7 @@ GEN_AI_USAGE_OUTPUT_TOKENS = "gen_ai.usage.output_tokens"
 GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS = "gen_ai.usage.cache_read.input_tokens"
 GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS = "gen_ai.usage.cache_write.input_tokens"
 GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS = "gen_ai.usage.cache_creation.input_tokens"
+GEN_AI_USAGE_COST = "gen_ai.usage.cost"
 GEN_AI_TOOL_CALL_ID = "gen_ai.tool.call.id"
 GEN_AI_AGENT_NAME = "gen_ai.agent.name"
 GEN_AI_AGENT_ID = "gen_ai.agent.id"
@@ -66,6 +67,10 @@ ATRIBUTOS_ORCA_TRAZA = frozenset({
     "orca.record.id",
     "orca.bounded",
     "orca.attribution",
+    "orca.task.id",
+    "orca.task.tipo",
+    "orca.vuelta",
+    "orca.vuelta.motivo",
 })
 
 ATRIBUTOS_ORCA = ATRIBUTOS_ORCA_RECURSO | ATRIBUTOS_ORCA_TRAZA
@@ -96,6 +101,7 @@ ATRIBUTOS_GEN_AI = frozenset({
     GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
     GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
     GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
+    GEN_AI_USAGE_COST,
     GEN_AI_TOOL_CALL_ID,
     GEN_AI_AGENT_NAME,
     GEN_AI_AGENT_ID,
@@ -418,6 +424,17 @@ def _tokens_entrada(senal, nombre, atributos, valor):
     return None
 
 
+def _tokens_cache(senal, nombre, atributos, valor):
+    if senal == "metrics" and nombre == "claude_code.token.usage":
+        if atributos.get("type") == "cacheRead":
+            return _numero_entero(valor)
+        return None
+    for clave in ("cached_token_count", "cache_read_tokens", GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS):
+        if clave in atributos:
+            return _numero_entero(atributos.get(clave))
+    return None
+
+
 def _tokens_salida(senal, nombre, atributos, valor):
     if senal == "metrics" and nombre == "claude_code.token.usage":
         if atributos.get("type") == "output":
@@ -503,7 +520,7 @@ def uso(linea):
 
     agente = _identificar_agente(servicio, nombre, atributos)
     tokens_in = _tokens_entrada(senal, nombre, atributos, valor)
-    tokens_cache = _numero_entero(atributos.get("cached_token_count")) if agente == PROVEEDOR_CODEX else None
+    tokens_cache = _tokens_cache(senal, nombre, atributos, valor)
     if tokens_in is None or (tokens_cache is not None and not 0 <= tokens_cache <= tokens_in):
         tokens_cache = None
     tokens_out = _tokens_salida(senal, nombre, atributos, valor)

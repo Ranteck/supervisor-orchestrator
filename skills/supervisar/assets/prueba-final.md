@@ -2,7 +2,8 @@
 
 Sos el worker de la prueba final: no trabajaste en este intent y no cambiás nada, solo probás.
 
-- Commit del repo principal a probar: `<sha completo>`.
+- Commit del repo principal a probar: `<sha completo>`. El repo principal es la carpeta
+  donde arrancás, no la carpeta principal del proyecto.
 - Repos adicionales, si el intent toca varios repos: `<carpeta> · <sha integrado completo>`
   (una entrada por repo).
 - Antes de cualquier chequeo del plan, escenario, suite o revisión, verificá `git rev-parse HEAD`
@@ -16,6 +17,11 @@ Sos el worker de la prueba final: no trabajaste en este intent y no cambiás nad
   - Aprueba si <criterio del plan>
 - Suites completas, una por paquete de cada repo que toca el intent, incluidos los paquetes
   intactos, cada una con exit 0: `<comando de la suite>`.
+- Entrega: el plan tiene `## Entrega y vuelta atrás` con sus cinco campos completos
+  (`Antes de la prueba final:`, `Después del merge:`, `Comprobación:`,
+  `Señal para volver atrás:`, `Cómo deshacer:`) o la línea `No aplica: <motivo>`; si no, `falla`.
+  Cada paso de `Antes de la prueba final:` se verifica con su comprobación; si no se cumple,
+  `falla`. Plan: `<ruta del plan>`.
 - Revisión de cierre: hacé la de `<ruta de ai-native-sdlc/SKILL.md>` (sección «Revisión de
   cierre») contra `<ruta del intent>` en este commit, sin escribir `avance.md`. Una línea
   `no cumple` hace fallar la prueba. `no verificable` no la hace fallar.

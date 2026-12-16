@@ -45,8 +45,9 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 3. **Preguntas:** si una `pregunta:` de un orquestador con instrucciones viejas la resuelven
    estas reglas (commit, push, PR, merge, archivo, limpieza, cierre de pestaña, mudanza, perfil
    de traspaso o cambio de modelo por cuota), verificá que siga abierta y respondé con
-   `orca orchestration reply --id <msg_id> --body "<opción>"`, con solo el identificador exacto
-   de la opción (p. ej. `a`), sin explicación ni mostrarla al usuario.
+   `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal reglas --proyecto <carpeta del proyecto> --body "<opción>"`,
+   con solo el identificador exacto de la opción (p. ej. `a`), sin explicación, push ni mostrarla al usuario.
+   Nunca uses `orca orchestration reply` directo (`metricas` no sabría el canal): con salida 0 la respuesta ya salió aunque diga `"recorded": false`; con salida 3 no se sabe, así que mirá en `estado` si la pregunta sigue abierta antes de repetirla.
    Para las demás `pregunta:`, no mandes `PushNotification` en ningún canal y consultá
    `python3 <carpeta de esta skill>/scripts/canal` (sin argumentos):
    - con `panel`: mostrala con `AskUserQuestion` y cerrá con la lista numerada de preguntas
@@ -58,8 +59,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
      está entregando, sin cambiar el canal ni abrir el diálogo;
    - con canal inválido: avisá del problema una vez, sin abrir el diálogo ni cambiar el canal.
    Cuando Denis conteste en el chat (por el diálogo o tras el resumen), mandá su respuesta con
-   `orca orchestration reply --id <msg_id> --body "<respuesta>"` (si la pregunta tiene opciones, el
-   cuerpo del `reply` empieza con el rótulo: `a` o `a) <texto de Denis>`). La acción respondida la ejecuta
+   `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal supervisor --proyecto <carpeta del proyecto> --body "<respuesta>"`
+   (si la pregunta tiene opciones, el cuerpo del `reply` empieza con el rótulo: `a` o `a) <texto de Denis>`). La acción respondida la ejecuta
    el orquestador. Antes de mostrar una pregunta o responderla, corré
    `orca search "<texto>"` solo para las abiertas que liste `estado`: si el usuario ya la respondió
    en la pestaña del orquestador sin `decisión:`, mandá a tu propio run
@@ -72,8 +73,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    traspaso, confirmá a qué `msg_id` va cada respuesta. Antes de cada `reply`, verificá que siga
    abierta; si ya tiene otra respuesta, mostrá las dos y preguntá. Ante un conflicto, cuando Denis
    elija cuál vale, verificá en `estado` que siga abierto y mandá
-   `orca orchestration reply --id <msg_id> --body 'definitiva: <elección>'` (con su rótulo si
-   eligió una opción; escapá las comillas simples como en `send`); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
+   `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal supervisor --proyecto <carpeta del proyecto> --body 'definitiva: <elección>'`
+   (con su rótulo si eligió una opción; escapá las comillas simples como en `send`); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
    Si `estado` lista un caído (releelo si llega `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<perfil> --resume <sesión>"`
    (o `orca orchestration run-use --id <run>` en una sesión nueva si dice «sin sesión»). Esperá el OK explícito de Denis para retomarlo.
    Si llega `vigía: orquestador quieto`, mostrale al usuario el run y el resultado del despertar
@@ -81,6 +82,10 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    texto sin enviar.
    Para la línea de tiempo de un intent, a pedido, corré
    `python3 <carpeta de esta skill>/scripts/traza <slug>` y mostrá su salida.
+   Para las métricas de un intent o de un rango de fechas, a pedido, corré
+   `python3 <carpeta de esta skill>/scripts/metricas <slug>` o
+   `python3 <carpeta de esta skill>/scripts/metricas --desde <fecha> [--hasta <fecha>]`
+   (fechas en UTC; sin `--hasta`, llega hasta ahora) y mostrá su salida.
 4. **Resumen, a pedido:** corré `python3 <carpeta de esta skill>/scripts/estado` y mostrá su
    salida, aplicando a sus preguntas abiertas la búsqueda y conflictos del paso 3. Si `estado`
    sale con error, avisale al usuario con su mensaje y no armes el resumen ni la lista a mano.
@@ -221,9 +226,21 @@ sin crear un supervisor.
    - Para una feature, si la revisión de la última prueba final tiene líneas `no cumple` o
      `no verificable`, mandá una `pregunta:` con los hallazgos y el contexto de `avance.md`
      para decidir cómo resolverlos o si se acepta lo pendiente (pasos 2 y 4).
-   - Con la última prueba final aprobada, si la revisión completa cumple o el usuario aceptó lo
-     pendiente, primero limpiá y después archivá: `estado` y el panel ocultan las preguntas de un
-     intent archivado, así que una pregunta de la limpieza tiene que salir antes del archivo.
+   - Con la última prueba final aprobada y la revisión completa cumple o el usuario aceptó lo
+     pendiente, antes de la limpieza: anotá el SHA del destino (`<previo>`), mergeá y anotá el SHA
+     del destino (`<nuevo>`); hacé `Después del merge:` y `Comprobación:` de
+     `## Entrega y vuelta atrás` del plan (si dice `No aplica:`, solo mergeá), anotalo en
+     `avance.md` y commitealo en el destino, después de `<nuevo>`, así revertir `<previo>..<nuevo>`
+     no deshace el registro; la limpieza y el archivo que siguen también se commitean en el destino;
+     pusheá el destino. Con `no cumple` o `no verificable` sin aceptar, va primero la `pregunta:` de
+     los hallazgos y no se mergea. Si, con los pasos posteriores ya hechos, se cumple la
+     `Señal para volver atrás:` del plan, deshacé según `Cómo deshacer:` (revierte el cambio neto,
+     haya o no commits de merge: `git diff --binary <previo> <nuevo> | git apply -R --index` y
+     `git commit -m "revert: <slug>"`), anotalo en `avance.md` con su línea de
+     causa (paso 8) y mandá una `pregunta:` sin limpiar, archivar ni mandar `cierre:`.
+   - Después del merge y sus pasos posteriores, primero limpiá y después archivá: `estado` y el
+     panel ocultan las preguntas de un intent archivado, así que una pregunta de la limpieza tiene
+     que salir antes del archivo.
    - Pará cada worker sin `released` con `orca orchestration worker-stop --dispatch <id>`
      antes de la limpieza. Pasá el `ctx_…` del worker tal cual; buscalo en
      `orca orchestration worker-list --run <tu run>` si todavía no lo tenés.
@@ -259,6 +276,7 @@ sin crear un supervisor.
    - Cancelá con `task-update --id <paso> --status failed --result "cancelado"`.
    - Creá los pasos que falten (los reemplazos, recién después de cancelar el paso anterior) con `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"`, copiando el texto del plan sin cambios.
    - Un paso nunca se despacha. Su worker va con `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
+   - Una vez tomada una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato de un archivo compartido, modelo de datos), registrala en `intent/<feature>/decisiones/<n>-<tema>.md` desde el `assets/decision.md` de `ai-native-sdlc` antes de despachar a quienes la usan.
    - **Aceptar:** que el worker termine no alcanza. Revisá su entrega (8.2 de las house rules).
    - Si la aceptás y el paso no tiene un gate abierto, `task-update --id <paso> --status completed --result "aceptado: <tarea hija> · <commit>"`.
    - Después de marcar el paso como `completed`, si su worker usó un worktree propio ya integrado
@@ -280,7 +298,11 @@ sin crear un supervisor.
    para un worker nuevo que no trabajó en el intent, en una carpeta limpia donde vos no corrés
    nada. Con cada `worker_done` de una prueba final, apruebe o falle, aunque la causa sea tuya o
    del entorno, sumá a `intent/<feature>/avance.md` (`intent/avance.md` si es el intent raíz) un
-   título `## <fecha> · prueba final · run <run> · <id de la tarea>` con su `body`, y commitealo.
+   título `## <fecha> · prueba final · run <run> · <id de la tarea>` con su `body`. Por cada línea `deuda · …` del `body`, corré
+   `scripts/deuda agregar` de la carpeta de esa ruta (`--archivo intent/deuda.md --tipo <t>
+   --impacto <n> --riesgo <n> --esfuerzo <n> --origen intent/<feature>/ --item "<ítem>"`),
+   sin `vincular`, y commiteá `intent/deuda.md` con el registro.
+   Si falló, debajo va `causa: <qué la produjo> · cambio: <qué cambiamos para que no se repita>`.
    Si falla, los arreglos son hijas de esa prueba final, aunque solo haya que limpiar la carpeta,
    con workers nuevos y revisados como un paso, y después va una prueba final nueva; los pasos no
    se reabren, porque `task-update` pisa su `result`.

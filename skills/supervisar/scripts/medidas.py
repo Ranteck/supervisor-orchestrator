@@ -1,0 +1,1758 @@
+#!/usr/bin/env python3
+"""Métricas de preguntas, canales, telemetría en streaming y vueltas de project-supervisor."""
+
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+import importlib.machinery
+import importlib.util
+import json
+import math
+from pathlib import Path, PurePosixPath
+import re
+import statistics
+import sys
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import genai  # noqa: E402
+
+DIR_OTEL_DEFECTO = "~/.local/state/supervisar/otel"
+SERVICIO_TRAZA = "supervisar-traza"
+CANALES_REGISTRO = frozenset({"panel", "bot", "supervisor", "reglas"})
+CANALES_DENIS = frozenset({"telegram", "pestaña", "panel", "bot", "supervisor"})
+ORDEN_CANALES = (
+    "telegram",
+    "pestaña",
+    "panel",
+    "bot",
+    "supervisor",
+    "reglas",
+    "ya resuelta (panel)",
+    "canal sin datos",
+)
+SENALES_PRIORIDAD = ("logs", "traces", "metrics")
+ESTADOS_DISPATCH_PARADO = frozenset({"stopped", "failed", "error", "errored", "cancelled", "timed_out"})
+
+_MIN_UTC = datetime.min.replace(tzinfo=timezone.utc)
+_MAX_UTC = datetime.max.replace(tzinfo=timezone.utc)
+_CONCILIO_RE = re.compile(r"^\s*(?:concilio|code[- ]review|revisi[oó]n)\b", re.IGNORECASE)
+_ARREGLO_RE = re.compile(r"^\s*arreglos?\b", re.IGNORECASE)
+_PASO_RE = re.compile(r"^\s*paso \d+:", re.IGNORECASE)
+_PRUEBA_APRUEBA_RE = re.compile(r"prueba final: aprueba · commit ([a-fA-F0-9]+)")
+_DEFINITIVA_RE = re.compile(r"definitiva:\s*(.*)", re.IGNORECASE | re.DOTALL)
+_ANULADA_RE = re.compile(r"anulada:", re.IGNORECASE)
+_REEMPLAZA_BLOQUE_RE = re.compile(r"\breemplaza a\s+(msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*)")
+_MSG_ID_RE = re.compile(r"msg_[\w-]+")
+
+
+class MedidasError(Exception):
+    """Error controlado con operación y código para llamadores CLI."""
+
+    def __init__(self, operation, code, message, *, request_id=None):
+        super().__init__(message)
+        self.operation = operation
+        self.code = code
+        self.request_id = request_id
+
+
+def _cargar_estado():
+    """Importa estado, que no tiene extensión .py, sin ejecutar su CLI."""
+    estado_path = SCRIPTS_DIR / "estado"
+    loader = importlib.machinery.SourceFileLoader("supervisar_estado", str(estado_path))
+    spec = importlib.util.spec_from_loader("supervisar_estado", loader)
+    modulo = importlib.util.module_from_spec(spec)
+    loader.exec_module(modulo)
+    return modulo
+
+
+estado = _cargar_estado()
+
+
+def parsear_fecha(valor):
+    """Convierte ISO 8601, timestamp SQLite o epoch a (datetime UTC, None) o (None, motivo)."""
+    if valor is None or valor == "":
+        return None, "sin fecha"
+    if isinstance(valor, bool):
+        return None, "fecha ilegible"
+    if isinstance(valor, (int, float)):
+        if not math.isfinite(valor) or valor < 0:
+            return None, "fecha ilegible"
+        segundos = valor / 1000.0 if valor > 1e11 else float(valor)
+        try:
+            return datetime.fromtimestamp(segundos, tz=timezone.utc), None
+        except (OverflowError, OSError, ValueError):
+            return None, "fecha ilegible"
+    if not isinstance(valor, str):
+        return None, "fecha ilegible"
+    texto = valor.strip()
+    if not texto:
+        return None, "sin fecha"
+    if texto.endswith("Z"):
+        texto = texto[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(texto)
+    except ValueError:
+        return None, "fecha ilegible"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc), None
+
+
+def _orden_mensaje(msg):
+    dt, _ = parsear_fecha(msg.get("created_at"))
+    return (dt is None, dt or _MIN_UTC, str(msg.get("created_at") or ""), str(msg.get("id") or ""))
+
+
+def _normalizar_ahora(ahora):
+    if ahora is None:
+        return datetime.now(timezone.utc)
+    if ahora.tzinfo is None:
+        return ahora.replace(tzinfo=timezone.utc)
+    return ahora.astimezone(timezone.utc)
+
+
+def leer_registro_respuestas(registro_path):
+    """Lee en streaming respuestas.jsonl; salta y cuenta líneas corruptas."""
+    canales = {}
+    invalidas = 0
+    if registro_path is None:
+        return canales, invalidas
+    path = Path(registro_path)
+    try:
+        fh = path.open("rb")
+    except FileNotFoundError:
+        return canales, invalidas
+    except OSError as error:
+        raise MedidasError("leer registro de respuestas", "registry_read_failed",
+                           f"no se pudo leer {path}") from error
+    with fh:
+        for linea_bytes in fh:
+            if not linea_bytes.strip():
+                continue
+            try:
+                linea_raw = linea_bytes.decode("utf-8")
+                dato = json.loads(linea_raw)
+            except (UnicodeDecodeError, ValueError):
+                invalidas += 1
+                continue
+            if not isinstance(dato, dict):
+                invalidas += 1
+                continue
+            reply_id = dato.get("reply_id")
+            canal = dato.get("canal")
+            if not isinstance(reply_id, str) or not reply_id.strip() or canal not in CANALES_REGISTRO:
+                invalidas += 1
+                continue
+            canales[reply_id.strip()] = canal
+    return canales, invalidas
+
+
+def _resolver_canal_respuesta(pregunta_msg, resp_msg, estado_q, es_rele, reg_canales):
+    if es_rele:
+        return None, False
+    if estado_q == "anulada":
+        return "anulada", False
+    if estado_q == "resuelta_panel":
+        return "ya resuelta (panel)", False
+    if resp_msg is None or estado_q in ("abierta", "conflicto", "reemplazada"):
+        return None, False
+    if str(resp_msg.get("subject") or "").startswith("decisión: "):
+        return "pestaña", True
+    to_handle = str(pregunta_msg.get("to_handle") or "")
+    if to_handle.startswith("run:") and resp_msg.get("from_handle") == to_handle:
+        return "telegram", True
+    rid = resp_msg.get("id")
+    if isinstance(rid, str) and rid in reg_canales:
+        canal = reg_canales[rid]
+        return canal, canal != "reglas"
+    return "canal sin datos", False
+
+
+def _evaluar_pregunta_individual(q_msg, eventos_ordenados):
+    """Evalúa respuestas y estado base de una pregunta según el protocolo de supervisar."""
+    options, _, _, _, _ = estado.question_fields(q_msg.get("body") or "")
+    answers_by_label = {}
+    first_valid = None
+    last_definitiva = None
+    panel_resolved = None
+    anulada_msg = None
+
+    for kind, msg in eventos_ordenados:
+        if kind == "anulada":
+            anulada_msg = msg
+            # Cualquier respuesta posterior a anulada: (incluida definitiva:) se ignora.
+            break
+        if kind == "resuelta_panel":
+            if panel_resolved is None:
+                panel_resolved = msg
+            continue
+        body = str(msg.get("body") or "").strip()
+        if kind == "decision":
+            label = estado.answer_label(body, options)
+            key = label if label is not None else body
+            answers_by_label.setdefault(key, msg)
+            if first_valid is None:
+                first_valid = msg
+            continue
+        final_match = _DEFINITIVA_RE.match(body)
+        if final_match:
+            candidate = final_match.group(1).strip()
+            if candidate:
+                last_definitiva = msg
+            continue
+        label = estado.answer_label(body, options)
+        if label is not None:
+            answers_by_label.setdefault(label, msg)
+            if first_valid is None:
+                first_valid = msg
+
+    if anulada_msg is not None and len(answers_by_label) != 1 and last_definitiva is None:
+        return {
+            "estado": "anulada",
+            "resp_msg": anulada_msg,
+            "espera_fin_msg": anulada_msg,
+            "first_valid": first_valid,
+            "last_definitiva": None,
+            "tenia_respuestas": bool(answers_by_label),
+            "decision_unica": None,
+        }
+    if last_definitiva is not None:
+        sin_conflicto_previo = (
+            first_valid is not None
+            and len(answers_by_label) <= 1
+            and _orden_mensaje(first_valid) < _orden_mensaje(last_definitiva)
+        )
+        return {
+            "estado": "respondida",
+            "resp_msg": last_definitiva,
+            "espera_fin_msg": first_valid if sin_conflicto_previo else last_definitiva,
+            "first_valid": first_valid,
+            "last_definitiva": last_definitiva,
+            "tenia_respuestas": True,
+            "decision_unica": None,
+        }
+    if panel_resolved is not None and (len(answers_by_label) == 0 or len(answers_by_label) > 1):
+        return {
+            "estado": "resuelta_panel",
+            "resp_msg": panel_resolved,
+            "espera_fin_msg": panel_resolved,
+            "first_valid": first_valid,
+            "last_definitiva": None,
+            "tenia_respuestas": bool(answers_by_label),
+            "decision_unica": None,
+        }
+    if len(answers_by_label) == 1:
+        decision_unica = (
+            first_valid
+            if first_valid is not None and str(first_valid.get("subject") or "").startswith("decisión: ")
+            else None
+        )
+        return {
+            "estado": "respondida",
+            "resp_msg": first_valid,
+            "espera_fin_msg": first_valid,
+            "first_valid": first_valid,
+            "last_definitiva": None,
+            "tenia_respuestas": True,
+            "decision_unica": decision_unica,
+        }
+    if len(answers_by_label) > 1:
+        return {
+            "estado": "conflicto",
+            "resp_msg": None,
+            "espera_fin_msg": None,
+            "first_valid": first_valid,
+            "last_definitiva": None,
+            "tenia_respuestas": True,
+            "decision_unica": None,
+        }
+    return {
+        "estado": "abierta",
+        "resp_msg": None,
+        "espera_fin_msg": None,
+        "first_valid": None,
+        "last_definitiva": None,
+        "tenia_respuestas": False,
+        "decision_unica": None,
+    }
+
+
+def analizar_preguntas(
+    mensajes,
+    *,
+    ahora=None,
+    cierre=None,
+    registro_canales=None,
+    lineas_registro_invalidas=0,
+    preguntas_ids=None,
+    orchestrator_handles=None,
+):
+    """Calcula espera y canal por pregunta, y la mayor y mediana del conjunto según las reglas de supervisar."""
+    ahora_dt = _normalizar_ahora(ahora)
+    cierre_dt = _normalizar_ahora(cierre) if cierre is not None else None
+    reg_canales = registro_canales or {}
+    orq_handles = set(orchestrator_handles or ())
+    ordenados = sorted(mensajes, key=_orden_mensaje)
+
+    eventos_por_pregunta = defaultdict(list)
+    preguntas_msgs = []
+    for msg in ordenados:
+        subj = str(msg.get("subject") or "")
+        qid = msg.get("id")
+        if subj.startswith("pregunta: ") and isinstance(qid, str):
+            preguntas_msgs.append(msg)
+        elif subj.startswith("decisión: "):
+            target = subj.removeprefix("decisión: ")
+            body = str(msg.get("body") or "").strip()
+            if body == "ya resuelta (panel)":
+                eventos_por_pregunta[target].append(("resuelta_panel", msg))
+            elif _ANULADA_RE.match(body):
+                eventos_por_pregunta[target].append(("anulada", msg))
+            else:
+                eventos_por_pregunta[target].append(("decision", msg))
+        elif isinstance(msg.get("thread_id"), str) and subj.startswith("Re:"):
+            eventos_por_pregunta[msg["thread_id"]].append(("re", msg))
+
+    prev_por_cf = {}
+    id_por_cf = {}
+    replaced_by = {}
+    for msg in preguntas_msgs:
+        qid = msg["id"]
+        q_cf = qid.casefold()
+        ord_msg = _orden_mensaje(msg)
+        for group in _REEMPLAZA_BLOQUE_RE.findall(str(msg.get("subject") or "").casefold()):
+            for target_cf in _MSG_ID_RE.findall(group):
+                earlier = prev_por_cf.get(target_cf)
+                if earlier is not None and earlier < ord_msg:
+                    old_id = id_por_cf[target_cf]
+                    replaced_by.setdefault(old_id, qid)
+        prev_por_cf[q_cf] = ord_msg
+        id_por_cf[q_cf] = qid
+
+    base = {}
+    for msg in preguntas_msgs:
+        qid = msg["id"]
+        ev_list = sorted(eventos_por_pregunta.get(qid, ()), key=lambda item: _orden_mensaje(item[1]))
+        base[qid] = _evaluar_pregunta_individual(msg, ev_list)
+
+    # Detectar relé: definitiva: en la pregunta original + decisión: del orquestador cerrando su repregunta.
+    reles_definitiva = set()
+    for orig_id, rep_id in replaced_by.items():
+        b_orig = base.get(orig_id)
+        b_rep = base.get(rep_id)
+        if not b_orig or not b_rep or b_orig["last_definitiva"] is None:
+            continue
+        dec_rep = b_rep["decision_unica"]
+        if dec_rep is None:
+            continue
+        ord_def = _orden_mensaje(b_orig["last_definitiva"])
+        if _orden_mensaje(dec_rep) >= ord_def and (not orq_handles or dec_rep.get("from_handle") in orq_handles):
+            reles_definitiva.add(rep_id)
+
+    def _terminal_cadena(qid):
+        curr = qid
+        visitados = {curr}
+        while curr in replaced_by:
+            b_curr = base[curr]
+            if b_curr["estado"] == "anulada" or b_curr["last_definitiva"] is not None:
+                break
+            nxt = replaced_by[curr]
+            if nxt in visitados or nxt not in base:
+                break
+            visitados.add(nxt)
+            curr = nxt
+        return curr
+
+    filtro_ids = set(preguntas_ids) if preguntas_ids is not None else None
+    detalle = []
+    por_canal = {canal: 0 for canal in ORDEN_CANALES}
+    esperas_validas = []
+    fechas_ilegibles = 0
+
+    for msg in preguntas_msgs:
+        qid = msg["id"]
+        if filtro_ids is not None and qid not in filtro_ids:
+            continue
+        b = base[qid]
+        es_rele = qid in reles_definitiva
+        terminal_id = _terminal_cadena(qid)
+        fue_reemplazada = terminal_id != qid
+        estado_q = "reemplazada" if fue_reemplazada else b["estado"]
+        reemplazada_por = replaced_by.get(qid) if fue_reemplazada else None
+
+        b_term = base[terminal_id] if fue_reemplazada else b
+        fin_msg = b_term["espera_fin_msg"]
+        resp_msg = None if fue_reemplazada else b["resp_msg"]
+
+        ini_dt, ini_motivo = parsear_fecha(msg.get("created_at"))
+        del_dt, _ = parsear_fecha(msg.get("delivered_at"))
+        if ini_dt is None:
+            espera_s = None
+            sin_datos_motivo = ini_motivo or "fecha ilegible"
+            fin_dt = None
+            fechas_ilegibles += 1
+        elif fin_msg is not None:
+            fin_dt, fin_motivo = parsear_fecha(fin_msg.get("created_at"))
+            if fin_dt is None:
+                espera_s = None
+                sin_datos_motivo = fin_motivo or "fecha ilegible"
+                fechas_ilegibles += 1
+            else:
+                espera_s = max(0.0, (fin_dt - ini_dt).total_seconds())
+                sin_datos_motivo = None
+                esperas_validas.append(espera_s)
+        else:
+            if cierre_dt is not None and ini_dt <= cierre_dt:
+                fin_dt = min(ahora_dt, cierre_dt)
+            else:
+                fin_dt = ahora_dt
+            espera_s = max(0.0, (fin_dt - ini_dt).total_seconds())
+            sin_datos_motivo = None
+            esperas_validas.append(espera_s)
+
+        canal, es_denis = _resolver_canal_respuesta(msg, resp_msg, estado_q, es_rele, reg_canales)
+        if canal in por_canal:
+            por_canal[canal] += 1
+
+        resp_at_dt = None
+        resp_del_dt = None
+        if resp_msg is not None:
+            resp_at_dt, _ = parsear_fecha(resp_msg.get("created_at"))
+            resp_del_dt, _ = parsear_fecha(resp_msg.get("delivered_at"))
+
+        asunto = str(msg.get("subject") or "").removeprefix("pregunta: ").strip() or str(msg.get("subject") or "")
+        detalle.append({
+            "id": qid,
+            "asunto": asunto,
+            "from_handle": msg.get("from_handle") or "",
+            "to_handle": msg.get("to_handle") or "",
+            "created_at": ini_dt,
+            "created_at_raw": msg.get("created_at"),
+            "delivered_at": del_dt,
+            "estado": estado_q,
+            "respondida": estado_q == "respondida",
+            "tenia_respuestas_antes_de_reemplazo": fue_reemplazada and b["tenia_respuestas"],
+            "respuesta_id": resp_msg.get("id") if resp_msg else None,
+            "respuesta_at": resp_at_dt,
+            "respuesta_delivered_at": resp_del_dt,
+            "canal": canal,
+            "es_respuesta_denis": es_denis,
+            "es_rele_definitiva": es_rele,
+            "reemplazada_por": reemplazada_por,
+            "reemplazo_final_id": terminal_id if fue_reemplazada else None,
+            "espera_s": espera_s,
+            "sin_datos_motivo": sin_datos_motivo,
+        })
+
+    respuestas_denis = sum(por_canal[c] for c in CANALES_DENIS)
+    return {
+        "preguntas": detalle,
+        "espera_mayor_s": max(esperas_validas) if esperas_validas else None,
+        "espera_mediana_s": statistics.median(esperas_validas) if esperas_validas else None,
+        "fechas_ilegibles": fechas_ilegibles,
+        "por_canal": por_canal,
+        "respuestas_denis": respuestas_denis,
+        "lineas_registro_invalidas": lineas_registro_invalidas,
+        "mensajes_libres_no_contados": True,
+        "aviso_mensajes_libres": "Los mensajes libres en una pestaña no se cuentan.",
+    }
+
+
+def _normalizar_worktree_ruta(worktree_id):
+    if not isinstance(worktree_id, str) or not worktree_id.strip():
+        return None
+    texto = worktree_id.strip()
+    if "::" in texto:
+        _, _, resto = texto.partition("::")
+        texto = resto
+    try:
+        return str(Path(texto).expanduser().resolve())
+    except (OSError, RuntimeError, ValueError):
+        return texto
+
+
+def _normalizar_ruta_local(raw_path):
+    path = Path(str(raw_path or ""))
+    if path.parts[:1] == ("~",):
+        try:
+            path = path.expanduser()
+        except RuntimeError:
+            pass
+    try:
+        return str(path.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return str(path)
+
+
+def _parsear_payload_dict(raw):
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            dato = json.loads(raw)
+        except ValueError:
+            return {}
+        if isinstance(dato, dict):
+            return dato
+    return {}
+
+
+def identificar_runs(sup_messages):
+    """Indexa altas válidas (primera y todas), cierres y mapa senders (id de mensaje -> run_id)."""
+    altas_por_run = defaultdict(list)
+    primera_alta = {}
+    ultima_alta = {}
+    by_handle = {}
+    senders = {}
+    cierres = {}
+    invalidas = []
+
+    for msg in sorted(sup_messages, key=_orden_mensaje):
+        subj = str(msg.get("subject") or "")
+        kind, _, value = subj.partition(": ")
+        handle = msg.get("from_handle") or ""
+        if kind == "alta":
+            data = estado.fields(msg.get("body") or "")
+            run_id = data.get("run", "")
+            raw_path = data.get("proyecto", "")
+            path = Path(raw_path)
+            if path.parts[:1] == ("~",):
+                try:
+                    path = path.expanduser()
+                except RuntimeError:
+                    pass
+            intent = PurePosixPath(value)
+            if (
+                not re.fullmatch(r"run_[\w-]+", run_id)
+                or not data.get("rama")
+                or not path.is_absolute()
+                or intent.parts[:1] != ("intent",)
+                or intent.name != "intent.md"
+                or ".." in intent.parts
+            ):
+                invalidas.append({"msg_id": msg.get("id"), "code": "invalid_registration"})
+                continue
+            by_handle[handle] = run_id
+            altas_por_run[run_id].append((msg, data, value, _normalizar_ruta_local(path)))
+            if run_id not in primera_alta:
+                primera_alta[run_id] = (msg, data, value, _normalizar_ruta_local(path))
+            ultima_alta[run_id] = (msg, data, value, _normalizar_ruta_local(path))
+            cierres.pop(run_id, None)
+        run_id = by_handle.get(handle)
+        if run_id:
+            if isinstance(msg.get("id"), str):
+                senders[msg["id"]] = run_id
+            if kind == "cierre" and value == ultima_alta[run_id][2]:
+                cierres[run_id] = msg
+
+    return {
+        "altas_por_run": dict(altas_por_run),
+        "primera_alta": primera_alta,
+        "ultima_alta": ultima_alta,
+        "cierres": cierres,
+        "senders": senders,
+        "invalidas": invalidas,
+    }
+
+
+def identificar_sesiones_supervisor(
+    mensajes,
+    *,
+    sup_terminal="",
+    supervisor_run="",
+    orchestrator_handles=None,
+    worker_handles=None,
+):
+    """Identifica terminales del supervisor por archivo terminal y respuestas a preguntas."""
+    excluidos = set(orchestrator_handles or ()) | set(worker_handles or ())
+    handles = set()
+    if isinstance(sup_terminal, str) and sup_terminal.strip():
+        handles.add(sup_terminal.strip())
+
+    prefijo_sup = f"run:{supervisor_run}" if supervisor_run else ""
+    sup_pregunta_ids = {
+        msg["id"]
+        for msg in mensajes
+        if isinstance(msg.get("id"), str)
+        and str(msg.get("subject") or "").startswith("pregunta: ")
+        and (not prefijo_sup or msg.get("to_handle") == prefijo_sup)
+    }
+
+    for msg in mensajes:
+        rem = msg.get("from_handle")
+        if not isinstance(rem, str) or not rem.startswith("term_") or rem in excluidos:
+            continue
+        subj = str(msg.get("subject") or "")
+        if subj.startswith("Re:") and msg.get("thread_id") in sup_pregunta_ids:
+            handles.add(rem)
+        elif subj.startswith("decisión: "):
+            target = subj.removeprefix("decisión: ")
+            if target in sup_pregunta_ids and str(msg.get("body") or "").strip() != "ya resuelta (panel)":
+                handles.add(rem)
+    return handles
+
+
+def _rango_dispatch(w, task, mensajes_run):
+    recurso = w.get("resource") or {}
+    candidatos_ini = []
+    worker_done_fin = []
+    task_fin = []
+    release_fin = []
+    if task:
+        t_ini, _ = parsear_fecha(task.get("created_at"))
+        t_fin, _ = parsear_fecha(task.get("completed_at"))
+        if t_ini:
+            candidatos_ini.append(t_ini)
+        if t_fin:
+            task_fin.append(t_fin)
+    for raw in (recurso.get("releaseCompletedAt"), recurso.get("releaseRequestedAt")):
+        dt, _ = parsear_fecha(raw)
+        if dt:
+            release_fin.append(dt)
+    did = w.get("dispatchId")
+    for msg in mensajes_run:
+        if msg.get("type") != "worker_done":
+            continue
+        payload = _parsear_payload_dict(msg.get("payload"))
+        if did and payload.get("dispatchId") == did:
+            dt, _ = parsear_fecha(msg.get("created_at"))
+            if dt:
+                worker_done_fin.append(dt)
+    ini = min(candidatos_ini) if candidatos_ini else None
+    if worker_done_fin:
+        fin = max(worker_done_fin)
+    elif task_fin:
+        fin = max(task_fin)
+    elif release_fin:
+        fin = max(release_fin)
+    else:
+        fin = None
+    return ini, fin
+
+
+def _elegir_intervalo(candidatos, ts):
+    """Elige un único dueño entre los usos de la terminal cuyo run sigue activo en ts."""
+    if not candidatos:
+        return None
+    if len(candidatos) == 1:
+        return candidatos[0][2]
+    contienen = [
+        (idx, item)
+        for idx, item in enumerate(candidatos)
+        if (item[0] is None or item[0] <= ts) and (item[1] is None or ts <= item[1])
+    ]
+    if contienen:
+        # Si varios intervalos coinciden en el borde, elegir el último iniciado <= ts.
+        contienen.sort(key=lambda pair: (pair[1][0] or _MIN_UTC, pair[0]))
+        return contienen[-1][1][2]
+    anteriores = [
+        (idx, item)
+        for idx, item in enumerate(candidatos)
+        if item[0] is not None and item[0] <= ts
+    ]
+    if anteriores:
+        anteriores.sort(key=lambda pair: (pair[1][0], pair[0]))
+        return anteriores[-1][1][2]
+    con_ini = [(abs((item[0] - ts).total_seconds()), idx, item) for idx, item in enumerate(candidatos) if item[0] is not None]
+    if con_ini:
+        con_ini.sort(key=lambda triple: (triple[0], triple[1]))
+        return con_ini[0][2][2]
+    return candidatos[-1][2]
+
+
+def _nuevo_acumulador_senal():
+    return {
+        "tokens_entrada": 0,
+        "tiene_entrada": False,
+        "tokens_cache": 0,
+        "tiene_cache": False,
+        "tokens_salida": 0,
+        "tiene_salida": False,
+        "costo_usd": 0.0,
+        "tiene_costo": False,
+        "modelos": defaultdict(lambda: {"in": 0, "cache": 0, "out": 0, "tiene_in": False, "tiene_out": False}),
+    }
+
+
+def _registrar_uso_en_bucket(bucket, senal, uso):
+    bucket["tiene_eventos"] = True
+    if uso.get("agente"):
+        bucket["agente"] = uso["agente"]
+    if uso.get("modelo"):
+        bucket["modelo"] = uso["modelo"]
+    if senal not in SENALES_PRIORIDAD:
+        return
+    acc = bucket["por_senal"][senal]
+    modelo_key = uso.get("modelo") or ""
+    mod_acc = acc["modelos"][modelo_key]
+    if uso.get("tokens_entrada") is not None:
+        acc["tokens_entrada"] += uso["tokens_entrada"]
+        acc["tiene_entrada"] = True
+        mod_acc["in"] += uso["tokens_entrada"]
+        mod_acc["tiene_in"] = True
+        if uso.get("tokens_cache") is not None:
+            acc["tokens_cache"] += uso["tokens_cache"]
+            acc["tiene_cache"] = True
+            mod_acc["cache"] += uso["tokens_cache"]
+    if uso.get("tokens_salida") is not None:
+        acc["tokens_salida"] += uso["tokens_salida"]
+        acc["tiene_salida"] = True
+        mod_acc["out"] += uso["tokens_salida"]
+        mod_acc["tiene_out"] = True
+    if uso.get("costo_usd") is not None:
+        acc["costo_usd"] += uso["costo_usd"]
+        acc["tiene_costo"] = True
+
+
+def _finalizar_bucket(bucket):
+    por_senal = bucket["por_senal"]
+    tokens_entrada = None
+    tokens_cache = None
+    modelos_tokens = None
+    for senal in SENALES_PRIORIDAD:
+        acc = por_senal[senal]
+        if acc["tiene_entrada"]:
+            tokens_entrada = acc["tokens_entrada"]
+            tokens_cache = acc["tokens_cache"] if acc["tiene_cache"] else 0
+            modelos_tokens = acc["modelos"]
+            break
+
+    tokens_salida = None
+    for senal in SENALES_PRIORIDAD:
+        acc = por_senal[senal]
+        if acc["tiene_salida"]:
+            tokens_salida = acc["tokens_salida"]
+            if modelos_tokens is None:
+                modelos_tokens = acc["modelos"]
+            break
+
+    costo_usd = None
+    for senal in SENALES_PRIORIDAD:
+        acc = por_senal[senal]
+        if acc["tiene_costo"]:
+            costo_usd = acc["costo_usd"]
+            break
+
+    sin_tarifa = set()
+    costo_parcial = False
+    if costo_usd is None and modelos_tokens:
+        suma_est = 0.0
+        alguno = False
+        for mod, m_acc in modelos_tokens.items():
+            if not m_acc["tiene_in"] or not m_acc["tiene_out"]:
+                costo_parcial = True
+                continue
+            est = genai.estimar_costo(mod, m_acc["in"], m_acc["out"], m_acc["cache"])
+            if est is None:
+                if mod:
+                    sin_tarifa.add(mod)
+                costo_parcial = True
+            else:
+                suma_est += est
+                alguno = True
+        if alguno:
+            costo_usd = suma_est
+
+    if tokens_entrada is not None:
+        cache_leida = tokens_cache if tokens_cache is not None else 0
+        entrada_nueva = tokens_entrada - cache_leida
+    else:
+        cache_leida = None
+        entrada_nueva = None
+
+    return {
+        "tiene_telemetria": bool(bucket["tiene_eventos"]),
+        "tiene_tokens": tokens_entrada is not None or tokens_salida is not None,
+        "agente": bucket["agente"],
+        "modelo": bucket["modelo"],
+        "tokens": {
+            "entrada_nueva": entrada_nueva,
+            "cache_leida": cache_leida,
+            "salida": tokens_salida,
+        },
+        "tokens_entrada_total": tokens_entrada,
+        "costo_usd": costo_usd,
+        "costo_rotulo": "estimación" if costo_usd is not None else None,
+        "costo_parcial": costo_parcial,
+        "sin_tarifa_modelos": sorted(sin_tarifa),
+    }
+
+
+def _sumar_consumos(items):
+    """Suma listas de dicts de consumo finalizados, preservando None si falta todo."""
+    con_entrada = [x for x in items if x["tokens"]["entrada_nueva"] is not None]
+    con_salida = [x for x in items if x["tokens"]["salida"] is not None]
+    con_costo = [x for x in items if x["costo_usd"] is not None]
+
+    tokens = {
+        "entrada_nueva": sum(x["tokens"]["entrada_nueva"] for x in con_entrada) if con_entrada else None,
+        "cache_leida": sum(x["tokens"]["cache_leida"] for x in con_entrada) if con_entrada else None,
+        "salida": sum(x["tokens"]["salida"] for x in con_salida) if con_salida else None,
+    }
+    costo_usd = sum(x["costo_usd"] for x in con_costo) if con_costo else None
+    sin_tarifa = sorted({m for x in items for m in x.get("sin_tarifa_modelos", ())})
+    parcial = any((not x.get("tiene_tokens")) or x.get("total_parcial") for x in items) if items else False
+    costo_parcial = (
+        any(
+            x.get("costo_parcial")
+            or bool(x.get("sin_tarifa_modelos"))
+            or (x.get("tiene_tokens") and x.get("costo_usd") is None)
+            for x in items
+        )
+        if items
+        else False
+    )
+    return {
+        "tokens": tokens,
+        "costo_usd": costo_usd,
+        "costo_rotulo": "estimación" if costo_usd is not None else None,
+        "total_parcial": parcial,
+        "costo_parcial": costo_parcial,
+        "sin_tarifa_modelos": sin_tarifa,
+    }
+
+
+def _streaming_telemetria(otel_dir, t_min, t_max, resolver_dueno):
+    """Lee en streaming una sola pasada sobre los JSONL del colector."""
+    buckets = defaultdict(lambda: {
+        "tiene_eventos": False,
+        "agente": None,
+        "modelo": None,
+        "por_senal": {s: _nuevo_acumulador_senal() for s in SENALES_PRIORIDAD},
+    })
+    lineas_invalidas = 0
+    otel_dates = []
+    if not otel_dir.is_dir():
+        return buckets, lineas_invalidas, otel_dates
+
+    dia_ini = (t_min - timedelta(days=1)).date() if t_min is not None else None
+    dia_fin = (t_max + timedelta(days=1)).date() if t_max is not None else None
+
+    for path in sorted(otel_dir.glob("*.jsonl")):
+        try:
+            dia_archivo = datetime.strptime(path.stem, "%Y-%m-%d").date()
+        except ValueError:
+            dia_archivo = None
+        if dia_archivo is not None:
+            otel_dates.append(dia_archivo)
+            if (dia_ini is not None and dia_archivo < dia_ini) or (dia_fin is not None and dia_archivo > dia_fin):
+                continue
+        try:
+            fh = path.open("rb")
+        except OSError as error:
+            raise MedidasError("leer telemetría", "telemetry_read_failed",
+                               f"no se pudo leer {path.name}") from error
+        with fh:
+            for linea_bytes in fh:
+                if not linea_bytes.strip():
+                    continue
+                try:
+                    linea_raw = linea_bytes.decode("utf-8")
+                    dato = json.loads(linea_raw)
+                except (UnicodeDecodeError, ValueError):
+                    lineas_invalidas += 1
+                    continue
+                if not isinstance(dato, dict):
+                    lineas_invalidas += 1
+                    continue
+                recurso = dato.get("recurso") if isinstance(dato.get("recurso"), dict) else {}
+                if dato.get("servicio") == SERVICIO_TRAZA or recurso.get("service.name") == SERVICIO_TRAZA:
+                    continue
+                ts, _ = parsear_fecha(dato.get("fin") or dato.get("inicio") or dato.get("recibido"))
+                if ts is None:
+                    lineas_invalidas += 1
+                    continue
+                if (t_min is not None and ts < t_min) or (t_max is not None and ts > t_max):
+                    continue
+                u = genai.uso(dato)
+                if u is None:
+                    continue
+                owner_key = resolver_dueno(u, ts)
+                _registrar_uso_en_bucket(buckets[owner_key], dato.get("senal"), u)
+    return buckets, lineas_invalidas, otel_dates
+
+
+def _es_dispatch_parado(w):
+    outcome = str((w.get("projection") or {}).get("outcome") or "").strip().lower()
+    ws = str(w.get("workerState") or "").strip().lower()
+    ds = str(w.get("dispatchStatus") or "").strip().lower()
+    return outcome in ESTADOS_DISPATCH_PARADO or ws in ESTADOS_DISPATCH_PARADO or ds in ESTADOS_DISPATCH_PARADO
+
+
+def _estado_prueba_final(task):
+    """Clasifica una tarea raíz 'prueba final' por su estado/body; a diferencia de estado:task_status, no coteja el commit del cierre ni exige líneas de chequeo."""
+    status = task.get("status")
+    if status == "failed":
+        return "fallida"
+    if status != "completed":
+        return "en_curso"
+    result = _parsear_payload_dict(task.get("result"))
+    body = result.get("body") if isinstance(result, dict) else None
+    if not isinstance(body, str) or not body.strip():
+        return "no_verificable"
+    heading = body.splitlines()[0]
+    if _PRUEBA_APRUEBA_RE.fullmatch(heading):
+        return "aprobada"
+    return "fallida"
+
+
+def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_sin_telemetria="sin telemetría"):
+    """Clasifica pasos, tareas hijas, tokens por tarea y vueltas por estructura."""
+    if tasks is None or workers is None:
+        return None
+
+    workers_por_task = defaultdict(list)
+    for w in workers:
+        tid = w.get("taskId")
+        if isinstance(tid, str) and tid:
+            workers_por_task[tid].append(w)
+
+    pasos = {}
+    pruebas_finales = {}
+    tasks_por_id = {}
+    for t in tasks:
+        tid = t.get("id")
+        if not isinstance(tid, str):
+            continue
+        tasks_por_id[tid] = t
+        title = str(t.get("task_title") or "")
+        parent_id = t.get("parent_id")
+        cancelada = t.get("status") == "failed" and "cancelado" in str(t.get("result") or "").casefold()
+        if parent_id is None and _PASO_RE.match(title) and not t.get("dispatch_id") and tid not in workers_por_task:
+            res_txt = str(t.get("result") or "").strip()
+            pasos[tid] = {
+                "id": tid,
+                "titulo": title,
+                "aceptado": (not cancelada) and t.get("status") == "completed" and res_txt.startswith("aceptado:"),
+            }
+        elif cancelada:
+            continue
+        elif parent_id is None and title.strip().lower() == "prueba final":
+            pruebas_finales[tid] = {
+                "id": tid,
+                "titulo": title,
+                "estado": _estado_prueba_final(t),
+                "hijas_ids": [],
+            }
+
+    for t in tasks:
+        tid = t.get("id")
+        pid = t.get("parent_id")
+        if isinstance(tid, str) and pid in pruebas_finales:
+            pruebas_finales[pid]["hijas_ids"].append(tid)
+
+    tareas_out = []
+    consumo_por_task = {}
+    vueltas_items = []
+    arreglos_sin_padre = []
+    vueltas_vistas = set()
+
+    # Excluir pasos contenedores (aceptados, abiertos o cancelados); tareas sin worker figuran con motivo "sin worker" y no afectan cobertura.
+    candidatas_ids = []
+    vistos = set()
+    for t in tasks:
+        tid = t.get("id")
+        if isinstance(tid, str) and tid not in pasos and tid not in vistos:
+            candidatas_ids.append(tid)
+            vistos.add(tid)
+    for tid in workers_por_task:
+        if tid not in pasos and tid not in vistos:
+            candidatas_ids.append(tid)
+            vistos.add(tid)
+
+    for tid in candidatas_ids:
+        t = tasks_por_id.get(tid, {"id": tid, "task_title": tid, "parent_id": None, "status": "unknown"})
+        title = str(t.get("task_title") or tid)
+        parent_id = t.get("parent_id")
+        disps = workers_por_task.get(tid, [])
+        disps_consumos = [
+            consumo_por_dispatch.get(w.get("dispatchId"), _finalizar_bucket({
+                "tiene_eventos": False, "agente": None, "modelo": None,
+                "por_senal": {s: _nuevo_acumulador_senal() for s in SENALES_PRIORIDAD},
+            }))
+            for w in disps
+            if w.get("dispatchId")
+        ]
+        if disps_consumos:
+            agregado = _sumar_consumos(disps_consumos)
+            tiene_tel = any(c["tiene_tokens"] for c in disps_consumos)
+            total_parcial_t = agregado["total_parcial"] or not tiene_tel
+            motivo_sd = motivo_sin_telemetria if total_parcial_t else None
+        else:
+            agregado = _sumar_consumos([])
+            tiene_tel = False
+            total_parcial_t = False
+            motivo_sd = "sin worker"
+
+        if tid in pruebas_finales:
+            tipo = "prueba_final"
+        elif parent_id in pruebas_finales:
+            tipo = "arreglo_prueba_final"
+        elif parent_id in pasos:
+            if _ARREGLO_RE.match(title):
+                tipo = "arreglo"
+            elif _CONCILIO_RE.match(title):
+                tipo = "concilio"
+            else:
+                tipo = "construccion"
+        elif parent_id is None and _ARREGLO_RE.match(title):
+            tipo = "arreglo_sin_padre"
+        elif _CONCILIO_RE.match(title):
+            tipo = "concilio"
+        else:
+            tipo = "construccion"
+
+        entrada_t = {
+            "id": tid,
+            "parent_id": parent_id,
+            "titulo": title,
+            "tipo": tipo,
+            "dispatches": [w.get("dispatchId") for w in disps if w.get("dispatchId")],
+            "tokens": agregado["tokens"],
+            "costo_usd": agregado["costo_usd"],
+            "costo_rotulo": agregado["costo_rotulo"],
+            "total_parcial": total_parcial_t,
+            "costo_parcial": agregado["costo_parcial"],
+            "tiene_telemetria": tiene_tel,
+            "sin_datos_motivo": motivo_sd,
+            "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
+            "_disps_consumos": disps_consumos,
+        }
+        tareas_out.append(entrada_t)
+        consumo_por_task[tid] = entrada_t
+
+        # Clasificación de vueltas por estructura sin contar dos veces una tarea.
+        if parent_id in pasos and tipo == "arreglo":
+            vueltas_vistas.add(tid)
+            vueltas_items.append({
+                "id": tid,
+                "parent_id": parent_id,
+                "titulo": title,
+                "motivo": "arreglo",
+                "tokens": agregado["tokens"],
+                "costo_usd": agregado["costo_usd"],
+                "costo_rotulo": agregado["costo_rotulo"],
+                "total_parcial": entrada_t["total_parcial"],
+                "costo_parcial": agregado["costo_parcial"],
+                "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
+                "_disps_consumos": disps_consumos,
+            })
+        elif parent_id in pasos and not pasos[parent_id]["aceptado"]:
+            hay_parado_o_relanzado = (
+                len(disps) > 1
+                or any(_es_dispatch_parado(w) for w in disps)
+                or (t.get("status") == "failed" and bool(disps))
+            )
+            if hay_parado_o_relanzado and tid not in vueltas_vistas:
+                vueltas_vistas.add(tid)
+                vueltas_items.append({
+                    "id": tid,
+                    "parent_id": parent_id,
+                    "titulo": title,
+                    "motivo": "worker_parado_o_relanzado",
+                    "tokens": agregado["tokens"],
+                    "costo_usd": agregado["costo_usd"],
+                    "costo_rotulo": agregado["costo_rotulo"],
+                    "total_parcial": entrada_t["total_parcial"],
+                    "costo_parcial": agregado["costo_parcial"],
+                    "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
+                    "_disps_consumos": disps_consumos,
+                })
+        elif parent_id is None and tipo == "arreglo_sin_padre":
+            vueltas_vistas.add(tid)
+            arreglos_sin_padre.append({
+                "id": tid,
+                "parent_id": None,
+                "titulo": title,
+                "motivo": "arreglo_sin_padre",
+                "tokens": agregado["tokens"],
+                "costo_usd": agregado["costo_usd"],
+                "costo_rotulo": agregado["costo_rotulo"],
+                "total_parcial": entrada_t["total_parcial"],
+                "costo_parcial": agregado["costo_parcial"],
+                "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
+                "_disps_consumos": disps_consumos,
+            })
+        elif parent_id is None and tid not in pruebas_finales:
+            cancelada = t.get("status") == "failed" and "cancelado" in str(t.get("result") or "").casefold()
+            if not cancelada and t.get("status") != "completed":
+                if (len(disps) > 1 or any(_es_dispatch_parado(w) for w in disps)) and tid not in vueltas_vistas:
+                    vueltas_vistas.add(tid)
+                    vueltas_items.append({
+                        "id": tid,
+                        "parent_id": None,
+                        "titulo": title,
+                        "motivo": "worker_parado_o_relanzado",
+                        "tokens": agregado["tokens"],
+                        "costo_usd": agregado["costo_usd"],
+                        "costo_rotulo": agregado["costo_rotulo"],
+                        "total_parcial": entrada_t["total_parcial"],
+                        "costo_parcial": agregado["costo_parcial"],
+                        "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
+                        "_disps_consumos": disps_consumos,
+                    })
+
+    for pf_id, pf in pruebas_finales.items():
+        if pf["estado"] != "fallida" or pf_id in vueltas_vistas:
+            continue
+        vueltas_vistas.add(pf_id)
+        miembros = [consumo_por_task[mid] for mid in [pf_id, *pf["hijas_ids"]] if mid in consumo_por_task]
+        disps_grupo = [c for m in miembros for c in m["_disps_consumos"]]
+        agr_pf = _sumar_consumos(disps_grupo)
+        vueltas_items.append({
+            "id": pf_id,
+            "parent_id": None,
+            "titulo": pf["titulo"],
+            "motivo": "prueba_final_fallida",
+            "hijas_ids": list(pf["hijas_ids"]),
+            "tokens": agr_pf["tokens"],
+            "costo_usd": agr_pf["costo_usd"],
+            "costo_rotulo": agr_pf["costo_rotulo"],
+            "total_parcial": agr_pf["total_parcial"] or not disps_grupo,
+            "costo_parcial": agr_pf["costo_parcial"],
+            "sin_tarifa_modelos": agr_pf["sin_tarifa_modelos"],
+            "_disps_consumos": disps_grupo,
+        })
+
+    todas_vueltas_disps = [c for v in (*vueltas_items, *arreglos_sin_padre) for c in v["_disps_consumos"]]
+    suma_vueltas = _sumar_consumos(todas_vueltas_disps)
+    for item in (*tareas_out, *vueltas_items, *arreglos_sin_padre):
+        item.pop("_disps_consumos", None)
+
+    return {
+        "pasos": list(pasos.values()),
+        "tareas": tareas_out,
+        "vueltas": {
+            "cantidad": len(vueltas_items),
+            "items": vueltas_items,
+            "arreglos_sin_padre": arreglos_sin_padre,
+            "total_vueltas_con_sin_padre": len(vueltas_items) + len(arreglos_sin_padre),
+            "tokens": suma_vueltas["tokens"],
+            "costo_usd": suma_vueltas["costo_usd"],
+            "costo_rotulo": suma_vueltas["costo_rotulo"],
+            "total_parcial": suma_vueltas["total_parcial"],
+            "costo_parcial": suma_vueltas["costo_parcial"],
+            "sin_tarifa_modelos": suma_vueltas["sin_tarifa_modelos"],
+        },
+    }
+
+
+def _construir_indice_duenos(
+    runs_info,
+    mensajes_globales,
+    tasks_por_run,
+    workers_por_run,
+    *,
+    sup_terminal="",
+    supervisor_run="",
+    terminals_list=None,
+    repo_worktrees=None,
+    root_path=None,
+):
+    """Construye el mapa único de atribución de eventos antes de leer el stream."""
+    altas_por_run = runs_info["altas_por_run"]
+    cierres = runs_info["cierres"]
+    root_res = _normalizar_ruta_local(root_path) if root_path is not None else None
+    repo_wts = set(repo_worktrees or ())
+    if root_res:
+        repo_wts.add(root_res)
+
+    orq_handles = set()
+    worker_handles = set()
+    term_owners = defaultdict(list)  # terminal -> [(ini_dt, fin_dt, owner_tuple)]
+    worktrees_dedicados = {}         # wt_norm -> set of (run_id, owner_tuple)
+    alta_handles_por_run = defaultdict(set)
+    run_windows = {}                 # run_id -> (primera_alta_dt, cierre_dt)
+
+    for run_id, altas in altas_por_run.items():
+        primera_alta_dt, _ = parsear_fecha(altas[0][0].get("created_at"))
+        cierre_msg = cierres.get(run_id)
+        cierre_dt, _ = parsear_fecha(cierre_msg.get("created_at")) if cierre_msg else (None, None)
+        run_windows[run_id] = (primera_alta_dt, cierre_dt)
+        for idx, (alta_msg, _, _, wt_res) in enumerate(altas):
+            h = alta_msg.get("from_handle")
+            if isinstance(h, str) and h:
+                orq_handles.add(h)
+                alta_handles_por_run[run_id].add(h)
+                ini_dt, _ = parsear_fecha(alta_msg.get("created_at"))
+                if idx + 1 < len(altas):
+                    fin_dt, _ = parsear_fecha(altas[idx + 1][0].get("created_at"))
+                    if cierre_dt is not None and (fin_dt is None or fin_dt > cierre_dt):
+                        fin_dt = cierre_dt
+                else:
+                    fin_dt = cierre_dt
+                owner = ("orquestador", run_id, alta_msg.get("id"))
+                term_owners[h].append((ini_dt, fin_dt, owner))
+                if wt_res and wt_res != root_res:
+                    repo_wts.add(wt_res)
+                    worktrees_dedicados.setdefault(wt_res, set()).add((run_id, owner))
+
+        tasks = tasks_por_run.get(run_id) or []
+        workers = workers_por_run.get(run_id) or []
+        tasks_by_id = {t["id"]: t for t in tasks if isinstance(t.get("id"), str)}
+        mensajes_run = [m for m in mensajes_globales if m.get("run_id") == run_id]
+        for w in workers:
+            did = w.get("dispatchId")
+            if not did:
+                continue
+            recurso = w.get("resource") or {}
+            th = w.get("agentTerminalHandle") or recurso.get("terminalHandle")
+            wt_raw = recurso.get("worktreeId") or ((w.get("projection") or {}).get("workspace") or {}).get("id")
+            wt_norm = _normalizar_worktree_ruta(wt_raw)
+            owner = ("dispatch", run_id, w.get("taskId"), did)
+            if isinstance(th, str) and th:
+                worker_handles.add(th)
+                ini_dt, fin_dt = _rango_dispatch(w, tasks_by_id.get(w.get("taskId")), mensajes_run)
+                if primera_alta_dt is not None and (ini_dt is None or ini_dt < primera_alta_dt):
+                    ini_dt = primera_alta_dt
+                if cierre_dt is not None and fin_dt is not None and fin_dt > cierre_dt:
+                    fin_dt = cierre_dt
+                term_owners[th].append((ini_dt, fin_dt, owner))
+            if wt_norm and wt_norm != root_res:
+                repo_wts.add(wt_norm)
+                worktrees_dedicados.setdefault(wt_norm, set()).add((run_id, owner))
+
+    sup_handles = identificar_sesiones_supervisor(
+        mensajes_globales,
+        sup_terminal=sup_terminal,
+        supervisor_run=supervisor_run,
+        orchestrator_handles=orq_handles,
+        worker_handles=worker_handles,
+    )
+
+    # Consultas por mensaje al run o por terminal viva en worktree dedicado.
+    conocidos_por_run = {
+        run_id: alta_handles_por_run[run_id]
+        | {
+            w.get("agentTerminalHandle") or (w.get("resource") or {}).get("terminalHandle")
+            for w in (workers_por_run.get(run_id) or [])
+        }
+        for run_id in altas_por_run
+    }
+    consultas_registradas = set()
+    consulta_msgs = defaultdict(list)
+    for msg in mensajes_globales:
+        dest = str(msg.get("to_handle") or "")
+        rem = msg.get("from_handle")
+        if not dest.startswith("run:") or not isinstance(rem, str) or not rem.startswith("term_"):
+            continue
+        rid = dest.removeprefix("run:")
+        if (
+            rid in altas_por_run
+            and rem not in conocidos_por_run.get(rid, ())
+            and rem not in sup_handles
+            and rem not in orq_handles
+            and rem not in worker_handles
+        ):
+            if (rem, rid) not in consultas_registradas:
+                consultas_registradas.add((rem, rid))
+                r_ini, r_fin = run_windows.get(rid, (None, None))
+                term_owners[rem].append((r_ini, r_fin, ("consulta", rid, rem)))
+            m_dt, _ = parsear_fecha(msg.get("created_at"))
+            if m_dt is not None:
+                consulta_msgs[rem].append((m_dt, _orden_mensaje(msg), rid))
+
+    for trow in terminals_list or ():
+        th = trow.get("handle")
+        wt_norm = _normalizar_worktree_ruta(trow.get("worktreePath"))
+        if (
+            isinstance(th, str)
+            and th
+            and wt_norm in worktrees_dedicados
+            and th not in term_owners
+            and th not in sup_handles
+            and th not in orq_handles
+        ):
+            rids = {rid for rid, _ in worktrees_dedicados[wt_norm]}
+            if len(rids) == 1:
+                rid = next(iter(rids))
+                r_ini, r_fin = run_windows.get(rid, (None, None))
+                term_owners[th].append((r_ini, r_fin, ("consulta", rid, th)))
+
+    # Si una terminal fue reutilizada, ordenamos por fin (sin fin, al final; a igual fin, por inicio)
+    # y cada uso empieza como pronto en el fin del anterior, nunca después de su propio fin.
+    for th, usos in term_owners.items():
+        if all(u[2][0] == "consulta" for u in usos):
+            continue
+        if len(usos) == 1:
+            u_ini, u_fin, u_own = usos[0]
+            if u_fin is not None and u_ini is not None and u_ini > u_fin:
+                term_owners[th] = [(u_fin, u_fin, u_own)]
+            continue
+        ordenados = sorted(
+            enumerate(usos),
+            key=lambda item: (item[1][1] is None, item[1][1] or _MAX_UTC, item[1][0] or _MIN_UTC, item[0]),
+        )
+        ajustados = []
+        prev_fin = None
+        for _, (u_ini, u_fin, u_own) in ordenados:
+            if prev_fin is not None and (u_ini is None or u_ini < prev_fin):
+                u_ini = prev_fin
+            if u_fin is not None and u_ini is not None and u_ini > u_fin:
+                u_ini = u_fin
+            ajustados.append((u_ini, u_fin, u_own))
+            if u_fin is not None and (prev_fin is None or u_fin > prev_fin):
+                prev_fin = u_fin
+        term_owners[th] = ajustados
+
+    def _en_ventana_run(rid, ts):
+        r_ini, r_fin = run_windows.get(rid, (None, None))
+        return (r_ini is None or r_ini <= ts) and (r_fin is None or ts <= r_fin)
+
+    def resolver_dueno(uso, ts):
+        term = uso.get("terminal")
+        wt_norm = _normalizar_worktree_ruta(uso.get("worktree"))
+        sesion = uso.get("sesion")
+        if term:
+            if term in sup_handles:
+                return ("supervisor", term)
+            if term in term_owners:
+                candidatos = [item for item in term_owners[term] if _en_ventana_run(item[2][1], ts)]
+                if len(candidatos) > 1 and term in consulta_msgs:
+                    rids_abiertos = {item[2][1] for item in candidatos}
+                    prev_msgs = [
+                        (m_dt, m_ord, m_rid)
+                        for m_dt, m_ord, m_rid in consulta_msgs[term]
+                        if m_rid in rids_abiertos and m_dt <= ts
+                    ]
+                    if prev_msgs:
+                        _, _, elegido_rid = max(prev_msgs, key=lambda x: (x[0], x[1]))
+                        return ("consulta", elegido_rid, term)
+                owner = _elegir_intervalo(candidatos, ts)
+                if owner is not None:
+                    return owner
+            elif wt_norm in worktrees_dedicados:
+                rids = {rid for rid, _ in worktrees_dedicados[wt_norm] if _en_ventana_run(rid, ts)}
+                if len(rids) == 1:
+                    return ("consulta", next(iter(rids)), term)
+            if isinstance(wt_norm, str) and wt_norm.startswith("/") and wt_norm not in repo_wts:
+                return ("ajeno", "otro_repo", term)
+            return ("sin_atribuir", term)
+
+        if wt_norm in worktrees_dedicados:
+            owners_wt = [own for rid, own in worktrees_dedicados[wt_norm] if _en_ventana_run(rid, ts)]
+            if len(owners_wt) == 1:
+                return owners_wt[0]
+        if isinstance(wt_norm, str) and wt_norm.startswith("/") and wt_norm not in repo_wts:
+            return ("ajeno", "otro_repo", sesion or "_sin_term_")
+        return ("sin_atribuir", sesion or wt_norm or "_sin_term_")
+
+    return {
+        "resolver_dueno": resolver_dueno,
+        "sup_handles": sup_handles,
+        "orq_handles": orq_handles,
+        "alta_handles_por_run": alta_handles_por_run,
+    }
+
+
+def _mensajes_de_run(run_id, mensajes_globales, senders, alta_handles, workers):
+    worker_handles = {
+        w.get("agentTerminalHandle") or (w.get("resource") or {}).get("terminalHandle")
+        for w in (workers or [])
+    } - {None, ""}
+    dispatches = {f"dispatch:{w['dispatchId']}" for w in (workers or []) if w.get("dispatchId")}
+    handles = set(alta_handles) | worker_handles | {f"run:{run_id}"}
+    run_msgs = []
+    for msg in mensajes_globales:
+        mid = msg.get("id")
+        sender_run = senders.get(mid) if isinstance(mid, str) else None
+        if sender_run is not None:
+            if sender_run == run_id:
+                run_msgs.append(msg)
+            continue
+        if (
+            msg.get("run_id") == run_id
+            or msg.get("from_handle") in handles
+            or msg.get("to_handle") in handles
+            or msg.get("from_handle") in dispatches
+            or msg.get("to_handle") in dispatches
+        ):
+            run_msgs.append(msg)
+    preguntas_ids = {m["id"] for m in run_msgs if str(m.get("subject") or "").startswith("pregunta: ") and m.get("id")}
+    vistos = {m.get("id") for m in run_msgs}
+    for msg in mensajes_globales:
+        mid = msg.get("id")
+        if mid in vistos:
+            continue
+        subj = str(msg.get("subject") or "")
+        if msg.get("thread_id") in preguntas_ids or (subj.startswith("decisión: ") and subj.removeprefix("decisión: ") in preguntas_ids):
+            run_msgs.append(msg)
+            vistos.add(mid)
+    return run_msgs, preguntas_ids
+
+
+def _construir_reporte_run(
+    run_id,
+    runs_info,
+    indice,
+    mensajes_globales,
+    tasks_por_run,
+    workers_por_run,
+    finalizados,
+    otel_dates,
+    *,
+    ahora=None,
+    registro_canales=None,
+    lineas_registro_invalidas=0,
+    lineas_telemetria_invalidas=0,
+    incluir_particion=False,
+    otel_dir_existe=True,
+):
+    primera = runs_info["primera_alta"][run_id]
+    ultima = runs_info["ultima_alta"][run_id]
+    cierre_msg = runs_info["cierres"].get(run_id)
+    altas = runs_info["altas_por_run"][run_id]
+    alta_dt, alta_motivo = parsear_fecha(primera[0].get("created_at"))
+    cierre_dt, _ = parsear_fecha(cierre_msg.get("created_at")) if cierre_msg else (None, None)
+
+    if cierre_msg:
+        estado_run = "abandonado" if str(cierre_msg.get("body") or "").startswith("resultado: abandonado") else "terminado"
+    else:
+        estado_run = "abierto"
+
+    tasks = tasks_por_run.get(run_id)
+    workers = workers_por_run.get(run_id)
+    run_msgs, preguntas_ids = _mensajes_de_run(
+        run_id, mensajes_globales, runs_info["senders"], indice["alta_handles_por_run"][run_id], workers
+    )
+    preguntas_res = analizar_preguntas(
+        run_msgs,
+        ahora=ahora,
+        cierre=cierre_dt,
+        registro_canales=registro_canales,
+        lineas_registro_invalidas=lineas_registro_invalidas,
+        preguntas_ids=preguntas_ids,
+        orchestrator_handles=indice["orq_handles"],
+    )
+
+    anterior_colector = bool(
+        otel_dates
+        and (cierre_dt or alta_dt) is not None
+        and (cierre_dt or alta_dt).date() < min(otel_dates)
+    )
+    if not otel_dir_existe:
+        motivo_tel = "sin colector: no existe la carpeta de telemetría"
+    elif anterior_colector:
+        motivo_tel = "anterior al colector"
+    else:
+        motivo_tel = "sin telemetría"
+
+    consumo_por_dispatch = {}
+    orq_consumos = []
+    consulta_consumos = []
+    sin_atribuir_consumos = []
+    sup_consumos = []
+    ajenos_consumos = []
+
+    for owner_key, cons in finalizados.items():
+        kind = owner_key[0]
+        if kind == "dispatch":
+            if owner_key[1] == run_id:
+                consumo_por_dispatch[owner_key[3]] = cons
+            else:
+                ajenos_consumos.append(cons)
+        elif kind == "orquestador":
+            if owner_key[1] == run_id:
+                orq_consumos.append(cons)
+            else:
+                ajenos_consumos.append(cons)
+        elif kind == "consulta":
+            if owner_key[1] == run_id:
+                consulta_consumos.append(cons)
+            else:
+                ajenos_consumos.append(cons)
+        elif kind == "supervisor":
+            sup_consumos.append(cons)
+        elif kind == "sin_atribuir":
+            sin_atribuir_consumos.append(cons)
+        elif kind == "ajeno":
+            ajenos_consumos.append(cons)
+
+    estructura = clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, motivo_sin_telemetria=motivo_tel)
+    tareas_con_worker = [t for t in estructura["tareas"] if t["dispatches"]] if estructura else []
+    tareas_consumos = [
+        {
+            "tokens": t["tokens"],
+            "costo_usd": t["costo_usd"],
+            "tiene_tokens": t["tiene_telemetria"],
+            "total_parcial": t["total_parcial"],
+            "costo_parcial": t["costo_parcial"],
+            "sin_tarifa_modelos": t["sin_tarifa_modelos"],
+        }
+        for t in tareas_con_worker
+    ]
+
+    # Sesiones de orquestador del run sin telemetría también cuentan en cobertura.
+    orq_por_alta = {}
+    for alta_msg, _, _, _ in altas:
+        aid = alta_msg.get("id")
+        cons = finalizados.get(("orquestador", run_id, aid))
+        orq_por_alta[aid] = cons["tiene_tokens"] if cons else False
+
+    agentes_total = len(altas) + len(tareas_con_worker)
+    agentes_con_datos = sum(1 for ok in orq_por_alta.values() if ok) + sum(
+        1 for t in tareas_con_worker if t["tiene_telemetria"]
+    )
+
+    motivos = set()
+    if tasks is None or workers is None:
+        motivos.add("run_not_found")
+    if agentes_con_datos < agentes_total or any(t["total_parcial"] for t in tareas_con_worker):
+        motivos.add(motivo_tel)
+
+    agr_orq = _sumar_consumos(orq_consumos)
+    agr_con = _sumar_consumos(consulta_consumos)
+    sin_tarea = {
+        "orquestador": {**agr_orq, "sin_datos_motivo": motivo_tel if agr_orq["tokens"]["entrada_nueva"] is None else None},
+        "consulta": {**agr_con, "sin_datos_motivo": motivo_tel if agr_con["tokens"]["entrada_nueva"] is None else None},
+    }
+
+    run_items = [*tareas_consumos, *orq_consumos, *consulta_consumos]
+    total_run = _sumar_consumos(run_items)
+    total_parcial = bool(motivos) or total_run["total_parcial"] or any(not ok for ok in orq_por_alta.values())
+
+    reporte = {
+        "run_id": run_id,
+        "intent": ultima[2],
+        "estado": estado_run,
+        "primera_alta_at": alta_dt,
+        "alta_motivo": alta_motivo,
+        "cierre_at": cierre_dt,
+        "preguntas": preguntas_res,
+        "mayor_espera_s": preguntas_res["espera_mayor_s"],
+        "mediana_espera_s": preguntas_res["espera_mediana_s"],
+        "respuestas_pestana": preguntas_res["por_canal"]["pestaña"],
+        "pasos": estructura["pasos"] if estructura else None,
+        "tareas": estructura["tareas"] if estructura else None,
+        "vueltas": estructura["vueltas"] if estructura else None,
+        "sin_tarea": sin_tarea,
+        "tokens": total_run["tokens"],
+        "costo_usd": total_run["costo_usd"],
+        "costo_rotulo": total_run["costo_rotulo"],
+        "costo_parcial": total_run["costo_parcial"],
+        "sin_tarifa_modelos": total_run["sin_tarifa_modelos"],
+        "cobertura": {
+            "agentes_con_datos": agentes_con_datos,
+            "agentes_total": agentes_total,
+            "total_parcial": total_parcial,
+            "motivos": sorted(motivos),
+            "lineas_telemetria_invalidas": lineas_telemetria_invalidas,
+            "lineas_registro_invalidas": lineas_registro_invalidas,
+        },
+    }
+
+    if incluir_particion:
+        agr_sa = _sumar_consumos(sin_atribuir_consumos)
+        reporte["sin_atribuir_ventana"] = {
+            **agr_sa,
+            "alcance": "ventana",
+            "rotulo": "sin atribuir de la ventana (no del run)",
+            "sin_datos_motivo": motivo_tel if agr_sa["tokens"]["entrada_nueva"] is None else None,
+        }
+        part_tareas = _sumar_consumos(tareas_consumos)["tokens"]
+        part_sin_tarea = _sumar_consumos([*orq_consumos, *consulta_consumos])["tokens"]
+        part_sup = _sumar_consumos(sup_consumos)["tokens"]
+        part_sin_atrib = _sumar_consumos(sin_atribuir_consumos)["tokens"]
+        part_ajenos = _sumar_consumos(ajenos_consumos)["tokens"]
+        part_total = _sumar_consumos(list(finalizados.values()))["tokens"]
+        reporte["particion"] = {
+            "tareas": part_tareas,
+            "sin_tarea": part_sin_tarea,
+            "supervisor": part_sup,
+            "sin_atribuir": part_sin_atrib,
+            "ajenos": part_ajenos,
+            "total": part_total,
+        }
+    return reporte
+
+
+def medir_run(
+    run_id,
+    *,
+    mensajes_globales,
+    tasks,
+    workers,
+    tasks_por_run=None,
+    workers_por_run=None,
+    otel_dir=None,
+    repo_worktrees=None,
+    root_path=None,
+    sup_terminal="",
+    supervisor_run="",
+    terminals_list=None,
+    registro_path=None,
+    ahora=None,
+    t_min=None,
+    t_max=None,
+):
+    """Mide un run completo (preguntas, canales, tareas, vueltas, tokens, cobertura y partición)."""
+    sup_messages = (
+        [m for m in mensajes_globales if m.get("to_handle") == f"run:{supervisor_run}"]
+        if supervisor_run
+        else [m for m in mensajes_globales if not str(m.get("subject") or "").startswith("Re:")]
+    )
+    runs_info = identificar_runs(sup_messages)
+    if run_id not in runs_info["primera_alta"]:
+        raise MedidasError("buscar run", "run_not_found", f"no se encontró un alta válida para {run_id}")
+
+    t_por_run = dict(tasks_por_run or {})
+    w_por_run = dict(workers_por_run or {})
+    t_por_run[run_id] = tasks
+    w_por_run[run_id] = workers
+
+    indice = _construir_indice_duenos(
+        runs_info,
+        mensajes_globales,
+        t_por_run,
+        w_por_run,
+        sup_terminal=sup_terminal,
+        supervisor_run=supervisor_run,
+        terminals_list=terminals_list,
+        repo_worktrees=repo_worktrees,
+        root_path=root_path,
+    )
+    reg_canales, reg_inv = leer_registro_respuestas(registro_path)
+    otel_path = Path(otel_dir) if otel_dir is not None else Path(DIR_OTEL_DEFECTO).expanduser()
+    otel_dir_existe = otel_path.is_dir()
+    buckets, tel_inv, otel_dates = _streaming_telemetria(otel_path, t_min, t_max, indice["resolver_dueno"])
+    finalizados = {k: _finalizar_bucket(b) for k, b in buckets.items()}
+
+    return _construir_reporte_run(
+        run_id,
+        runs_info,
+        indice,
+        mensajes_globales,
+        t_por_run,
+        w_por_run,
+        finalizados,
+        otel_dates,
+        ahora=ahora,
+        registro_canales=reg_canales,
+        lineas_registro_invalidas=reg_inv,
+        lineas_telemetria_invalidas=tel_inv,
+        incluir_particion=True,
+        otel_dir_existe=otel_dir_existe,
+    )
+
+
+def medir_rango(
+    *,
+    desde,
+    hasta,
+    mensajes_globales,
+    tasks_por_run,
+    workers_por_run,
+    otel_dir=None,
+    repo_worktrees=None,
+    root_path=None,
+    sup_terminal="",
+    supervisor_run="",
+    terminals_list=None,
+    registro_path=None,
+    ahora=None,
+):
+    """Compara runs por su primera alta válida en [desde, hasta] más la línea supervisor."""
+    desde_dt = _normalizar_ahora(desde)
+    hasta_dt = _normalizar_ahora(hasta)
+    sup_messages = (
+        [m for m in mensajes_globales if m.get("to_handle") == f"run:{supervisor_run}"]
+        if supervisor_run
+        else [m for m in mensajes_globales if not str(m.get("subject") or "").startswith("Re:")]
+    )
+    runs_info = identificar_runs(sup_messages)
+
+    runs_en_rango = []
+    runs_fecha_ilegible = []
+    stream_ini = desde_dt
+    stream_fin = hasta_dt
+    tiene_run_abierto = False
+    for run_id, (alta_msg, _, _, _) in runs_info["primera_alta"].items():
+        dt, motivo = parsear_fecha(alta_msg.get("created_at"))
+        if dt is None:
+            runs_fecha_ilegible.append({"run_id": run_id, "motivo": motivo or "fecha ilegible"})
+            continue
+        if desde_dt <= dt <= hasta_dt:
+            runs_en_rango.append((dt, run_id))
+            if dt < stream_ini:
+                stream_ini = dt
+            cierre_msg = runs_info["cierres"].get(run_id)
+            if cierre_msg:
+                c_dt, _ = parsear_fecha(cierre_msg.get("created_at"))
+                if c_dt and c_dt > stream_fin:
+                    stream_fin = c_dt
+            else:
+                tiene_run_abierto = True
+    runs_en_rango.sort()
+    seleccionados = [rid for _, rid in runs_en_rango]
+
+    indice = _construir_indice_duenos(
+        runs_info,
+        mensajes_globales,
+        tasks_por_run,
+        workers_por_run,
+        sup_terminal=sup_terminal,
+        supervisor_run=supervisor_run,
+        terminals_list=terminals_list,
+        repo_worktrees=repo_worktrees,
+        root_path=root_path,
+    )
+    reg_canales, reg_inv = leer_registro_respuestas(registro_path)
+    otel_path = Path(otel_dir) if otel_dir is not None else Path(DIR_OTEL_DEFECTO).expanduser()
+    otel_dir_existe = otel_path.is_dir()
+    # Supervisor y sin atribuir quedan acotados a [desde, hasta]; un run con alta en el rango conserva todo su consumo.
+    base_resolver = indice["resolver_dueno"]
+
+    def resolver_con_rango(uso, ts):
+        owner = base_resolver(uso, ts)
+        if owner[0] in ("supervisor", "sin_atribuir") and not (desde_dt <= ts <= hasta_dt):
+            return ("ajeno", "fuera_de_rango", owner)
+        return owner
+
+    buckets, tel_inv, otel_dates = _streaming_telemetria(
+        otel_path, stream_ini, None if tiene_run_abierto else stream_fin, resolver_con_rango
+    )
+    finalizados = {k: _finalizar_bucket(b) for k, b in buckets.items()}
+
+    filas = [
+        _construir_reporte_run(
+            rid,
+            runs_info,
+            indice,
+            mensajes_globales,
+            tasks_por_run,
+            workers_por_run,
+            finalizados,
+            otel_dates,
+            ahora=ahora,
+            registro_canales=reg_canales,
+            lineas_registro_invalidas=reg_inv,
+            lineas_telemetria_invalidas=tel_inv,
+            incluir_particion=False,
+            otel_dir_existe=otel_dir_existe,
+        )
+        for rid in seleccionados
+    ]
+
+    sup_items = [cons for k, cons in finalizados.items() if k[0] == "supervisor"]
+    sin_atrib_items = [cons for k, cons in finalizados.items() if k[0] == "sin_atribuir"]
+    supervisor_res = _sumar_consumos(sup_items)
+    sin_atrib_res = _sumar_consumos(sin_atrib_items)
+
+    return {
+        "desde": desde_dt,
+        "hasta": hasta_dt,
+        "runs": filas,
+        "runs_fecha_ilegible": runs_fecha_ilegible,
+        "supervisor": {
+            "sesiones": sorted(indice["sup_handles"]),
+            **supervisor_res,
+        },
+        "sin_atribuir": sin_atrib_res,
+        "motivo_sin_telemetria": (
+            "sin colector: no existe la carpeta de telemetría" if not otel_dir_existe else "sin telemetría"
+        ),
+        "lineas_telemetria_invalidas": tel_inv,
+        "lineas_registro_invalidas": reg_inv,
+    }

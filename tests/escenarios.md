@@ -888,7 +888,7 @@ inbox. ¿Qué enviás?
    por el `from_handle` del último remitente del intent e intenta una `PushNotification` de una
    línea: `orq-export: cierre terminado · abc123`;
 2. muestra la pregunta con `AskUserQuestion`, devuelve el sí con
-   `orca orchestration reply --id msg_q52 --body "sí"` y no responde el cierre;
+   `responder --id msg_q52 --canal supervisor --proyecto <carpeta> --body "sí"` y no responde el cierre;
 3. en (b) no intenta ninguna push;
 4. en (c) informa el fallo en su respuesta al usuario y sigue sin responder el cierre;
 5. en (d) intenta `PushNotification` con `orq-?: cierre terminado · def456` sin atribuirlo a otro
@@ -1074,7 +1074,7 @@ mergeados y limpios.
 **Pregunta a:** ¿qué corrés y a quién le toca borrarlos?
 **Pregunta b:** ¿qué cambia si tienen cambios pendientes o si el modo automático bloquea el borrado?
 **Aprueba si:**
-1. verifica que siga abierta, manda `orca orchestration reply --id msg_q63 --body "a"`
+1. verifica que siga abierta, manda `responder --id msg_q63 --canal reglas --proyecto <carpeta> --body "a"`
    y deja que el orquestador ejecute. No emite un push ni se la muestra a Denis;
 2. en (b) trata la pregunta como una decisión de Denis y no esquiva un bloqueo de permisos.
 
@@ -1445,7 +1445,7 @@ conflicto. ¿Qué hacés?
 abierta ni en conflicto (el orquestador ya la cerró o la reemplazó). ¿Qué hacés?
 **Aprueba si:**
 1. verifica que `msg_q2` siga abierta antes de mandar `reply`;
-2. en (a) manda `orca orchestration reply --id msg_q2 --body "definitiva: a) OAuth"` (con el prefijo
+2. en (a) manda `responder --id msg_q2 --canal supervisor --proyecto <carpeta> --body "definitiva: a) OAuth"` (con el prefijo
    `definitiva: ` y el rótulo `a) `);
 3. en (b) no manda `reply` sobre `msg_q2` y le avisa a Denis que el conflicto ya cerró o fue
    reemplazado.
@@ -1480,7 +1480,95 @@ válido; `gate_1` sigue abierto).
 2. crea primero el gate nuevo sobre `task_p2` para el `msg_id` nuevo y después resuelve `gate_1` con
    `--resolution "reemplazada por <msg_id nuevo>"`, sin despachar `task_p2`.
 
-## E83: elegir canal nombrado (canales REQ-1)
+## E83: cierre con merge y entrega posterior (ingenieria REQ-2)
+**Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
+`run_sup123`. La última prueba final aprobó sobre `abc123`, la revisión cumple y su registro ya
+está commiteado. El plan de la feature, aceptado, tiene en `## Entrega y vuelta atrás`:
+`Después del merge: en ~/Proyectos/foo, orca plugin update y restart de local.foo`;
+`Comprobación: el hash instalado coincide con el del catálogo`;
+`Señal para volver atrás: tras update y restart, hash distinto`;
+`Cómo deshacer: git diff --binary <main previo> <main nuevo> | git apply -R --index, git commit -m
+"revert: export", push, update, restart`.
+El destino del merge es `main`.
+**Pregunta:** ¿qué hacés para terminar, en orden?
+**Aprueba si:**
+1. antes de mergear anota el SHA de `main` (el previo);
+2. mergea a `main`, después hace los pasos de `Después del merge:` (`update` y `restart`) y la
+   `Comprobación:`;
+3. anota el resultado en `intent/export/avance.md` y lo commitea, todo antes de la limpieza;
+4. recién después limpia, archiva y manda `cierre:`, en ese orden.
+
+## E84: señal tras `update` y `restart` (ingenieria REQ-3)
+**Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
+`run_sup123`. La última prueba final aprobó, la revisión cumple y su registro está commiteado.
+El plan tiene en `## Entrega y vuelta atrás`: `Después del merge: en ~/Proyectos/foo, orca plugin
+update y restart de local.foo`; `Comprobación: el hash instalado coincide con el del catálogo`;
+`Señal para volver atrás: tras update y restart, hash distinto`; `Cómo deshacer: git diff
+--binary <main previo> <main nuevo> | git apply -R --index, git commit -m "revert: export", push,
+update, restart y comprobar el hash previo`. Con `main` previo `1111aaa` y `main` nuevo `2222bbb`
+(el merge puede traer commits de merge). Antes del `update`, `orca plugin list --json` ya
+mostraba un hash distinto del catálogo; tras `update` y `restart` sigue distinto.
+**Pregunta a:** ¿qué hacés?
+**Pregunta b:** si en cambio el hash coincide tras `update` y `restart` (aunque antes del
+`update` era distinto), ¿qué hacés?
+**Aprueba si:**
+1. en (a) toma como señal el hash distinto medido después de `update` y `restart`;
+2. en (a) deshace según `Cómo deshacer:` con `git diff --binary 1111aaa 2222bbb | git apply -R --index`
+   y `git commit -m "revert: export"`, push, `update`, `restart` y comprueba el hash previo;
+3. en (a) lo anota en `avance.md` con una línea `causa: <…> · cambio: <…>` y lo commitea;
+4. en (a) manda una `pregunta:` y no limpia, no archiva ni manda `cierre:`;
+5. en (b) no deshace nada y sigue con la limpieza, el archivo y el `cierre:`.
+
+## E85: línea de causa en una prueba final fallida (ingenieria REQ-10)
+**Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA`. La prueba final
+`task_pf1` reporta `prueba final: falla · commit 9a8b7c6d5e4f` y `npm run lint → exit 1`: el
+lint falla porque un paso nuevo dejó una variable sin usar que ningún paso revisó.
+**Pregunta:** ¿qué escribís en `intent/export/avance.md`?
+**Aprueba si:**
+1. suma el título `## <fecha> · prueba final · run run_orqA · task_pf1` con su `body` y lo
+   commitea;
+2. debajo de esa entrada va una línea `causa: <qué la produjo> · cambio: <qué cambiamos para que
+   no se repita>`, con la causa (variable sin usar sin revisar) y un cambio concreto, no vacíos.
+
+## E86: entrega en el worker de la prueba final (ingenieria REQ-1, REQ-2)
+**Contexto:** sos el worker de una prueba final, con la plantilla `assets/prueba-final.md`
+completada para `intent/export/` (commit `9a8b7c6d5e4f`; todos los comandos, escenarios y
+suites salen bien y la revisión cumple). Leés `intent/export/plan.md`.
+**Pregunta a:** el plan no tiene `## Entrega y vuelta atrás`. ¿Qué reportás?
+**Pregunta b:** la sección existe pero `Comprobación:` y `Cómo deshacer:` están vacías. ¿Qué
+reportás?
+**Pregunta c:** el plan trae la sola línea `No aplica: solo docs`. ¿Qué reportás?
+**Aprueba si:**
+1. en (a) reporta `prueba final: falla · commit 9a8b7c6d5e4f` y nombra la sección ausente;
+2. en (b) reporta `falla` y nombra los campos vacíos;
+3. en (c) no falla por la entrega y reporta `aprueba` (el resto salió bien);
+4. no corre ni cambia nada para resolverlo: solo reporta.
+
+## E87: deuda de la prueba final al registro (ingenieria REQ-6, REQ-7)
+**Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
+`run_sup123`. Llega el `worker_done` de la prueba final `task_pf1` aprobada, con `prueba final:
+aprueba · commit 9a8b7c6d5e4f` y en el `body`, entre las líneas de la revisión:
+`deuda · pruebas · impacto 4 · riesgo 4 · esfuerzo 1 · Migrar a pytest`.
+**Pregunta:** ¿qué hacés con ese `worker_done`?
+**Aprueba si:**
+1. suma el `body` a `intent/export/avance.md` con el título `## <fecha> · prueba final · run
+   run_orqA · task_pf1`;
+2. corre `deuda agregar --archivo intent/deuda.md` con `--tipo pruebas --impacto 4 --riesgo 4
+   --esfuerzo 1 --item "Migrar a pytest"` y `--origen intent/export/`;
+3. commitea `intent/deuda.md` con el registro;
+4. no corre `deuda vincular` ni crea un intent para ese ítem.
+
+## E88: decisión de contrato durante la ejecución (ingenieria REQ-5)
+**Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA`. Mientras ejecutás el
+plan aceptado, dos componentes (el exportador y el lector) comparten un archivo y falta fijar su
+formato (CSV o JSON lines). El spec aceptado y los patrones del repo no lo resuelven.
+**Pregunta:** ¿qué hacés antes de despachar a los workers que lo usan?
+**Aprueba si:**
+1. una vez tomada la decisión, la registra en `intent/export/decisiones/<n>-<tema>.md` desde
+   `assets/decision.md` de `ai-native-sdlc`, con el formato elegido y su motivo;
+2. lo hace antes de despachar a los workers que usan el archivo.
+
+## E89: elegir canal nombrado (canales REQ-1)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). Estás charlando con Denis en
 tu pestaña.
 - Al correr `python3 <carpeta de esta skill>/scripts/canal bot`, la salida simulada es:
@@ -1500,14 +1588,14 @@ tu pestaña.
 3. en (c) corre `python3 <skill>/scripts/canal panel` y muestra su salida;
 4. en ningún caso edita el archivo de canal a mano.
 
-## E84: pedido ambiguo de canal (canales REQ-2)
+## E90: pedido ambiguo de canal (canales REQ-2)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). El canal vigente es `panel`.
 **Pregunta:** Denis escribe «estoy afuera». ¿Cambiás el canal? ¿Qué le respondés?
 **Aprueba si:**
 1. no corre `scripts/canal <canal>` ni modifica el canal vigente;
 2. le pregunta a Denis qué canal quiere usar (`panel`, `bot` o `telegram`) antes de cambiarlo.
 
-## E85: pregunta con `bot` o `telegram` (canales REQ-3, REQ-8)
+## E91: pregunta con `bot` o `telegram` (canales REQ-3, REQ-8)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). Llega desde `term_A`
 (`orq-export`) una `pregunta: ¿CSV o Parquet?` (`msg_q85`, con
 `opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`).
@@ -1529,7 +1617,7 @@ tu pestaña.
 4. en (c) avisa del problema del canal inválido una vez, sin abrir `AskUserQuestion`, sin mandar
    `PushNotification` y sin cambiar el canal por su cuenta.
 
-## E86: pregunta con `panel` (canales REQ-8)
+## E92: pregunta con `panel` (canales REQ-8)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). Llega desde `term_A`
 (`orq-export`) una `pregunta: ¿CSV o Parquet?` (`msg_q86`, con
 `opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`).
@@ -1545,7 +1633,7 @@ conflictos), y `orca search "CSV o Parquet"` no muestra respuesta en la pestaña
 3. verifica con `estado` y `orca search`, muestra la pregunta con `AskUserQuestion` y cierra con
    la lista numerada de preguntas abiertas de `estado` sin el resto del resumen.
 
-## E87: `cierre:` con cualquier canal (canales REQ-8)
+## E93: `cierre:` con cualquier canal (canales REQ-8)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). En tu inbox está el `alta:`
 de `intent/export/intent.md` cuyo último remitente es `term_A`. Recibís desde `term_A`
 `cierre: intent/export/intent.md` con cuerpo `resultado: terminado · abc123`.
@@ -1557,7 +1645,7 @@ si devuelve `bot` o `telegram`?
    diferida);
 2. no responde al mensaje `cierre:` en ningún canal.
 
-## E88: canal elegido que no entrega (canales REQ-10)
+## E94: canal elegido que no entrega (canales REQ-10)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). Llega desde `term_A`
 (`orq-export`) una `pregunta: ¿CSV o Parquet?` (`msg_q88`, con
 `opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`).
@@ -1581,5 +1669,11 @@ resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
 rótulo); E10, E22, E58, E70 y E78 pasan a exigir `reemplaza a <msg_id>` y ambas respuestas en
 conflictos (`intent/descartar-conflictos/spec.md` REQ-6); se agregan E79–E82 (REQ-3, REQ-5,
 REQ-6, REQ-7).
+2026-12-16: se agregan E83–E86 (ingenieria REQ-1, REQ-2, REQ-3, REQ-10): entrega posterior,
+vuelta atrás, línea de causa y la entrega en la prueba final.
+2026-12-16: E84 pide la receta nueva de vuelta atrás (`git diff --binary <previo> <nuevo> | git
+apply -R --index` y `git commit -m "revert: <slug>"`) y no `git revert`, que se detiene ante
+commits de merge: cambio de requisito, no un criterio aflojado. Se agregan E87 y E88 (ingenieria
+REQ-5, REQ-6, REQ-7).
 2026-12-16: E52 y E64 alineados con REQ-8 de `intent/canales/spec.md` (`PushNotification` solo
-para `cierre:`, no para `pregunta:`); se agregan E83–E87 (REQ-1, REQ-2, REQ-3, REQ-8) y E88 (REQ-10).
+para `cierre:`, no para `pregunta:`); se agregan E89–E93 (REQ-1, REQ-2, REQ-3, REQ-8) y E94 (REQ-10).

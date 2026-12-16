@@ -236,6 +236,68 @@ class EstadoTest(unittest.TestCase):
         screens = [call[3] for call in calls if call[:2] == ["terminal", "read"]]
         self.assertEqual(screens, ["term_closed", "term_new"] * 2)
 
+    def write_debt(self, *rows):
+        header = ["# Deuda técnica", "",
+                  "| Prioridad | Ítem | Tipo | Impacto | Riesgo | Esfuerzo | Origen | Intent |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+        (self.repo / "intent").mkdir(exist_ok=True)
+        (self.repo / "intent/deuda.md").write_text("\n".join([*header, *rows, ""]), encoding="utf-8")
+
+    def test_debt_counts_open_and_top_three(self):
+        self.write_debt(
+            "| 40 | Migrar a pytest | pruebas | 4 | 4 | 1 | intent/a/ | — |",
+            "| 30 | Quitar copia | código | 3 | 3 | 1 | intent/b/ | intent/b/intent.md |",
+            "| 24 | Actualizar deps | dependencias | 4 | 4 | 3 | intent/c/ | — |",
+            "| 18 | Documentar alta | documentación | 3 | 3 | 3 | intent/d/ | — |",
+            "| 10 | Limpiar logs | código | 1 | 1 | 1 | intent/e/ | — |",
+        )
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual(json.loads(output.stdout)["debt"], dict(open=4, invalid=[], top=[
+            dict(priority=40, item="Migrar a pytest", origin="intent/a/"),
+            dict(priority=24, item="Actualizar deps", origin="intent/c/"),
+            dict(priority=18, item="Documentar alta", origin="intent/d/"),
+        ]))
+        self.assertIn("## Deuda técnica\n- 4 ítems sin intent\n"
+                      "- 40 · Migrar a pytest · intent/a/\n"
+                      "- 24 · Actualizar deps · intent/c/\n"
+                      "- 18 · Documentar alta · intent/d/", self.estado().stdout)
+
+    def test_debt_missing_file_no_section(self):
+        output = self.estado()
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertNotIn("Deuda técnica", output.stdout)
+        self.assertIsNone(json.loads(self.estado("--json").stdout)["debt"])
+
+    def test_debt_invalid_row_degrades(self):
+        self.write_debt(
+            "| 40 | Migrar a pytest | pruebas | 4 | 4 | 1 | intent/a/ | — |",
+            "| mucho | Fila rota | código | 1 | 1 | 1 | intent/b/ | — |",
+        )
+        output = self.estado()
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertIn("- fila 6 de intent/deuda.md ilegible", output.stdout)
+        self.assertIn("- 1 ítems sin intent", output.stdout)
+        self.assertIn('"outcome":"degraded"', output.stderr)
+
+    def test_debt_latin1_file_degrades_without_failing(self):
+        (self.repo / "intent").mkdir(exist_ok=True)
+        (self.repo / "intent/deuda.md").write_bytes("| Ítem |\n".encode("latin-1"))
+        output = self.estado()
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertIn("intent/deuda.md ilegible", output.stdout)
+        event = json.loads(output.stderr)
+        self.assertEqual((event["outcome"], event["debt_code"]), ("degraded", "unreadable_debt_file"))
+
+    def test_debt_event_keeps_unreadable_notice_and_debt_rows(self):
+        self.write_debt("| mucho | Fila rota | código | 1 | 1 | 1 | intent/b/ | — |")
+        self.env["FIXTURE_FAIL"] = "terminal read"
+        output = self.estado()
+        event = json.loads(output.stderr)
+        self.assertEqual((event["operation"], event["code"]), ("orca terminal read", "unreadable_notice"))
+        self.assertEqual(event["invalid_debt_rows"], [5])
+        self.assertEqual(event["debt_code"], "invalid_debt_row")
+
     def test_text_report(self):
         output = self.estado()
         self.assertEqual(output.returncode, 0, output.stderr)

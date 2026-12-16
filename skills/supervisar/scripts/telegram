@@ -735,6 +735,7 @@ def responder(update, mapa, lecturas, telegram, orca, *, canal_path=None, canal_
     operation = "orca orchestration reply"
     entry.update(state="sent", sent_reads=0)
     try:
+        # El bot no tiene terminal: responde como run:<supervisor>. medidas reconoce el canal Telegram por ese --from.
         ejecutar([orca, "orchestration", "reply", "--id", msg_id, "--from", f"run:{fresca.run}",
                   "--body-file", "-", "--json"], operation, cuerpo=cuerpo)
     except ErrorLectura as error:

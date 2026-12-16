@@ -187,7 +187,8 @@ class GenAITest(unittest.TestCase):
                 "worktree": "wt_1",
                 "modelo": "claude-opus-5-5",
                 "tokens_entrada": 1210,
-                "tokens_cache": None,
+                # Paso 1 (F2): genai.uso ahora informa cache_read_tokens de Claude (antes devolvía None).
+                "tokens_cache": 1000,
                 "tokens_salida": 55,
                 "costo_usd": 0.045,
                 "latencia_ms": 800.0,
@@ -228,6 +229,43 @@ class GenAITest(unittest.TestCase):
         self.assertIsNone(uso_met["tokens_entrada"])
         self.assertEqual(uso_met["tokens_salida"], 77)
         self.assertIsNone(uso_met["costo_usd"])
+
+        metrica_cache = {
+            "senal": "metrics",
+            "servicio": "claude-code",
+            "recurso": {},
+            "nombre": "claude_code.token.usage",
+            "atributos": {"session.id": "s1", "model": "claude-sonnet-5", "type": "cacheRead"},
+            "valor": 600,
+        }
+        uso_cache = genai.uso(metrica_cache)
+        self.assertEqual(uso_cache["tokens_entrada"], 600)
+        self.assertEqual(uso_cache["tokens_cache"], 600)
+
+        sin_cache = {
+            "senal": "logs",
+            "servicio": "claude-code",
+            "recurso": {},
+            "nombre": "claude_code.api_request",
+            "atributos": {"session.id": "s1", "model": "claude-sonnet-5", "input_tokens": 50, "output_tokens": 10},
+            "valor": None,
+        }
+        self.assertIsNone(genai.uso(sin_cache)["tokens_cache"])
+
+        semconv_cache = {
+            "senal": "traces",
+            "servicio": "custom",
+            "recurso": {},
+            "nombre": "chat",
+            "atributos": {
+                genai.GEN_AI_PROVIDER_NAME: genai.PROVEEDOR_ANTHROPIC,
+                genai.GEN_AI_USAGE_INPUT_TOKENS: 500,
+                genai.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS: 350,
+                genai.GEN_AI_USAGE_OUTPUT_TOKENS: 40,
+            },
+            "valor": None,
+        }
+        self.assertEqual(genai.uso(semconv_cache)["tokens_cache"], 350)
 
     def test_uso_codex_y_faltantes_none_nunca_cero(self):
         sse = {
@@ -317,6 +355,36 @@ class GenAITest(unittest.TestCase):
             contenido = path.read_text(encoding="utf-8")
             for literal in prohibidos:
                 self.assertNotIn(literal, contenido, f"{path.name} contiene {literal}")
+
+    def test_req7_atributos_orca_traza_tarea_y_vuelta_permitidos_en_traces(self):
+        esperados = {"orca.task.id", "orca.task.tipo", "orca.vuelta", "orca.vuelta.motivo"}
+        self.assertTrue(esperados.issubset(genai.ATRIBUTOS_ORCA_TRAZA))
+
+        crudos = {
+            genai.GEN_AI_OPERATION_NAME: genai.GEN_AI_OPERACION_CHAT,
+            genai.GEN_AI_USAGE_INPUT_TOKENS: 400,
+            genai.GEN_AI_USAGE_OUTPUT_TOKENS: 80,
+            "orca.task.id": "task_p2_arr1",
+            "orca.task.tipo": "arreglo",
+            "orca.vuelta": True,
+            "orca.vuelta.motivo": "arreglo",
+            # Sensibles siguen descartándose
+            "prompt": "secreto",
+            "user.email": "denis@example.test",
+        }
+        filtrado = genai.permitir("traces", "chat", crudos)
+        self.assertEqual(
+            filtrado,
+            {
+                genai.GEN_AI_OPERATION_NAME: genai.GEN_AI_OPERACION_CHAT,
+                genai.GEN_AI_USAGE_INPUT_TOKENS: 400,
+                genai.GEN_AI_USAGE_OUTPUT_TOKENS: 80,
+                "orca.task.id": "task_p2_arr1",
+                "orca.task.tipo": "arreglo",
+                "orca.vuelta": True,
+                "orca.vuelta.motivo": "arreglo",
+            },
+        )
 
 
 if __name__ == "__main__":
