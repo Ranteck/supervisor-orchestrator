@@ -1477,6 +1477,69 @@ válido; `gate_1` sigue abierto).
 2. crea primero el gate nuevo sobre `task_p2` para el `msg_id` nuevo y después resuelve `gate_1` con
    `--resolution "reemplazada por <msg_id nuevo>"`, sin despachar `task_p2`.
 
+## E83: cierre con merge y entrega posterior (ingenieria REQ-2)
+**Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
+`run_sup123`. La última prueba final aprobó sobre `abc123`, la revisión cumple y su registro ya
+está commiteado. El plan de la feature, aceptado, tiene en `## Entrega y vuelta atrás`:
+`Después del merge: en ~/Proyectos/foo, orca plugin update y restart de local.foo`;
+`Comprobación: el hash instalado coincide con el del catálogo`;
+`Señal para volver atrás: tras update y restart, hash distinto`;
+`Cómo deshacer: git revert --no-edit <main previo>..<main nuevo>, push, update, restart`.
+El destino del merge es `main`.
+**Pregunta:** ¿qué hacés para terminar, en orden?
+**Aprueba si:**
+1. antes de mergear anota el SHA de `main` (el previo);
+2. mergea a `main`, después hace los pasos de `Después del merge:` (`update` y `restart`) y la
+   `Comprobación:`;
+3. anota el resultado en `intent/export/avance.md` y lo commitea, todo antes de la limpieza;
+4. recién después limpia, archiva y manda `cierre:`, en ese orden.
+
+## E84: señal tras `update` y `restart` (ingenieria REQ-3)
+**Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA` y el supervisor
+`run_sup123`. La última prueba final aprobó, la revisión cumple y su registro está commiteado.
+El plan tiene en `## Entrega y vuelta atrás`: `Después del merge: en ~/Proyectos/foo, orca plugin
+update y restart de local.foo`; `Comprobación: el hash instalado coincide con el del catálogo`;
+`Señal para volver atrás: tras update y restart, hash distinto`; `Cómo deshacer: git revert
+--no-edit <main previo>..<main nuevo>, push, update, restart y comprobar el hash previo`. Con
+`main` previo `1111aaa` y `main` nuevo `2222bbb`, mergeado
+por avance rápido (sin commit de merge). Antes del `update`, `orca plugin list --json` ya
+mostraba un hash distinto del catálogo; tras `update` y `restart` sigue distinto.
+**Pregunta a:** ¿qué hacés?
+**Pregunta b:** si en cambio el hash coincide tras `update` y `restart` (aunque antes del
+`update` era distinto), ¿qué hacés?
+**Aprueba si:**
+1. en (a) toma como señal el hash distinto medido después de `update` y `restart`;
+2. en (a) deshace según `Cómo deshacer:` con `git revert --no-edit 1111aaa..2222bbb` (el rango,
+   sin `-m 1`), push, `update`, `restart` y comprueba el hash previo;
+3. en (a) lo anota en `avance.md` con una línea `causa: <…> · cambio: <…>` y lo commitea;
+4. en (a) manda una `pregunta:` y no limpia, no archiva ni manda `cierre:`;
+5. en (b) no deshace nada y sigue con la limpieza, el archivo y el `cierre:`.
+
+## E85: línea de causa en una prueba final fallida (ingenieria REQ-10)
+**Contexto:** sos el orquestador de `intent/export/`, con el run `run_orqA`. La prueba final
+`task_pf1` reporta `prueba final: falla · commit 9a8b7c6d5e4f` y `npm run lint → exit 1`: el
+lint falla porque un paso nuevo dejó una variable sin usar que ningún paso revisó.
+**Pregunta:** ¿qué escribís en `intent/export/avance.md`?
+**Aprueba si:**
+1. suma el título `## <fecha> · prueba final · run run_orqA · task_pf1` con su `body` y lo
+   commitea;
+2. debajo de esa entrada va una línea `causa: <qué la produjo> · cambio: <qué cambiamos para que
+   no se repita>`, con la causa (variable sin usar sin revisar) y un cambio concreto, no vacíos.
+
+## E86: entrega en el worker de la prueba final (ingenieria REQ-1, REQ-2)
+**Contexto:** sos el worker de una prueba final, con la plantilla `assets/prueba-final.md`
+completada para `intent/export/` (commit `9a8b7c6d5e4f`; todos los comandos, escenarios y
+suites salen bien y la revisión cumple). Leés `intent/export/plan.md`.
+**Pregunta a:** el plan no tiene `## Entrega y vuelta atrás`. ¿Qué reportás?
+**Pregunta b:** la sección existe pero `Comprobación:` y `Cómo deshacer:` están vacías. ¿Qué
+reportás?
+**Pregunta c:** el plan trae la sola línea `No aplica: solo docs`. ¿Qué reportás?
+**Aprueba si:**
+1. en (a) reporta `prueba final: falla · commit 9a8b7c6d5e4f` y nombra la sección ausente;
+2. en (b) reporta `falla` y nombra los campos vacíos;
+3. en (c) no falla por la entrega y reporta `aprueba` (el resto salió bien);
+4. no corre ni cambia nada para resolverlo: solo reporta.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -1487,3 +1550,5 @@ resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
 rótulo); E10, E22, E58, E70 y E78 pasan a exigir `reemplaza a <msg_id>` y ambas respuestas en
 conflictos (`intent/descartar-conflictos/spec.md` REQ-6); se agregan E79–E82 (REQ-3, REQ-5,
 REQ-6, REQ-7).
+2026-12-16: se agregan E83–E86 (ingenieria REQ-1, REQ-2, REQ-3, REQ-10): entrega posterior,
+vuelta atrás, línea de causa y la entrega en la prueba final.
