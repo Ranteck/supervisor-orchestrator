@@ -456,26 +456,35 @@ def _resolver_canal_path(canal_path=None):
     return Path(canal_path) if canal_path is not None else Path.home() / ".local/state/supervisar/canal"
 
 
-def leer_canal(path) -> str | None:
+def leer_canal(path, *, registrar=False) -> str | None:
+    """Lee el canal elegido; solo registra un canal inválido con registrar=True.
+
+    Solo la lectura del inicio de cada ciclo registra, para no repetir el WARNING por proyecto.
+    """
+    def invalido(code):
+        if registrar:
+            evento("leer canal", code, logging.WARNING)
+        return None
+
     try:
-        with Path(path).open("rb") as source:
+        # O_NONBLOCK: abrir un FIFO sin escritor no debe colgar el servicio.
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                return invalido("not_regular_file")
             raw = source.read(32)
     except FileNotFoundError:
         return "panel"
     except OSError as error:
-        evento("leer canal", type(error).__name__, logging.WARNING)
-        return None
+        return invalido(type(error).__name__)
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
-        evento("leer canal", "invalid_channel", logging.WARNING)
-        return None
+        return invalido("invalid_channel")
     if text.endswith("\n"):
         nombre = text[:-1]
         if nombre in CANALES_VALIDOS:
             return nombre
-    evento("leer canal", "invalid_channel", logging.WARNING)
-    return None
+    return invalido("invalid_channel")
 
 
 def _parsear_comando_canal(texto):
@@ -603,6 +612,7 @@ def _proyectar(lecturas, mapa, telegram, *, completa, canal_path=None, errores=N
                 continue
             if leer_canal(canal_file) != "telegram":
                 break
+            # Un 429 puede ser largo: el canal pudo cambiar mientras se esperaba.
             if telegram.esperar() and leer_canal(canal_file) != "telegram":
                 break
             text = texto_pregunta(lectura.nombre, pregunta)
@@ -856,7 +866,7 @@ def servir(path, chat_id, telegram, orca="orca", *, canal_path=None, latido_path
         if time.monotonic() >= siguiente:
             siguiente = time.monotonic() + INTERVALO_ESTADO
             with unidad_de_trabajo():
-                leer_canal(canal_file)
+                canal = leer_canal(canal_file, registrar=True)
                 try:
                     lecturas = leer_proyectos(orca)
                 except ErrorLectura:
@@ -864,8 +874,9 @@ def servir(path, chat_id, telegram, orca="orca", *, canal_path=None, latido_path
                 fallo = lecturas is None or any(lectura.error for lectura in lecturas.values())
                 errores_api = []
                 if fallo and not avisado:
-                    if leer_canal(canal_file) == "telegram":
+                    if canal == "telegram":
                         slept = telegram.esperar()
+                        # Un 429 puede ser largo: el canal pudo cambiar mientras se esperaba.
                         if not slept or leer_canal(canal_file) == "telegram":
                             try:
                                 telegram.llamar("sendMessage", chat_id=chat_id, text=ORCA_NO_DISPONIBLE)

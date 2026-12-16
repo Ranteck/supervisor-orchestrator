@@ -876,6 +876,8 @@ base = Path(''', 1))
         self.canal_path.mkdir()
         self.proyectar()
         self.assertEqual(self.calls, [])
+        # Solo la lectura del ciclo (registrar=True) registra el fallo; proyectar ya no.
+        self.assertIsNone(bot.leer_canal(self.canal_path, registrar=True))
         events = [json.loads(line) for line in self.stderr.getvalue().splitlines()]
         self.assertTrue(any(e["operation"] == "leer canal" for e in events))
         self.canal_path.rmdir()
@@ -1307,3 +1309,29 @@ base = Path(''', 1))
         except KeyboardInterrupt:
             pass
         self.assertEqual(existe_en_el_poll, [False])
+
+    def test_canal_invalido_se_registra_una_vez_por_ciclo(self):
+        otro = self.crear_repo("estacion", "run_estacion")
+        self.escribir_repos(self.repo, otro)
+        self.escribir_estado(questions=[self.question])
+        self.escribir_estado(otro, questions=[self.question])
+        self.escribir_canal("whatsapp\n")
+
+        def llamar(method, **params):
+            if method == "getUpdates":
+                raise KeyboardInterrupt
+            return {"result": {"is_bot": True, "id": 12}}
+
+        try:
+            self.correr_main(llamar)
+        except KeyboardInterrupt:
+            pass
+        invalidos = [line for line in self.stderr.getvalue().splitlines() if '"invalid_channel"' in line]
+        self.assertEqual(len(invalidos), 1)
+
+    def test_leer_canal_no_bloquea_con_un_fifo_ni_acepta_no_regulares(self):
+        fifo = self.tmp / "canal-fifo"
+        os.mkfifo(fifo)
+        self.assertIsNone(bot.leer_canal(fifo, registrar=True))
+        self.assertIn('"not_regular_file"', self.stderr.getvalue())
+        self.assertIsNone(bot.leer_canal(self.tmp))
