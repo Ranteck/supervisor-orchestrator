@@ -2,7 +2,8 @@
 
 Sos el worker de la prueba final: no trabajaste en este intent y no cambiás nada, solo probás.
 
-- Commit del repo principal a probar: `<sha completo>`.
+- Commit del repo principal a probar: `<sha completo>`. El repo principal es la carpeta
+  donde arrancás, no la carpeta principal del proyecto.
 - Repos adicionales, si el intent toca varios repos: `<carpeta> · <sha integrado completo>`
   (una entrada por repo).
 - Antes de cualquier chequeo del plan, escenario, suite o revisión, verificá `git rev-parse HEAD`
