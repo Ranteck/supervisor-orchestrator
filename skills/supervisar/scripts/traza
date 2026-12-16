@@ -814,6 +814,18 @@ def _construir_modelo_traza(slug_entrada):
         for w in workers_list
     } - {None, ""}
 
+    sup_handles = medidas.identificar_sesiones_supervisor(
+        mail,
+        sup_terminal=sup_terminal,
+        supervisor_run=supervisor,
+        orchestrator_handles={
+            alta[0]["from_handle"]
+            for altas in medidas.identificar_runs(sup_messages)["altas_por_run"].values()
+            for alta in altas
+        },
+        worker_handles=worker_handles,
+    )
+
     # Mensajes pertenecientes a este run o a sus participantes.
     handles_conocidos = set(sesion_handles) | worker_handles | {f"run:{run_id}"}
     dispatches_conocidos = {f"dispatch:{d}" for d in workers_by_dispatch}
@@ -839,7 +851,7 @@ def _construir_modelo_traza(slug_entrada):
         )
         if es_de_run:
             mensajes_run.append(msg)
-            if dest == f"run:{run_id}" and rem.startswith("term_") and rem not in handles_conocidos and rem != sup_terminal:
+            if dest == f"run:{run_id}" and rem.startswith("term_") and rem not in handles_conocidos and rem not in sup_handles:
                 if rem in otros_orquestadores:
                     otros_orquestadores_handles.add(rem)
                 else:
@@ -1045,7 +1057,7 @@ def _construir_modelo_traza(slug_entrada):
             and t_handle not in por_handle
             and t_handle not in handles_intentos_anteriores
             and t_handle not in otros_orquestadores
-            and t_handle != sup_terminal
+            and t_handle not in sup_handles
         ):
             consultas_sin_tarea_handles.add(t_handle)
 
@@ -1064,7 +1076,7 @@ def _construir_modelo_traza(slug_entrada):
             and term not in por_handle
             and term not in handles_intentos_anteriores
             and term not in otros_orquestadores
-            and term != sup_terminal
+            and term not in sup_handles
             and wt_norm in worktrees_dedicados
         ):
             consultas_sin_tarea_handles.add(term)

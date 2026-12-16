@@ -1187,6 +1187,47 @@ class TrazaTest(unittest.TestCase):
         self.assertNotIn("consulta term_otro_orq", out)
         self.assertIn("`term_consulta_real` | consulta", out)
 
+    def test_sesion_vieja_del_supervisor_no_es_consulta_ni_lleva_tokens_al_export(self):
+        traza = _cargar_traza()
+        inbox_msgs = json.loads(
+            (self.fix_dir / "inbox.json").read_text(encoding="utf-8").replace("$REPO", str(self.repo))
+        )["result"]["messages"]
+
+        def _msg(id_, de, a, asunto, thread=None):
+            return {
+                "id": id_, "run_id": "run_demo", "from_handle": de, "to_handle": a,
+                "subject": asunto, "body": "x", "type": "status", "thread_id": thread,
+                "read": 1, "created_at": "2026-12-14T10:02:00Z", "delivered_at": "2026-12-14T10:02:00Z",
+            }
+
+        inbox_msgs += [
+            _msg("msg_preg", "term_orq_1", "run:run_sup", "pregunta: ¿seguimos?"),
+            _msg("msg_resp", "term_sup_vieja", "term_orq_1", "Re: pregunta: ¿seguimos?", thread="msg_preg"),
+            _msg("msg_sup_vieja", "term_sup_vieja", "run:run_demo", "aviso del supervisor"),
+            _msg("msg_real", "term_consulta_real", "run:run_demo", "8.4: diseño listo"),
+        ]
+        for term, tokens in (("term_sup_vieja", 7771), ("term_consulta_real", 5551)):
+            self._evento_codex_worker(handle=term, input_token_count=tokens)
+        with patch.dict("os.environ", self.env, clear=False), \
+             patch.object(traza, "_resolver_repo", return_value=(self.repo, self.repo, "run_sup", "term_sup")), \
+             patch.object(traza.estado, "inbox", return_value=inbox_msgs), \
+             patch.object(traza.estado, "orca_rows", return_value=[]), \
+             patch.object(traza.estado, "git", return_value=f"worktree {self.repo}\0worktree {self.worktree}\0"), \
+             patch.object(traza, "_fases_git", return_value=[]):
+            modelo = traza._construir_modelo_traza("demo")
+
+        consultas = {p["handle"] for p in modelo["participantes"] if p["rol"] == "consulta"}
+        self.assertNotIn("term_sup_vieja", consultas)
+        self.assertIn("term_consulta_real", consultas)
+        payload = traza.construir_otlp_payload(modelo)
+        spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        entradas = {
+            self._attrs_dict(s).get(genai.GEN_AI_USAGE_INPUT_TOKENS)
+            for s in spans if s["name"] == genai.GEN_AI_OPERACION_CHAT
+        }
+        self.assertNotIn(7771, entradas)
+        self.assertIn(5551, entradas)
+
     @staticmethod
     def _attrs_dict(span):
         res = {}
