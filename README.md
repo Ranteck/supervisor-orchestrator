@@ -267,6 +267,39 @@ If you manually delete a Telegram message for an open question, the bot will lea
 
 > **Security:** Anyone with access to that Telegram account can answer orchestrator questions, so enabling Telegram two-step verification is strongly recommended. Never store the bot token in the repo, environment variables, or unit files; in Claude Code, `Read(~/.config/supervisar/telegram.toml)` and `Edit(~/.config/supervisar/telegram.toml)` are blocked via `permissions.deny` in each profile's `settings.json`. A shell command such as `cat` can still read the file.
 
+## Channels as connectors
+
+The channels are different connectors of one product: the panel, the Orca `Supervisor` bot, Telegram, and the supervisor session itself (called "Duet" when you use it from the phone through the Claude app or Remote Control). They share no code, and none is planned: each one meets the same contract on its own. Which one gets notified is covered in [Question channels](#question-channels), and Telegram's setup in [Telegram questions](#telegram-questions).
+
+### The contract
+
+1. **Show the open questions.** The source of truth is the orchestration inbox, as `scripts/estado` reads it. A connector never keeps its own list.
+2. **Answer through the existing path.** Send the exact option label (or `a) <your text>`) with `scripts/responder --id <msg_id> --canal <name> --proyecto <dir> --body ...`, never with `orca orchestration reply` directly.
+3. **Record the channel.** `responder` appends `{reply_id, canal}` to `<git common dir>/supervisar/respuestas.jsonl`, and `metricas` reads it for "replies by channel".
+4. **Hide answered questions.** Re-read `estado` before showing or answering, and drop anything no longer open (answered elsewhere, closed, changed).
+5. **Report when it cannot deliver.** `canal` reports `entrega: si|no|sin verificar` for the chosen channel; a connector must surface a failed or unconfirmed send instead of hiding it.
+
+### How each connector meets it
+
+| Connector | Code | Show / hide | Answer and record | Reports failures |
+| --- | --- | --- | --- | --- |
+| Panel | `supervisar-orca/src` (TypeScript) | Reads the `estado` data; always shows all questions | `sendPanelResponse` runs `responder --canal panel` | Shows «Respuesta sin confirmar» (`panel.tsx`) |
+| Bot (`Supervisor`) | `supervisar-orca/src/bot*.ts` | Relays only questions without a sent mark or linked chat item; only when the channel is `bot` | Same `sendPanelResponse`, with `--canal bot` | Shows «Envío sin confirmar» while the bot has not confirmed the item; `canal` checks for an open Home chat. A bot that is paused never confirms, so those notices pile up. |
+| Telegram | `scripts/telegram` (Python service) | Publishes only open questions from `estado --json`, and only when the channel is `telegram`; re-reads before answering and replies «Pregunta <reason>.» for closed ones and «La pregunta cambió.» for changed ones | **Exception, by design:** it has no terminal, so it calls `orca orchestration reply --from run:<supervisor>` itself instead of `responder`; nothing goes to `respuestas.jsonl`, and `metricas` recognizes `telegram` from that `--from` | Replies «No se pudo confirmar la respuesta en Orca.»; `canal` checks the service heartbeat (under 3 minutes) |
+| Duet (supervisor session) | `SKILL.md`, step for `pregunta:` | With `panel`, shows the question with `AskUserQuestion`; with `bot` or `telegram`, stays silent | `responder --canal supervisor` | Warns once when `canal` reports `entrega: no` or `sin verificar` |
+
+`scripts/canal` stores the choice in `~/.local/state/supervisar/canal`. Each connector reads that file itself and stays quiet when it is not the chosen one; the supervisor session does the same when it consults `canal`.
+
+### Adding a connector
+
+1. Read open questions from `scripts/estado --json`, not from your own store.
+2. Answer with the exact option label through `scripts/responder`, so the reply goes out the same way as the others.
+3. Add your name to `CANALES` in `scripts/responder` and to `CANALES_REGISTRO`, `CANALES_DENIS` and `ORDEN_CANALES` in `scripts/medidas.py`, so the answer is recorded and counted as a reply from you.
+4. Re-read `estado` before publishing or answering, and hide questions that are no longer open.
+5. Report a failed or unconfirmed send to the person, and give `canal` a way to check delivery.
+6. If it should be selectable, add the name to `CANALES` in `scripts/canal` and its delivery check to `verificar_entrega`, and make the connector stay quiet unless it is the chosen one.
+7. Add tests next to the existing ones in `supervisar/tests` (`test_responder.py`, `test_canal.py`, `test_telegram.py`) and, for the panel and bot side, in `supervisar-orca/test`.
+
 ## Common problems
 
 | Symptom | Cause | What to do |
