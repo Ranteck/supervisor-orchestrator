@@ -1582,6 +1582,7 @@ def leer_hallazgos(registro_path):
             continue
         if e.get("desenlace") is not None:
             h["desenlace"] = e["desenlace"]
+            h["autor_desenlace"] = e.get("autor")
         h["tambien"].extend(e.get("tambien", []))
     escapes = [e for e in eventos if e["tipo"] == "escape"]
     return {"revisiones": revisiones, "hallazgos": hallazgos, "escapes": escapes, "invalidas": invalidas}
@@ -1607,7 +1608,8 @@ def _claves_que_lo_encontraron(h, registro):
     for ref in h["tambien"]:
         rid, _, nombre = ref.partition("/")
         otra = registro["revisiones"].get(rid)
-        claves.add(_clave_de(otra, nombre) if otra else None)
+        if otra and otra["commit"] == revision["commit"]:  # únicos: solo entre revisores del mismo commit
+            claves.add(_clave_de(otra, nombre))
     return claves - {None}
 
 
@@ -1631,7 +1633,8 @@ def _fila_verificacion(paso, revisiones, registro, revisores_por_commit, resolve
         for h in por_revision[rev["id"]]:
             total_hallazgos += 1
             claves = _claves_que_lo_encontraron(h, registro)
-            confirmado = h["desenlace"] in ("aplicado", "riesgo") and rev["autor"] not in propios
+            confirmado = (h["desenlace"] in ("aplicado", "riesgo") and rev["autor"] not in propios
+                          and h.get("autor_desenlace") not in propios)
             if confirmado:
                 confirmados[h["severidad"]] += 1
                 if not comparable:

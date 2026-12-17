@@ -2259,6 +2259,51 @@ class MedidasTest(unittest.TestCase):
         self.assertEqual(part["subagentes"]["entrada_nueva"], 57)
         self.assertEqual(res["tokens"]["entrada_nueva"], part["total"]["entrada_nueva"])
 
+    def test_req12_subagente_de_una_consulta_sale_de_sin_tarea_y_la_particion_suma(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.base = Path(tmp)
+            def api(ts, term, **attrs):
+                return json.dumps({
+                    "recibido": ts, "senal": "logs", "servicio": "claude-code",
+                    "recurso": {"service.name": "claude-code", "orca.terminal.handle": term,
+                                "orca.worktree.id": f"repo::{self.base}/demo"},
+                    "nombre": "claude_code.api_request", "inicio": ts,
+                    "atributos": {"session.id": f"s_{term}", "model": "claude-fable-5-2", "effort": "max",
+                                  "output_tokens": 5, **attrs},
+                })
+
+            lineas = [
+                api("2026-12-14T10:02:00Z", "term_fable", input_tokens=300, cache_read_tokens=0),
+                api("2026-12-14T10:03:00Z", "term_fable", input_tokens=40, cache_read_tokens=0, agent_id="a_con",
+                    query_source="agent:explore", **{"agent.name": "explorador"}),
+            ]
+            otel_dir = self.base / "otel"
+            otel_dir.mkdir()
+            (otel_dir / "2026-12-14.jsonl").write_text("\n".join(lineas) + "\n", encoding="utf-8")
+            mensajes = [
+                _msg("msg_alta", "alta: intent/demo/intent.md",
+                     f"proyecto: {self.base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                     from_handle="term_orq_1", created_at="2026-12-14T10:00:00Z"),
+                _msg("msg_con", "8.3: consulta", "ok", from_handle="term_fable", to_handle="run:run_demo",
+                     created_at="2026-12-14T10:01:00Z"),
+                _msg("msg_cierre", "cierre: intent/demo/intent.md", "resultado: terminado · abc123",
+                     from_handle="term_orq_1", created_at="2026-12-14T10:10:00Z"),
+            ]
+            res = medidas.medir_run(
+                "run_demo", mensajes_globales=mensajes, tasks=[], workers=[], otel_dir=otel_dir,
+                repo_worktrees={str(self.base.resolve()), str((self.base / "demo").resolve())},
+                root_path=self.base,
+            )
+            sub = next(s for s in res["subagentes"] if s["clave"] == "agente:a_con")
+            self.assertEqual(sub["dueno"], "consulta")
+            self.assertEqual(sub["tokens"]["entrada_nueva"], 40)
+            self.assertEqual(res["sin_tarea"]["consulta"]["tokens"]["entrada_nueva"], 300)  # sin el subagente
+            part = res["particion"]
+            for campo in ("entrada_nueva", "cache_leida", "salida"):
+                partes = sum(part[k][campo] or 0 for k in ("tareas", "sin_tarea", "subagentes", "supervisor", "sin_atribuir", "ajenos"))
+                self.assertEqual(partes, part["total"][campo], campo)
+            self.assertEqual(part["subagentes"]["entrada_nueva"], 40)
+
     def test_req12_turnos_con_contexto_del_primer_pedido_frio_y_sin_subagentes(self):
         sin_modelo = json.dumps({
             "recibido": "2026-12-14T10:05:00Z", "senal": "logs", "servicio": "claude-code",

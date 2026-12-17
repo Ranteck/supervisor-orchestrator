@@ -91,7 +91,6 @@ class AgyUsoAdversarioTest(unittest.TestCase):
         con.close()
         self.assertNotIn(SECRETO, json.dumps(self._uso([A])))
 
-    @unittest.expectedFailure  # el modelo (campo 1.19) sale tal cual de la base, sin lista de caracteres permitidos
     def test_el_campo_modelo_no_deja_pasar_texto_arbitrario(self):
         _base_cruda(self.dir, "a.db", [(0, 14, f"--dispatch-id {A}".encode())],
                     [fx.pedido(1, 0, 1, modelo=f"{SECRETO}\n# inyectado")])
@@ -121,7 +120,6 @@ class AgyUsoAdversarioTest(unittest.TestCase):
             except ValueError:
                 pass
 
-    @unittest.expectedFailure  # un blob con otro tipo de campo (varint donde va un bloque) revienta con TypeError
     def test_pedido_con_tipo_de_campo_cambiado_es_sin_datos_no_una_excepcion(self):
         for blob in (fx._v(1, 5), fx._ld(1, fx._v(4, 7)), None, "texto"):
             with tempfile.TemporaryDirectory() as d:
@@ -133,7 +131,6 @@ class AgyUsoAdversarioTest(unittest.TestCase):
                 res = agy_uso.uso_por_dispatch([A], d)
                 self.assertEqual(res["por_dispatch"][A]["motivo"], agy_uso.MOTIVO_ILEGIBLE)
 
-    @unittest.expectedFailure  # mutar bytes de un blob válido hace salir TypeError y no solo ValueError
     def test_pedido_con_bytes_mutados_solo_levanta_valueerror(self):
         rnd = random.Random(7)
         valido = fx.pedido(10, 100, 7, escrita=3, pasos=(0, 1))
@@ -146,7 +143,6 @@ class AgyUsoAdversarioTest(unittest.TestCase):
             except ValueError:
                 pass
 
-    @unittest.expectedFailure  # un pedido sin los campos de tokens se informa como 0 medido, no como "sin datos"
     def test_pedido_sin_campos_de_tokens_no_cuenta_como_cero_medido(self):
         _base_cruda(self.dir, "a.db", [(0, 14, f"--dispatch-id {A}".encode())], [fx._ld(7, b"zzz")])
         r = self._uso([A])["por_dispatch"][A]
@@ -258,7 +254,6 @@ class HallazgoAdversarioTest(unittest.TestCase):
         self.assertEqual(json.loads(lineas[1])["titulo"], titulo)
         self.assertEqual(medidas.leer_hallazgos(self.registro)["invalidas"], 0)
 
-    @unittest.expectedFailure  # str.splitlines parte el título en \x0b y fabrica un segundo hallazgo
     def test_un_titulo_con_separador_de_linea_no_fabrica_hallazgos(self):
         stdin = "menor | descartado | a | x:1 | t\x0bcritico | aplicado | a | y:2 | falso\n"
         proc = self._revision(stdin)
@@ -348,14 +343,12 @@ class VerificacionAdversarioTest(unittest.TestCase):
         b = next(r for r in c["revisores"] if r["nombre"] == "b")
         self.assertIsNone(b["costo_usd"])
 
-    @unittest.expectedFailure  # un `cambio` del propio terminal revisor vuelve confirmado su hallazgo
     def test_un_cambio_del_propio_revisor_no_confirma(self):
         reg = [_rev(R["a"], "concilio", "1", [("a", "terminal:term_rev"), ("b", "dispatch:d_cx2")]),
                _hal(H["a"], R["a"], "importante", "descartado", ["a"]),
                _evento_cambio(H["a"], "aplicado", [], autor="term_rev")]
         self.assertEqual(self._concilio(reg)["total_confirmados"], 0)
 
-    @unittest.expectedFailure  # un `tambien` hacia otro commit quita lo único aunque nadie del mismo commit lo vio
     def test_tambien_hacia_otro_commit_no_quita_lo_unico(self):
         reg = [_rev(R["a"], "concilio", "1", [("a", "dispatch:d_cx1"), ("b", "dispatch:d_cx2")]),
                _rev(R["b"], "revision", "2", [("z", "dispatch:d_cx3")]),

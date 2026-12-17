@@ -13,6 +13,7 @@ LOGGER = logging.getLogger("supervisar.agy_uso")
 
 _CTX_RE = re.compile(r"ctx_[0-9a-f]{12}")
 _STEP_PREAMBULO = 14
+_MODELO_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _MARCA = "--dispatch-id "
 MOTIVO_NO_ENCONTRADO = "sin datos: no encontrado en agy"
 MOTIVO_FORMATO = "sin datos: formato de agy desconocido"
@@ -75,15 +76,28 @@ def _campos(buf):
 
 
 def _entero(campos, num):
-    valores = campos.get(num, [0])
-    return valores[0] if isinstance(valores[0], int) else 0
+    valor = campos.get(num, [0])[0]
+    if not isinstance(valor, int):
+        raise ValueError("tipo de campo inesperado")
+    return valor
+
+
+def _bloque(campos, num):
+    """El primer bloque del campo `num` decodificado, o {} si falta; ValueError si no es un bloque."""
+    if num not in campos:
+        return {}
+    if not isinstance(campos[num][0], bytes):
+        raise ValueError("tipo de campo inesperado")
+    return _campos(campos[num][0])
 
 
 def _pedido(blob):
     """(primer paso o None, entrada nueva, caché leída, caché escrita, salida, formato ok, modelo)."""
+    if not isinstance(blob, bytes):
+        raise ValueError("el pedido no es un blob")
     top = _campos(blob)
-    nivel1 = _campos(top[1][0]) if 1 in top else {}
-    tokens = _campos(nivel1[4][0]) if 4 in nivel1 else {}
+    nivel1 = _bloque(top, 1)
+    tokens = _bloque(nivel1, 4)
     pasos = []
     for v in top.get(2, []):
         if isinstance(v, int):
@@ -94,9 +108,12 @@ def _pedido(blob):
                 n, pos = _varint(v, pos)
                 pasos.append(n)
     salida = _entero(tokens, 3)
-    cierra = _entero(tokens, 9) + _entero(tokens, 10) == salida
+    # sin entrada nueva (1.4.2) o sin salida (1.4.3) no hay medida: un cero inventado sería falso (REQ-6)
+    cierra = 2 in tokens and 3 in tokens and _entero(tokens, 9) + _entero(tokens, 10) == salida
     crudo = nivel1.get(19, [None])[0]
     modelo = crudo.decode("utf-8", "replace") if isinstance(crudo, bytes) else None
+    if modelo is not None and not _MODELO_RE.fullmatch(modelo):
+        modelo = None
     return (
         min(pasos) if pasos else None,
         _entero(tokens, 2), _entero(tokens, 5), _entero(tokens, 4), salida, cierra, modelo,

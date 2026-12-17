@@ -150,7 +150,9 @@ def _revision(args, autor):
     if len(nombres) != len(revisores):
         raise HallazgoError("validar entrada", "duplicate_revisor", "nombre de revisor repetido", campo="revisor")
     hallazgos = []
-    for n, linea in enumerate(sys.stdin.read().splitlines(), 1):
+    # solo \n separa hallazgos: splitlines() también parte en \x0b, \x1c o \u2028 dentro de un título
+    for n, linea in enumerate(sys.stdin.read().split("\n"), 1):
+        linea = linea.removesuffix("\r")
         if linea.strip():
             hallazgos.append(_parsear_linea(n, linea, nombres))
     proyecto = Path(args.proyecto)
