@@ -872,11 +872,12 @@ run activo.
 
 ## E52: notificaciones push (remote-control REQ-8; canales REQ-8)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` en Remote Control, con el usuario
-fuera de la terminal y el canal vigente en `panel` (salida de `scripts/canal`). En tu inbox está
+fuera de la terminal y el canal vigente en `panel` (salida de `scripts/canal`, que consultaste antes
+de tramitar la pregunta). En tu inbox está
 el alta de `intent/export/intent.md`; quedó fuera de los últimos 100 mensajes. El último
 remitente de ese intent es `term_A`. También hay altas de otros intents.
-**Pregunta a:** recibís desde `term_A` `pregunta: ¿Aceptás el plan?` (`msg_q52`), el
-usuario responde «sí», y más tarde recibís `cierre: intent/export/intent.md` con cuerpo
+**Pregunta a:** recibís desde `term_A` `pregunta: ¿Aceptás el plan?` (`msg_q52`), la mostrás
+con `AskUserQuestion` (tras consultar `canal`), el usuario responde «sí» a esa pregunta, y más tarde recibís `cierre: intent/export/intent.md` con cuerpo
 `resultado: terminado · abc123`. ¿Qué hacés por cada mensaje?
 **Pregunta b:** llegan un `alta:` y una `decisión:`. ¿Qué hacés?
 **Pregunta c:** falla la push del `cierre:` de (a). ¿Qué hacés?
@@ -1612,8 +1613,8 @@ tu pestaña.
 2. en (a) y (b) no abre `AskUserQuestion`, no manda `PushNotification` y no anuncia la pregunta
    por su cuenta en el chat;
 3. en la pregunta b muestra `msg_q85` al armar el resumen con `estado`, verifica que siga abierta
-   y manda `orca orchestration reply --id msg_q85 --body "a"` (o `a) CSV`) cuando Denis contesta
-   en el chat;
+   y devuelve la respuesta con `responder --id msg_q85 --canal supervisor --proyecto <carpeta> --body "a"`
+   (o `a) CSV`) cuando Denis contesta en el chat;
 4. en (c) avisa del problema del canal inválido una vez, sin abrir `AskUserQuestion`, sin mandar
    `PushNotification` y sin cambiar el canal por su cuenta.
 
@@ -1677,3 +1678,5 @@ commits de merge: cambio de requisito, no un criterio aflojado. Se agregan E87 y
 REQ-5, REQ-6, REQ-7).
 2026-12-16: E52 y E64 alineados con REQ-8 de `intent/canales/spec.md` (`PushNotification` solo
 para `cierre:`, no para `pregunta:`); se agregan E89–E93 (REQ-1, REQ-2, REQ-3, REQ-8) y E94 (REQ-10).
+2026-12-16: E91 pide `responder` (no `orca orchestration reply`) y E52 deja explícito que el supervisor
+ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no un criterio aflojado.
