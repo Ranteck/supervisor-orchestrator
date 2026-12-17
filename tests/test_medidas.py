@@ -2329,6 +2329,9 @@ class MedidasTest(unittest.TestCase):
         self.assertIsNone(p3["modelo"])
         self.assertEqual(p3["sin_datos_motivo"], "sin datos: sin modelo")
         self.assertIsNone(p1["sin_datos_motivo"])
+        # Sin dato de caché en el primer pedido no se infiere frío ni tibio.
+        self.assertEqual(p3["contexto"], 50)
+        self.assertIsNone(p3["frio"])
 
 
 def _log_cx(ts, term, entrada, salida):

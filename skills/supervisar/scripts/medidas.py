@@ -860,7 +860,7 @@ def _registrar_turno(turnos, owner_key, senal, uso, ts):
     if senal in SENALES_PRIORIDAD and uso.get("tokens_entrada") is not None:
         primero = turno["primeros"].get(senal)
         if primero is None or ts < primero[0]:
-            turno["primeros"][senal] = (ts, uso["tokens_entrada"], uso.get("tokens_cache") or 0)
+            turno["primeros"][senal] = (ts, uso["tokens_entrada"], uso.get("tokens_cache"))
 
 
 def _finalizar_turno(owner_key, turno):
@@ -881,7 +881,7 @@ def _finalizar_turno(owner_key, turno):
         "effort": cons["effort"],
         "contexto": contexto,
         # Frío: más de la mitad del primer pedido es entrada nueva (la caché venció).
-        "frio": None if primero is None else (primero[1] - primero[2]) * 2 > primero[1],
+        "frio": None if primero is None or primero[2] is None else (primero[1] - primero[2]) * 2 > primero[1],
         "tokens": cons["tokens"],
         "costo_usd": cons["costo_usd"],
         "costo_rotulo": cons["costo_rotulo"],
