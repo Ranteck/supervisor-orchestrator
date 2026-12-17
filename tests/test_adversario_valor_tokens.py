@@ -183,7 +183,7 @@ class AgyUsoAdversarioTest(unittest.TestCase):
                 for _ in range(rnd.randrange(0, 12)):
                     pasos = tuple(rnd.sample(range(0, 45), rnd.randrange(0, 4)))
                     nueva, leida, salida = rnd.randrange(50), rnd.randrange(50), rnd.randrange(50)
-                    blobs.append(fx.pedido(nueva, leida, salida, pasos=pasos))
+                    blobs.append(fx.pedido(nueva, leida, salida, pasos=pasos, empaquetado=rnd.random() < 0.5))
                     if pasos:
                         anterior = next((i for idx, i in reversed(pre) if idx <= min(pasos)), pre[0][1])
                     e = esperado.setdefault(anterior, [0, 0, 0, 0])
@@ -198,7 +198,10 @@ class AgyUsoAdversarioTest(unittest.TestCase):
                     if i not in visto:
                         self.assertEqual(res[i]["motivo"], agy_uso.MOTIVO_NO_ENCONTRADO)
                         continue
-                    pedidos, nueva, leida, salida = esperado.get(i, [0, 0, 0, 0])
+                    if i not in esperado:
+                        self.assertEqual(res[i]["motivo"], "sin datos: sin pedidos en agy", f"caso {caso} {i}")
+                        continue
+                    pedidos, nueva, leida, salida = esperado[i]
                     got = res[i]
                     self.assertEqual((got["pedidos"], got["entrada_nueva"], got["cache_leida"], got["salida"]),
                                      (pedidos, nueva, leida, salida), f"caso {caso} {i}")
@@ -213,11 +216,12 @@ class AgyUsoAdversarioTest(unittest.TestCase):
         fx.base(self.dir, "c.db", [(0, A)], [malo])
         self.assertEqual(self._uso([A])["por_dispatch"][A]["motivo"], agy_uso.MOTIVO_FORMATO)
 
-    def test_base_ilegible_no_borra_el_dato_de_otra_base_del_mismo_dispatch(self):
+    def test_base_ilegible_deja_ilegible_al_dispatch_aunque_otra_base_lo_lea(self):
         fx.base(self.dir, "a.db", [(0, A)], [fx.pedido(10, 0, 4)])
         _base_cruda(self.dir, "b.db", [(0, 14, f"--dispatch-id {A}".encode())], [b"\x0b"])
         res = self._uso([A])
-        self.assertEqual(res["por_dispatch"][A]["entrada_nueva"], 10)
+        self.assertEqual(res["por_dispatch"][A]["motivo"], agy_uso.MOTIVO_ILEGIBLE)
+        self.assertIsNone(res["por_dispatch"][A]["entrada_nueva"])
 
 
 class HallazgoAdversarioTest(unittest.TestCase):

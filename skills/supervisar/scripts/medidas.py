@@ -1505,7 +1505,7 @@ _DESENLACES = ("aplicado", "riesgo", "descartado")
 _REVISION_TITULO_RE = re.compile(r"^\s*(?:code[- ]review|revisi[oó]n)\b", re.IGNORECASE)
 _EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 _SUFIJO_NIVEL_RE = re.compile(r"(?:-(?:" + "|".join(_EFFORTS) + r"|tiered))+$")
-_MOTIVOS_AGY_QUE_SE_MUESTRAN = (agy_uso.MOTIVO_FORMATO, agy_uso.MOTIVO_ILEGIBLE)
+_MOTIVOS_AGY_QUE_SE_MUESTRAN = (agy_uso.MOTIVO_FORMATO, agy_uso.MOTIVO_ILEGIBLE, agy_uso.MOTIVO_SIN_PEDIDOS)
 NOTA_COSTO_POR_PASO = "el orquestador no se reparte por paso: su costo está en el total del run"
 
 

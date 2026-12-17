@@ -33,8 +33,9 @@ def _ld(num, datos):
     return _vi(num << 3 | 2) + _vi(len(datos)) + datos
 
 
-def pedido(nueva, leida, salida, *, pasos=(0,), escrita=0, razon=None, modelo="gemini-x", relleno=0):
-    """Blob de gen_metadata: 1.4.{2,5,4,3,9,10}, 1.19 modelo y campo 2 con los pasos."""
+def pedido(nueva, leida, salida, *, pasos=(0,), escrita=0, razon=None, modelo="gemini-x", relleno=0,
+           empaquetado=False):
+    """Blob de gen_metadata: 1.4.{2,5,4,3,9,10}, 1.19 modelo y campo 2 con los pasos (empaquetado: el formato real)."""
     razon = salida // 2 if razon is None else razon
     tokens = (_v(2, nueva) + _v(5, leida) + _v(4, escrita) + _v(3, salida)
               + _v(9, razon) + _v(10, salida - razon))
@@ -42,6 +43,8 @@ def pedido(nueva, leida, salida, *, pasos=(0,), escrita=0, razon=None, modelo="g
     if relleno:
         nivel1 += _ld(30, b"x" * relleno)  # bloque grande, de más de 4.000 bytes
     blob = _ld(1, nivel1)
+    if empaquetado and pasos:
+        return blob + _ld(2, b"".join(_vi(p) for p in pasos))
     for p in pasos:
         blob += _v(2, p)
     return blob
@@ -88,6 +91,30 @@ class AgyUsoTest(unittest.TestCase):
         self.assertEqual((r[A]["pedidos"], r[A]["entrada_nueva"], r[A]["salida"]), (2, 2, 4))
         self.assertEqual((r[B]["pedidos"], r[B]["entrada_nueva"], r[B]["salida"]), (2, 8, 12))
 
+    def test_dos_dispatches_se_reparten_por_paso_con_el_campo_2_empaquetado(self):
+        base(self.dir, "a.db", [(0, A), (10, B)], [
+            pedido(1, 10, 2, pasos=(0, 1), empaquetado=True), pedido(1, 10, 2, pasos=(9,), empaquetado=True),
+            pedido(4, 40, 6, pasos=(10,), empaquetado=True), pedido(4, 40, 6, pasos=(12, 13), empaquetado=True)])
+        r = agy_uso.uso_por_dispatch([A, B], self.dir)["por_dispatch"]
+        self.assertEqual((r[A]["pedidos"], r[A]["entrada_nueva"], r[A]["salida"]), (2, 2, 4))
+        self.assertEqual((r[B]["pedidos"], r[B]["entrada_nueva"], r[B]["salida"]), (2, 8, 12))
+
+    def test_dispatch_con_preambulo_y_sin_pedidos_es_sin_datos_no_ceros(self):
+        base(self.dir, "a.db", [(0, A), (10, B)], [pedido(1, 10, 2, pasos=(0,))])
+        r = agy_uso.uso_por_dispatch([A, B], self.dir)["por_dispatch"][B]
+        self.assertEqual(r["motivo"], "sin datos: sin pedidos en agy")
+        self.assertIsNone(r["entrada_nueva"])
+        self.assertIsNone(r["salida"])
+
+    def test_base_ilegible_con_el_dispatch_gana_sin_importar_el_orden(self):
+        for buena, mala in (("a.db", "b.db"), ("b.db", "a.db")):
+            with self.subTest(buena=buena), tempfile.TemporaryDirectory() as d:
+                base(d, buena, [(0, A)], [pedido(1, 1, 2)])
+                base(d, mala, [(0, A)], [b"\xff\xff\xff"])
+                r = agy_uso.uso_por_dispatch([A], d)
+                self.assertEqual(r["por_dispatch"][A]["motivo"], "sin datos: base de agy ilegible")
+                self.assertIn("1 bases de agy ilegibles", r["avisos"])
+
     def test_pedido_sin_campo_2_va_con_la_fila_anterior_o_el_primer_dispatch(self):
         base(self.dir, "a.db", [(0, A), (10, B)], [
             sin_campo_2(pedido(1, 0, 2)), pedido(2, 0, 2, pasos=(10,)), sin_campo_2(pedido(4, 0, 2))])
@@ -117,7 +144,7 @@ class AgyUsoTest(unittest.TestCase):
         self.assertIsNone(r["por_dispatch"][A]["motivo"])
         self.assertEqual(r["por_dispatch"][B]["motivo"], "sin datos: base de agy ilegible")
         self.assertIsNone(r["por_dispatch"][B]["entrada_total"])
-        self.assertIn("1 bases de agy ilegibles", r["avisos"])
+        self.assertIn("2 bases de agy ilegibles", r["avisos"])
 
     def test_id_no_encontrado(self):
         base(self.dir, "a.db", [(0, A)], [pedido(1, 1, 2)])

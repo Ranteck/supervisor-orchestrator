@@ -18,6 +18,7 @@ _MARCA = "--dispatch-id "
 MOTIVO_NO_ENCONTRADO = "sin datos: no encontrado en agy"
 MOTIVO_FORMATO = "sin datos: formato de agy desconocido"
 MOTIVO_ILEGIBLE = "sin datos: base de agy ilegible"
+MOTIVO_SIN_PEDIDOS = "sin datos: sin pedidos en agy"
 
 # Solo el id sale de SQL: el texto de la conversación nunca llega a Python.
 _SQL_DISPATCHES = (
@@ -178,15 +179,17 @@ def uso_por_dispatch(dispatch_ids, bases_dir=None) -> dict:
             ilegibles += 1
             _log(logging.WARNING, "leer_base", "degraded", type(exc).__name__)
             continue
+        if any(a is None for a in acc.values()):
+            ilegibles += 1
         for i, a in acc.items():
             if i not in pedidos:
                 continue
-            t = total.get(i)
             if a is None:
-                total.setdefault(i, None)
-            elif t is None:
+                total[i] = None  # una base ilegible con el dispatch lo deja ilegible, venga antes o después
+            elif i not in total:
                 total[i] = a
-            else:
+            elif total[i] is not None:
+                t = total[i]
                 for k in ("pedidos", "nueva", "leida", "escrita", "salida"):
                     t[k] += a[k]
                 t["cierra"] = t["cierra"] and a["cierra"]
@@ -198,6 +201,8 @@ def uso_por_dispatch(dispatch_ids, bases_dir=None) -> dict:
             por_dispatch[i] = _vacio(MOTIVO_NO_ENCONTRADO)
         elif a is None:
             por_dispatch[i] = _vacio(MOTIVO_ILEGIBLE)
+        elif not a["pedidos"]:
+            por_dispatch[i] = _vacio(MOTIVO_SIN_PEDIDOS)
         elif not a["cierra"]:
             por_dispatch[i] = _vacio(MOTIVO_FORMATO, a["pedidos"])
         else:
