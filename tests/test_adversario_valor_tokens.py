@@ -148,6 +148,14 @@ class AgyUsoAdversarioTest(unittest.TestCase):
         r = self._uso([A])["por_dispatch"][A]
         self.assertIsNotNone(r["motivo"], r)
 
+    def test_campo_de_tokens_omitido_por_ser_cero_cuenta_como_cero(self):
+        # protobuf no escribe los campos en 0: un bloque 1.4 sin 1.4.2 es entrada nueva 0, no formato desconocido
+        tokens = fx._v(5, 40) + fx._v(3, 7) + fx._v(9, 3) + fx._v(10, 4)
+        _base_cruda(self.dir, "a.db", [(0, 14, f"--dispatch-id {A}".encode())], [fx._ld(1, fx._ld(4, tokens))])
+        r = self._uso([A])["por_dispatch"][A]
+        self.assertIsNone(r["motivo"], r)
+        self.assertEqual((r["entrada_nueva"], r["cache_leida"], r["salida"]), (0, 40, 7))
+
     def test_base_en_wal_sin_volcar_se_lee(self):
         path = Path(self.dir) / "a.db"
         con = sqlite3.connect(path)

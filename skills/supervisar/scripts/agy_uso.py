@@ -108,8 +108,8 @@ def _pedido(blob):
                 n, pos = _varint(v, pos)
                 pasos.append(n)
     salida = _entero(tokens, 3)
-    # sin entrada nueva (1.4.2) o sin salida (1.4.3) no hay medida: un cero inventado sería falso (REQ-6)
-    cierra = 2 in tokens and 3 in tokens and _entero(tokens, 9) + _entero(tokens, 10) == salida
+    # Sin el bloque de tokens (1.4) no hay medida (REQ-6); dentro del bloque, protobuf omite los campos en 0.
+    cierra = 4 in nivel1 and _entero(tokens, 9) + _entero(tokens, 10) == salida
     crudo = nivel1.get(19, [None])[0]
     modelo = crudo.decode("utf-8", "replace") if isinstance(crudo, bytes) else None
     if modelo is not None and not _MODELO_RE.fullmatch(modelo):
