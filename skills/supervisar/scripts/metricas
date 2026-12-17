@@ -173,6 +173,7 @@ def _resolver_repo():
             "no se pudo leer supervisar/terminal",
         ) from error
     registro_path = common / "supervisar/respuestas.jsonl"
+    hallazgos_path = common / "supervisar/hallazgos.jsonl"
     repo_worktrees = {
         str(Path(line).resolve())
         for field in estado.git("worktree", "list", "--porcelain", "-z").split("\0")
@@ -183,6 +184,7 @@ def _resolver_repo():
         "supervisor_run": supervisor_run,
         "sup_terminal": sup_terminal,
         "registro_path": registro_path,
+        "hallazgos_path": hallazgos_path,
         "repo_worktrees": repo_worktrees,
     }
 
@@ -210,24 +212,6 @@ def _recoger_datos_orca(supervisor_run):
         "tasks_por_run": tasks_por_run,
         "workers_por_run": workers_por_run,
     }
-
-
-def _modelos_worker_done(mensajes):
-    modelos = {}
-    for msg in mensajes:
-        if msg.get("type") != "worker_done":
-            continue
-        # Los mensajes anteriores a workerSettings y los payloads inválidos dejan la etiqueta original.
-        payload = medidas._parsear_payload_dict(msg.get("payload"))
-        dispatch_id = payload.get("dispatchId")
-        settings = payload.get("workerSettings")
-        if not isinstance(dispatch_id, str) or not dispatch_id or not isinstance(settings, dict):
-            continue
-        configured = settings.get("configured")
-        model = configured.get("model") if isinstance(configured, dict) else None
-        if isinstance(model, str) and model.strip():
-            modelos[dispatch_id] = model.strip()
-    return modelos
 
 
 def _etiqueta_worker(w, prov_id, model):
@@ -261,7 +245,8 @@ def _enriquecer_agentes_tareas(reporte, workers, modelos_worker_done):
             if label:
                 etiquetas[label] = None
         tarea["agente"] = ", ".join(etiquetas) or "sin datos"
-        if not tarea["tiene_telemetria"] and dispatches and dispatches_antigravity == len(dispatches):
+        if (not tarea["tiene_telemetria"] and dispatches and dispatches_antigravity == len(dispatches)
+                and not tarea.get("motivo_agy")):  # con motivo propio de agy, el genérico sobra
             tarea["sin_datos_motivo"] = _MOTIVO_ANTIGRAVITY
             tareas_sin_telemetria_antigravity += 1
 
@@ -273,7 +258,8 @@ def _enriquecer_agentes_tareas(reporte, workers, modelos_worker_done):
             1 for t in reporte["tareas"] if t["dispatches"] and t["total_parcial"] and t["tiene_telemetria"]
         )
         # La diferencia incluye altas del orquestador, además de tareas sin tokens.
-        if agentes_sin_datos == tareas_sin_telemetria_antigravity and not tareas_parciales_con_tel:
+        con_motivo_agy = sum(1 for t in reporte["tareas"] if t.get("motivo_agy"))
+        if agentes_sin_datos == tareas_sin_telemetria_antigravity + con_motivo_agy and not tareas_parciales_con_tel:
             motivos.difference_update(("sin telemetría", "anterior al colector"))
         motivos.add(_MOTIVO_ANTIGRAVITY)
         cobertura["motivos"] = sorted(motivos)
@@ -344,6 +330,151 @@ def _fmt_espera_pregunta(q):
     if est == "resuelta_panel":
         return f"resuelta (panel), {dur}"
     return f"{est}, {dur}"
+
+
+_MAX_TURNOS = 20
+_PLURAL_SEVERIDAD = {"critico": "críticos", "importante": "importantes", "menor": "menores"}
+
+
+def _sd(valor, texto=None):
+    return texto if valor is not None and texto is not None else (str(valor) if valor is not None else "sin datos")
+
+
+def _fmt_costo_lista(fila):
+    return _fmt_costo(
+        fila["costo_usd"], "lista", costo_parcial=fila.get("costo_parcial", False),
+        sin_tarifa=fila.get("sin_tarifa_modelos"), motivo_sin_datos="sin consumo",
+    )
+
+
+def _fmt_fila_verificacion(f):
+    escapes = f"escapes: {f['escapes']}"
+    if f["sin_datos_motivo"]:
+        return f"{f['sin_datos_motivo']} · {escapes}"
+    n = f["revisiones"]
+    if f["hallazgos"] == 0:
+        confirmados = "0 hallazgos"
+    else:
+        sev = ", ".join(f"{f['confirmados'][k]} {_PLURAL_SEVERIDAD[k]}" for k in medidas._SEVERIDADES if f["confirmados"][k])
+        confirmados = f"{f['hallazgos']} hallazgos · confirmados: {f['total_confirmados']}" + (f" ({sev})" if sev else "")
+    if f["unicos"] is None:
+        unicos = "únicos: sin comparación"
+    else:
+        extra = f" (+{f['sin_comparacion']} sin comparación)" if f["sin_comparacion"] else ""
+        unicos = f"únicos: {f['unicos']}{extra}"
+    if f["hallazgos"] == 0:
+        cociente = ""
+    elif f["cociente"] is None:
+        cociente = " · confirmados por dólar: sin datos"
+    else:
+        cociente = f" · confirmados por dólar: {f['cociente']:.2f}"
+    registrar = f" (en {f['runs_sin_registro']} runs: sin registro)" if f.get("runs_sin_registro") else ""
+    return (
+        f"{n} revisiones{registrar} · {confirmados} · {unicos} · {escapes}"
+        f" · {_fmt_tokens_3(f['tokens'], motivo='sin consumo')} · costo: {_fmt_costo_lista(f)}{cociente}"
+    )
+
+
+def _lineas_verificacion(filas, h2, *, detalle):
+    lines = ["", f"{h2} Verificación"]
+    if not filas:
+        lines.append("- Sin pasos de verificación.")
+    for f in filas:
+        lines.append(f"- **{f['paso']}:** {_fmt_fila_verificacion(f)}")
+        if detalle:
+            for r in f.get("revisores", ()):
+                lines.append(
+                    f"  - `{r['nombre']}` ({r['clave']}) · modelo: {_sd(r['modelo'])} · effort: {_sd(r['effort'])}"
+                    f" · confirmados: {r['confirmados']} de {r['hallazgos']}"
+                    f" · únicos: {'sin comparación' if r['unicos'] is None else r['unicos']}"
+                    f" · {_fmt_tokens_3(r['tokens'], motivo='sin consumo') if r['tokens'] else 'sin datos: sin consumo'}"
+                    f" · costo: {_fmt_costo(r['costo_usd'], 'lista', motivo_sin_datos='sin consumo')}"
+                )
+    return lines
+
+
+def _fmt_turno(t):
+    contexto = _sd(t["contexto"])
+    frio = "sin datos" if t["frio"] is None else ("frío" if t["frio"] else "tibio")
+    costo = _fmt_costo(t["costo_usd"], t["costo_rotulo"], costo_parcial=t["costo_parcial"],
+                       sin_tarifa=t["sin_tarifa_modelos"], motivo_sin_datos=t.get("sin_datos_motivo"))
+    return (
+        f"- {_iso_utc(t['inicio'])} · {t['rol']} · modelo: {_sd(t['modelo'])} · effort: {_sd(t['effort'])}"
+        f" · contexto: {contexto} · {frio} · costo: {costo}"
+    )
+
+
+def _lineas_turnos(turnos, h2):
+    lines = ["", f"{h2} Turnos (costo por turno)"]
+    if not turnos:
+        return lines + ["- Sin turnos registrados."]
+    mostrados = turnos
+    if len(turnos) > _MAX_TURNOS:
+        # Los más caros primero; sin costo, al final. Se muestran en orden de inicio.
+        caros = sorted(turnos, key=lambda t: -(t["costo_usd"] if t["costo_usd"] is not None else -1))[:_MAX_TURNOS]
+        mostrados = sorted(caros, key=lambda t: t["inicio"])
+        lines.append(f"- Se muestran los {_MAX_TURNOS} turnos más caros de {len(turnos)}.")
+    lines.extend(_fmt_turno(t) for t in mostrados)
+    costos = [t["costo_usd"] for t in turnos if t["costo_usd"] is not None]
+    parcial = " (parcial)" if len(costos) < len(turnos) else ""
+    total = f"${sum(costos):.4f}{parcial}" if costos else "sin datos"
+    lines.append(f"- **Total:** {len(turnos)} turnos · {sum(1 for t in turnos if t['frio'])} fríos · costo: {total}")
+    return lines
+
+
+def _lineas_run_extra(reporte, h2, motivo_run):
+    """Subagentes, modelos por rol, turnos, verificación y costo por paso aceptado (REQ-9 a REQ-12, REQ-14)."""
+    lines = ["", f"{h2} Subagentes"]
+    if not reporte["subagentes"]:
+        lines.append("- Sin subagentes.")
+    for a in reporte["subagentes"]:
+        lines.append(
+            f"- `{a['clave']}` · {a['dueno']} · nombre: {_sd(a['nombre'])} · modelo: {_sd(a['modelo'])}"
+            f" · effort: {_sd(a['effort'])} · {_fmt_tokens_3(a['tokens'], motivo=motivo_run)}"
+            f" · costo: {_fmt_costo(a['costo_usd'], a['costo_rotulo'], costo_parcial=a['costo_parcial'], sin_tarifa=a['sin_tarifa_modelos'], motivo_sin_datos=motivo_run)}"
+        )
+    lines.extend(["", f"{h2} Modelo y effort por rol"])
+    for rol, m in reporte["modelos_por_agente"].items():
+        lines.append(f"- **{rol}:** modelos: {', '.join(m['modelos']) or 'sin datos'} · effort: {', '.join(m['efforts']) or 'sin datos'}")
+    lines.extend(_lineas_turnos(reporte["turnos"], h2))
+    if reporte["verificacion"] is None:
+        lines.extend(["", f"{h2} Verificación", "- sin datos: run_not_found"])
+    else:
+        lines.extend(_lineas_verificacion(reporte["verificacion"]["pasos"], h2, detalle=True))
+        lines.extend(f"- _{a}_" for a in reporte["verificacion"]["avisos"])
+    cpp = reporte["costo_por_paso"]
+    lines.extend(["", f"{h2} Costo por paso aceptado"])
+    if cpp is None:
+        lines.append("- sin datos: run_not_found")
+    else:
+        if cpp["sin_datos_motivo"]:
+            lines.append(f"- **Por paso aceptado:** {cpp['sin_datos_motivo']} ({cpp['aceptados']} aceptados)")
+        else:
+            parcial = " parcial" if cpp["costo_parcial"] else ""
+            lines.append(f"- **Por paso aceptado:** ${cpp['costo_por_paso_aceptado']:.4f} (estimación{parcial}; pasos aceptados: {cpp['aceptados']})")
+        for p in cpp["pasos"]:
+            lines.append(
+                f"- `{p['titulo']}` ({'aceptado' if p['aceptado'] else 'no aceptado'}) · costo directo: "
+                f"{_fmt_costo(p['costo_usd'], 'estimación', costo_parcial=p['costo_parcial'], motivo_sin_datos='sin tareas con consumo')}"
+            )
+        lines.append(f"- _{cpp['nota']}_")
+    return lines
+
+
+def _lineas_frutos(vueltas, h2):
+    if not vueltas:
+        return []
+    lines = []
+    if vueltas["frutos"]:
+        lines.append(f"- **Frutos de la revisión (aparte de las vueltas):** {len(vueltas['frutos'])}")
+        for f in vueltas["frutos"]:
+            lines.append(
+                f"  - `{f['titulo']}` ({f['enlace']}) · {_fmt_tokens_3(f['tokens'], motivo='sin telemetría')}"
+                f" · costo: {_fmt_costo(f['costo_usd'], f['costo_rotulo'], costo_parcial=f.get('costo_parcial', False), motivo_sin_datos='sin telemetría')}"
+            )
+    for d in vueltas["ids_desconocidos"]:
+        lines.append(f"- _aviso: la tarea `{d['tarea']}` enlaza `{d['id']}`, que no figura en el registro; no cuenta como enlace_")
+    return lines
 
 
 def _render_run_markdown(reporte, *, nivel_titulo=1):
@@ -476,6 +607,9 @@ def _render_run_markdown(reporte, *, nivel_titulo=1):
                     f"costo: {_fmt_costo(a['costo_usd'], a['costo_rotulo'], costo_parcial=a.get('costo_parcial', False), sin_tarifa=a.get('sin_tarifa_modelos'), motivo_sin_datos=motivo_run)}"
                 )
 
+    lines.extend(_lineas_frutos(vueltas, h2))
+    lines.extend(_lineas_run_extra(reporte, h2, motivo_run))
+
     lines.extend([
         "",
         f"{h2} Cobertura",
@@ -488,6 +622,12 @@ def _render_run_markdown(reporte, *, nivel_titulo=1):
         lines.append(f"- **Líneas de telemetría inválidas:** {cob['lineas_telemetria_invalidas']}")
     if cob["lineas_registro_invalidas"]:
         lines.append(f"- **Líneas inválidas en registro de respuestas:** {cob['lineas_registro_invalidas']}")
+    if cob["lineas_hallazgos_invalidas"]:
+        lines.append(f"- **Líneas inválidas en registro de hallazgos (sin datos):** {cob['lineas_hallazgos_invalidas']}")
+    agy = reporte["agy"]
+    if agy["workers"]:
+        lines.append(f"- **Antigravity:** {agy['unidos']} de {agy['workers']} workers con consumo (un piso, no un total)")
+    lines.extend(f"- _{a}_" for a in agy["avisos"])
 
     return "\n".join(lines)
 
@@ -549,6 +689,26 @@ def _render_rango_markdown(res):
                 f" · vueltas: {vueltas_txt} · cobertura: {cob_txt}"
             )
 
+    lines.extend(_lineas_verificacion(res["verificacion"], "##", detalle=False))
+    lines.extend(["", "## Costo por intent cerrado"])
+    if not res["intents"]:
+        lines.append("- Sin intents en el rango.")
+    for i in res["intents"]:
+        if i["sin_datos_motivo"] and not i["cerrado"]:
+            lines.append(f"- `{i['intent']}` ({i['runs']} runs): {i['sin_datos_motivo']}")
+            continue
+        por_paso = f"${i['costo_por_paso']:.4f}" if i["costo_por_paso"] is not None else i["sin_datos_motivo"]
+        lines.append(
+            f"- `{i['intent']}` ({i['runs']} runs · {i['pasos_aceptados']} pasos aceptados)"
+            f" · {_fmt_tokens_3(i['tokens'], motivo='sin telemetría')}"
+            f" · costo: {_fmt_costo(i['costo_usd'], 'estimación', costo_parcial=i['costo_parcial'], motivo_sin_datos='sin telemetría')}"
+            f" · por paso aceptado: {por_paso}"
+        )
+    lines.append(f"- _{medidas.NOTA_COSTO_POR_PASO}_")
+    t = res["turnos"]
+    costo_frios = "sin datos" if t["costo_frios_usd"] is None else f"${t['costo_frios_usd']:.4f}" + (" (parcial)" if t["costo_frios_parcial"] else "")
+    lines.extend(["", "## Turnos", f"- {t['cantidad']} turnos · {t['frios']} fríos · costo de los fríos: {costo_frios}"])
+
     if res.get("runs_fecha_ilegible"):
         lines.extend(["", "## Runs con fecha ilegible"])
         for item in res["runs_fecha_ilegible"]:
@@ -588,6 +748,8 @@ def _render_rango_markdown(res):
         lines.append(f"- **Líneas de telemetría inválidas:** {res['lineas_telemetria_invalidas']}")
     if res["lineas_registro_invalidas"]:
         lines.append(f"- **Líneas inválidas en registro de respuestas:** {res['lineas_registro_invalidas']}")
+    if res["lineas_hallazgos_invalidas"]:
+        lines.append(f"- **Líneas inválidas en registro de hallazgos (sin datos):** {res['lineas_hallazgos_invalidas']}")
 
     return "\n".join(lines)
 
@@ -649,7 +811,7 @@ def main(argv=None):
         modo, slug, desde_dt, hasta_dt = _validar_argumentos(args, ahora=ahora)
         repo = _resolver_repo()
         orca = _recoger_datos_orca(repo["supervisor_run"])
-        modelos_worker_done = _modelos_worker_done(orca["mensajes_globales"])
+        modelos_worker_done = medidas.modelos_worker_done(orca["mensajes_globales"])
         otel_dir = Path(os.environ.get("SUPERVISAR_OTEL_DIR", medidas.DIR_OTEL_DEFECTO)).expanduser()
 
         comun_kwargs = {
@@ -663,6 +825,8 @@ def main(argv=None):
             "supervisor_run": repo["supervisor_run"],
             "terminals_list": orca["terminals_list"],
             "registro_path": repo["registro_path"],
+            "hallazgos_path": repo["hallazgos_path"],
+            "agy_dir": Path(os.environ["SUPERVISAR_AGY_DIR"]).expanduser() if os.environ.get("SUPERVISAR_AGY_DIR") else None,
             "ahora": ahora,
         }
 
@@ -691,6 +855,7 @@ def main(argv=None):
                 r["cobertura"]["total_parcial"]
                 or r["cobertura"]["lineas_telemetria_invalidas"]
                 or r["cobertura"]["lineas_registro_invalidas"]
+                or r["cobertura"]["lineas_hallazgos_invalidas"]
                 for r in reportes
             )
             print(salida)
@@ -716,6 +881,7 @@ def main(argv=None):
             degraded = bool(
                 res["lineas_telemetria_invalidas"]
                 or res["lineas_registro_invalidas"]
+                or res["lineas_hallazgos_invalidas"]
                 or res["runs_fecha_ilegible"]
                 or any(r["cobertura"]["total_parcial"] for r in res["runs"])
             )

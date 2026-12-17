@@ -16,6 +16,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import agy_uso  # noqa: E402
 import genai  # noqa: E402
 
 DIR_OTEL_DEFECTO = "~/.local/state/supervisar/otel"
@@ -40,7 +41,9 @@ ESTADOS_DISPATCH_PARADO = frozenset({"stopped", "failed", "error", "errored", "c
 _MIN_UTC = datetime.min.replace(tzinfo=timezone.utc)
 _MAX_UTC = datetime.max.replace(tzinfo=timezone.utc)
 _CONCILIO_RE = re.compile(r"^\s*(?:concilio|code[- ]review|revisi[oó]n)\b", re.IGNORECASE)
+_ADVERSARIO_RE = re.compile(r"^\s*adversario\b", re.IGNORECASE)
 _ARREGLO_RE = re.compile(r"^\s*arreglos?\b", re.IGNORECASE)
+_ENLACE_RE = re.compile(r"\b[hr]_[0-9a-f]{12}\b")
 _PASO_RE = re.compile(r"^\s*paso \d+:", re.IGNORECASE)
 _PRUEBA_APRUEBA_RE = re.compile(r"prueba final: aprueba · commit ([a-fA-F0-9]+)")
 _DEFINITIVA_RE = re.compile(r"definitiva:\s*(.*)", re.IGNORECASE | re.DOTALL)
@@ -977,8 +980,14 @@ def _estado_prueba_final(task):
     return "fallida"
 
 
-def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_sin_telemetria="sin telemetría"):
-    """Clasifica pasos, tareas hijas, tokens por tarea y vueltas por estructura."""
+def clasificar_tareas_y_vueltas(
+    tasks, workers, consumo_por_dispatch, *, motivo_sin_telemetria="sin telemetría", ids_conocidos=frozenset()
+):
+    """Clasifica pasos, tareas hijas, tokens por tarea y vueltas por estructura.
+
+    Un arreglo cuyo título trae un id (`h_…`/`r_…`) de `ids_conocidos` es fruto de la revisión: va en
+    `vueltas["frutos"]`, aparte de las vueltas evitables. Un id desconocido se lista en `ids_desconocidos`.
+    """
     if tasks is None or workers is None:
         return None
 
@@ -1026,6 +1035,8 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
     consumo_por_task = {}
     vueltas_items = []
     arreglos_sin_padre = []
+    frutos = []
+    ids_desconocidos = []
     vueltas_vistas = set()
 
     # Excluir pasos contenedores (aceptados, abiertos o cancelados); tareas sin worker figuran con motivo "sin worker" y no afectan cobertura.
@@ -1069,15 +1080,12 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
             tipo = "prueba_final"
         elif parent_id in pruebas_finales:
             tipo = "arreglo_prueba_final"
-        elif parent_id in pasos:
-            if _ARREGLO_RE.match(title):
-                tipo = "arreglo"
-            elif _CONCILIO_RE.match(title):
-                tipo = "concilio"
-            else:
-                tipo = "construccion"
-        elif parent_id is None and _ARREGLO_RE.match(title):
-            tipo = "arreglo_sin_padre"
+        elif parent_id in pasos and _ARREGLO_RE.match(title):
+            tipo = "arreglo"
+        elif parent_id not in pasos and _ARREGLO_RE.match(title):
+            tipo = "arreglo_sin_padre"  # sin padre, o con un padre que no es un paso
+        elif _ADVERSARIO_RE.match(title):
+            tipo = "adversario"
         elif _CONCILIO_RE.match(title):
             tipo = "concilio"
         else:
@@ -1102,8 +1110,32 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
         tareas_out.append(entrada_t)
         consumo_por_task[tid] = entrada_t
 
+        enlace = None
+        if tipo in ("arreglo", "arreglo_sin_padre"):
+            for ref in _ENLACE_RE.findall(title):
+                if ref in ids_conocidos:
+                    enlace = enlace or ref
+                else:
+                    ids_desconocidos.append({"tarea": tid, "id": ref})
+
         # Clasificación de vueltas por estructura sin contar dos veces una tarea.
-        if parent_id in pasos and tipo == "arreglo":
+        if enlace:
+            vueltas_vistas.add(tid)
+            frutos.append({
+                "id": tid,
+                "parent_id": parent_id,
+                "titulo": title,
+                "motivo": "fruto_de_revision",
+                "enlace": enlace,
+                "tokens": agregado["tokens"],
+                "costo_usd": agregado["costo_usd"],
+                "costo_rotulo": agregado["costo_rotulo"],
+                "total_parcial": entrada_t["total_parcial"],
+                "costo_parcial": agregado["costo_parcial"],
+                "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
+                "_disps_consumos": disps_consumos,
+            })
+        elif parent_id in pasos and tipo == "arreglo":
             vueltas_vistas.add(tid)
             vueltas_items.append({
                 "id": tid,
@@ -1139,11 +1171,11 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
                     "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
                     "_disps_consumos": disps_consumos,
                 })
-        elif parent_id is None and tipo == "arreglo_sin_padre":
+        elif tipo == "arreglo_sin_padre":
             vueltas_vistas.add(tid)
             arreglos_sin_padre.append({
                 "id": tid,
-                "parent_id": None,
+                "parent_id": parent_id,
                 "titulo": title,
                 "motivo": "arreglo_sin_padre",
                 "tokens": agregado["tokens"],
@@ -1197,7 +1229,8 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
 
     todas_vueltas_disps = [c for v in (*vueltas_items, *arreglos_sin_padre) for c in v["_disps_consumos"]]
     suma_vueltas = _sumar_consumos(todas_vueltas_disps)
-    for item in (*tareas_out, *vueltas_items, *arreglos_sin_padre):
+    suma_frutos = _sumar_consumos([c for v in frutos for c in v["_disps_consumos"]])
+    for item in (*tareas_out, *vueltas_items, *arreglos_sin_padre, *frutos):
         item.pop("_disps_consumos", None)
 
     return {
@@ -1207,6 +1240,10 @@ def clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, *, motivo_
             "cantidad": len(vueltas_items),
             "items": vueltas_items,
             "arreglos_sin_padre": arreglos_sin_padre,
+            "frutos": frutos,
+            "frutos_tokens": suma_frutos["tokens"],
+            "frutos_costo_usd": suma_frutos["costo_usd"],
+            "ids_desconocidos": ids_desconocidos,
             "total_vueltas_con_sin_padre": len(vueltas_items) + len(arreglos_sin_padre),
             "tokens": suma_vueltas["tokens"],
             "costo_usd": suma_vueltas["costo_usd"],
@@ -1462,6 +1499,394 @@ def _mensajes_de_run(run_id, mensajes_globales, senders, alta_handles, workers):
     return run_msgs, preguntas_ids
 
 
+_PASOS_VERIFICACION = ("concilio", "adversario", "revision", "fable", "prueba-final")
+_SEVERIDADES = ("critico", "importante", "menor")
+_DESENLACES = ("aplicado", "riesgo", "descartado")
+_REVISION_TITULO_RE = re.compile(r"^\s*(?:code[- ]review|revisi[oó]n)\b", re.IGNORECASE)
+_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+_SUFIJO_NIVEL_RE = re.compile(r"(?:-(?:" + "|".join(_EFFORTS) + r"|tiered))+$")
+_MOTIVOS_AGY_QUE_SE_MUESTRAN = (agy_uso.MOTIVO_FORMATO, agy_uso.MOTIVO_ILEGIBLE)
+NOTA_COSTO_POR_PASO = "el orquestador no se reparte por paso: su costo está en el total del run"
+
+
+def _lista_de(valor, tipo):
+    return isinstance(valor, list) and all(isinstance(x, tipo) for x in valor)
+
+
+def _evento_valido(e):
+    """Valida la forma mínima de un evento de hallazgos.jsonl (lo escribe `hallazgo`, pero el archivo es externo)."""
+    texto = lambda k: isinstance(e.get(k), str) and bool(e[k])  # noqa: E731
+    tipo = e.get("tipo")
+    if tipo == "revision":
+        return (texto("id") and texto("run") and texto("commit") and texto("autor")
+                and e.get("paso") in _PASOS_VERIFICACION and isinstance(e.get("revisores"), list)
+                and all(isinstance(r, dict) and isinstance(r.get("nombre"), str) and isinstance(r.get("clave"), str)
+                        for r in e["revisores"]))
+    if tipo == "hallazgo":
+        return (texto("id") and texto("revision") and _lista_de(e.get("encontrado_por"), str)
+                and e.get("severidad") in _SEVERIDADES and e.get("desenlace") in _DESENLACES)
+    if tipo == "cambio":
+        return (texto("hallazgo") and e.get("desenlace") in (None, *_DESENLACES)
+                and _lista_de(e.get("tambien", []), str))
+    if tipo == "escape":
+        return (e.get("paso") in (None, *_PASOS_VERIFICACION)
+                and ((isinstance(e.get("de"), str) and bool(e["de"])) or (texto("run") and e.get("paso") is not None)))
+    return False
+
+
+def leer_hallazgos(registro_path):
+    """Lee hallazgos.jsonl y aplica los `cambio` en orden; salta y cuenta líneas corruptas.
+
+    Devuelve {"revisiones": {id: ...}, "hallazgos": {id: ...}, "escapes": [...], "invalidas": n}; el
+    desenlace y `tambien` de cada hallazgo ya incluyen sus cambios.
+    """
+    eventos, invalidas = [], 0
+    if registro_path is not None:
+        path = Path(registro_path)
+        try:
+            fh = path.open("rb")
+        except FileNotFoundError:
+            fh = None
+        except OSError as error:
+            raise MedidasError("leer registro de hallazgos", "findings_read_failed",
+                               f"no se pudo leer {path}") from error
+        if fh is not None:
+            with fh:
+                for linea_bytes in fh:
+                    if not linea_bytes.strip():
+                        continue
+                    try:
+                        dato = json.loads(linea_bytes.decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError):
+                        invalidas += 1
+                        continue
+                    if isinstance(dato, dict) and _evento_valido(dato):
+                        eventos.append(dato)
+                    else:
+                        invalidas += 1
+    revisiones = {e["id"]: e for e in eventos if e["tipo"] == "revision"}
+    hallazgos = {}
+    for e in eventos:
+        if e["tipo"] != "hallazgo":
+            continue
+        if e["revision"] in revisiones:
+            hallazgos[e["id"]] = {**e, "tambien": []}
+        else:
+            invalidas += 1
+    for e in eventos:
+        if e["tipo"] != "cambio":
+            continue
+        h = hallazgos.get(e["hallazgo"])
+        if h is None:
+            invalidas += 1
+            continue
+        if e.get("desenlace") is not None:
+            h["desenlace"] = e["desenlace"]
+        h["tambien"].extend(e.get("tambien", []))
+    escapes = [e for e in eventos if e["tipo"] == "escape"]
+    return {"revisiones": revisiones, "hallazgos": hallazgos, "escapes": escapes, "invalidas": invalidas}
+
+
+def _paso_de_tarea(titulo, tipo):
+    if tipo == "prueba_final":
+        return "prueba-final"
+    if tipo == "adversario":
+        return "adversario"
+    if tipo == "concilio":
+        return "revision" if _REVISION_TITULO_RE.match(titulo) else "concilio"
+    return None
+
+
+def _clave_de(revision, nombre):
+    return next((r["clave"] for r in revision["revisores"] if r["nombre"] == nombre), None)
+
+
+def _claves_que_lo_encontraron(h, registro):
+    revision = registro["revisiones"][h["revision"]]
+    claves = {_clave_de(revision, n) for n in h["encontrado_por"]}
+    for ref in h["tambien"]:
+        rid, _, nombre = ref.partition("/")
+        otra = registro["revisiones"].get(rid)
+        claves.add(_clave_de(otra, nombre) if otra else None)
+    return claves - {None}
+
+
+def _fila_verificacion(paso, revisiones, registro, revisores_por_commit, resolver, escapes):
+    """Una fila por paso de verificación a partir de sus revisiones registradas."""
+    por_revision = defaultdict(list)
+    for h in registro["hallazgos"].values():
+        por_revision[h["revision"]].append(h)
+    confirmados = dict.fromkeys(_SEVERIDADES, 0)
+    total_hallazgos = sin_comparacion = 0
+    unicos, hay_comparacion = 0, False
+    filas_revisor, recursos = [], {}
+    for rev in revisiones:
+        propios = {c.removeprefix("terminal:") for r in rev["revisores"] if (c := r["clave"]).startswith("terminal:")}
+        comparable = len(revisores_por_commit[rev["commit"]]) >= 2
+        hay_comparacion = hay_comparacion or comparable
+        revisores = {r["nombre"]: {"revision": rev["id"], "nombre": r["nombre"], "clave": r["clave"],
+                                   "modelo": r.get("modelo"), "effort": r.get("effort"),
+                                   "hallazgos": 0, "confirmados": 0, "unicos": 0 if comparable else None}
+                     for r in rev["revisores"]}
+        for h in por_revision[rev["id"]]:
+            total_hallazgos += 1
+            claves = _claves_que_lo_encontraron(h, registro)
+            confirmado = h["desenlace"] in ("aplicado", "riesgo") and rev["autor"] not in propios
+            if confirmado:
+                confirmados[h["severidad"]] += 1
+                if not comparable:
+                    sin_comparacion += 1
+                elif len(claves) == 1:
+                    unicos += 1
+            for rv in revisores.values():
+                if rv["clave"] in claves:
+                    rv["hallazgos"] += 1
+                    if confirmado:
+                        rv["confirmados"] += 1
+                        if comparable and len(claves) == 1:
+                            rv["unicos"] += 1
+        for rv in revisores.values():
+            r = resolver(rv["clave"])
+            if r is not None:
+                rv["modelo"] = rv["modelo"] or r["modelo"]
+                rv["effort"] = rv["effort"] or r["effort"]
+                rv.update({k: r["consumo"][k] for k in ("tokens", "costo_usd")})
+                recursos[r["dedup"]] = r["consumo"]  # la misma clave en dos revisiones suma una vez
+            else:
+                rv.update({"tokens": None, "costo_usd": None})
+                recursos[("sin_consumo", rv["clave"])] = None
+            filas_revisor.append(rv)
+    sin_consumo = sorted(k[1] for k, v in recursos.items() if v is None)
+    agr = _sumar_consumos([v for v in recursos.values() if v is not None])
+    total_confirmados = sum(confirmados.values())
+    costo = agr["costo_usd"]
+    return {
+        "paso": paso, "revisiones": len(revisiones), "hallazgos": total_hallazgos,
+        "confirmados": confirmados, "total_confirmados": total_confirmados,
+        "unicos": unicos if hay_comparacion else None, "sin_comparacion": sin_comparacion,
+        "escapes": escapes, "revisores": filas_revisor,
+        "tokens": agr["tokens"], "costo_usd": costo, "costo_rotulo": "lista",
+        "costo_parcial": agr["costo_parcial"] or bool(sin_consumo) or agr["total_parcial"],
+        "sin_tarifa_modelos": agr["sin_tarifa_modelos"], "claves_sin_consumo": sin_consumo,
+        # Con 0 hallazgos el costo se ve pero no hay cociente que mostrar.
+        "cociente": total_confirmados / costo if costo and total_hallazgos else None,
+        "sin_datos_motivo": None,
+    }
+
+
+def construir_verificacion(run_id, registro, pasos_estructurales, resolver):
+    """Tabla de verificación de un run: una fila por paso, con "sin datos: sin registro" donde falte."""
+    revisiones_por_paso = defaultdict(list)
+    for rev in registro["revisiones"].values():
+        if rev["run"] == run_id:
+            revisiones_por_paso[rev["paso"]].append(rev)
+    escapes = defaultdict(int)
+    desconocidos = 0
+    for e in registro["escapes"]:
+        origen = registro["revisiones"].get(e["de"]) if e.get("de") else None
+        if e.get("de") and origen is None:
+            desconocidos += 1
+            continue
+        run, paso = (origen["run"], origen["paso"]) if origen else (e["run"], e["paso"])
+        if run == run_id:
+            escapes[paso] += 1
+    revisores_por_commit = defaultdict(set)
+    for rev in registro["revisiones"].values():
+        revisores_por_commit[rev["commit"]].update(r["clave"] for r in rev["revisores"])
+    filas = []
+    for paso in _PASOS_VERIFICACION:
+        if paso in revisiones_por_paso:
+            filas.append(_fila_verificacion(
+                paso, revisiones_por_paso[paso], registro, revisores_por_commit, resolver, escapes[paso]))
+        elif paso in pasos_estructurales or escapes[paso]:
+            filas.append({"paso": paso, "revisiones": 0, "escapes": escapes[paso],
+                          "sin_datos_motivo": "sin datos: sin registro"})
+    avisos = [f"{desconocidos} escapes apuntan a una revisión desconocida"] if desconocidos else []
+    return {"pasos": filas, "avisos": avisos}
+
+
+def agregar_verificacion(verificaciones):
+    """Suma las tablas de varios runs por paso (resumen por rango)."""
+    por_paso = defaultdict(list)
+    for v in verificaciones:
+        for fila in v["pasos"]:
+            por_paso[fila["paso"]].append(fila)
+    out = []
+    for paso in _PASOS_VERIFICACION:
+        filas = por_paso.get(paso)
+        if not filas:
+            continue
+        con = [f for f in filas if f["revisiones"]]
+        escapes = sum(f["escapes"] for f in filas)
+        if not con:
+            out.append({"paso": paso, "revisiones": 0, "escapes": escapes, "runs_sin_registro": len(filas),
+                        "sin_datos_motivo": "sin datos: sin registro"})
+            continue
+        agr = _sumar_consumos([{**f, "tiene_tokens": f["tokens"]["entrada_nueva"] is not None
+                                or f["tokens"]["salida"] is not None} for f in con])
+        comparables = [f["unicos"] for f in con if f["unicos"] is not None]
+        confirmados = {s: sum(f["confirmados"][s] for f in con) for s in _SEVERIDADES}
+        total = sum(confirmados.values())
+        hallazgos = sum(f["hallazgos"] for f in con)
+        out.append({
+            "paso": paso, "revisiones": sum(f["revisiones"] for f in con), "hallazgos": hallazgos,
+            "confirmados": confirmados, "total_confirmados": total,
+            "unicos": sum(comparables) if comparables else None,
+            "sin_comparacion": sum(f["sin_comparacion"] for f in con), "escapes": escapes,
+            "runs_sin_registro": len(filas) - len(con),
+            "tokens": agr["tokens"], "costo_usd": agr["costo_usd"], "costo_rotulo": "lista",
+            "costo_parcial": agr["costo_parcial"] or agr["total_parcial"] or any(f["costo_parcial"] for f in con),
+            "sin_tarifa_modelos": agr["sin_tarifa_modelos"],
+            "cociente": total / agr["costo_usd"] if agr["costo_usd"] and hallazgos else None,
+            "sin_datos_motivo": None,
+        })
+    return out
+
+
+def _costo_por_paso(estructura, run_total, estado_run):
+    """REQ-11: total del run ÷ pasos aceptados, con el costo directo de cada paso al lado."""
+    directos = []
+    for p in estructura["pasos"]:
+        hijas = [t for t in estructura["tareas"] if t["parent_id"] == p["id"]]
+        agr = _sumar_consumos([{**t, "tiene_tokens": t["tiene_telemetria"]} for t in hijas])
+        directos.append({"id": p["id"], "titulo": p["titulo"], "aceptado": p["aceptado"],
+                         "tokens": agr["tokens"], "costo_usd": agr["costo_usd"],
+                         "costo_parcial": agr["costo_parcial"] or agr["total_parcial"]})
+    aceptados = sum(1 for p in directos if p["aceptado"])
+    motivo = None
+    if estado_run == "abierto":
+        motivo = "sin datos: intent sin cerrar"
+    elif not aceptados:
+        motivo = "sin datos: sin pasos aceptados"
+    elif run_total["costo_usd"] is None:
+        motivo = "sin datos: sin costo del run"
+    return {
+        "aceptados": aceptados, "pasos": directos, "nota": NOTA_COSTO_POR_PASO,
+        "costo_por_paso_aceptado": None if motivo else run_total["costo_usd"] / aceptados,
+        "costo_parcial": run_total["costo_parcial"], "sin_datos_motivo": motivo,
+    }
+
+
+def resumir_intents(filas):
+    """REQ-11 por intent: la suma de sus runs; con algún run sin cerrar, "sin datos: intent sin cerrar"."""
+    por_intent = defaultdict(list)
+    for r in filas:
+        por_intent[r["intent"]].append(r)
+    out = []
+    for intent, runs in por_intent.items():
+        cerrado = all(r["estado"] != "abierto" for r in runs)
+        aceptados = sum((r["costo_por_paso"] or {}).get("aceptados", 0) for r in runs)
+        agr = _sumar_consumos([{"tokens": r["tokens"], "costo_usd": r["costo_usd"],
+                                "costo_parcial": r["costo_parcial"], "sin_tarifa_modelos": r["sin_tarifa_modelos"],
+                                "total_parcial": r["cobertura"]["total_parcial"],
+                                "tiene_tokens": r["tokens"]["entrada_nueva"] is not None} for r in runs])
+        motivo = None if cerrado else "sin datos: intent sin cerrar"
+        por_paso = None
+        if cerrado and aceptados and agr["costo_usd"] is not None:
+            por_paso = agr["costo_usd"] / aceptados
+        elif cerrado:
+            motivo = "sin datos: sin pasos aceptados" if not aceptados else "sin datos: sin costo"
+        out.append({
+            "intent": intent, "runs": len(runs), "cerrado": cerrado, "pasos_aceptados": aceptados,
+            "tokens": agr["tokens"] if cerrado else None, "costo_usd": agr["costo_usd"] if cerrado else None,
+            "costo_parcial": agr["costo_parcial"] or agr["total_parcial"],
+            "costo_por_paso": por_paso, "sin_datos_motivo": motivo,
+        })
+    return out
+
+
+def resumir_turnos(filas):
+    """Resumen de turnos del rango: cantidad, fríos y su costo (sin repetir un turno que ven dos runs)."""
+    vistos = {}
+    for r in filas:
+        for t in r["turnos"]:
+            vistos[(t["rol"], t["sesion_id"], t["prompt_id"])] = t
+    frios = [t for t in vistos.values() if t["frio"]]
+    costos = [t["costo_usd"] for t in frios if t["costo_usd"] is not None]
+    return {
+        "cantidad": len(vistos), "frios": len(frios),
+        "costo_frios_usd": sum(costos) if costos else None,
+        "costo_frios_parcial": len(costos) < len(frios),
+    }
+
+
+def modelos_worker_done(mensajes):
+    """{dispatchId: modelo configurado} desde los `worker_done` con `workerSettings`."""
+    modelos = {}
+    for msg in mensajes:
+        if msg.get("type") != "worker_done":
+            continue
+        # Los mensajes anteriores a workerSettings y los payloads inválidos dejan la etiqueta original.
+        payload = _parsear_payload_dict(msg.get("payload"))
+        dispatch_id = payload.get("dispatchId")
+        settings = payload.get("workerSettings")
+        if not isinstance(dispatch_id, str) or not dispatch_id or not isinstance(settings, dict):
+            continue
+        configured = settings.get("configured")
+        model = configured.get("model") if isinstance(configured, dict) else None
+        if isinstance(model, str) and model.strip():
+            modelos[dispatch_id] = model.strip()
+    return modelos
+
+
+def _es_antigravity(w, modelos_wd):
+    prov = (w.get("projection") or {}).get("provider") or {}
+    modelo = prov.get("model") if prov else modelos_wd.get(w.get("dispatchId"))
+    return prov.get("id") == "antigravity" or (not prov.get("id") and isinstance(modelo, str) and modelo.startswith("gemini-"))
+
+
+def _modelo_base(modelo):
+    """Nombre de la tabla de tarifas: sin el sufijo de effort ni de nivel (`-high`, `-tiered-xhigh`)."""
+    return _SUFIJO_NIVEL_RE.sub("", modelo) if isinstance(modelo, str) else None
+
+
+def _effort_de(modelo_configurado):
+    ultimo = (modelo_configurado or "").rsplit("-", 1)[-1]
+    return ultimo if ultimo in _EFFORTS else None
+
+
+def _unir_agy(finalizados, workers_por_run, run_ids, modelos_wd, agy_dir):
+    """Une al consumo el de los dispatches de Antigravity (sin telemetría propia), leído de sus bases.
+
+    Agrega a `finalizados` un bucket por dispatch unido y devuelve {run_id: {"workers", "unidos",
+    "dispatches": {id: {...}}, "avisos"}}. Lo que no se pudo leer queda "sin datos" con su motivo.
+    """
+    con_tokens = {k[0][3] for k, c in finalizados.items() if k[0][0] == "dispatch" and c["tiene_tokens"]}
+    info = {rid: {"workers": 0, "unidos": 0, "dispatches": {}, "avisos": []} for rid in run_ids}
+    candidatos = []
+    for rid in run_ids:
+        for w in workers_por_run.get(rid) or []:
+            did = w.get("dispatchId")
+            if did and did not in con_tokens and _es_antigravity(w, modelos_wd):
+                info[rid]["workers"] += 1
+                candidatos.append((rid, w))
+    if not candidatos:
+        return info
+    leido = agy_uso.uso_por_dispatch({w["dispatchId"] for _, w in candidatos}, agy_dir)
+    for rid, w in candidatos:
+        did = w["dispatchId"]
+        u = leido["por_dispatch"][did]
+        effort = _effort_de(modelos_wd.get(did))
+        info[rid]["dispatches"][did] = {"modelo": _modelo_base(u["modelo"]), "effort": effort,
+                                        "pedidos": u["pedidos"], "motivo": u["motivo"]}
+        if u["motivo"] is not None:
+            continue
+        bucket = _nuevo_bucket()
+        # `entrada_total` incluye la caché: `_finalizar_bucket` la resta para dar la entrada nueva.
+        _registrar_uso_en_bucket(bucket, "metrics", {
+            "modelo": _modelo_base(u["modelo"]), "effort": effort, "tokens_entrada": u["entrada_total"],
+            "tokens_cache": u["cache_leida"], "tokens_salida": u["salida"]})
+        finalizados[(("dispatch", rid, w.get("taskId"), did), None)] = _finalizar_bucket(bucket)
+        info[rid]["unidos"] += 1
+    for datos in info.values():
+        if datos["workers"]:
+            datos["avisos"] = list(leido["avisos"])
+            if not datos["unidos"]:
+                datos["avisos"].append(
+                    f"el run tiene {datos['workers']} workers de Antigravity y no se unió ninguno")
+    return info
+
+
 def _construir_reporte_run(
     run_id,
     runs_info,
@@ -1479,8 +1904,13 @@ def _construir_reporte_run(
     incluir_particion=False,
     otel_dir_existe=True,
     turnos=(),
+    registro=None,
+    agy=None,
 ):
-    """Reporte de un run. Claves nuevas (REQ-12, REQ-14), que `metricas` mostrará:
+    """Reporte de un run. Claves nuevas (REQ-4, REQ-9 a REQ-12, REQ-14), que `metricas` muestra:
+
+    - `verificacion`: {"pasos": [fila por paso de verificación], "avisos"}; ver `construir_verificacion`.
+    - `costo_por_paso` (REQ-11) y `agy` ({"workers", "unidos", "dispatches", "avisos"}).
 
     - `subagentes`: lista de {clave ("agente:<id>"|"workflow:<id>"), dueno, modelo, effort, nombre,
       tokens, costo_usd, costo_rotulo, costo_parcial, sin_tarifa_modelos}; fuera de `sin_tarea`.
@@ -1577,7 +2007,20 @@ def _construir_reporte_run(
         elif kind == "ajeno":
             ajenos_consumos.append(cons)
 
-    estructura = clasificar_tareas_y_vueltas(tasks, workers, consumo_por_dispatch, motivo_sin_telemetria=motivo_tel)
+    registro = registro or leer_hallazgos(None)
+    estructura = clasificar_tareas_y_vueltas(
+        tasks, workers, consumo_por_dispatch, motivo_sin_telemetria=motivo_tel,
+        ids_conocidos=frozenset({*registro["revisiones"], *registro["hallazgos"]}),
+    )
+    agy = agy or {"workers": 0, "unidos": 0, "dispatches": {}, "avisos": []}
+    motivos_agy = set()
+    for t in (estructura["tareas"] if estructura else ()):
+        # Formato desconocido o base ilegible: el motivo exacto, no el genérico "sin telemetría".
+        agy_t = [agy["dispatches"][d]["motivo"] for d in t["dispatches"] if d in agy["dispatches"]]
+        propios = [m for m in agy_t if m in _MOTIVOS_AGY_QUE_SE_MUESTRAN]
+        if propios and not t["tiene_telemetria"]:
+            t["sin_datos_motivo"] = t["motivo_agy"] = propios[0].removeprefix("sin datos: ")
+            motivos_agy.add(t["motivo_agy"])
     tareas_con_worker = [t for t in estructura["tareas"] if t["dispatches"]] if estructura else []
     tareas_consumos = [
         {
@@ -1608,6 +2051,7 @@ def _construir_reporte_run(
         motivos.add("run_not_found")
     if agentes_con_datos < agentes_total or any(t["total_parcial"] for t in tareas_con_worker):
         motivos.add(motivo_tel)
+    motivos |= motivos_agy
 
     agr_orq = _sumar_consumos(orq_consumos)
     agr_con = _sumar_consumos(consulta_consumos)
@@ -1618,6 +2062,40 @@ def _construir_reporte_run(
 
     run_items = [*tareas_consumos, *orq_consumos, *consulta_consumos, *sub_consumos]
     total_run = _sumar_consumos(run_items)
+
+    if estructura:
+        consumos_de = {}
+        for t in estructura["tareas"]:
+            item = {**{k: t[k] for k in ("tokens", "costo_usd", "total_parcial", "costo_parcial", "sin_tarifa_modelos")},
+                    "tiene_tokens": t["tiene_telemetria"]}
+            for d in t["dispatches"]:
+                consumos_de[d] = (("tarea", t["id"]), item)
+        subs_por_clave = {s["clave"]: s for s in subagentes}
+
+        def resolver(clave):
+            tipo, _, valor = clave.partition(":")
+            if tipo == "dispatch" and valor in consumos_de:
+                dedup, item = consumos_de[valor]
+                cons = consumo_por_dispatch.get(valor) or {}
+                return {"consumo": item, "dedup": dedup, "modelo": cons.get("modelo"), "effort": cons.get("effort")}
+            if tipo in ("agente", "workflow") and clave in subs_por_clave:
+                s = subs_por_clave[clave]
+                item = {**{k: s[k] for k in ("tokens", "costo_usd", "costo_parcial", "sin_tarifa_modelos")},
+                        "tiene_tokens": s["tokens"]["entrada_nueva"] is not None or s["tokens"]["salida"] is not None}
+                return {"consumo": item, "dedup": ("clave", clave), "modelo": s["modelo"], "effort": s["effort"]}
+            if tipo == "terminal":
+                cons = finalizados.get((("consulta", run_id, valor), None))
+                if cons is not None:
+                    return {"consumo": cons, "dedup": ("clave", clave), "modelo": cons["modelo"], "effort": cons["effort"]}
+            return None
+
+        estructurales = {p for t in estructura["tareas"] if (p := _paso_de_tarea(t["titulo"], t["tipo"]))}
+        if consulta_consumos:
+            estructurales.add("fable")
+        verificacion = construir_verificacion(run_id, registro, estructurales, resolver)
+        costo_por_paso = _costo_por_paso(estructura, {**total_run}, estado_run)
+    else:
+        verificacion, costo_por_paso = None, None
     total_parcial = bool(motivos) or total_run["total_parcial"] or any(not ok for ok in orq_por_alta.values())
 
     reporte = {
@@ -1652,6 +2130,9 @@ def _construir_reporte_run(
             ),
             key=lambda t: t["inicio"],
         ),
+        "verificacion": verificacion,
+        "costo_por_paso": costo_por_paso,
+        "agy": agy,
         "tokens": total_run["tokens"],
         "costo_usd": total_run["costo_usd"],
         "costo_rotulo": total_run["costo_rotulo"],
@@ -1664,6 +2145,7 @@ def _construir_reporte_run(
             "motivos": sorted(motivos),
             "lineas_telemetria_invalidas": lineas_telemetria_invalidas,
             "lineas_registro_invalidas": lineas_registro_invalidas,
+            "lineas_hallazgos_invalidas": registro["invalidas"],
         },
     }
 
@@ -1711,6 +2193,8 @@ def medir_run(
     ahora=None,
     t_min=None,
     t_max=None,
+    hallazgos_path=None,
+    agy_dir=None,
 ):
     """Mide un run completo (preguntas, canales, tareas, vueltas, tokens, cobertura y partición)."""
     sup_messages = (
@@ -1744,6 +2228,7 @@ def medir_run(
     buckets, tel_inv, otel_dates, turnos = _streaming_telemetria(otel_path, t_min, t_max, indice["resolver_dueno"])
     finalizados = {k: _finalizar_bucket(b) for k, b in buckets.items()}
     turnos_fin = [_finalizar_turno(k[0], t) for k, t in turnos.items()]
+    agy = _unir_agy(finalizados, w_por_run, [run_id], modelos_worker_done(mensajes_globales), agy_dir)
 
     return _construir_reporte_run(
         run_id,
@@ -1761,6 +2246,8 @@ def medir_run(
         lineas_telemetria_invalidas=tel_inv,
         incluir_particion=True,
         otel_dir_existe=otel_dir_existe,
+        registro=leer_hallazgos(hallazgos_path),
+        agy=agy[run_id],
     )
 
 
@@ -1779,6 +2266,8 @@ def medir_rango(
     terminals_list=None,
     registro_path=None,
     ahora=None,
+    hallazgos_path=None,
+    agy_dir=None,
 ):
     """Compara runs por su primera alta válida en [desde, hasta] más la línea supervisor."""
     desde_dt = _normalizar_ahora(desde)
@@ -1842,6 +2331,8 @@ def medir_rango(
     )
     finalizados = {k: _finalizar_bucket(b) for k, b in buckets.items()}
     turnos_fin = [_finalizar_turno(k[0], t) for k, t in turnos.items()]
+    agy = _unir_agy(finalizados, workers_por_run, seleccionados, modelos_worker_done(mensajes_globales), agy_dir)
+    registro = leer_hallazgos(hallazgos_path)
 
     filas = [
         _construir_reporte_run(
@@ -1860,6 +2351,8 @@ def medir_rango(
             lineas_telemetria_invalidas=tel_inv,
             incluir_particion=False,
             otel_dir_existe=otel_dir_existe,
+            registro=registro,
+            agy=agy[rid],
         )
         for rid in seleccionados
     ]
@@ -1873,6 +2366,9 @@ def medir_rango(
         "desde": desde_dt,
         "hasta": hasta_dt,
         "runs": filas,
+        "verificacion": agregar_verificacion([r["verificacion"] for r in filas if r["verificacion"]]),
+        "intents": resumir_intents(filas),
+        "turnos": resumir_turnos(filas),
         "runs_fecha_ilegible": runs_fecha_ilegible,
         "supervisor": {
             "sesiones": sorted(indice["sup_handles"]),
@@ -1884,4 +2380,5 @@ def medir_rango(
         ),
         "lineas_telemetria_invalidas": tel_inv,
         "lineas_registro_invalidas": reg_inv,
+        "lineas_hallazgos_invalidas": registro["invalidas"],
     }

@@ -13,8 +13,12 @@ SCRIPTS_DIR = TESTS.parent / "skills" / "supervisar" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+if str(TESTS) not in sys.path:
+    sys.path.insert(0, str(TESTS))
+
 import genai  # noqa: E402
 import medidas  # noqa: E402
+import test_agy_uso as fx  # noqa: E402  (fixtures de bases de agy)
 
 
 def _msg(
@@ -2280,6 +2284,318 @@ class MedidasTest(unittest.TestCase):
         self.assertIsNone(p3["modelo"])
         self.assertEqual(p3["sin_datos_motivo"], "sin datos: sin modelo")
         self.assertIsNone(p1["sin_datos_motivo"])
+
+
+def _log_cx(ts, term, entrada, salida):
+    return json.dumps({
+        "recibido": ts, "senal": "logs", "servicio": "codex_cli_rs",
+        "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": term},
+        "nombre": "codex.sse_event", "inicio": ts,
+        "atributos": {"conversation.id": f"c_{term}", "model": "gpt-6.2-sol",
+                      "input_token_count": entrada, "output_token_count": salida},
+    })
+
+
+H = {n: f"h_{n * 12}" for n in "abcdef"}
+R = {n: f"r_{n * 12}" for n in "abcd"}
+
+
+def _rev(rid, paso, commit, revisores, *, autor="term_orq_1", run="run_demo"):
+    return {"tipo": "revision", "id": rid, "fecha": "2026-12-14T10:20:00Z", "run": run, "paso": paso,
+            "sobre": "cierre", "base": "0" * 40, "commit": commit * 40, "autor": autor,
+            "revisores": [{"nombre": n, "clave": c, "modelo": None, "effort": None} for n, c in revisores]}
+
+
+def _hal(hid, rev, sev, des, por):
+    return {"tipo": "hallazgo", "id": hid, "revision": rev, "encontrado_por": por, "severidad": sev,
+            "desenlace": des, "ubicacion": "x.py:1", "titulo": "t"}
+
+
+REGISTRO = [
+    _rev(R["a"], "concilio", "1", [("a", "dispatch:d_cx1"), ("b", "dispatch:d_cx2")]),
+    _hal(H["a"], R["a"], "importante", "aplicado", ["a"]),
+    _hal(H["b"], R["a"], "critico", "aplicado", ["a", "b"]),
+    _hal(H["c"], R["a"], "menor", "descartado", ["a"]),
+    _hal(H["d"], R["a"], "importante", "aplicado", ["b"]),
+    _hal(H["e"], R["a"], "menor", "descartado", ["b"]),
+    {"tipo": "cambio", "id": "c_" + "a" * 12, "fecha": "2026-12-14T10:21:00Z", "autor": "term_orq_1",
+     "hallazgo": H["c"], "desenlace": "riesgo", "tambien": []},
+    # Misma clave que la primera revisión del concilio: su costo se suma una sola vez.
+    _rev(R["b"], "concilio", "5", [("a", "dispatch:d_cx1")]),
+    _rev(R["c"], "revision", "3", [("c", "dispatch:d_cx3")]),
+    _rev(R["d"], "prueba-final", "4", [("p", "dispatch:d_pf")]),
+    _hal(H["f"], R["d"], "importante", "aplicado", ["p"]),
+    {"tipo": "escape", "id": "e_" + "a" * 12, "fecha": "2026-12-15T10:00:00Z", "autor": "term_otro",
+     "de": R["a"], "run": None, "paso": None, "donde": "otro-intent", "hallazgo": None, "titulo": "bug"},
+    {"tipo": "escape", "id": "e_" + "b" * 12, "fecha": "2026-12-15T10:00:00Z", "autor": "term_otro",
+     "de": None, "run": "run_demo", "paso": "adversario", "donde": "manual", "hallazgo": None, "titulo": "bug"},
+]
+
+
+class VerificacionTest(unittest.TestCase):
+    def _medir(self, registro=REGISTRO, *, cerrado=True, rango=False, lineas_extra=()):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        otel_dir = base / "otel"
+        otel_dir.mkdir()
+        # (tarea, dispatch, terminal, entrada, salida, titulo, padre, inicio, fin)
+        tareas = [
+            ("t_cx1", "d_cx1", "th_cx1", 1_000_000, 100_000, "concilio paso 1: codex", "p1", "10:01", "10:02"),
+            ("t_cx2", "d_cx2", "th_cx2", 1_000_000, 0, "concilio paso 1: otro", "p1", "10:03", "10:04"),
+            ("t_rev", "d_cx3", "th_cx3", 500_000, 0, "revisión de cierre", None, "10:05", "10:06"),
+            ("t_adv", "d_adv", "th_adv", 500_000, 0, "adversario 6.4", None, "10:07", "10:08"),
+        ]
+        logs = [_log_cx(f"2026-12-14T{ini}:30Z", th, e, s) for _, _, th, e, s, _, _, ini, _ in tareas]
+        logs.append(_log_cx("2026-12-14T10:09:30Z", "th_pf", 500_000, 0))
+        (otel_dir / "2026-12-14.jsonl").write_text("\n".join([*logs, *lineas_extra]) + "\n", encoding="utf-8")
+        tasks = [
+            {"id": "p1", "parent_id": None, "task_title": "paso 1: uno", "status": "completed",
+             "result": "aceptado: t_cx1", "created_at": "2026-12-14T10:00:30Z"},
+            {"id": "p2", "parent_id": None, "task_title": "paso 2: dos", "status": "completed",
+             "result": "aceptado: t_cx2", "created_at": "2026-12-14T10:00:40Z"},
+            {"id": "t_pf", "parent_id": None, "task_title": "prueba final", "status": "completed",
+             "result": json.dumps({"body": "prueba final: aprueba · commit abc123\n- ok"}),
+             "created_at": "2026-12-14T10:09:00Z", "completed_at": "2026-12-14T10:10:00Z", "dispatch_id": "d_pf"},
+        ]
+        workers = [{"dispatchId": "d_pf", "taskId": "t_pf", "agentTerminalHandle": "th_pf",
+                    "dispatchStatus": "completed", "workerState": "succeeded"}]
+        for tid, did, th, _, _, titulo, padre, ini, fin in tareas:
+            tasks.append({"id": tid, "parent_id": padre, "task_title": titulo, "status": "completed",
+                          "created_at": f"2026-12-14T{ini}:00Z", "completed_at": f"2026-12-14T{fin}:50Z",
+                          "dispatch_id": did})
+            workers.append({"dispatchId": did, "taskId": tid, "agentTerminalHandle": th,
+                            "dispatchStatus": "completed", "workerState": "succeeded"})
+        mensajes = [_msg("msg_alta", "alta: intent/demo/intent.md",
+                         f"proyecto: {base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                         created_at="2026-12-14T10:00:00Z")]
+        if cerrado:
+            mensajes.append(_msg("msg_cierre", "cierre: intent/demo/intent.md", "resultado: terminado · abc",
+                                 created_at="2026-12-14T10:30:00Z"))
+        ruta = None
+        if registro is not None:
+            ruta = base / "hallazgos.jsonl"
+            ruta.write_text("".join((e if isinstance(e, str) else json.dumps(e)) + "\n" for e in registro),
+                            encoding="utf-8")
+        comun = dict(mensajes_globales=mensajes, otel_dir=otel_dir, hallazgos_path=ruta,
+                     repo_worktrees={str(base.resolve())}, root_path=base)
+        if rango:
+            return medidas.medir_rango(
+                desde=datetime(2026, 12, 14, tzinfo=timezone.utc), hasta=datetime(2026, 12, 15, tzinfo=timezone.utc),
+                tasks_por_run={"run_demo": tasks}, workers_por_run={"run_demo": workers}, **comun)
+        return medidas.medir_run("run_demo", tasks=tasks, workers=workers, **comun)
+
+    def _pasos(self, res):
+        return {p["paso"]: p for p in res["verificacion"]["pasos"]}
+
+    def test_req10_dos_revisores_unicos_confirmados_costo_y_cociente(self):
+        c = self._pasos(self._medir())["concilio"]
+        self.assertEqual(c["revisiones"], 2)
+        # h_c pasó de descartado a riesgo por un `cambio`; h_e sigue descartado.
+        self.assertEqual(c["confirmados"], {"critico": 1, "importante": 2, "menor": 1})
+        # Dos revisiones con la misma clave (dispatch:d_cx1): 3,00 + 2,00, no 8,00.
+        self.assertAlmostEqual(c["costo_usd"], 5.0)
+        self.assertEqual(c["tokens"], {"entrada_nueva": 2_000_000, "cache_leida": 0, "salida": 100_000})
+        self.assertAlmostEqual(c["cociente"], 4 / 5.0)
+        self.assertEqual(c["unicos"], 3)
+        por_nombre = {r["nombre"]: r for r in c["revisores"] if r["revision"] == R["a"]}
+        self.assertEqual((por_nombre["a"]["confirmados"], por_nombre["a"]["unicos"]), (3, 2))
+        self.assertEqual((por_nombre["b"]["confirmados"], por_nombre["b"]["unicos"]), (2, 1))
+        self.assertAlmostEqual(por_nombre["a"]["costo_usd"], 3.0)
+
+    def test_req10_revision_sin_hallazgos_y_un_solo_revisor(self):
+        pasos = self._pasos(self._medir())
+        rev = pasos["revision"]
+        self.assertEqual((rev["revisiones"], rev["hallazgos"]), (1, 0))
+        self.assertAlmostEqual(rev["costo_usd"], 1.0)
+        self.assertIsNone(rev["cociente"])
+        pf = pasos["prueba-final"]
+        self.assertEqual(pf["confirmados"]["importante"], 1)
+        self.assertIsNone(pf["unicos"])
+        self.assertEqual(pf["sin_comparacion"], 1)
+        self.assertAlmostEqual(pf["cociente"], 1.0)
+
+    def test_req10_autor_que_es_su_propio_revisor_no_confirma(self):
+        registro = [
+            _rev(R["a"], "concilio", "1", [("a", "terminal:term_orq_1")]),
+            _hal(H["a"], R["a"], "importante", "aplicado", ["a"]),
+        ]
+        c = self._pasos(self._medir(registro))["concilio"]
+        self.assertEqual(sum(c["confirmados"].values()), 0)
+
+    def test_req6_req10_paso_sin_registro_por_estructura_incluido_adversario(self):
+        res = self._medir(None)
+        pasos = self._pasos(res)
+        self.assertEqual(set(pasos), {"concilio", "revision", "adversario", "prueba-final"})
+        for p in pasos.values():
+            self.assertEqual(p["sin_datos_motivo"], "sin datos: sin registro")
+            self.assertEqual(p["revisiones"], 0)
+        # Registrado el resto, el adversario sigue sin registro pero con su escape.
+        adv = self._pasos(self._medir())["adversario"]
+        self.assertEqual((adv["sin_datos_motivo"], adv["escapes"]), ("sin datos: sin registro", 1))
+        tipos = {t["id"]: t["tipo"] for t in res["tareas"]}
+        self.assertEqual(tipos["t_adv"], "adversario")
+
+    def test_req10_escape_cuenta_contra_el_paso_de_su_revision(self):
+        self.assertEqual(self._pasos(self._medir())["concilio"]["escapes"], 1)
+
+    def test_req6_linea_corrupta_del_registro_se_salta_y_se_cuenta(self):
+        res = self._medir(["{no es json", *REGISTRO, '{"tipo": "revision"}'])
+        self.assertEqual(res["cobertura"]["lineas_hallazgos_invalidas"], 2)
+        self.assertEqual(self._pasos(res)["concilio"]["revisiones"], 2)
+
+    def test_req11_costo_por_paso_aceptado_y_run_abierto(self):
+        res = self._medir()
+        cpp = res["costo_por_paso"]
+        self.assertEqual(cpp["aceptados"], 2)
+        self.assertAlmostEqual(cpp["costo_por_paso_aceptado"], res["costo_usd"] / 2)
+        self.assertIn("orquestador", cpp["nota"])
+        directos = {p["id"]: p for p in cpp["pasos"]}
+        self.assertAlmostEqual(directos["p1"]["costo_usd"], 5.0)
+        abierto = self._medir(cerrado=False)["costo_por_paso"]
+        self.assertIsNone(abierto["costo_por_paso_aceptado"])
+        self.assertEqual(abierto["sin_datos_motivo"], "sin datos: intent sin cerrar")
+
+    def test_req10_req11_resumen_por_rango_con_escape_de_otro_worktree(self):
+        res = self._medir(rango=True)
+        # Un escape anotado desde otro worktree llega por el registro común.
+        agregado = {p["paso"]: p for p in res["verificacion"]}
+        self.assertEqual(agregado["concilio"]["escapes"], 1)
+        self.assertEqual(agregado["concilio"]["revisiones"], 2)
+        self.assertAlmostEqual(agregado["concilio"]["costo_usd"], 5.0)
+        self.assertEqual(agregado["adversario"]["sin_datos_motivo"], "sin datos: sin registro")
+        intents = res["intents"]
+        self.assertEqual(len(intents), 1)
+        self.assertEqual((intents[0]["runs"], intents[0]["pasos_aceptados"]), (1, 2))
+        self.assertAlmostEqual(intents[0]["costo_usd"], res["runs"][0]["costo_usd"])
+        abierto = self._medir(rango=True, cerrado=False)["intents"][0]
+        self.assertIsNone(abierto["costo_por_paso"])
+        self.assertEqual(abierto["sin_datos_motivo"], "sin datos: intent sin cerrar")
+
+    def test_req4_arreglo_con_padre_que_no_es_paso_cuenta_como_vuelta(self):
+        e = medidas.clasificar_tareas_y_vueltas(
+            [{"id": "t1", "parent_id": None, "task_title": "implementar x", "status": "completed", "dispatch_id": "d1"},
+             {"id": "t2", "parent_id": "t1", "task_title": "arreglo: lint", "status": "completed", "dispatch_id": "d2"}],
+            [{"dispatchId": "d1", "taskId": "t1"}, {"dispatchId": "d2", "taskId": "t2"}], {})
+        self.assertEqual(e["vueltas"]["total_vueltas_con_sin_padre"], 1)
+        self.assertEqual(e["vueltas"]["arreglos_sin_padre"][0]["id"], "t2")
+
+    def test_req4_arreglo_enlazado_es_fruto_de_la_revision_e_id_desconocido_se_avisa(self):
+        tareas = [
+            {"id": "p2", "parent_id": None, "task_title": "paso 2: dos", "status": "completed", "result": "aceptado: x"},
+            {"id": "a1", "parent_id": "p2", "task_title": f"arreglo paso 2: {H['a']} lint", "status": "completed",
+             "dispatch_id": "d1"},
+            {"id": "a2", "parent_id": "p2", "task_title": f"arreglo paso 2: {R['b']} tests", "status": "completed",
+             "dispatch_id": "d2"},
+            {"id": "a3", "parent_id": "p2", "task_title": "arreglo paso 2: sin enlace", "status": "completed",
+             "dispatch_id": "d3"},
+        ]
+        workers = [{"dispatchId": f"d{i}", "taskId": f"a{i}"} for i in (1, 2, 3)]
+        e = medidas.clasificar_tareas_y_vueltas(tareas, workers, {}, ids_conocidos={H["a"]})
+        v = e["vueltas"]
+        self.assertEqual([x["id"] for x in v["frutos"]], ["a1"])
+        self.assertEqual({x["id"] for x in v["items"]}, {"a2", "a3"})
+        self.assertEqual(v["cantidad"], 2)
+        self.assertEqual(v["ids_desconocidos"], [{"tarea": "a2", "id": R["b"]}])
+
+
+class AntigravityTest(unittest.TestCase):
+    AGY = "ctx_aaaaaaaaaaaa"
+    AGY2 = "ctx_bbbbbbbbbbbb"
+
+    def _medir(self, bases, *, workers_agy=(AGY,), modelo_wd="gemini-4-hydrogen-high", subagentes=False):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        agy_dir = base / "agy"
+        agy_dir.mkdir()
+        for nombre, preambulos, pedidos in bases:
+            fx.base(agy_dir, nombre, preambulos, pedidos)
+        otel_dir = base / "otel"
+        otel_dir.mkdir()
+        lineas = [_log_cx("2026-12-14T10:01:30Z", "th_cx", 100, 10)]
+        if subagentes:
+            lineas.append(json.dumps({
+                "recibido": "2026-12-14T10:00:30Z", "senal": "logs", "servicio": "claude-code",
+                "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq_1",
+                            "orca.worktree.id": f"repo::{base}/demo"},
+                "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:00:30Z",
+                "atributos": {"session.id": "s", "prompt.id": "p1", "model": "claude-opus-5-5",
+                              "input_tokens": 50, "output_tokens": 5, "agent_id": "a1",
+                              "query_source": "agent:explore"}}))
+        (otel_dir / "2026-12-14.jsonl").write_text("\n".join(lineas) + "\n", encoding="utf-8")
+        tasks = [{"id": "p1", "parent_id": None, "task_title": "paso 1: uno", "status": "completed",
+                  "result": "aceptado: x"},
+                 {"id": "t_cx", "parent_id": "p1", "task_title": "implementar", "status": "completed",
+                  "dispatch_id": "d_cx", "created_at": "2026-12-14T10:01:00Z", "completed_at": "2026-12-14T10:02:00Z"}]
+        workers = [{"dispatchId": "d_cx", "taskId": "t_cx", "agentTerminalHandle": "th_cx",
+                    "dispatchStatus": "completed", "workerState": "succeeded"}]
+        mensajes = [_msg("msg_alta", "alta: intent/demo/intent.md",
+                         f"proyecto: {base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                         created_at="2026-12-14T10:00:00Z")]
+        for i, did in enumerate(workers_agy):
+            tasks.append({"id": f"t_agy{i}", "parent_id": "p1", "task_title": "concilio paso 1", "status": "completed",
+                          "dispatch_id": did})
+            workers.append({"dispatchId": did, "taskId": f"t_agy{i}", "agentTerminalHandle": f"th_agy{i}",
+                            "dispatchStatus": "completed", "workerState": "succeeded",
+                            "projection": {"provider": {"id": "antigravity"}}})
+            if modelo_wd:
+                mensajes.append({**_msg(f"done{i}", "Worker done", from_handle=f"th_agy{i}", to_handle="run:run_demo",
+                                        msg_type="worker_done"),
+                                 "payload": json.dumps({"dispatchId": did,
+                                                        "workerSettings": {"configured": {"model": modelo_wd}}})})
+        return medidas.medir_run(
+            "run_demo", mensajes_globales=mensajes, tasks=tasks, workers=workers, otel_dir=otel_dir, agy_dir=agy_dir,
+            repo_worktrees={str(base.resolve())}, root_path=base)
+
+    def test_req14_consumo_de_antigravity_suma_al_total_con_modelo_effort_y_costo(self):
+        bases = [("a.db", [(0, self.AGY)], [fx.pedido(900_000, 0, 100_000, modelo="gemini-4-hydrogen-tiered-xhigh"),
+                                              fx.pedido(100_000, 400_000, 0, pasos=(1,))])]
+        res = self._medir(bases, subagentes=True)
+        agy = next(t for t in res["tareas"] if t["id"] == "t_agy0")
+        # La caché sale de la entrada total, como con el resto de los agentes.
+        self.assertEqual(agy["tokens"], {"entrada_nueva": 1_000_000, "cache_leida": 400_000, "salida": 100_000})
+        self.assertIsNone(agy["sin_datos_motivo"])
+        # 1 M nuevos x 1,50 + 0,4 M de caché x 0,075 + 0,1 M de salida x 7,50
+        self.assertAlmostEqual(agy["costo_usd"], 1.5 + 0.03 + 0.75)
+        info = res["agy"]["dispatches"][self.AGY]
+        self.assertEqual((info["modelo"], info["effort"], info["pedidos"]), ("gemini-4-hydrogen", "high", 2))
+        self.assertEqual((res["agy"]["workers"], res["agy"]["unidos"], res["agy"]["avisos"]), (1, 1, []))
+        # Partición con subagentes y Antigravity: la suma da el total.
+        part = res["particion"]
+        for campo in ("entrada_nueva", "cache_leida", "salida"):
+            suma = sum(part[k][campo] or 0 for k in ("tareas", "sin_tarea", "subagentes", "supervisor", "sin_atribuir", "ajenos"))
+            self.assertEqual(suma, part["total"][campo], campo)
+        self.assertEqual(part["subagentes"]["entrada_nueva"], 50)
+        self.assertEqual(part["tareas"]["entrada_nueva"], 1_000_000 + 100)
+        self.assertEqual(res["tokens"]["entrada_nueva"], part["total"]["entrada_nueva"])
+
+    def test_req14_sin_effort_en_worker_done_queda_sin_datos_y_modelo_sin_tarifa_deja_costo_parcial(self):
+        bases = [("a.db", [(0, self.AGY)], [fx.pedido(10, 0, 4, modelo="gemini-4-carbon-medium")])]
+        res = self._medir(bases, modelo_wd=None)
+        self.assertIsNone(res["agy"]["dispatches"][self.AGY]["effort"])
+        agy = next(t for t in res["tareas"] if t["id"] == "t_agy0")
+        self.assertIsNone(agy["costo_usd"])
+        self.assertEqual(agy["sin_tarifa_modelos"], ["gemini-4-carbon"])
+
+    def test_req14_req6_formato_desconocido_es_sin_datos_con_motivo_y_ninguno_unido_avisa(self):
+        malo = fx._ld(1, fx._ld(4, fx._v(2, 1) + fx._v(3, 10) + fx._v(9, 3) + fx._v(10, 3))) + fx._v(2, 1)
+        bases = [("a.db", [(0, self.AGY)], [malo])]
+        res = self._medir(bases)
+        agy = next(t for t in res["tareas"] if t["id"] == "t_agy0")
+        self.assertIsNone(agy["tokens"]["entrada_nueva"])
+        self.assertEqual(agy["sin_datos_motivo"], "formato de agy desconocido")
+        self.assertIn("formato de agy desconocido", res["cobertura"]["motivos"])
+        self.assertTrue(any("no se unió ninguno" in a for a in res["agy"]["avisos"]))
+
+    def test_req14_un_dispatch_ilegible_no_cambia_el_otro(self):
+        bases = [("a.db", [(0, self.AGY)], [fx.pedido(10, 0, 4)])]
+        res = self._medir(bases, workers_agy=(self.AGY, self.AGY2))
+        tareas = {t["id"]: t for t in res["tareas"]}
+        self.assertEqual(tareas["t_agy0"]["tokens"]["entrada_nueva"], 10)
+        self.assertIsNone(tareas["t_agy1"]["tokens"]["entrada_nueva"])
+        self.assertEqual((res["agy"]["workers"], res["agy"]["unidos"]), (2, 1))
+        self.assertEqual(res["agy"]["dispatches"][self.AGY2]["motivo"], "sin datos: no encontrado en agy")
 
 
 if __name__ == "__main__":

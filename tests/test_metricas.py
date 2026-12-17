@@ -168,6 +168,7 @@ class MetricasTest(unittest.TestCase):
             FIXTURE_ORCA_DIR=str(self.fix_dir),
             FIXTURE_REPO=str(self.repo),
             SUPERVISAR_OTEL_DIR=str(self.otel_dir),
+            SUPERVISAR_AGY_DIR=str(self.base / "agy_vacio"),  # sin leer las bases reales de la máquina
         )
 
     def _git(self, cwd, *args, date=None):
@@ -1000,6 +1001,64 @@ class MetricasTest(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, res.stderr)
                 data = json.loads(res.stdout)
                 self.assertEqual([r["run_id"] for r in data["runs"]], ["run_demo"])
+
+    def _escribir_hallazgos(self, eventos):
+        (self.sup_dir / "hallazgos.jsonl").write_text(
+            "".join(json.dumps(e) + "\n" for e in eventos), encoding="utf-8")
+
+    def _fixture_verificacion(self, *, registro=True):
+        self._fixture_workers_cerrados({"concilio": {"dispatchId": "ctx_concilio"}, "adversario 6.4": None})
+        if registro:
+            rev = {"tipo": "revision", "id": "r_" + "a" * 12, "fecha": "2026-12-14T10:20:00Z", "run": "run_demo",
+                   "paso": "concilio", "sobre": "cierre", "base": "0" * 40, "commit": "1" * 40, "autor": "term_orq_1",
+                   "revisores": [{"nombre": "a", "clave": "dispatch:ctx_concilio", "modelo": None, "effort": None},
+                                 {"nombre": "b", "clave": "dispatch:ctx_otro", "modelo": None, "effort": None}]}
+            hal = {"tipo": "hallazgo", "id": "h_" + "a" * 12, "revision": rev["id"], "encontrado_por": ["a"],
+                   "severidad": "critico", "desenlace": "aplicado", "ubicacion": "x.py:1",
+                   "titulo": "TEXTO-SENSIBLE-DEL-HALLAZGO"}
+            esc = {"tipo": "escape", "id": "e_" + "a" * 12, "fecha": "2026-12-15T10:00:00Z", "autor": "term_x",
+                   "de": rev["id"], "run": None, "paso": None, "donde": "otro-intent", "hallazgo": None, "titulo": "t"}
+            self._escribir_hallazgos([rev, hal, esc])
+
+    def test_req9_req10_req11_salida_de_verificacion_y_costo_por_paso(self):
+        self._fixture_verificacion()
+        md = self._correr_metricas("demo")
+        self.assertEqual(md.returncode, 0, md.stderr)
+        self.assertRegex(md.stdout, r"- \*\*concilio:\*\* 1 revisiones · 1 hallazgos · confirmados: 1 \(1 críticos\)"
+                                    r" · únicos: 1 · escapes: 1")
+        self.assertIn("confirmados por dólar: sin datos", md.stdout)  # sin telemetría: no hay dólares que dividir
+        self.assertIn("### Costo por paso aceptado", md.stdout)
+        self.assertIn("el orquestador no se reparte por paso", md.stdout)
+        self.assertNotIn("TEXTO-SENSIBLE", md.stdout)
+        # `adversario 6.4` es una tarea de verificación sin registro, no construcción.
+        self.assertIn("- **adversario:** sin datos: sin registro · escapes: 0", md.stdout)
+        self.assertNotIn("(construccion", md.stdout.split("adversario 6.4")[1].split("\n")[0])
+
+    def test_req6_req10_sin_registro_y_json_sin_textos_de_hallazgos(self):
+        self._fixture_verificacion(registro=False)
+        md = self._correr_metricas("demo")
+        self.assertIn("- **concilio:** sin datos: sin registro · escapes: 0", md.stdout)
+        self._fixture_verificacion()
+        result = self._correr_metricas("demo", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = json.loads(result.stdout)["runs"][0]
+        self.assertEqual({p["paso"] for p in run["verificacion"]["pasos"]}, {"concilio", "adversario"})
+        self.assertNotIn("TEXTO-SENSIBLE", result.stdout)
+        self.assertIn("costo_por_paso", run)
+
+    def test_req10_req11_req12_resumen_por_rango(self):
+        self._fixture_verificacion()
+        md = self._correr_metricas("--desde", "2026-12-14", "--hasta", "2026-12-14")
+        self.assertEqual(md.returncode, 0, md.stderr)
+        self.assertIn("## Verificación", md.stdout)
+        self.assertIn("- **concilio:** 1 revisiones", md.stdout)
+        self.assertIn("## Costo por intent cerrado", md.stdout)
+        self.assertIn("## Turnos", md.stdout)
+        result = self._correr_metricas("--desde", "2026-12-14", "--hasta", "2026-12-14", "--json")
+        res = json.loads(result.stdout)
+        self.assertEqual(res["intents"][0]["runs"], 1)
+        self.assertIn("frios", res["turnos"])
+        self.assertNotIn("TEXTO-SENSIBLE", result.stdout)
 
 
 if __name__ == "__main__":
