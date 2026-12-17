@@ -246,7 +246,8 @@ def _parser():
     rev.add_argument("--paso", required=True, choices=PASOS)
     rev.add_argument("--sobre", required=True)
     rev.add_argument("--rango", required=True, help="<base>..<commit>")
-    rev.add_argument("--revisor", action="append", default=[], help="<nombre>=<clave>[,modelo=<m>][,effort=<e>]")
+    rev.add_argument("--revisor", action="append", default=[], help="<nombre>=<clave>[,modelo=<m>][,effort=<e>]; clave: "
+                     + " | ".join(PREFIJOS_CLAVE) + "…")
 
     cam = sub.add_parser("cambio", help="cambia el desenlace de un hallazgo o suma un revisor")
     cam.add_argument("--id", required=True)

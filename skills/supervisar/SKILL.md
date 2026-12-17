@@ -332,7 +332,12 @@ sin crear un supervisor.
     mismo defecto, va una sola línea con los dos nombres. El título de una tarea de arreglo incluye
     el `h_…` o `r_…` que la motiva. Un defecto que pasó de largo se anota cuando aparece con
     `hallazgo escape (--de r_… | --run <run> --paso <paso>) --donde paso|manual|otro-intent <título>`.
-    Un cambio posterior de desenlace va con `hallazgo cambio --id h_…`.
+    Un cambio posterior va con `hallazgo cambio --id h_… (--desenlace <d> | --tambien r_…/<revisor>)`
+    (hace falta uno de los dos; la revisión y el revisor deben existir en el registro).
+    Valores: `--paso` `concilio|adversario|revision|fable|prueba-final`; severidad
+    `critico|importante|menor` (sin tilde); desenlace `aplicado|riesgo|descartado`. `<clave>` es
+    `dispatch:ctx_…` (worker), `terminal:term_…` (consulta, p. ej. Fable), `agente:<agentId>`
+    (subagente) o `workflow:<id>`.
 
 ## Contexto
 
