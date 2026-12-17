@@ -33,6 +33,8 @@ ORDEN_CANALES = (
     "canal sin datos",
 )
 SENALES_PRIORIDAD = ("logs", "traces", "metrics")
+_DUENOS_CON_SUBAGENTES = frozenset({"orquestador", "consulta", "supervisor"})
+_DUENOS_CON_TURNOS = frozenset({"orquestador", "supervisor"})
 ESTADOS_DISPATCH_PARADO = frozenset({"stopped", "failed", "error", "errored", "cancelled", "timed_out"})
 
 _MIN_UTC = datetime.min.replace(tzinfo=timezone.utc)
@@ -682,6 +684,12 @@ def _registrar_uso_en_bucket(bucket, senal, uso):
         bucket["agente"] = uso["agente"]
     if uso.get("modelo"):
         bucket["modelo"] = uso["modelo"]
+        bucket.setdefault("modelos_vistos", set()).add(uso["modelo"])
+    if uso.get("effort"):
+        bucket["effort"] = uso["effort"]
+        bucket.setdefault("efforts_vistos", set()).add(uso["effort"])
+    if uso.get("nombre_agente"):
+        bucket["nombre"] = uso["nombre_agente"]
     if senal not in SENALES_PRIORIDAD:
         return
     acc = bucket["por_senal"][senal]
@@ -767,6 +775,10 @@ def _finalizar_bucket(bucket):
         "tiene_tokens": tokens_entrada is not None or tokens_salida is not None,
         "agente": bucket["agente"],
         "modelo": bucket["modelo"],
+        "effort": bucket.get("effort"),
+        "nombre": bucket.get("nombre"),
+        "modelos_vistos": sorted(bucket.get("modelos_vistos", ())),
+        "efforts_vistos": sorted(bucket.get("efforts_vistos", ())),
         "tokens": {
             "entrada_nueva": entrada_nueva,
             "cache_leida": cache_leida,
@@ -814,18 +826,80 @@ def _sumar_consumos(items):
     }
 
 
-def _streaming_telemetria(otel_dir, t_min, t_max, resolver_dueno):
-    """Lee en streaming una sola pasada sobre los JSONL del colector."""
-    buckets = defaultdict(lambda: {
+def _nuevo_bucket():
+    return {
         "tiene_eventos": False,
         "agente": None,
         "modelo": None,
         "por_senal": {s: _nuevo_acumulador_senal() for s in SENALES_PRIORIDAD},
-    })
+    }
+
+
+def _clave_agente(uso):
+    """Clave del subagente de un pedido, o None si es del hilo principal."""
+    if uso.get("workflow_id"):
+        return f"workflow:{uso['workflow_id']}"
+    if uso.get("agente_id"):
+        return f"agente:{uso['agente_id']}"
+    origen = uso.get("origen") or ""
+    return f"agente:{origen}" if origen.startswith("agent:") else None
+
+
+def _registrar_turno(turnos, owner_key, senal, uso, ts):
+    turno = turnos.setdefault(
+        (owner_key, uso["sesion_id"], uso["prompt_id"]),
+        {"bucket": _nuevo_bucket(), "inicio": None, "primeros": {},
+         "sesion_id": uso["sesion_id"], "prompt_id": uso["prompt_id"]},
+    )
+    _registrar_uso_en_bucket(turno["bucket"], senal, uso)
+    if turno["inicio"] is None or ts < turno["inicio"]:
+        turno["inicio"] = ts
+    if senal in SENALES_PRIORIDAD and uso.get("tokens_entrada") is not None:
+        primero = turno["primeros"].get(senal)
+        if primero is None or ts < primero[0]:
+            turno["primeros"][senal] = (ts, uso["tokens_entrada"], uso.get("tokens_cache") or 0)
+
+
+def _finalizar_turno(owner_key, turno):
+    cons = _finalizar_bucket(turno["bucket"])
+    primero = next((turno["primeros"][s] for s in SENALES_PRIORIDAD if s in turno["primeros"]), None)
+    contexto = primero[1] if primero else None
+    motivos = []
+    if cons["modelo"] is None:
+        motivos.append("sin modelo")
+    if contexto is None:
+        motivos.append("sin tokens de entrada")
+    return owner_key, {
+        "rol": owner_key[0],
+        "sesion_id": turno["sesion_id"],
+        "prompt_id": turno["prompt_id"],
+        "inicio": turno["inicio"],
+        "modelo": cons["modelo"],
+        "effort": cons["effort"],
+        "contexto": contexto,
+        # Frío: más de la mitad del primer pedido es entrada nueva (la caché venció).
+        "frio": None if primero is None else (primero[1] - primero[2]) * 2 > primero[1],
+        "tokens": cons["tokens"],
+        "costo_usd": cons["costo_usd"],
+        "costo_rotulo": cons["costo_rotulo"],
+        "costo_parcial": cons["costo_parcial"],
+        "sin_tarifa_modelos": cons["sin_tarifa_modelos"],
+        "sin_datos_motivo": "sin datos: " + " y ".join(motivos) if motivos else None,
+    }
+
+
+def _streaming_telemetria(otel_dir, t_min, t_max, resolver_dueno):
+    """Lee en streaming una sola pasada sobre los JSONL del colector.
+
+    Devuelve buckets por (dueño, agente), líneas inválidas, fechas y turnos por
+    (dueño, sesión, prompt) del hilo principal de supervisor y orquestador.
+    """
+    buckets = defaultdict(_nuevo_bucket)
+    turnos = {}
     lineas_invalidas = 0
     otel_dates = []
     if not otel_dir.is_dir():
-        return buckets, lineas_invalidas, otel_dates
+        return buckets, lineas_invalidas, otel_dates, turnos
 
     dia_ini = (t_min - timedelta(days=1)).date() if t_min is not None else None
     dia_fin = (t_max + timedelta(days=1)).date() if t_max is not None else None
@@ -870,8 +944,13 @@ def _streaming_telemetria(otel_dir, t_min, t_max, resolver_dueno):
                 if u is None:
                     continue
                 owner_key = resolver_dueno(u, ts)
-                _registrar_uso_en_bucket(buckets[owner_key], dato.get("senal"), u)
-    return buckets, lineas_invalidas, otel_dates
+                # Los workers (dispatch) se miden enteros por tarea: solo estos dueños separan subagentes.
+                agente = _clave_agente(u) if owner_key[0] in _DUENOS_CON_SUBAGENTES else None
+                senal = dato.get("senal")
+                _registrar_uso_en_bucket(buckets[(owner_key, agente)], senal, u)
+                if agente is None and owner_key[0] in _DUENOS_CON_TURNOS and u.get("sesion_id") and u.get("prompt_id"):
+                    _registrar_turno(turnos, owner_key, senal, u, ts)
+    return buckets, lineas_invalidas, otel_dates, turnos
 
 
 def _es_dispatch_parado(w):
@@ -1399,7 +1478,18 @@ def _construir_reporte_run(
     lineas_telemetria_invalidas=0,
     incluir_particion=False,
     otel_dir_existe=True,
+    turnos=(),
 ):
+    """Reporte de un run. Claves nuevas (REQ-12, REQ-14), que `metricas` mostrará:
+
+    - `subagentes`: lista de {clave ("agente:<id>"|"workflow:<id>"), dueno, modelo, effort, nombre,
+      tokens, costo_usd, costo_rotulo, costo_parcial, sin_tarifa_modelos}; fuera de `sin_tarea`.
+    - `modelos_por_agente`: {"orquestador"|"supervisor": {"modelos": [...], "efforts": [...]}}, hilo principal.
+    - `turnos`: lista de {rol, sesion_id, prompt_id, inicio, modelo, effort, contexto, frio, tokens,
+      costo_usd, costo_rotulo, costo_parcial, sin_tarifa_modelos, sin_datos_motivo}. Los del
+      supervisor son los iniciados desde la primera alta del run (hasta el cierre, si lo hay).
+    - `particion["subagentes"]` (con incluir_particion).
+    """
     primera = runs_info["primera_alta"][run_id]
     ultima = runs_info["ultima_alta"][run_id]
     cierre_msg = runs_info["cierres"].get(run_id)
@@ -1446,8 +1536,25 @@ def _construir_reporte_run(
     sup_consumos = []
     ajenos_consumos = []
 
-    for owner_key, cons in finalizados.items():
+    sub_consumos = []
+    subagentes = []
+    modelos_hilo = {"orquestador": [], "supervisor": []}
+
+    for (owner_key, agente), cons in finalizados.items():
         kind = owner_key[0]
+        if agente is not None and kind in ("orquestador", "consulta") and owner_key[1] == run_id:
+            sub_consumos.append(cons)
+            subagentes.append({
+                "clave": agente,
+                "dueno": kind,
+                "modelo": cons["modelo"],
+                "effort": cons["effort"],
+                "nombre": cons["nombre"],
+                **{k: cons[k] for k in ("tokens", "costo_usd", "costo_rotulo", "costo_parcial", "sin_tarifa_modelos")},
+            })
+            continue
+        if agente is None and kind in modelos_hilo and (kind == "supervisor" or owner_key[1] == run_id):
+            modelos_hilo[kind].append(cons)
         if kind == "dispatch":
             if owner_key[1] == run_id:
                 consumo_por_dispatch[owner_key[3]] = cons
@@ -1488,7 +1595,7 @@ def _construir_reporte_run(
     orq_por_alta = {}
     for alta_msg, _, _, _ in altas:
         aid = alta_msg.get("id")
-        cons = finalizados.get(("orquestador", run_id, aid))
+        cons = finalizados.get((("orquestador", run_id, aid), None))
         orq_por_alta[aid] = cons["tiene_tokens"] if cons else False
 
     agentes_total = len(altas) + len(tareas_con_worker)
@@ -1509,7 +1616,7 @@ def _construir_reporte_run(
         "consulta": {**agr_con, "sin_datos_motivo": motivo_tel if agr_con["tokens"]["entrada_nueva"] is None else None},
     }
 
-    run_items = [*tareas_consumos, *orq_consumos, *consulta_consumos]
+    run_items = [*tareas_consumos, *orq_consumos, *consulta_consumos, *sub_consumos]
     total_run = _sumar_consumos(run_items)
     total_parcial = bool(motivos) or total_run["total_parcial"] or any(not ok for ok in orq_por_alta.values())
 
@@ -1528,6 +1635,23 @@ def _construir_reporte_run(
         "tareas": estructura["tareas"] if estructura else None,
         "vueltas": estructura["vueltas"] if estructura else None,
         "sin_tarea": sin_tarea,
+        "subagentes": sorted(subagentes, key=lambda x: (x["dueno"], x["clave"])),
+        "modelos_por_agente": {
+            rol: {
+                "modelos": sorted({m for c in cons_rol for m in c["modelos_vistos"]}),
+                "efforts": sorted({e for c in cons_rol for e in c["efforts_vistos"]}),
+            }
+            for rol, cons_rol in modelos_hilo.items()
+        },
+        "turnos": sorted(
+            (
+                t for dueno, t in turnos
+                if (dueno[0] == "orquestador" and dueno[1] == run_id)
+                or (dueno[0] == "supervisor" and alta_dt is not None and t["inicio"] >= alta_dt
+                    and (cierre_dt is None or t["inicio"] <= cierre_dt))
+            ),
+            key=lambda t: t["inicio"],
+        ),
         "tokens": total_run["tokens"],
         "costo_usd": total_run["costo_usd"],
         "costo_rotulo": total_run["costo_rotulo"],
@@ -1560,6 +1684,7 @@ def _construir_reporte_run(
         reporte["particion"] = {
             "tareas": part_tareas,
             "sin_tarea": part_sin_tarea,
+            "subagentes": _sumar_consumos(sub_consumos)["tokens"],
             "supervisor": part_sup,
             "sin_atribuir": part_sin_atrib,
             "ajenos": part_ajenos,
@@ -1616,8 +1741,9 @@ def medir_run(
     reg_canales, reg_inv = leer_registro_respuestas(registro_path)
     otel_path = Path(otel_dir) if otel_dir is not None else Path(DIR_OTEL_DEFECTO).expanduser()
     otel_dir_existe = otel_path.is_dir()
-    buckets, tel_inv, otel_dates = _streaming_telemetria(otel_path, t_min, t_max, indice["resolver_dueno"])
+    buckets, tel_inv, otel_dates, turnos = _streaming_telemetria(otel_path, t_min, t_max, indice["resolver_dueno"])
     finalizados = {k: _finalizar_bucket(b) for k, b in buckets.items()}
+    turnos_fin = [_finalizar_turno(k[0], t) for k, t in turnos.items()]
 
     return _construir_reporte_run(
         run_id,
@@ -1628,6 +1754,7 @@ def medir_run(
         w_por_run,
         finalizados,
         otel_dates,
+        turnos=turnos_fin,
         ahora=ahora,
         registro_canales=reg_canales,
         lineas_registro_invalidas=reg_inv,
@@ -1710,10 +1837,11 @@ def medir_rango(
             return ("ajeno", "fuera_de_rango", owner)
         return owner
 
-    buckets, tel_inv, otel_dates = _streaming_telemetria(
+    buckets, tel_inv, otel_dates, turnos = _streaming_telemetria(
         otel_path, stream_ini, None if tiene_run_abierto else stream_fin, resolver_con_rango
     )
     finalizados = {k: _finalizar_bucket(b) for k, b in buckets.items()}
+    turnos_fin = [_finalizar_turno(k[0], t) for k, t in turnos.items()]
 
     filas = [
         _construir_reporte_run(
@@ -1725,6 +1853,7 @@ def medir_rango(
             workers_por_run,
             finalizados,
             otel_dates,
+            turnos=turnos_fin,
             ahora=ahora,
             registro_canales=reg_canales,
             lineas_registro_invalidas=reg_inv,
@@ -1735,8 +1864,8 @@ def medir_rango(
         for rid in seleccionados
     ]
 
-    sup_items = [cons for k, cons in finalizados.items() if k[0] == "supervisor"]
-    sin_atrib_items = [cons for k, cons in finalizados.items() if k[0] == "sin_atribuir"]
+    sup_items = [cons for k, cons in finalizados.items() if k[0][0] == "supervisor"]
+    sin_atrib_items = [cons for k, cons in finalizados.items() if k[0][0] == "sin_atribuir"]
     supervisor_res = _sumar_consumos(sup_items)
     sin_atrib_res = _sumar_consumos(sin_atrib_items)
 

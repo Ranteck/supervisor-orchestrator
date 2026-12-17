@@ -85,6 +85,9 @@ TARIFAS_FECHA = "2026-12-14"
 TARIFAS_USD_POR_MILLON = {
     "gpt-6.2-sol": (2.00, 0.10, 10.00),
     "gpt-6.3-astra": (8.00, 0.40, 40.00),
+    # Fuente: https://ai.google.dev/gemini-api/docs/pricing (2026-12-17). Clave: modelo base,
+    # sin el sufijo de effort (-high, -medium).
+    "gemini-4-hydrogen": (1.50, 0.075, 7.50),
 }
 
 ATRIBUTOS_GEN_AI = frozenset({
@@ -548,7 +551,29 @@ def uso(linea):
         or _texto(atributos.get("final_model"))
         or _texto(atributos.get("slug"))
     )
+    sesion_turno = _texto(atributos.get("session.id"))
+    prompt_turno = _texto(atributos.get("prompt.id"))
+    extra = {
+        clave: valor_attr
+        for clave, valor_attr in (
+            ("agente_id", _texto(atributos.get("agent_id"))),
+            ("origen", _texto(atributos.get("query_source"))),
+            ("workflow_id", _texto(atributos.get("workflow.run_id"))),
+            # Un turno es el par session.id + prompt.id: uno solo no lo identifica.
+            *(
+                (("sesion_id", sesion_turno), ("prompt_id", prompt_turno))
+                if sesion_turno and prompt_turno else ()
+            ),
+            ("nombre_agente", _texto(atributos.get("agent.name"))),
+            ("effort", next(
+                (t for t in (_texto(atributos.get(k)) for k in ("effort", "reasoning_effort", "model_reasoning_effort")) if t),
+                None,
+            )),
+        )
+        if valor_attr
+    }
     return {
+        **extra,
         "agente": agente,
         "sesion": sesion,
         "terminal": _texto(recurso.get("orca.terminal.handle")) or _texto(atributos.get("orca.terminal.handle")),

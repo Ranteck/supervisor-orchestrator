@@ -386,6 +386,44 @@ class GenAITest(unittest.TestCase):
             },
         )
 
+    def test_req14_uso_devuelve_agente_origen_workflow_turno_y_effort(self):
+        linea = {
+            "senal": "logs",
+            "servicio": "claude-code",
+            "nombre": "claude_code.api_request",
+            "atributos": {
+                "session.id": "s1", "prompt.id": "p1", "model": "claude-opus-5-5",
+                "input_tokens": 10, "output_tokens": 5,
+                "agent_id": "a1", "query_source": "agent:explore", "workflow.run_id": "w1",
+                "agent.name": "explorador", "reasoning_effort": "high",
+            },
+        }
+        u = genai.uso(linea)
+        self.assertEqual(
+            {k: u[k] for k in ("agente_id", "origen", "workflow_id", "sesion_id", "prompt_id", "nombre_agente", "effort", "modelo")},
+            {"agente_id": "a1", "origen": "agent:explore", "workflow_id": "w1", "sesion_id": "s1",
+             "prompt_id": "p1", "nombre_agente": "explorador", "effort": "high", "modelo": "claude-opus-5-5"},
+        )
+        # El primero de effort, reasoning_effort y model_reasoning_effort gana.
+        linea["atributos"]["effort"] = "low"
+        self.assertEqual(genai.uso(linea)["effort"], "low")
+        # Atributos ausentes: las claves no aparecen.
+        sin = genai.uso({"senal": "logs", "servicio": "claude-code", "nombre": "claude_code.api_request",
+                         "atributos": {"input_tokens": 1, "output_tokens": 1}})
+        for clave in ("agente_id", "origen", "workflow_id", "sesion_id", "prompt_id", "effort"):
+            self.assertNotIn(clave, sin)
+
+    def test_req14_atributos_de_subagente_pasan_el_filtro(self):
+        crudos = {"agent_id": "a1", "query_source": "agent:x", "workflow.run_id": "w1", "prompt.id": "p",
+                  "session.id": "s", "agent.name": "n", "effort": "low", "reasoning_effort": "low",
+                  "model_reasoning_effort": "low"}
+        self.assertEqual(genai.permitir("logs", "claude_code.api_request", crudos), crudos)
+
+    def test_req14_tarifa_gemini_con_cache_y_modelo_sin_tarifa_none(self):
+        # (400 * 1.5 + 600 * 0.075 + 200 * 7.5) / 1e6
+        self.assertAlmostEqual(genai.estimar_costo("gemini-4-hydrogen", 1000, 200, 600), 0.002145)
+        self.assertIsNone(genai.estimar_costo("gemini-4-hydrogen-high", 1000, 200, 600))
+
 
 if __name__ == "__main__":
     unittest.main()

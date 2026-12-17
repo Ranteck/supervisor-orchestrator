@@ -2178,6 +2178,109 @@ class MedidasTest(unittest.TestCase):
             self.assertEqual(por_id["m_q_antes"]["espera_s"], 20 * 60)
             self.assertEqual(por_id["m_q_despues"]["espera_s"], 60 * 60)
 
+    def _medir_con_subagentes(self, lineas_extra=()):
+        def api(ts, term, attrs):
+            return json.dumps({
+                "recibido": ts, "senal": "logs", "servicio": "claude-code",
+                "recurso": {"service.name": "claude-code", "orca.terminal.handle": term,
+                            "orca.worktree.id": f"repo::{self.base}/demo"},
+                "nombre": "claude_code.api_request", "inicio": ts, "atributos": attrs,
+            })
+
+        def orq(ts, prompt, **kw):
+            attrs = {"session.id": "s_orq", "prompt.id": prompt, "model": "claude-opus-5-5",
+                     "effort": "high", "output_tokens": 10}
+            attrs.update(kw)
+            return api(ts, "term_orq_1", attrs)
+
+        lineas = [
+            # Turno p1: primer pedido 500 de entrada con 400 de caché (tibio), segundo más chico.
+            orq("2026-12-14T10:00:30Z", "p1", input_tokens=100, cache_read_tokens=400),
+            orq("2026-12-14T10:01:00Z", "p1", input_tokens=10, cache_read_tokens=600),
+            # Turno p2: primer pedido 1000 de entrada con 100 de caché (frío).
+            orq("2026-12-14T10:03:00Z", "p2", input_tokens=900, cache_read_tokens=100),
+            # Subagente a1: arranca en p1 y sigue en p2 (sin dividirse por turno).
+            orq("2026-12-14T10:01:30Z", "p1", input_tokens=20, cache_read_tokens=0, model="claude-haiku-5",
+                effort="low", agent_id="a1", query_source="agent:explore", **{"agent.name": "explorador"}),
+            orq("2026-12-14T10:03:30Z", "p2", input_tokens=30, cache_read_tokens=0, model="claude-haiku-5",
+                effort="low", agent_id="a1", query_source="agent:explore", **{"agent.name": "explorador"}),
+            # Subagente de workflow: manda workflow.run_id sobre agent_id.
+            orq("2026-12-14T10:04:00Z", "p2", input_tokens=7, cache_read_tokens=0, agent_id="a2",
+                query_source="agent:wf", **{"workflow.run_id": "w1"}),
+            *lineas_extra,
+        ]
+        otel_dir = self.base / "otel"
+        otel_dir.mkdir(exist_ok=True)
+        (otel_dir / "2026-12-14.jsonl").write_text("\n".join(lineas) + "\n", encoding="utf-8")
+        mensajes = [
+            _msg("msg_alta", "alta: intent/demo/intent.md",
+                 f"proyecto: {self.base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
+                 from_handle="term_orq_1", created_at="2026-12-14T10:00:00Z"),
+            _msg("msg_cierre", "cierre: intent/demo/intent.md", "resultado: terminado · abc123",
+                 from_handle="term_orq_1", created_at="2026-12-14T10:10:00Z"),
+        ]
+        return medidas.medir_run(
+            "run_demo", mensajes_globales=mensajes, tasks=[], workers=[], otel_dir=otel_dir,
+            repo_worktrees={str(self.base.resolve()), str((self.base / "demo").resolve())},
+            root_path=self.base,
+        )
+
+    def test_req12_req14_subagentes_fuera_del_orquestador_con_modelo_effort_y_enteros(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.base = Path(tmp)
+            res = self._medir_con_subagentes()
+        subs = {s["clave"]: s for s in res["subagentes"]}
+        self.assertEqual(set(subs), {"agente:a1", "workflow:w1"})
+        a1 = subs["agente:a1"]
+        # Sus dos pedidos (p1 y p2) quedan juntos en su agente.
+        self.assertEqual(a1["tokens"], {"entrada_nueva": 50, "cache_leida": 0, "salida": 20})
+        self.assertEqual((a1["dueno"], a1["modelo"], a1["effort"], a1["nombre"]),
+                         ("orquestador", "claude-haiku-5", "low", "explorador"))
+        self.assertEqual(subs["workflow:w1"]["tokens"]["entrada_nueva"], 7)
+        # El orquestador solo conserva su hilo principal: 100+10+900 nuevas, 1100 de caché.
+        self.assertEqual(res["sin_tarea"]["orquestador"]["tokens"],
+                         {"entrada_nueva": 1010 - 0, "cache_leida": 1100, "salida": 30})
+        self.assertEqual(res["modelos_por_agente"]["orquestador"],
+                         {"modelos": ["claude-opus-5-5"], "efforts": ["high"]})
+        self.assertEqual(res["modelos_por_agente"]["supervisor"], {"modelos": [], "efforts": []})
+
+    def test_req3_req14_particion_con_subagentes_suma_el_total(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.base = Path(tmp)
+            res = self._medir_con_subagentes()
+        part = res["particion"]
+        for campo in ("entrada_nueva", "cache_leida", "salida"):
+            partes = sum(part[k][campo] or 0 for k in ("tareas", "sin_tarea", "subagentes", "supervisor", "sin_atribuir", "ajenos"))
+            self.assertEqual(partes, part["total"][campo], campo)
+        self.assertEqual(part["subagentes"]["entrada_nueva"], 57)
+        self.assertEqual(res["tokens"]["entrada_nueva"], part["total"]["entrada_nueva"])
+
+    def test_req12_turnos_con_contexto_del_primer_pedido_frio_y_sin_subagentes(self):
+        sin_modelo = json.dumps({
+            "recibido": "2026-12-14T10:05:00Z", "senal": "logs", "servicio": "claude-code",
+            "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq_1",
+                        "orca.worktree.id": "repo::{base}/demo"},
+            "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:05:00Z",
+            "atributos": {"session.id": "s_orq", "prompt.id": "p3", "input_tokens": 50, "output_tokens": 5},
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            self.base = Path(tmp)
+            res = self._medir_con_subagentes([sin_modelo.replace("{base}", str(self.base))])
+        turnos = {t["prompt_id"]: t for t in res["turnos"]}
+        self.assertEqual(list(turnos), ["p1", "p2", "p3"])
+        p1, p2, p3 = turnos["p1"], turnos["p2"], turnos["p3"]
+        self.assertEqual((p1["rol"], p1["sesion_id"], p1["modelo"], p1["effort"]),
+                         ("orquestador", "s_orq", "claude-opus-5-5", "high"))
+        self.assertEqual((p1["contexto"], p1["frio"]), (500, False))
+        # Solo el hilo principal: sin los 20 y 30 de a1 ni los 7 del workflow.
+        self.assertEqual(p1["tokens"], {"entrada_nueva": 110, "cache_leida": 1000, "salida": 20})
+        self.assertEqual((p2["contexto"], p2["frio"]), (1000, True))
+        self.assertEqual(p2["tokens"]["entrada_nueva"], 900)
+        # Sin modelo: "sin datos" con motivo, no cero ni modelo inventado.
+        self.assertIsNone(p3["modelo"])
+        self.assertEqual(p3["sin_datos_motivo"], "sin datos: sin modelo")
+        self.assertIsNone(p1["sin_datos_motivo"])
+
 
 if __name__ == "__main__":
     unittest.main()
