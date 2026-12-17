@@ -2381,7 +2381,7 @@ REGISTRO = [
 
 
 class VerificacionTest(unittest.TestCase):
-    def _medir(self, registro=REGISTRO, *, cerrado=True, rango=False, lineas_extra=()):
+    def _medir(self, registro=REGISTRO, *, cerrado=True, rango=False, lineas_extra=(), tasks_extra=(), workers_extra=(), mensajes_extra=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
@@ -2396,7 +2396,8 @@ class VerificacionTest(unittest.TestCase):
         ]
         logs = [_log_cx(f"2026-12-14T{ini}:30Z", th, e, s) for _, _, th, e, s, _, _, ini, _ in tareas]
         logs.append(_log_cx("2026-12-14T10:09:30Z", "th_pf", 500_000, 0))
-        (otel_dir / "2026-12-14.jsonl").write_text("\n".join([*logs, *lineas_extra]) + "\n", encoding="utf-8")
+        extra = [l.replace("{base}", str(base)) for l in lineas_extra]
+        (otel_dir / "2026-12-14.jsonl").write_text("\n".join([*logs, *extra]) + "\n", encoding="utf-8")
         tasks = [
             {"id": "p1", "parent_id": None, "task_title": "paso 1: uno", "status": "completed",
              "result": "aceptado: t_cx1", "created_at": "2026-12-14T10:00:30Z"},
@@ -2408,6 +2409,8 @@ class VerificacionTest(unittest.TestCase):
         ]
         workers = [{"dispatchId": "d_pf", "taskId": "t_pf", "agentTerminalHandle": "th_pf",
                     "dispatchStatus": "completed", "workerState": "succeeded"}]
+        tasks.extend(tasks_extra)
+        workers.extend(workers_extra)
         for tid, did, th, _, _, titulo, padre, ini, fin in tareas:
             tasks.append({"id": tid, "parent_id": padre, "task_title": titulo, "status": "completed",
                           "created_at": f"2026-12-14T{ini}:00Z", "completed_at": f"2026-12-14T{fin}:50Z",
@@ -2417,6 +2420,7 @@ class VerificacionTest(unittest.TestCase):
         mensajes = [_msg("msg_alta", "alta: intent/demo/intent.md",
                          f"proyecto: {base}/demo · rama: feat/demo · run: run_demo · perfil: claude-personal",
                          created_at="2026-12-14T10:00:00Z")]
+        mensajes.extend(mensajes_extra)
         if cerrado:
             mensajes.append(_msg("msg_cierre", "cierre: intent/demo/intent.md", "resultado: terminado · abc",
                                  created_at="2026-12-14T10:30:00Z"))
@@ -2497,6 +2501,117 @@ class VerificacionTest(unittest.TestCase):
                 self.assertEqual(res["cobertura"]["lineas_hallazgos_invalidas"], 1)
         res = self._medir([*REGISTRO, cambio(f"{R['a']}/b")])
         self.assertEqual(res["cobertura"]["lineas_hallazgos_invalidas"], 0)
+
+    def _tarea_con_dos_dispatches(self):
+        """Una tarea con dos workers: d_m1 (1M de entrada, $2) y d_m2 (2M, $4)."""
+        tasks = [{"id": "t_m", "parent_id": None, "task_title": "adversario multi", "status": "completed",
+                  "created_at": "2026-12-14T10:11:00Z", "completed_at": "2026-12-14T10:12:50Z", "dispatch_id": "d_m1"}]
+        workers = [{"dispatchId": d, "taskId": "t_m", "agentTerminalHandle": th, "dispatchStatus": "completed",
+                    "workerState": "succeeded"} for d, th in (("d_m1", "th_m1"), ("d_m2", "th_m2"))]
+        logs = [_log_cx("2026-12-14T10:11:30Z", "th_m1", 1_000_000, 0), _log_cx("2026-12-14T10:11:40Z", "th_m2", 2_000_000, 0)]
+        return dict(tasks_extra=tasks, workers_extra=workers, lineas_extra=logs)
+
+    def test_req10_revisor_dispatch_cuesta_lo_de_su_dispatch_y_el_paso_suma_la_tarea_una_vez(self):
+        registro = [_rev(R["a"], "adversario", "1", [("a", "dispatch:d_m1"), ("b", "dispatch:d_m2")]),
+                    _hal(H["a"], R["a"], "importante", "aplicado", ["a"])]
+        fila = self._pasos(self._medir(registro, **self._tarea_con_dos_dispatches()))["adversario"]
+        por_nombre = {r["nombre"]: r for r in fila["revisores"]}
+        self.assertAlmostEqual(por_nombre["a"]["costo_usd"], 2.0)
+        self.assertAlmostEqual(por_nombre["b"]["costo_usd"], 4.0)
+        self.assertEqual(por_nombre["a"]["tokens"]["entrada_nueva"], 1_000_000)
+        self.assertAlmostEqual(fila["costo_usd"], 6.0)  # la tarea una sola vez, no 2 + 4 + 6
+        # REQ-10: cada revisor con su cociente (a confirmó 1 con $2; b, sin hallazgos, no tiene).
+        self.assertAlmostEqual(por_nombre["a"]["cociente"], 0.5)
+        self.assertIsNone(por_nombre["b"]["cociente"])
+        self.assertFalse(por_nombre["a"]["cociente_parcial"])
+
+    def test_req6_cociente_con_costo_parcial_se_marca_parcial(self):
+        registro = [_rev(R["a"], "concilio", "1", [("a", "dispatch:d_cx1"), ("b", "dispatch:d_nunca")]),
+                    _hal(H["a"], R["a"], "importante", "aplicado", ["a"])]
+        res = self._medir(registro)
+        fila = self._pasos(res)["concilio"]
+        self.assertTrue(fila["costo_parcial"])  # d_nunca no tiene consumo
+        self.assertIsNotNone(fila["cociente"])
+        self.assertTrue(fila["cociente_parcial"])
+        por_nombre = {r["nombre"]: r for r in fila["revisores"]}
+        self.assertFalse(por_nombre["a"]["cociente_parcial"])
+        self.assertIsNone(por_nombre["b"]["cociente"])
+        completo = self._pasos(self._medir())["concilio"]
+        self.assertFalse(completo["cociente_parcial"])
+        agregado = {p["paso"]: p for p in self._medir(registro, rango=True)["verificacion"]}["concilio"]
+        self.assertTrue(agregado["cociente_parcial"])
+
+    def test_req11_costo_por_paso_parcial_si_el_total_del_run_es_parcial(self):
+        # Antigravity no emite telemetría: el total del run queda parcial por total_parcial, no por costo_parcial.
+        run_total = {"costo_usd": 10.0, "costo_parcial": False, "total_parcial": True}
+        estructura = {"pasos": [{"id": "p1", "titulo": "paso 1", "aceptado": True}], "tareas": []}
+        r = medidas._costo_por_paso(estructura, run_total, "cerrado")
+        self.assertTrue(r["costo_parcial"])
+        self.assertAlmostEqual(r["costo_por_paso_aceptado"], 10.0)
+
+    def test_req4_arreglo_con_un_paso_ancestro_es_vuelta_de_ese_paso(self):
+        e = medidas.clasificar_tareas_y_vueltas(
+            [{"id": "p1", "parent_id": None, "task_title": "paso 1: uno", "status": "completed", "result": "aceptado: x"},
+             {"id": "c1", "parent_id": "p1", "task_title": "concilio paso 1", "status": "completed", "dispatch_id": "d1"},
+             {"id": "a1", "parent_id": "c1", "task_title": "arreglo paso 1: lint", "status": "completed",
+              "dispatch_id": "d2"}],
+            [{"dispatchId": "d1", "taskId": "c1"}, {"dispatchId": "d2", "taskId": "a1"}], {})
+        tipos = {t["id"]: t["tipo"] for t in e["tareas"]}
+        self.assertEqual(tipos["a1"], "arreglo")
+        self.assertEqual([v["id"] for v in e["vueltas"]["items"]], ["a1"])
+        self.assertEqual(e["vueltas"]["arreglos_sin_padre"], [])
+        self.assertEqual(e["vueltas"]["items"][0]["paso_id"], "p1")
+
+    def test_req11_costo_directo_del_paso_incluye_arreglos_de_sus_descendientes(self):
+        tareas = [{"id": "c1", "parent_id": "p1", "tipo": "concilio", "costo_usd": 1.0, "tokens": {"entrada_nueva": 1, "cache_leida": 0, "salida": 0},
+                   "total_parcial": False, "costo_parcial": False, "tiene_telemetria": True, "sin_tarifa_modelos": []},
+                  {"id": "a1", "parent_id": "c1", "tipo": "arreglo", "paso_id": "p1", "costo_usd": 2.0,
+                   "tokens": {"entrada_nueva": 2, "cache_leida": 0, "salida": 0},
+                   "total_parcial": False, "costo_parcial": False, "tiene_telemetria": True, "sin_tarifa_modelos": []}]
+        estructura = {"pasos": [{"id": "p1", "titulo": "paso 1", "aceptado": True}], "tareas": tareas}
+        r = medidas._costo_por_paso(estructura, {"costo_usd": 3.0, "costo_parcial": False, "total_parcial": False}, "cerrado")
+        self.assertAlmostEqual(r["pasos"][0]["costo_usd"], 3.0)
+
+    def test_req10_revisores_agente_workflow_y_terminal_encuentran_su_consumo(self):
+        def api(ts, term, attrs):
+            return json.dumps({
+                "recibido": ts, "senal": "logs", "servicio": "claude-code",
+                "recurso": {"service.name": "claude-code", "orca.terminal.handle": term, "orca.worktree.id": "repo::x"},
+                "nombre": "claude_code.api_request", "inicio": ts, "atributos": attrs})
+        base = {"session.id": "s_orq", "prompt.id": "p1", "model": "claude-opus-5-5", "effort": "high", "output_tokens": 10}
+        extra = [
+            api("2026-12-14T10:12:00Z", "term_orq_1", {**base, "input_tokens": 100, "agent_id": "a9",
+                                                       "query_source": "agent:explore"}),
+            api("2026-12-14T10:12:10Z", "term_orq_1", {**base, "input_tokens": 200, "agent_id": "a8",
+                                                       "query_source": "agent:wf", "workflow.run_id": "w7"}),
+        ]
+        registro = [_rev(R["a"], "concilio", "1", [("sub", "agente:a9"), ("wf", "workflow:w7"), ("fx", "terminal:term_zz")])]
+        res = self._medir(registro, lineas_extra=extra)
+        filas = {r["nombre"]: r for r in self._pasos(res)["concilio"]["revisores"]}
+        self.assertEqual(filas["sub"]["tokens"]["entrada_nueva"], 100)
+        self.assertEqual(filas["wf"]["tokens"]["entrada_nueva"], 200)
+        self.assertEqual(self._pasos(res)["concilio"]["claves_sin_consumo"], ["terminal:term_zz"])
+
+    def test_req10_fila_fable_desde_una_consulta_encuentra_su_consumo(self):
+        fable = json.dumps({
+            "recibido": "2026-12-14T10:02:00Z", "senal": "logs", "servicio": "claude-code",
+            "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_fable",
+                        "orca.worktree.id": "repo::{base}"},
+            "nombre": "claude_code.api_request", "inicio": "2026-12-14T10:02:00Z",
+            "atributos": {"session.id": "s_f", "prompt.id": "p1", "model": "claude-fable-5-2", "effort": "max",
+                          "input_tokens": 300, "cache_read_tokens": 0, "output_tokens": 5}})
+        consulta = _msg("msg_con", "8.3: consulta", "ok", from_handle="term_fable", to_handle="run:run_demo",
+                        created_at="2026-12-14T10:01:00Z")
+        registro = [_rev(R["a"], "fable", "1", [("f", "terminal:term_fable")])]
+        res = self._medir(registro, lineas_extra=[fable], mensajes_extra=[consulta])
+        fila = self._pasos(res)["fable"]
+        self.assertEqual(fila["claves_sin_consumo"], [])
+        self.assertEqual(fila["revisores"][0]["tokens"]["entrada_nueva"], 300)
+
+    def test_req10_el_formato_de_clave_del_resolver_es_el_del_registro(self):
+        # Un cambio de formato (p. ej. `agente:` sin dos puntos) deja la clave sin consumo y rompe el test anterior.
+        self.assertEqual(medidas._clave_agente({"agente_id": "a9"}), "agente:a9")
+        self.assertEqual(medidas._clave_agente({"workflow_id": "w7"}), "workflow:w7")
 
     def test_req6_linea_corrupta_del_registro_se_salta_y_se_cuenta(self):
         res = self._medir(["{no es json", *REGISTRO, '{"tipo": "revision"}'])

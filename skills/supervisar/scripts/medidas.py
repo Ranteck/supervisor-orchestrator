@@ -980,6 +980,17 @@ def _estado_prueba_final(task):
     return "fallida"
 
 
+def _paso_ancestro(tid, pasos, tasks_por_id):
+    """Id del primer paso entre `tid` y sus ancestros, o None."""
+    visto = set()
+    while tid is not None and tid not in visto:
+        if tid in pasos:
+            return tid
+        visto.add(tid)
+        tid = (tasks_por_id.get(tid) or {}).get("parent_id")
+    return None
+
+
 def clasificar_tareas_y_vueltas(
     tasks, workers, consumo_por_dispatch, *, motivo_sin_telemetria="sin telemetría", ids_conocidos=frozenset()
 ):
@@ -1057,11 +1068,9 @@ def clasificar_tareas_y_vueltas(
         title = str(t.get("task_title") or tid)
         parent_id = t.get("parent_id")
         disps = workers_por_task.get(tid, [])
+        paso_id = _paso_ancestro(parent_id, pasos, tasks_por_id)
         disps_consumos = [
-            consumo_por_dispatch.get(w.get("dispatchId"), _finalizar_bucket({
-                "tiene_eventos": False, "agente": None, "modelo": None,
-                "por_senal": {s: _nuevo_acumulador_senal() for s in SENALES_PRIORIDAD},
-            }))
+            consumo_por_dispatch.get(w.get("dispatchId")) or _consumo_vacio()
             for w in disps
             if w.get("dispatchId")
         ]
@@ -1080,10 +1089,10 @@ def clasificar_tareas_y_vueltas(
             tipo = "prueba_final"
         elif parent_id in pruebas_finales:
             tipo = "arreglo_prueba_final"
-        elif parent_id in pasos and _ARREGLO_RE.match(title):
+        elif paso_id and _ARREGLO_RE.match(title):
             tipo = "arreglo"
-        elif parent_id not in pasos and _ARREGLO_RE.match(title):
-            tipo = "arreglo_sin_padre"  # sin padre, o con un padre que no es un paso
+        elif _ARREGLO_RE.match(title):
+            tipo = "arreglo_sin_padre"  # sin ningún paso entre sus ancestros
         elif _ADVERSARIO_RE.match(title):
             tipo = "adversario"
         elif _CONCILIO_RE.match(title):
@@ -1103,6 +1112,7 @@ def clasificar_tareas_y_vueltas(
             "total_parcial": total_parcial_t,
             "costo_parcial": agregado["costo_parcial"],
             "tiene_telemetria": tiene_tel,
+            "paso_id": paso_id,
             "sin_datos_motivo": motivo_sd,
             "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
             "_disps_consumos": disps_consumos,
@@ -1135,11 +1145,12 @@ def clasificar_tareas_y_vueltas(
                 "sin_tarifa_modelos": agregado["sin_tarifa_modelos"],
                 "_disps_consumos": disps_consumos,
             })
-        elif parent_id in pasos and tipo == "arreglo":
+        elif tipo == "arreglo":
             vueltas_vistas.add(tid)
             vueltas_items.append({
                 "id": tid,
                 "parent_id": parent_id,
+                "paso_id": paso_id,
                 "titulo": title,
                 "motivo": "arreglo",
                 "tokens": agregado["tokens"],
@@ -1619,6 +1630,14 @@ def _claves_que_lo_encontraron(h, registro):
     return claves - {None}
 
 
+def _consumo_vacio():
+    return _finalizar_bucket(_nuevo_bucket())
+
+
+def _consumo_parcial(item):
+    return bool(item.get("costo_parcial") or item.get("total_parcial") or item.get("sin_tarifa_modelos"))
+
+
 def _fila_verificacion(paso, revisiones, registro, revisores_por_commit, resolver, escapes):
     """Una fila por paso de verificación a partir de sus revisiones registradas."""
     por_revision = defaultdict(list)
@@ -1660,25 +1679,29 @@ def _fila_verificacion(paso, revisiones, registro, revisores_por_commit, resolve
                 rv["modelo"] = rv["modelo"] or r["modelo"]
                 rv["effort"] = rv["effort"] or r["effort"]
                 rv.update({k: r["consumo"][k] for k in ("tokens", "costo_usd")})
-                recursos[r["dedup"]] = r["consumo"]  # la misma clave en dos revisiones suma una vez
+                rv["cociente_parcial"] = _consumo_parcial(r["consumo"])
+                recursos[r["dedup"]] = r.get("total", r["consumo"])  # la misma clave en dos revisiones suma una vez
             else:
-                rv.update({"tokens": None, "costo_usd": None})
+                rv.update({"tokens": None, "costo_usd": None, "cociente_parcial": False})
                 recursos[("sin_consumo", rv["clave"])] = None
+            rv["cociente"] = rv["confirmados"] / rv["costo_usd"] if rv["costo_usd"] and rv["hallazgos"] else None
             filas_revisor.append(rv)
     sin_consumo = sorted(k[1] for k, v in recursos.items() if v is None)
     agr = _sumar_consumos([v for v in recursos.values() if v is not None])
     total_confirmados = sum(confirmados.values())
     costo = agr["costo_usd"]
+    costo_parcial = agr["costo_parcial"] or bool(sin_consumo) or agr["total_parcial"]
     return {
         "paso": paso, "revisiones": len(revisiones), "hallazgos": total_hallazgos,
         "confirmados": confirmados, "total_confirmados": total_confirmados,
         "unicos": unicos if hay_comparacion else None, "sin_comparacion": sin_comparacion,
         "escapes": escapes, "revisores": filas_revisor,
         "tokens": agr["tokens"], "costo_usd": costo, "costo_rotulo": "lista",
-        "costo_parcial": agr["costo_parcial"] or bool(sin_consumo) or agr["total_parcial"],
+        "costo_parcial": costo_parcial,
         "sin_tarifa_modelos": agr["sin_tarifa_modelos"], "claves_sin_consumo": sin_consumo,
         # Con 0 hallazgos el costo se ve pero no hay cociente que mostrar.
         "cociente": total_confirmados / costo if costo and total_hallazgos else None,
+        "cociente_parcial": costo_parcial,
         "sin_datos_motivo": None,
     }
 
@@ -1737,6 +1760,7 @@ def agregar_verificacion(verificaciones):
         confirmados = {s: sum(f["confirmados"][s] for f in con) for s in _SEVERIDADES}
         total = sum(confirmados.values())
         hallazgos = sum(f["hallazgos"] for f in con)
+        costo_parcial = agr["costo_parcial"] or agr["total_parcial"] or any(f["costo_parcial"] for f in con)
         out.append({
             "paso": paso, "revisiones": sum(f["revisiones"] for f in con), "hallazgos": hallazgos,
             "confirmados": confirmados, "total_confirmados": total,
@@ -1744,9 +1768,10 @@ def agregar_verificacion(verificaciones):
             "sin_comparacion": sum(f["sin_comparacion"] for f in con), "escapes": escapes,
             "runs_sin_registro": len(filas) - len(con),
             "tokens": agr["tokens"], "costo_usd": agr["costo_usd"], "costo_rotulo": "lista",
-            "costo_parcial": agr["costo_parcial"] or agr["total_parcial"] or any(f["costo_parcial"] for f in con),
+            "costo_parcial": costo_parcial,
             "sin_tarifa_modelos": agr["sin_tarifa_modelos"],
             "cociente": total / agr["costo_usd"] if agr["costo_usd"] and hallazgos else None,
+            "cociente_parcial": costo_parcial,
             "sin_datos_motivo": None,
         })
     return out
@@ -1756,7 +1781,9 @@ def _costo_por_paso(estructura, run_total, estado_run):
     """REQ-11: total del run ÷ pasos aceptados, con el costo directo de cada paso al lado."""
     directos = []
     for p in estructura["pasos"]:
-        hijas = [t for t in estructura["tareas"] if t["parent_id"] == p["id"]]
+        # los arreglos de un concilio del paso también son del paso
+        hijas = [t for t in estructura["tareas"]
+                 if t["parent_id"] == p["id"] or (t["tipo"] == "arreglo" and t.get("paso_id") == p["id"])]
         agr = _sumar_consumos([{**t, "tiene_tokens": t["tiene_telemetria"]} for t in hijas])
         directos.append({"id": p["id"], "titulo": p["titulo"], "aceptado": p["aceptado"],
                          "tokens": agr["tokens"], "costo_usd": agr["costo_usd"],
@@ -1772,7 +1799,7 @@ def _costo_por_paso(estructura, run_total, estado_run):
     return {
         "aceptados": aceptados, "pasos": directos, "nota": NOTA_COSTO_POR_PASO,
         "costo_por_paso_aceptado": None if motivo else run_total["costo_usd"] / aceptados,
-        "costo_parcial": run_total["costo_parcial"], "sin_datos_motivo": motivo,
+        "costo_parcial": run_total["costo_parcial"] or run_total["total_parcial"], "sin_datos_motivo": motivo,
     }
 
 
@@ -2085,8 +2112,10 @@ def _construir_reporte_run(
             tipo, _, valor = clave.partition(":")
             if tipo == "dispatch" and valor in consumos_de:
                 dedup, item = consumos_de[valor]
-                cons = consumo_por_dispatch.get(valor) or {}
-                return {"consumo": item, "dedup": dedup, "modelo": cons.get("modelo"), "effort": cons.get("effort")}
+                cons = consumo_por_dispatch.get(valor)
+                # el revisor cuesta lo de su dispatch; el paso suma la tarea una sola vez
+                return {"consumo": cons or _consumo_vacio(), "total": item, "dedup": dedup,
+                        "modelo": (cons or {}).get("modelo"), "effort": (cons or {}).get("effort")}
             if tipo in ("agente", "workflow") and clave in subs_por_clave:
                 s = subs_por_clave[clave]
                 item = {**{k: s[k] for k in ("tokens", "costo_usd", "costo_parcial", "sin_tarifa_modelos")},

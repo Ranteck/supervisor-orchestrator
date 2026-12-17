@@ -1061,5 +1061,29 @@ class MetricasTest(unittest.TestCase):
         self.assertNotIn("TEXTO-SENSIBLE", result.stdout)
 
 
+class FormatoVerificacionTest(unittest.TestCase):
+    def test_cociente_con_costo_parcial_lo_dice_y_cada_revisor_muestra_el_suyo(self):
+        import importlib.machinery
+        import importlib.util
+
+        loader = importlib.machinery.SourceFileLoader("metricas_fmt_test", str(METRICAS_PATH))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("metricas_fmt_test", loader))
+        loader.exec_module(mod)
+        tokens = {"entrada_nueva": 1, "cache_leida": 0, "salida": 1}
+        revisor = {"nombre": "a", "clave": "dispatch:ctx_1", "modelo": None, "effort": None, "hallazgos": 2,
+                   "confirmados": 1, "unicos": None, "tokens": tokens, "costo_usd": 2.0, "cociente": 0.5,
+                   "cociente_parcial": False}
+        fila = {"paso": "concilio", "revisiones": 1, "hallazgos": 2, "confirmados": {"critico": 1, "importante": 0, "menor": 0},
+                "total_confirmados": 1, "unicos": None, "sin_comparacion": 1, "escapes": 0, "sin_datos_motivo": None,
+                "tokens": tokens, "costo_usd": 2.0, "costo_rotulo": "lista", "costo_parcial": True,
+                "sin_tarifa_modelos": [], "cociente": 0.5, "cociente_parcial": True, "revisores": [revisor]}
+        self.assertIn("confirmados por dólar: 0.50 (parcial)", mod._fmt_fila_verificacion(fila))
+        completo = {**fila, "costo_parcial": False, "cociente_parcial": False}
+        self.assertIn("confirmados por dólar: 0.50", mod._fmt_fila_verificacion(completo))
+        self.assertNotIn("(parcial)", mod._fmt_fila_verificacion(completo).split("por dólar")[1])
+        detalle = "\n".join(mod._lineas_verificacion([fila], "###", detalle=True))
+        self.assertIn("confirmados por dólar: 0.50", detalle.split("`a`")[1])
+
+
 if __name__ == "__main__":
     unittest.main()

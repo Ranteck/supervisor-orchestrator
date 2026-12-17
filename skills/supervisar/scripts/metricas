@@ -367,12 +367,19 @@ def _fmt_fila_verificacion(f):
     elif f["cociente"] is None:
         cociente = " · confirmados por dólar: sin datos"
     else:
-        cociente = f" · confirmados por dólar: {f['cociente']:.2f}"
+        parcial = " (parcial)" if f.get("cociente_parcial") else ""
+        cociente = f" · confirmados por dólar: {f['cociente']:.2f}{parcial}"
     registrar = f" (en {f['runs_sin_registro']} runs: sin registro)" if f.get("runs_sin_registro") else ""
     return (
         f"{n} revisiones{registrar} · {confirmados} · {unicos} · {escapes}"
         f" · {_fmt_tokens_3(f['tokens'], motivo='sin consumo')} · costo: {_fmt_costo_lista(f)}{cociente}"
     )
+
+
+def _fmt_cociente_revisor(r):
+    if r.get("cociente") is None:
+        return "confirmados por dólar: sin datos"
+    return f"confirmados por dólar: {r['cociente']:.2f}" + (" (parcial)" if r.get("cociente_parcial") else "")
 
 
 def _lineas_verificacion(filas, h2, *, detalle):
@@ -389,6 +396,7 @@ def _lineas_verificacion(filas, h2, *, detalle):
                     f" · únicos: {'sin comparación' if r['unicos'] is None else r['unicos']}"
                     f" · {_fmt_tokens_3(r['tokens'], motivo='sin consumo') if r['tokens'] else 'sin datos: sin consumo'}"
                     f" · costo: {_fmt_costo(r['costo_usd'], 'lista', motivo_sin_datos='sin consumo')}"
+                    f" · {_fmt_cociente_revisor(r)}"
                 )
     return lines
 
