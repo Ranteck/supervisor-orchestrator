@@ -324,16 +324,15 @@ sin crear un supervisor.
    abierto, resolvé ese gate viejo con `--resolution "reemplazada por <msg_id nuevo>"`. Si llega
    una `definitiva:` cuando la repregunta sigue abierta, resolvé también su gate con la respuesta
    sin prefijo.
-
-5. **Hallazgos:** después de verificar en el código la entrega de cada paso de verificación
-   (concilio, adversario, revisión, consulta a Fable, prueba final), hacé UNA sola llamada
-   `python3 <carpeta de esta skill>/scripts/hallazgo revision --run <tu run> --paso <paso> --sobre <texto corto> --rango <base>..<commit> --revisor <nombre>=<clave>[,modelo=<m>][,effort=<e>] …`
-   con todos los hallazgos por stdin (`severidad | desenlace | revisores | ubicación | título`) y el
-   desenlace ya decidido, también si no encontró nada (stdin vacío). Si dos revisores encontraron el
-   mismo defecto, va una sola línea con los dos nombres. El título de una tarea de arreglo incluye
-   el `h_…` o `r_…` que la motiva. Un defecto que pasó de largo se anota cuando aparece con
-   `hallazgo escape (--de r_… | --run <run> --paso <paso>) --donde paso|manual|otro-intent <título>`.
-   Un cambio posterior de desenlace va con `hallazgo cambio --id h_…`.
+10. **Hallazgos:** después de verificar en el código la entrega de cada paso de verificación
+    (concilio, adversario, revisión, consulta a Fable, prueba final), hacé UNA sola llamada
+    `python3 <carpeta de esta skill>/scripts/hallazgo revision --run <tu run> --paso <paso> --sobre <texto corto> --rango <base>..<commit> --revisor <nombre>=<clave>[,modelo=<m>][,effort=<e>] …`
+    con todos los hallazgos por stdin (`severidad | desenlace | revisores | ubicación | título`) y el
+    desenlace ya decidido, también si no encontró nada (stdin vacío). Si dos revisores encontraron el
+    mismo defecto, va una sola línea con los dos nombres. El título de una tarea de arreglo incluye
+    el `h_…` o `r_…` que la motiva. Un defecto que pasó de largo se anota cuando aparece con
+    `hallazgo escape (--de r_… | --run <run> --paso <paso>) --donde paso|manual|otro-intent <título>`.
+    Un cambio posterior de desenlace va con `hallazgo cambio --id h_…`.
 
 ## Contexto
 
