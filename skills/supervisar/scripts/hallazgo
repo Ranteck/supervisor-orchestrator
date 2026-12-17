@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Registra revisiones, hallazgos, cambios y escapes en hallazgos.jsonl."""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import uuid
+
+PASOS = ("concilio", "adversario", "revision", "fable", "prueba-final")
+SEVERIDADES = ("critico", "importante", "menor")
+DESENLACES = ("aplicado", "riesgo", "descartado")
+DONDE = ("paso", "manual", "otro-intent")
+PREFIJOS_CLAVE = ("dispatch:ctx_", "terminal:term_", "agente:", "workflow:")
+COLUMNAS = ("severidad", "desenlace", "revisores", "ubicacion", "titulo")
+_NOMBRE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_VALOR_RE = re.compile(r"[^\s,=]+")
+_RUN_RE = re.compile(r"run_[A-Za-z0-9]+")
+_AUTOR_RE = re.compile(r"term_[A-Za-z0-9_-]+")
+_H_RE = re.compile(r"h_[0-9a-f]{12}")
+_R_RE = re.compile(r"r_[0-9a-f]{12}")
+_TAMBIEN_RE = re.compile(r"(r_[0-9a-f]{12})/([A-Za-z0-9_][A-Za-z0-9_.-]*)")
+LOGGER = logging.getLogger("supervisar.hallazgo")
+
+
+class HallazgoError(Exception):
+    """Error controlado con operación y código para el log estructurado."""
+
+    def __init__(self, operation, code, message, **extra):
+        super().__init__(message)
+        self.operation = operation
+        self.code = code
+        self.extra = extra
+
+
+def _log(level, unit_id, operation, outcome, code, **extra):
+    payload = {
+        "event": "hallazgo",
+        "level": logging.getLevelName(level),
+        "unit_id": unit_id,
+        "operation": operation,
+        "outcome": outcome,
+        "code": code,
+        **extra,
+    }
+    LOGGER.log(level, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+
+def _git(proyecto: Path, operation, *args):
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(proyecto), *args],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise HallazgoError(operation, type(error).__name__, "no se pudo consultar git") from error
+    return proc.returncode, proc.stdout.strip()
+
+
+def _common_dir(proyecto: Path) -> Path:
+    if not proyecto.is_dir():
+        raise HallazgoError("validar proyecto", "invalid_project", "la carpeta del proyecto no existe")
+    rc, out = _git(proyecto, "git rev-parse", "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if rc != 0 or not out:
+        raise HallazgoError("git rev-parse", "not_a_git_repo", "la carpeta no pertenece a un repositorio git")
+    return Path(out)
+
+
+def _sha(proyecto: Path, ref, campo):
+    rc, out = _git(proyecto, "git rev-parse", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", out):
+        raise HallazgoError("resolver rango", "unresolved_ref", "no resuelve a un commit", campo=campo)
+    return out
+
+
+def _autor():
+    autor = os.environ.get("ORCA_TERMINAL_HANDLE", "")
+    if not _AUTOR_RE.fullmatch(autor):
+        raise HallazgoError("validar autor", "missing_author", "falta ORCA_TERMINAL_HANDLE (term_…)")
+    return autor
+
+
+def _id(prefijo):
+    return f"{prefijo}_{secrets.token_hex(6)}"
+
+
+def _ahora():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parsear_revisor(texto):
+    partes = texto.split(",")
+    nombre, sep, clave = partes[0].partition("=")
+    if not sep or not _NOMBRE_RE.fullmatch(nombre) or not clave:
+        raise HallazgoError("validar revisor", "invalid_revisor", "se espera nombre=clave", campo="revisor")
+    if not clave.startswith(PREFIJOS_CLAVE) or _VALOR_RE.fullmatch(clave) is None:
+        raise HallazgoError("validar revisor", "invalid_key", "prefijo de clave no permitido", campo="revisor")
+    revisor = {"nombre": nombre, "clave": clave, "modelo": None, "effort": None}
+    for opcion in partes[1:]:
+        k, sep, v = opcion.partition("=")
+        if k not in ("modelo", "effort") or not sep or not _VALOR_RE.fullmatch(v) or revisor[k] is not None:
+            raise HallazgoError("validar revisor", "invalid_revisor_option", "opción no permitida", campo="revisor")
+        revisor[k] = v
+    return revisor
+
+
+def _parsear_linea(n, linea, nombres):
+    def fallo(codigo, campo):
+        return HallazgoError("validar línea", codigo, f"línea {n}: {campo}: {codigo}", linea=n, campo=campo)
+
+    cols = [c.strip() for c in linea.split("|", 4)]
+    if len(cols) != 5:
+        raise fallo("missing_columns", "columnas")
+    severidad, desenlace, revisores, ubicacion, titulo = cols
+    if severidad not in SEVERIDADES:
+        raise fallo("invalid_value", "severidad")
+    if desenlace not in DESENLACES:
+        raise fallo("invalid_value", "desenlace")
+    encontrado = [r.strip() for r in revisores.split(",")]
+    if not all(encontrado) or len(set(encontrado)) != len(encontrado):
+        raise fallo("invalid_value", "revisores")
+    if not set(encontrado) <= nombres:
+        raise fallo("undeclared_revisor", "revisores")
+    if not ubicacion:
+        raise fallo("empty", "ubicacion")
+    if not titulo:
+        raise fallo("empty", "titulo")
+    return {"encontrado_por": encontrado, "severidad": severidad, "desenlace": desenlace,
+            "ubicacion": ubicacion, "titulo": titulo}
+
+
+def _revision(args, autor):
+    if not _RUN_RE.fullmatch(args.run):
+        raise HallazgoError("validar entrada", "invalid_run", "run inválido", campo="run")
+    if not args.sobre.strip():
+        raise HallazgoError("validar entrada", "empty", "sobre vacío", campo="sobre")
+    base, sep, commit = args.rango.partition("..")
+    if not sep or not base or not commit:
+        raise HallazgoError("validar entrada", "invalid_range", "se espera <base>..<commit>", campo="rango")
+    revisores = [_parsear_revisor(r) for r in args.revisor]
+    if not revisores:
+        raise HallazgoError("validar entrada", "missing_revisor", "falta al menos un --revisor", campo="revisor")
+    nombres = {r["nombre"] for r in revisores}
+    if len(nombres) != len(revisores):
+        raise HallazgoError("validar entrada", "duplicate_revisor", "nombre de revisor repetido", campo="revisor")
+    hallazgos = []
+    for n, linea in enumerate(sys.stdin.read().splitlines(), 1):
+        if linea.strip():
+            hallazgos.append(_parsear_linea(n, linea, nombres))
+    proyecto = Path(args.proyecto)
+    common = _common_dir(proyecto)
+    rev_id = _id("r")
+    eventos = [{"tipo": "revision", "id": rev_id, "fecha": _ahora(), "run": args.run, "paso": args.paso,
+                "sobre": args.sobre, "base": _sha(proyecto, base, "base"),
+                "commit": _sha(proyecto, commit, "commit"), "autor": autor, "revisores": revisores}]
+    for h in hallazgos:
+        eventos.append({"tipo": "hallazgo", "id": _id("h"), "revision": rev_id, **h})
+    return common, eventos, [rev_id] + [e["id"] for e in eventos[1:]]
+
+
+def _cambio(args, autor):
+    if not _H_RE.fullmatch(args.id):
+        raise HallazgoError("validar entrada", "invalid_id", "id de hallazgo inválido", campo="id")
+    for t in args.tambien:
+        if not _TAMBIEN_RE.fullmatch(t):
+            raise HallazgoError("validar entrada", "invalid_tambien", "se espera r_…/<revisor>", campo="tambien")
+    if args.desenlace is None and not args.tambien:
+        raise HallazgoError("validar entrada", "empty_change", "falta --desenlace o --tambien")
+    common = _common_dir(Path(args.proyecto))
+    cid = _id("c")
+    return common, [{"tipo": "cambio", "id": cid, "fecha": _ahora(), "autor": autor, "hallazgo": args.id,
+                     "desenlace": args.desenlace, "tambien": args.tambien}], [cid]
+
+
+def _escape(args, autor):
+    if args.de is not None:
+        if args.run is not None or args.paso is not None or not _R_RE.fullmatch(args.de):
+            raise HallazgoError("validar entrada", "invalid_origin", "usá --de r_… o --run y --paso", campo="de")
+    elif args.run is None or args.paso is None or not _RUN_RE.fullmatch(args.run):
+        raise HallazgoError("validar entrada", "invalid_origin", "usá --de r_… o --run y --paso", campo="run")
+    if args.hallazgo is not None and not _H_RE.fullmatch(args.hallazgo):
+        raise HallazgoError("validar entrada", "invalid_id", "id de hallazgo inválido", campo="hallazgo")
+    titulo = " ".join(args.titulo).strip()
+    if not titulo:
+        raise HallazgoError("validar entrada", "empty", "título vacío", campo="titulo")
+    common = _common_dir(Path(args.proyecto))
+    eid = _id("e")
+    return common, [{"tipo": "escape", "id": eid, "fecha": _ahora(), "autor": autor, "de": args.de,
+                     "run": args.run, "paso": args.paso, "donde": args.donde, "hallazgo": args.hallazgo,
+                     "titulo": titulo}], [eid]
+
+
+def _escribir(common_dir: Path, eventos):
+    reg_dir = common_dir / "supervisar"
+    reg_dir.mkdir(parents=True, exist_ok=True)
+    datos = "".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n" for e in eventos).encode()
+    # Un solo write con O_APPEND: dos procesos no mezclan bytes y el comando es todo o nada.
+    fd = os.open(reg_dir / "hallazgos.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        if os.write(fd, datos) != len(datos):
+            raise OSError("escritura parcial en hallazgos.jsonl")
+    finally:
+        os.close(fd)
+
+
+def _parser():
+    parser = argparse.ArgumentParser(description="Registro de hallazgos de las verificaciones.")
+    parser.add_argument("--proyecto", default=".", help="carpeta del repositorio git (por defecto, la actual)")
+    sub = parser.add_subparsers(dest="comando", required=True)
+
+    rev = sub.add_parser("revision", help="una revisión y sus hallazgos (líneas por stdin)")
+    rev.add_argument("--run", required=True)
+    rev.add_argument("--paso", required=True, choices=PASOS)
+    rev.add_argument("--sobre", required=True)
+    rev.add_argument("--rango", required=True, help="<base>..<commit>")
+    rev.add_argument("--revisor", action="append", default=[], help="<nombre>=<clave>[,modelo=<m>][,effort=<e>]")
+
+    cam = sub.add_parser("cambio", help="cambia el desenlace de un hallazgo o suma un revisor")
+    cam.add_argument("--id", required=True)
+    cam.add_argument("--desenlace", choices=DESENLACES)
+    cam.add_argument("--tambien", action="append", default=[], help="r_…/<revisor>")
+
+    esc = sub.add_parser("escape", help="un defecto que pasó de largo")
+    esc.add_argument("--de", help="revisión que debió atraparlo")
+    esc.add_argument("--run")
+    esc.add_argument("--paso", choices=PASOS)
+    esc.add_argument("--donde", required=True, choices=DONDE)
+    esc.add_argument("--hallazgo")
+    esc.add_argument("titulo", nargs="+")
+    return parser
+
+
+def main(argv=None):
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    args = _parser().parse_args(argv)
+    unit_id = uuid.uuid4().hex
+    try:
+        autor = _autor()
+        common, eventos, ids = {"revision": _revision, "cambio": _cambio, "escape": _escape}[args.comando](args, autor)
+        try:
+            _escribir(common, eventos)
+        except OSError as error:
+            raise HallazgoError("escribir hallazgos.jsonl", type(error).__name__, "no se pudo escribir el registro") from error
+    except HallazgoError as error:
+        _log(logging.ERROR, unit_id, error.operation, "error", error.code, detail=str(error), **error.extra)
+        return 1
+    _log(logging.INFO, unit_id, args.comando, "success", "ok", eventos=len(eventos))
+    print("\n".join(ids))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

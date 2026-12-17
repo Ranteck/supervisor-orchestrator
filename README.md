@@ -210,6 +210,8 @@ to use other checkouts containing the pinned commits.
    telemetry coverage. Antigravity does not report telemetry, so totals marked "parcial" are not
    comparable across runs.
 
+   The orchestrator records each verification step's findings with `scripts/hallazgo` (alongside `responder`), appending to `<git common dir>/supervisar/hallazgos.jsonl`, which `metricas` reads.
+
 ## Question channels
 
 Orchestrator questions notify you through a single chosen channel so every alert does not fire everywhere at once. The three channels and their recommended uses are:

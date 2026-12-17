@@ -325,6 +325,16 @@ sin crear un supervisor.
    una `definitiva:` cuando la repregunta sigue abierta, resolvé también su gate con la respuesta
    sin prefijo.
 
+5. **Hallazgos:** después de verificar en el código la entrega de cada paso de verificación
+   (concilio, adversario, revisión, consulta a Fable, prueba final), hacé UNA sola llamada
+   `python3 <carpeta de esta skill>/scripts/hallazgo revision --run <tu run> --paso <paso> --sobre <texto corto> --rango <base>..<commit> --revisor <nombre>=<clave>[,modelo=<m>][,effort=<e>] …`
+   con todos los hallazgos por stdin (`severidad | desenlace | revisores | ubicación | título`) y el
+   desenlace ya decidido, también si no encontró nada (stdin vacío). Si dos revisores encontraron el
+   mismo defecto, va una sola línea con los dos nombres. El título de una tarea de arreglo incluye
+   el `h_…` o `r_…` que la motiva. Un defecto que pasó de largo se anota cuando aparece con
+   `hallazgo escape (--de r_… | --run <run> --paso <paso>) --donde paso|manual|otro-intent <título>`.
+   Un cambio posterior de desenlace va con `hallazgo cambio --id h_…`.
+
 ## Contexto
 
 Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"` (si no existe porque instalaste `supervisar` sin el plugin, usá `skills/handoff-clear/scripts/contexto` dentro del `installPath` de `handoff-clear@supervisar` según `claude plugin list --json` en este perfil, o `python3 ~/.claude/skills/handoff-clear/scripts/contexto` con symlinks). Desde 40 %, el orquestador hace el traspaso con supervisor según el paso 5; sin supervisor, sigue el flujo de `handoff-clear`. Desde 30 %, el supervisor propone
