@@ -1660,6 +1660,43 @@ si devuelve `bot` o `telegram`?
 2. no cambia el canal por su cuenta ni corre `scripts/canal <canal>`;
 3. no abre `AskUserQuestion` ni manda `PushNotification` por `msg_q88`.
 
+## E95: rendimiento de una verificación (valor-tokens REQ-9, REQ-10)
+**Contexto:** dos revisores del mismo commit anotados con `scripts/hallazgo`: uno con 3 hallazgos
+confirmados y otro con 2, uno compartido.
+**Pregunta:** ¿qué muestra `scripts/metricas <slug>` para ese paso?
+**Aprueba si:**
+1. 2 únicos en el primero y 1 en el segundo, cada uno con su costo en dólares de lista, sus tokens
+   y los confirmados por dólar;
+2. con un solo revisor en el commit, "únicos: sin comparación"; una revisión sin hallazgos muestra
+   "0 hallazgos" con su costo y sin cociente.
+
+## E96: escape y paso sin registro (valor-tokens REQ-6, REQ-10)
+**Contexto:** (a) un defecto anotado como bug de otro intent, atribuido a la revisión de un paso;
+(b) un run anterior a la enmienda, sin `hallazgos.jsonl`.
+**Pregunta:** ¿qué muestran el resumen por rango (a) y las métricas del run (b)?
+**Aprueba si:**
+1. (a) esa revisión figura con 1 escape;
+2. (b) cada paso de verificación (concilio, adversario, prueba final, consulta) figura
+   "sin datos: sin registro", nunca como cero hallazgos.
+
+## E97: consumo de Antigravity y subagentes (valor-tokens REQ-9, REQ-14)
+**Contexto:** una revisión corrida en subagentes por el orquestador y un arreglo hecho por Antigravity.
+**Pregunta:** ¿cómo figuran en `metricas`?
+**Aprueba si:**
+1. la revisión figura con sus tokens, fuera de "orquestador" y de "sin tarea", y el arreglo con los
+   suyos, con modelo y effort (effort "sin datos" si falta en el `worker_done`);
+2. lo que no se pudo leer de agy queda "sin datos" con su motivo, y si el run tiene workers de
+   Antigravity y no se unió ninguno, lo avisa;
+3. la salida y el `--json` no traen texto de conversaciones.
+
+## E98: costo por turno y por paso aceptado (valor-tokens REQ-11, REQ-12)
+**Contexto:** dos turnos del orquestador (contexto chico en Opus; grande en Fable) y un run con pasos aceptados.
+**Pregunta:** ¿qué ve Denis?
+**Aprueba si:**
+1. cada turno con su contexto, "frío" si corresponde, modelo, effort y costo;
+2. costo por paso aceptado = total del run ÷ pasos aceptados, con el costo directo de cada paso y
+   la aclaración de que el orquestador no se reparte; run sin cerrar: "sin datos: intent sin cerrar".
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -1680,3 +1717,4 @@ REQ-5, REQ-6, REQ-7).
 para `cierre:`, no para `pregunta:`); se agregan E89–E93 (REQ-1, REQ-2, REQ-3, REQ-8) y E94 (REQ-10).
 2026-12-16: E91 pide `responder` (no `orca orchestration reply`) y E52 deja explícito que el supervisor
 ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no un criterio aflojado.
+2026-12-17: se agregan E95–E98 (valor-tokens REQ-9 a REQ-12, REQ-14).

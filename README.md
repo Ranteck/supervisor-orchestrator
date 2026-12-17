@@ -210,6 +210,16 @@ to use other checkouts containing the pinned commits.
    telemetry coverage. Antigravity does not report telemetry, so totals marked "parcial" are not
    comparable across runs.
 
+   It also shows, per run: subagents (key, name, model, effort, tokens, cost), model and effort per
+   role, cost per supervisor/orchestrator turn (context size, "cold" when the cache expired), a
+   verification table (per step: reviews, confirmed findings by severity, list-price dollars next to
+   tokens, confirmed findings per dollar, unique findings, escapes; "sin datos: sin registro" when a
+   step has no recorded review) and cost per accepted step (the orchestrator is not split by step).
+   The range summary adds each step aggregated, cost per closed intent and a turn summary.
+   Antigravity usage is read from its local databases (numbers only, never conversation text) and
+   is a floor, not a total. Langfuse does not show Antigravity, so its total stays below the
+   `metricas` total.
+
    The orchestrator records each verification step's findings with `scripts/hallazgo` (alongside `responder`), appending to `<git common dir>/supervisar/hallazgos.jsonl`, which `metricas` reads.
 
 ## Question channels
