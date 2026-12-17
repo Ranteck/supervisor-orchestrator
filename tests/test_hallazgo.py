@@ -125,6 +125,16 @@ class HallazgoTests(unittest.TestCase):
         self.assertEqual(e2.returncode, 0, e2.stderr)
         self.assertEqual(self._eventos()[-1]["paso"], "revision")
 
+    def test_cambio_con_tambien_desconocido_rechaza_todo(self):
+        r = self._run(self._revision_args(), "menor | riesgo | tests | a:1 | t\n").stdout.split()
+        antes = self.registro.read_text()
+        for ref in (f"r_{'0' * 12}/codex", f"{r[0]}/fantasma"):
+            with self.subTest(ref):
+                proc = self._run(["cambio", "--id", r[1], "--desenlace", "aplicado", "--tambien", ref])
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("unknown_tambien", proc.stderr)
+                self.assertEqual(self.registro.read_text(), antes)
+
     def test_dos_procesos_simultaneos_dejan_lineas_enteras(self):
         stdin = "".join(f"menor | riesgo | tests | a:{i} | titulo largo {'x' * 2000}\n" for i in range(20))
         env = {**os.environ, "ORCA_TERMINAL_HANDLE": "term_abc"}

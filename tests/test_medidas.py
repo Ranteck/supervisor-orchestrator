@@ -2484,6 +2484,17 @@ class VerificacionTest(unittest.TestCase):
     def test_req10_escape_cuenta_contra_el_paso_de_su_revision(self):
         self.assertEqual(self._pasos(self._medir())["concilio"]["escapes"], 1)
 
+    def test_req6_tambien_con_revision_o_revisor_desconocido_es_linea_invalida(self):
+        def cambio(ref):
+            return {"tipo": "cambio", "id": "c_" + "b" * 12, "fecha": "2026-12-14T10:22:00Z", "autor": "term_orq_1",
+                    "hallazgo": H["a"], "desenlace": None, "tambien": [ref]}
+        for ref in (f"r_{'9' * 12}/b", f"{R['a']}/fantasma"):
+            with self.subTest(ref):
+                res = self._medir([*REGISTRO, cambio(ref)])
+                self.assertEqual(res["cobertura"]["lineas_hallazgos_invalidas"], 1)
+        res = self._medir([*REGISTRO, cambio(f"{R['a']}/b")])
+        self.assertEqual(res["cobertura"]["lineas_hallazgos_invalidas"], 0)
+
     def test_req6_linea_corrupta_del_registro_se_salta_y_se_cuenta(self):
         res = self._medir(["{no es json", *REGISTRO, '{"tipo": "revision"}'])
         self.assertEqual(res["cobertura"]["lineas_hallazgos_invalidas"], 2)

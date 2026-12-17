@@ -166,6 +166,25 @@ def _revision(args, autor):
     return common, eventos, [rev_id] + [e["id"] for e in eventos[1:]]
 
 
+def _revisores_registrados(common_dir: Path):
+    """{id de revisión: nombres de sus revisores} del registro; las líneas ilegibles no aportan."""
+    try:
+        lineas = (common_dir / "supervisar" / "hallazgos.jsonl").read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError) as error:
+        raise HallazgoError("leer hallazgos.jsonl", type(error).__name__, "no se pudo leer el registro") from error
+    out = {}
+    for linea in lineas:
+        try:
+            e = json.loads(linea)
+            if e["tipo"] == "revision":
+                out[e["id"]] = {r["nombre"] for r in e["revisores"]}
+        except (ValueError, KeyError, TypeError):
+            continue  # el registro lo valida medidas al leer; acá solo se buscan revisiones
+    return out
+
+
 def _cambio(args, autor):
     if not _H_RE.fullmatch(args.id):
         raise HallazgoError("validar entrada", "invalid_id", "id de hallazgo inválido", campo="id")
@@ -175,6 +194,12 @@ def _cambio(args, autor):
     if args.desenlace is None and not args.tambien:
         raise HallazgoError("validar entrada", "empty_change", "falta --desenlace o --tambien")
     common = _common_dir(Path(args.proyecto))
+    conocidos = _revisores_registrados(common)
+    for t in args.tambien:
+        rid, _, nombre = t.partition("/")
+        if nombre not in conocidos.get(rid, ()):
+            raise HallazgoError("validar entrada", "unknown_tambien", "la revisión o el revisor no están en el registro",
+                                campo="tambien")
     cid = _id("c")
     return common, [{"tipo": "cambio", "id": cid, "fecha": _ahora(), "autor": autor, "hallazgo": args.id,
                      "desenlace": args.desenlace, "tambien": args.tambien}], [cid]

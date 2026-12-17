@@ -1534,6 +1534,12 @@ def _evento_valido(e):
     return False
 
 
+def _referencia_conocida(ref, revisiones):
+    """`r_…/<revisor>` apunta a una revisión del registro y a uno de sus revisores."""
+    rid, _, nombre = ref.partition("/")
+    return rid in revisiones and any(r["nombre"] == nombre for r in revisiones[rid]["revisores"])
+
+
 def leer_hallazgos(registro_path):
     """Lee hallazgos.jsonl y aplica los `cambio` en orden; salta y cuenta líneas corruptas.
 
@@ -1577,7 +1583,7 @@ def leer_hallazgos(registro_path):
         if e["tipo"] != "cambio":
             continue
         h = hallazgos.get(e["hallazgo"])
-        if h is None:
+        if h is None or not all(_referencia_conocida(t, revisiones) for t in e.get("tambien", [])):
             invalidas += 1
             continue
         if e.get("desenlace") is not None:
