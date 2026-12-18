@@ -1,0 +1,247 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+GRAFOS = ROOT / "supervisar/skills/supervisar/scripts/grafos"
+PLUGIN = ROOT / ".claude-plugin/plugin.json"
+
+
+class GrafosTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.main = self.root / "principal"
+        self.tree = self.root / "rama"
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.calls = self.root / "calls"
+        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
+                        CODEGRAPH_TELEMETRY="0", CLAUDE_PLUGIN_ROOT=str(ROOT),
+                        GRAFOS_CALLS=str(self.calls))
+        self.main.mkdir()
+        self.git(self.main, "init", "-q")
+        (self.main / "base.py").write_text("def baseline():\n    return 1\n")
+        (self.main / "notes.md").write_text("# Original Heading\n\noriginal\n")
+        self.git(self.main, "add", ".")
+        self.git(self.main, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "base")
+        self.git(self.main, "worktree", "add", "-qb", "branch", str(self.tree))
+
+    def run_command(self, folder, *args, **kwargs):
+        return subprocess.run(args, cwd=folder, env=self.env, text=True,
+                              capture_output=True, check=True, timeout=30, **kwargs)
+
+    def git(self, folder, *args):
+        return self.run_command(folder, "git", *args).stdout
+
+    def fake_indices(self):
+        graph = self.main / "graphify-out"
+        graph.mkdir()
+        (graph / "graph.json").write_text("{}")
+        (graph / ".graphify_root").write_text(str(self.main))
+        (graph / "2026-12-18").mkdir()
+        (graph / "cache").mkdir()
+        (graph / "cache" / "preservado").write_text("cache")
+        (self.main / ".codegraph").mkdir()
+
+    def fake(self, name, extra=""):
+        target = self.bin / name
+        target.write_text(f"#!{sys.executable}\n"
+                          "import os, sys, pathlib, time, subprocess\n"
+                          "with open(os.environ['GRAFOS_CALLS'], 'a') as f:\n"
+                          f"    f.write({name!r} + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+                          + extra)
+        target.chmod(0o755)
+        return target
+
+    def fake_commands(self):
+        self.fake("graphify", "assert pathlib.Path('graphify-out/graph.json').is_file()\n")
+        self.fake("codegraph", "pathlib.Path('.codegraph').mkdir(exist_ok=True)\n"
+                  "pathlib.Path('.codegraph/.gitignore').write_text('*\\n')\n")
+
+    def call(self, folder=None, short_timeout=False, argument=None):
+        self.assertTrue(GRAFOS.is_file(), "falta el comando grafos")
+        cmd = [str(GRAFOS)]
+        if short_timeout:
+            cmd = [sys.executable, "-c",
+                   "import runpy; m=runpy.run_path(" + repr(str(GRAFOS)) +
+                   "); assert m['TIMEOUT'] == 120; "
+                   "m['main'].__globals__['TIMEOUT']=0.25; m['main']()"]
+        if argument is not None:
+            cmd.append(str(argument))
+        result = self.run_command(folder or self.tree, *cmd)
+        self.assertEqual(result.stdout, "")
+        events = result.stderr.splitlines()
+        self.assertEqual(len(events), 1, result.stderr)
+        event = json.loads(events[0])
+        self.assertIn("outcome", event)
+        return event["code"]
+
+    def assert_calls(self, *expected):
+        self.assertCountEqual(self.calls.read_text().splitlines(), expected)
+
+    def test_worktree_nuevo_queda_con_los_dos(self):
+        self.fake_indices()
+        self.fake_commands()
+        self.assertEqual(self.call(self.root, argument=self.tree), "creado")
+        graph = self.tree / "graphify-out"
+        self.assertTrue((graph / "graph.json").is_file())
+        self.assertTrue((graph / "cache/preservado").is_file())
+        self.assertFalse((graph / ".graphify_root").exists())
+        self.assertFalse((graph / "2026-12-18").exists())
+        self.assertTrue((self.tree / ".codegraph").is_dir())
+        self.assert_calls("graphify update .", "codegraph init -y --local-only")
+
+    def test_encuentra_codigo_solo_de_la_rama(self):
+        self.run_command(self.main, "codegraph", "init", "-y", "--local-only")
+        (self.tree / "branch.py").write_text("def branch_exclusive_symbol():\n    return 2\n")
+        self.git(self.tree, "add", "branch.py")
+        self.git(self.tree, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "branch symbol")
+        self.assertEqual(self.call(), "creado")
+        result = self.run_command(self.tree, "codegraph", "query", "branch_exclusive_symbol")
+        self.assertIn("branch.py", result.stdout)
+        result = self.run_command(self.main, "codegraph", "query", "branch_exclusive_symbol")
+        self.assertNotIn("branch.py", result.stdout)
+
+    def test_segunda_vez_solo_actualiza(self):
+        self.fake_indices()
+        self.fake_commands()
+        self.assertEqual(self.call(), "creado")
+        (self.tree / "graphify-out/graph.json").write_text("rama")
+        self.assertEqual(self.call(), "al_dia")
+        self.assertEqual((self.tree / "graphify-out/graph.json").read_text(), "rama")
+        self.assert_calls("graphify update .", "codegraph init -y --local-only",
+                          "graphify update .", "codegraph sync")
+
+    def test_sin_indices_en_la_principal_no_crea(self):
+        self.fake_commands()
+        self.assertEqual(self.call(), "sin_indice")
+        self.assertFalse((self.tree / "graphify-out").exists())
+        self.assertFalse((self.tree / ".codegraph").exists())
+        self.assertFalse(self.calls.exists())
+
+    def test_en_la_principal_no_hace_nada(self):
+        self.fake_indices()
+        self.fake_commands()
+        self.assertEqual(self.call(self.main), "es_principal")
+        self.assertFalse(self.calls.exists())
+        self.assertTrue((self.main / "graphify-out/.graphify_root").exists())
+
+    def test_comando_ausente_o_colgado_sale_0(self):
+        self.fake_indices()
+        self.fake_commands()
+        (self.bin / "graphify").unlink()
+        (self.bin / "git").symlink_to(shutil.which("git"))
+        (self.bin / "python3").symlink_to(sys.executable)
+        self.env["PATH"] = str(self.bin)
+        self.assertEqual(self.call(), "falta_comando")
+        self.fake("graphify", "time.sleep(60)\n")
+        self.assertEqual(self.call(short_timeout=True), "fallo")
+
+    def test_dos_a_la_vez_un_solo_armado(self):
+        self.fake_indices()
+        self.fake_commands()
+        self.fake("codegraph", "time.sleep(0.3)\n"
+                  "pathlib.Path('.codegraph').mkdir(exist_ok=True)\n")
+        self.assertTrue(GRAFOS.is_file(), "falta el comando grafos")
+        p = subprocess.Popen([str(GRAFOS)], cwd=self.tree, env=self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            code = self.call()
+            _, stderr = p.communicate(timeout=10)
+            self.assertEqual(p.returncode, 0, stderr)
+            self.assertCountEqual([code, json.loads(stderr)["code"]], ["creado", "al_dia"])
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(calls.count("codegraph init -y --local-only"), 1)
+        self.assertIn("graphify update .", calls)
+
+    def test_git_status_queda_limpio(self):
+        self.fake_indices()
+        self.fake_commands()
+        self.assertEqual(self.call(), "creado")
+        self.assertEqual(self.git(self.tree, "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.tree, "check-ignore", "graphify-out/graph.json"),
+                         "graphify-out/graph.json\n")
+
+    def test_indice_versionado_no_se_toca(self):
+        self.fake_indices()
+        self.fake_commands()
+        graph = self.tree / "graphify-out"
+        graph.mkdir()
+        (graph / "graph.json").write_text("versionado")
+        self.git(self.tree, "add", "graphify-out/graph.json")
+        self.git(self.tree, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "index")
+        # Solo graphify; CodeGraph se comprueba de forma independiente.
+        (self.main / ".codegraph").rmdir()
+        self.assertEqual(self.call(), "versionado")
+        self.assertEqual((graph / "graph.json").read_text(), "versionado")
+        self.assertFalse(self.calls.exists())
+        self.assertEqual(self.git(self.tree, "status", "--porcelain"), "")
+
+    def test_documento_nuevo_cambiado_y_borrado(self):
+        (self.main / "deleted.md").write_text("# Removed Heading\n\nremove me\n")
+        self.git(self.main, "add", "deleted.md")
+        self.git(self.main, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "add doc")
+        self.run_command(self.main, "graphify", "update", ".")
+        self.assertIn("remove me", self.run_command(
+            self.main, "graphify", "section", "Removed Heading").stdout)
+        self.assertIn("original", self.run_command(
+            self.main, "graphify", "section", "Original Heading").stdout)
+        (self.tree / "notes.md").write_text("# Changed Heading\n\nchanged\n")
+        (self.tree / "new.md").write_text("# New Heading\n\nnew text\n")
+        self.assertEqual(self.call(), "creado")
+        for heading, content in [("Changed Heading", "changed"), ("New Heading", "new text")]:
+            self.assertIn(content, self.run_command(self.tree, "graphify", "section", heading).stdout)
+        graph = json.loads((self.tree / "graphify-out/graph.json").read_text())
+        labels = [node["label"] for node in graph["nodes"]]
+        self.assertNotIn("Removed Heading", labels)
+        self.assertNotIn("Original Heading", labels)
+        (self.tree / "new.md").unlink()
+        self.assertEqual(self.call(), "al_dia")
+        graph = json.loads((self.tree / "graphify-out/graph.json").read_text())
+        self.assertNotIn("New Heading", [node["label"] for node in graph["nodes"]])
+
+    def test_el_hook_no_demora_con_un_comando_colgado(self):
+        self.fake_indices()
+        self.fake_commands()
+        self.fake("graphify", "pathlib.Path(os.environ['GRAFOS_CALLS'] + '.pid').write_text(str(os.getpid()))\n"
+                  "time.sleep(60)\n")
+        entries = json.loads(PLUGIN.read_text())["hooks"]["SessionStart"]
+        hooks = [hook for entry in entries if entry["matcher"] == "startup|resume"
+                 for hook in entry["hooks"] if "grafos" in hook["command"]]
+        self.assertEqual(len(hooks), 1, "falta el hook de grafos")
+        # Acortamos el plazo sin cambiar el comando del hook ni su aislamiento.
+        wrapper = self.bin / "python3"
+        wrapper.write_text(f"#!{sys.executable}\n"
+                           "import runpy, sys\n"
+                           "m=runpy.run_path(sys.argv[1]); sys.argv=sys.argv[1:]\n"
+                           "assert m['TIMEOUT']==120\n"
+                           "m['main'].__globals__['TIMEOUT']=1; m['main']()\n")
+        wrapper.chmod(0o755)
+        start = time.monotonic()
+        self.run_command(self.tree, "sh", "-c", hooks[0]["command"])
+        self.assertLess(time.monotonic() - start, 0.8)
+        pidfile = Path(str(self.calls) + ".pid")
+        deadline = time.monotonic() + 5
+        while not pidfile.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(pidfile.exists(), "el hook no inició graphify")
+        pid = int(pidfile.read_text())
+        while Path(f"/proc/{pid}").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(Path(f"/proc/{pid}").exists(), "graphify quedó colgado")

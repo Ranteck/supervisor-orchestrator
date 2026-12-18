@@ -217,7 +217,8 @@ class EstadoTest(unittest.TestCase):
         self.assertFalse(result["duplicates_and_blocks"])
         sessions = {row["run"]: row for row in result["sessions"]}
         self.assertEqual(set(sessions), {"run_export", "run_legacy"})
-        self.assertEqual(sessions["run_export"]["command"], "claude-personal --resume session-new")
+        self.assertEqual(sessions["run_export"]["command"],
+                         "claude-personal --resume session-new --effort medium --autocompact 500k")
         self.assertTrue(sessions["run_export"]["live"])
         self.assertFalse(sessions["run_legacy"]["live"])
         self.assertTrue(sessions["run_legacy"]["new_session"])
@@ -235,6 +236,43 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual({tuple(call[:2]) for call in calls}, allowed)
         screens = [call[3] for call in calls if call[:2] == ["terminal", "read"]]
         self.assertEqual(screens, ["term_closed", "term_new"] * 2)
+
+    def test_retomar_con_pasos_va_en_medium(self):
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        row = next(row for row in report["orchestrators"] if row["run"] == "run_export")
+        self.assertEqual(row["progress"], "1/2")
+        session = next(row for row in report["sessions"] if row["run"] == "run_export")
+        self.assertEqual(session["command"],
+                         "claude-personal --resume session-new --effort medium --autocompact 500k")
+
+    def test_retomar_sin_pasos_va_en_high(self):
+        fixtures = self.local_fixtures()
+        path = fixtures / "orchestration-task-list-run_export.json"
+        payload = json.loads(path.read_text())
+        payload["result"]["tasks"] = []
+        path.write_text(json.dumps(payload))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        row = next(row for row in report["orchestrators"] if row["run"] == "run_export")
+        self.assertEqual(row["progress"], "sin plan")
+        session = next(row for row in report["sessions"] if row["run"] == "run_export")
+        self.assertEqual(session["command"],
+                         "claude-personal --resume session-new --effort high --autocompact 500k")
+
+    def test_retomar_con_tareas_ilegibles_va_en_high(self):
+        self.env["FIXTURE_UNKNOWN_RUN"] = "run_export"
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        row = next(row for row in report["orchestrators"] if row["run"] == "run_export")
+        self.assertEqual(row["progress"], "no verificable")
+        session = next(row for row in report["sessions"] if row["run"] == "run_export")
+        self.assertEqual(session["command"],
+                         "claude-personal --resume session-new --effort high --autocompact 500k")
 
     def write_debt(self, *rows):
         header = ["# Deuda técnica", "",
