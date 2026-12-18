@@ -50,14 +50,19 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    Nunca uses `orca orchestration reply` directo (`metricas` no sabría el canal): con salida 0 la respuesta ya salió aunque diga `"recorded": false`; con salida 3 no se sabe, así que mirá en `estado` si la pregunta sigue abierta antes de repetirla.
    Para las demás `pregunta:`, no mandes `PushNotification` en ningún canal y consultá
    `python3 <carpeta de esta skill>/scripts/canal` (sin argumentos):
-   - con `panel`: mostrala con `AskUserQuestion` y cerrá con la lista numerada de preguntas
-     abiertas (y los conflictos aparte, sin número, hasta que el usuario elija) de
-     `python3 <carpeta de esta skill>/scripts/estado`, sin el resto del resumen;
-   - con `bot` o `telegram`: no abras `AskUserQuestion` ni la anuncies por tu cuenta; sigue en
-     `estado`, en el resumen a pedido, y se responde igual si Denis contesta en el chat. Si
-     `canal` informa `entrega: no` o `sin verificar`, avisale a Denis una vez que ese canal no
-     está entregando, sin cambiar el canal ni abrir el diálogo;
-   - con canal inválido: avisá del problema una vez, sin abrir el diálogo ni cambiar el canal.
+   - si `panel` está en los activos (`Canales: …`), mostrala con `AskUserQuestion` y cerrá con
+     la lista numerada de preguntas abiertas (y los conflictos aparte, sin número, hasta que
+     el usuario elija) de `python3 <carpeta de esta skill>/scripts/estado`, sin el resto del resumen;
+   - si `panel` no está activo, no abras el diálogo ni anuncies la pregunta por tu cuenta; sigue
+     en `estado`, en el resumen a pedido, y se responde igual si Denis contesta en el chat;
+   - por cada externo activo (`bot` o `telegram`) con `entrega: no` o `sin verificar`, avisale
+     una vez que ese canal no entrega, sin cambiarlo;
+   - con estado inválido, avisá una vez y no abras el diálogo. Si dice «Aviso: una skill vieja
+     modificó el archivo canal.», avisale que actualice la skill.
+   Por cada `Anteriores pendientes: <canal> (<id>, chat)` que aún no le preguntaste, preguntale en el chat si quiere
+   mandar las abiertas anteriores a ese canal. Con su respuesta explícita, corré
+   `python3 <carpeta de esta skill>/scripts/canal anteriores <canal> <id> si|no`
+   (elegí `si` o `no`); sin respuesta quedan pendientes. Si venció, avisale.
    Cuando Denis conteste en el chat (por el diálogo o tras el resumen), mandá su respuesta con
    `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal supervisor --proyecto <carpeta del proyecto> --body "<respuesta>"`
    (si la pregunta tiene opciones, el cuerpo del `reply` empieza con el rótulo: `a` o `a) <texto de Denis>`). La acción respondida la ejecuta
@@ -124,11 +129,13 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    verificá que la rama del destino sea exactamente `feat/<slug>`). Después usá `handoff-clear` con
    carpeta `branch:feat/<slug>`, nombre de sesión `orq-<slug>`, el perfil aprobado, que esta
    pestaña sigue abierta y la línea "Supervisor: run `<id>`; cargá `supervisar`" (sin tu run).
-6. **Canal:** si Denis nombra un canal en el chat (`panel`, `bot` —el bot Supervisor de Orca— o
-   `telegram`; p. ej. «usá el bot», «estoy usando Telegram», «volvé al panel»), corré
-   `python3 <carpeta de esta skill>/scripts/canal <canal>` y mostrale su salida (anterior →
-   nuevo, alcance global, si entrega). Si no nombra uno (p. ej. «estoy afuera»), preguntale cuál
-   sin cambiarlo.
+6. **Canal:** si Denis dice «usá X» (p. ej. «volvé al panel», «estoy usando Telegram»), corré
+   `python3 <carpeta de esta skill>/scripts/canal <canal>` para dejar solo ese canal
+   (`panel`, `bot` —el bot Supervisor de Orca— o `telegram`). Para «prendé/apagá X»,
+   usá `canal prender <canal>` o `canal apagar <canal>` con el mismo script y sin cambiar
+   los demás. Mostrale la salida (anterior → nuevo, alcance global, si entregan) y tratá
+   los pendientes por chat y los avisos como en el paso 3. Si no nombra un canal
+   (p. ej. «estoy afuera»), preguntale cuál sin cambiarlo.
 7. Todo se reconstruye de esas fuentes: no guardes notas propias. Pedí aprobación para lanzar
    o redirigir; con su OK, la instrucción de lanzamiento o redirección va con
    `orca orchestration send --to run:<su run> --subject "…" --body "…"`.

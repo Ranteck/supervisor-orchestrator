@@ -224,26 +224,27 @@ to use other checkouts containing the pinned commits.
 
 ## Question channels
 
-Orchestrator questions notify you through a single chosen channel so every alert does not fire everywhere at once. The three channels and their recommended uses are:
+Orchestrator questions notify you through any enabled channels. You can enable several or none:
 
-- **`panel`** — when you are already in a terminal with a single project (*"cuando estoy ya en una terminal con un solo proyecto"*).
-- **`bot`** (Orca's `Supervisor` bot) — when you are working on several projects at the same time (*"si estoy con varios proyectos al mismo tiempo"*).
-- **`telegram`** — when you are away (*"si estoy afuera"*).
+- **`panel`** — the supervisor's dialog on the PC.
+- **`bot`** — Orca's `Supervisor` bot.
+- **`telegram`** — the Telegram bot.
 
-You choose a channel by naming it to the supervisor in chat (for example, `"use the bot"`, `"usá Telegram"`, `"volvé al panel"`), or from your configured Telegram chat with `/canal <panel|bot|telegram>` (which works even when Telegram is not the active channel). If you do not name a channel (for example, `"estoy afuera"`), the supervisor asks which one you want without changing it. You can also switch directly from the shell with `supervisar/skills/supervisar/scripts/canal <panel|bot|telegram>`.
+Open the three-dot menu next to **Actualizar** in Orca's **Preguntas pendientes** panel to turn each channel on or off and check delivery. In the supervisor chat, say "use the bot" to leave only that channel enabled, or "turn Telegram on/off" to change only Telegram. If you do not name a channel (for example, "estoy afuera"), the supervisor asks which one you want. You can also use `scripts/canal <canal>`, `scripts/canal prender <canal>` or `scripts/canal apagar <canal>` from the skill directory, or the equivalent `/canal` commands in Telegram.
 
-The choice is saved in `~/.local/state/supervisar/canal`, applies globally across all projects and Claude Code profiles (`claude` and `claude-personal`), and persists across restarts. If no choice has been saved yet, `panel` is the default.
+The switches apply globally across all projects and Claude Code profiles (`claude` and `claude-personal`) and persist in `~/.local/state/supervisar/canales.json`. Before the first change, the old `canal` file supplies the initial selection; if absent, `panel` is the default. After migration the old file is kept at `panel` for compatibility. If an older skill changes it, `canal` and the menu warn; the saved switches still apply.
 
-- **Only the chosen channel notifies.** With `panel`, the supervisor opens `AskUserQuestion` dialogs as usual. With `bot` or `telegram`, only that channel sends the question; the supervisor does not open `AskUserQuestion` dialogs and does not send push notifications for orchestrator questions (`pregunta:` never triggers push notifications in any channel; `cierre:` push notifications still run across all channels).
-- **The panel always shows everything.** Regardless of the chosen channel, Orca's **Preguntas pendientes** panel shows and lets you answer all open questions and conflicts, and displays the active channel (`Avisos por: …`).
+- The supervisor opens `AskUserQuestion` dialogs only if `panel` is enabled. Questions (`pregunta:`) never trigger push notifications; `cierre:` notifications continue across all channels.
+- The Orca panel always shows all open questions and conflicts, even with all switches off.
+- When enabling the bot or Telegram, new questions become eligible immediately. Earlier open questions are offered for that activation: choose **Sí** to send those still open once, or **No** to skip them. Without an answer they remain pending; turning the channel off expires the offer. Answer in the chat where it was offered or in the panel menu. Turning a channel off stops new notifications and retries, while previously published questions can still be answered.
 
-Run `supervisar/skills/supervisar/scripts/canal` without arguments (or `/canal` in Telegram) to check the active channel and whether it is delivering: `panel` always delivers; `bot` checks via `orca bot chats --bot Supervisor --json` that the bot named `Supervisor` has an open Home chat (it always checks that name, even if `botName` is changed); and `telegram` checks that `~/.local/state/supervisar/telegram/latido` was updated within the last 3 minutes.
+Run `supervisar/skills/supervisar/scripts/canal` without arguments (or `/canal` in Telegram) to list enabled channels and their delivery status. The panel always delivers; `bot` checks for an open Home chat of the bot named `Supervisor` (even if `botName` is changed); `telegram` checks for a recent heartbeat (within 3 minutes) with contract 2. A running old Telegram service must be restarted to deliver.
 
-> **Updating together:** Keep the skill, the Orca plugin, and the Telegram service on matching versions. After pulling `main`, update the plugin and restart the Telegram user service together (`orca plugin update ranteck.supervisar-orca --json` and `systemctl --user restart supervisar-telegram`, or `orca plugin update --all`). An older component ignores `~/.local/state/supervisar/canal` and keeps sending notifications outside the chosen channel.
+> **Updating together:** After pulling `main`, update the marketplace and `supervisar` skill/plugin in both profiles (`claude` and `claude-personal`), update Orca with `orca plugin update ranteck.supervisar-orca --json` (or `orca plugin update --all`), and run `systemctl --user restart supervisar-telegram`. Refresh the configured skill path if it changed and open new supervisor sessions so they load the switches.
 
 ## Telegram questions
 
-You can receive open supervisor questions and answer them from Telegram without opening Orca remotely. The service only publishes new questions when `telegram` is the chosen channel (`~/.local/state/supervisar/canal`).
+You can receive open supervisor questions and answer them from Telegram without opening Orca remotely. The service only publishes new questions when `telegram` is enabled.
 
 1. Create a bot with `@BotFather` on Telegram and copy the bot token.
 2. Create the configuration directory and file with restricted permissions (`0700` and `0600`) and a placeholder `chat_id = 0`:
@@ -273,7 +274,7 @@ You can receive open supervisor questions and answer them from Telegram without 
    systemctl --user enable --now supervisar-telegram
    ```
 
-From the configured private chat (`chat_id`), `/canal` reports the active channel and delivery status, and `/canal <panel|bot|telegram>` switches channels even when Telegram is not active; messages from any other chat are ignored. When updating after pulling `main`, run `systemctl --user restart supervisar-telegram` together with `orca plugin update` so all pieces enforce the chosen channel.
+From the configured private chat (`chat_id`), `/canal` reports the enabled channels and delivery status, `/canal <panel|bot|telegram>` leaves only that channel enabled, and `/canal prender <canal>` or `/canal apagar <canal>` changes just one switch. These commands work even when Telegram is disabled; messages from any other chat are ignored. When Telegram is enabled from this chat, use the **Sí** or **No** buttons to decide whether to send earlier open questions. You can also answer a pending offer with `/canal anteriores <canal> <id> si|no` using the activation ID from `/canal`.
 
 If you manually delete a Telegram message for an open question, the bot will leave it deleted until the question changes.
 
@@ -281,7 +282,7 @@ If you manually delete a Telegram message for an open question, the bot will lea
 
 ## Channels as connectors
 
-The channels are different connectors of one product: the panel, the Orca `Supervisor` bot, Telegram, and the supervisor session itself (called "Duet" when you use it from the phone through the Claude app or Remote Control). They share no code, and none is planned: each one meets the same contract on its own. Which one gets notified is covered in [Question channels](#question-channels), and Telegram's setup in [Telegram questions](#telegram-questions).
+The channels are different connectors of one product: the panel, the Orca `Supervisor` bot, Telegram, and the supervisor session itself (called "Duet" when you use it from the phone through the Claude app or Remote Control). They follow the same notification contract and share the saved channel state. Which channels get notified is covered in [Question channels](#question-channels), and Telegram's setup in [Telegram questions](#telegram-questions).
 
 ### The contract
 
@@ -289,18 +290,18 @@ The channels are different connectors of one product: the panel, the Orca `Super
 2. **Answer through the existing path.** Send the exact option label (or `a) <your text>`) with `scripts/responder --id <msg_id> --canal <name> --proyecto <dir> --body ...`, never with `orca orchestration reply` directly.
 3. **Record the channel.** `responder` appends `{reply_id, canal}` to `<git common dir>/supervisar/respuestas.jsonl`, and `metricas` reads it for "replies by channel".
 4. **Hide answered questions.** Re-read `estado` before showing or answering, and drop anything no longer open (answered elsewhere, closed, changed).
-5. **Report when it cannot deliver.** `canal` reports `entrega: si|no|sin verificar` for the chosen channel; a connector must surface a failed or unconfirmed send instead of hiding it.
+5. **Report when it cannot deliver.** `canal` reports `entrega: sí|no|sin verificar` for each enabled channel; a connector surfaces a failed or unconfirmed send while enabled.
 
 ### How each connector meets it
 
 | Connector | Code | Show / hide | Answer and record | Reports failures |
 | --- | --- | --- | --- | --- |
 | Panel | `supervisar-orca/src` (TypeScript) | Reads the `estado` data; always shows all questions | `sendPanelResponse` runs `responder --canal panel` | Shows «Respuesta sin confirmar» (`panel.tsx`) |
-| Bot (`Supervisor`) | `supervisar-orca/src/bot*.ts` | Relays only questions without a sent mark or linked chat item; only when the channel is `bot` | Same `sendPanelResponse`, with `--canal bot` | Shows «Envío sin confirmar» while the bot has not confirmed the item; `canal` checks for an open Home chat. A bot that is paused never confirms, so those notices pile up. |
-| Telegram | `scripts/telegram` (Python service) | Publishes only open questions from `estado --json`, and only when the channel is `telegram`; re-reads before answering and replies «Pregunta <reason>.» for closed ones and «La pregunta cambió.» for changed ones | **Exception, by design:** it has no terminal, so it calls `orca orchestration reply --from run:<supervisor>` itself instead of `responder`; nothing goes to `respuestas.jsonl`, and `metricas` recognizes `telegram` from that `--from` | Replies «No se pudo confirmar la respuesta en Orca.»; `canal` checks the service heartbeat (under 3 minutes) |
-| Duet (supervisor session) | `SKILL.md`, step for `pregunta:` | With `panel`, shows the question with `AskUserQuestion`; with `bot` or `telegram`, stays silent | `responder --canal supervisor` | Warns once when `canal` reports `entrega: no` or `sin verificar` |
+| Bot (`Supervisor`) | `supervisar-orca/src/bot*.ts` | Relays eligible questions without a sent mark or linked chat item while `bot` is enabled | Same `sendPanelResponse`, with `--canal bot` | Shows «Envío sin confirmar» while the bot has not confirmed the item; `canal` checks for an open Home chat. Turning the bot off hides its notices; an earlier unconfirmed send may require an explicit retry after reactivation. |
+| Telegram | `scripts/telegram` (Python service) | Publishes eligible open questions from `estado --json` while `telegram` is enabled; re-reads before answering and replies «Pregunta <reason>.» for closed ones and «La pregunta cambió.» for changed ones | **Exception, by design:** it has no terminal, so it calls `orca orchestration reply --from run:<supervisor>` itself instead of `responder`; nothing goes to `respuestas.jsonl`, and `metricas` recognizes `telegram` from that `--from` | Replies «No se pudo confirmar la respuesta en Orca.»; `canal` checks the service heartbeat (under 3 minutes, contract 2) |
+| Duet (supervisor session) | `SKILL.md`, step for `pregunta:` | Shows the question with `AskUserQuestion` only while `panel` is enabled | `responder --canal supervisor` | Warns once per enabled external channel when `canal` reports `entrega: no` or `sin verificar` |
 
-`scripts/canal` stores the choice in `~/.local/state/supervisar/canal`. Each connector reads that file itself and stays quiet when it is not the chosen one; the supervisor session does the same when it consults `canal`.
+`scripts/canal` stores the switches and activation details in `~/.local/state/supervisar/canales.json`. Each connector checks that state before notifying; the supervisor session consults `canal`. An external connector admits new questions from its activation time and earlier open questions only after explicit approval.
 
 ### Adding a connector
 
@@ -309,7 +310,7 @@ The channels are different connectors of one product: the panel, the Orca `Super
 3. Add your name to `CANALES` in `scripts/responder` and to `CANALES_REGISTRO`, `CANALES_DENIS` and `ORDEN_CANALES` in `scripts/medidas.py`, so the answer is recorded and counted as a reply from you.
 4. Re-read `estado` before publishing or answering, and hide questions that are no longer open.
 5. Report a failed or unconfirmed send to the person, and give `canal` a way to check delivery.
-6. If it should be selectable, add the name to `CANALES` in `scripts/canal` and its delivery check to `verificar_entrega`, and make the connector stay quiet unless it is the chosen one.
+6. If it should be selectable, add the name to `CANALES` in `scripts/canales.py` and its delivery check to `verificar_entrega` in `scripts/canal`; enforce the activation and earlier-question rules.
 7. Add tests next to the existing ones in `supervisar/tests` (`test_responder.py`, `test_canal.py`, `test_telegram.py`) and, for the panel and bot side, in `supervisar-orca/test`.
 
 ## Common problems
