@@ -26,6 +26,12 @@ class GrafosTest(unittest.TestCase):
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
                         CODEGRAPH_TELEMETRY="0", CLAUDE_PLUGIN_ROOT=str(ROOT),
                         GRAFOS_CALLS=str(self.calls))
+        home = self.root / "home"
+        home.mkdir()
+        for key in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+                    "CLAUDE_CONFIG_DIR"):
+            self.env[key] = str(home)
+        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
         self.main.mkdir()
         self.git(self.main, "init", "-q")
         (self.main / "base.py").write_text("def baseline():\n    return 1\n")
@@ -65,7 +71,8 @@ class GrafosTest(unittest.TestCase):
     def fake_commands(self):
         self.fake("graphify", "assert pathlib.Path('graphify-out/graph.json').is_file()\n")
         self.fake("codegraph", "pathlib.Path('.codegraph').mkdir(exist_ok=True)\n"
-                  "pathlib.Path('.codegraph/.gitignore').write_text('*\\n')\n")
+                  "pathlib.Path('.codegraph/.gitignore').write_text('*\\n')\n"
+                  "pathlib.Path('.codegraph/codegraph.db').touch()\n")
 
     def call(self, folder=None, short_timeout=False, argument=None):
         self.assertTrue(GRAFOS.is_file(), "falta el comando grafos")
@@ -151,7 +158,8 @@ class GrafosTest(unittest.TestCase):
         self.fake_indices()
         self.fake_commands()
         self.fake("codegraph", "time.sleep(0.3)\n"
-                  "pathlib.Path('.codegraph').mkdir(exist_ok=True)\n")
+                  "pathlib.Path('.codegraph').mkdir(exist_ok=True)\n"
+                  "pathlib.Path('.codegraph/codegraph.db').touch()\n")
         self.assertTrue(GRAFOS.is_file(), "falta el comando grafos")
         p = subprocess.Popen([str(GRAFOS)], cwd=self.tree, env=self.env,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -245,3 +253,85 @@ class GrafosTest(unittest.TestCase):
         while Path(f"/proc/{pid}").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertFalse(Path(f"/proc/{pid}").exists(), "graphify quedó colgado")
+
+    def test_reintento_init_codegraph_interrumpido(self):
+        self.fake_indices()
+        self.fake_commands()
+        real = shutil.which('codegraph', path=os.environ['PATH'])
+        if not real:
+            self.skipTest('CodeGraph real requerido')
+        (self.main / '.codegraph').rmdir()
+        self.run_command(self.main, real, 'init', '-y', '--local-only')
+        # Reproduce la ventana entre crear el directorio y crear su base de datos.
+        self.fake('codegraph', "pathlib.Path('.codegraph').mkdir()\n"
+                     "pathlib.Path('.codegraph/.gitignore').write_text('*\\n')\n"
+                     "time.sleep(60)\n")
+        self.assertEqual(self.call(short_timeout=True), 'fallo')
+        (self.bin / 'codegraph').unlink()
+        # La siguiente ejecución usa el CodeGraph real, no un sync simulado.
+        self.assertIn(self.call(), ('creado', 'al_dia'))
+        self.assertTrue((self.tree / '.codegraph/codegraph.db').is_file())
+
+    def test_copia_interrumpida_no_ensucia_git(self):
+        self.fake_indices()
+        self.fake_commands()
+        # Inyecta un corte en el momento exacto en que copytree ya escribió un archivo.
+        program = """
+import os, pathlib, runpy, shutil, signal, subprocess
+m = runpy.run_path(%r)
+def interrupted(source, target, *args, **kwargs):
+    target.mkdir()
+    (target / 'graph.json').write_text('parcial')
+    status = subprocess.check_output(['git', 'status', '--porcelain'], text=True)
+    pathlib.Path(os.environ['GRAFOS_CALLS']).write_text(status)
+    pathlib.Path(os.environ['GRAFOS_CALLS'] + '.stage').write_text(str(target.parent))
+    os.kill(os.getpid(), signal.SIGKILL)
+shutil.copytree = interrupted
+m['main']()
+    """ % str(GRAFOS)
+        result = subprocess.run([sys.executable, '-c', program], cwd=self.tree,
+                                env=self.env, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, -9)
+        during = self.calls.read_text()
+        self.assertFalse((self.tree / 'graphify-out').exists())
+        self.assertEqual(self.call(), 'creado')
+        after = self.git(self.tree, 'status', '--porcelain')
+        self.assertEqual((during, after), ('', ''))
+        stage = Path(str(self.calls) + '.stage').read_text()
+        self.assertFalse(Path(stage).exists())
+
+    def test_copia_mientras_principal_reescribe_indice(self):
+        self.fake_indices()
+        self.fake_commands()
+        (self.bin / 'graphify').unlink()
+        if not shutil.which('graphify'):
+            self.skipTest('Graphify real requerido')
+        shutil.rmtree(self.main / 'graphify-out')
+        self.run_command(self.main, 'graphify', 'update', '.')
+        self.assertIn('original', self.run_command(
+            self.main, 'graphify', 'section', 'Original Heading').stdout)
+        for tree in (self.main, self.tree):
+            (tree / 'notes.md').write_text('# New Heading\n\nnew content\n')
+        # Copia graph.json de una generación y el manifest de la siguiente,
+        # como puede suceder si update corre concurrentemente en la principal.
+        program = """
+import pathlib, runpy, shutil, subprocess
+m = runpy.run_path(%r)
+original = shutil.copytree
+def race(source, target, *args, **kwargs):
+    if pathlib.Path(source).name != 'graphify-out':
+        return original(source, target, *args, **kwargs)
+    old = (source / 'graph.json').read_bytes()
+    subprocess.run(['graphify', 'update', '.'], cwd=source.parent, check=True, capture_output=True)
+    result = original(source, target, *args, **kwargs)
+    (target / 'graph.json').write_bytes(old)
+    return result
+shutil.copytree = race
+m['main']()
+    """ % str(GRAFOS)
+        self.run_command(self.tree, sys.executable, '-c', program)
+        self.assertIn('new content', self.run_command(
+            self.main, 'graphify', 'section', 'New Heading').stdout)
+        self.call()
+        graph = json.loads((self.tree / 'graphify-out/graph.json').read_text())
+        self.assertIn('New Heading', [node['label'] for node in graph['nodes']])

@@ -10,7 +10,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 
 TIMEOUT = 120
 
@@ -51,7 +50,17 @@ def omitir_copia(folder, names):
     }
 
 
-def graphify(folder, principal, common):
+def graphify(folder, principal, common, local):
+    stage = folder / ".grafos-copy"
+    # Solo se borra un temporal reservado por este comando.
+    marker = local / "grafos-copy"
+    if git(folder, "ls-files", "--", stage.name).stdout:
+        return "fallo", "temporal_versionado"
+    if stage.exists() or stage.is_symlink():
+        if not marker.is_file():
+            return "fallo", "temporal_ocupado"
+        shutil.rmtree(stage)
+    marker.unlink(missing_ok=True)
     if git(folder, "ls-files", "--", "graphify-out").stdout or git(
         principal, "ls-files", "--", "graphify-out"
     ).stdout:
@@ -61,21 +70,32 @@ def graphify(folder, principal, common):
         return "sin_indice", None
     if shutil.which("graphify") is None:
         return "falta_comando", "ausente"
-    ignored = git(folder, "check-ignore", "graphify-out/", check=False)
-    if ignored.returncode == 1:
-        exclude = common / "info/exclude"
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        with exclude.open("a", encoding="utf-8") as file:
-            file.write("\n/graphify-out/\n")
-    elif ignored.returncode != 0:
-        return "fallo", "check_ignore"
+    for name in ("graphify-out", stage.name):
+        ignored = git(folder, "check-ignore", name + "/", check=False)
+        if ignored.returncode == 1:
+            exclude = common / "info/exclude"
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            with exclude.open("a", encoding="utf-8") as file:
+                file.write(f"\n/{name}/\n")
+            if git(folder, "check-ignore", name + "/", check=False).returncode != 0:
+                return "fallo", "check_ignore"
+        elif ignored.returncode != 0:
+            return "fallo", "check_ignore"
     target = folder / "graphify-out"
     created = not (target / "graph.json").is_file()
     if not target.exists():
-        with tempfile.TemporaryDirectory(dir=folder) as temp:
-            copy = Path(temp) / "graphify-out"
+        # El temporal vive junto al destino para que rename sea atómico.
+        marker.touch()
+        stage.mkdir()
+        try:
+            copy = stage / "graphify-out"
             shutil.copytree(source, copy, ignore=omitir_copia)
+            # Un manifest de otra generación puede ocultar cambios al actualizar.
+            (copy / "manifest.json").unlink(missing_ok=True)
             copy.rename(target)
+        finally:
+            shutil.rmtree(stage)
+            marker.unlink()
     error, detail = ejecutar(folder, ["graphify", "update", "."])
     return (error or ("creado" if created else "al_dia")), detail
 
@@ -83,7 +103,7 @@ def graphify(folder, principal, common):
 def codegraph(folder, principal):
     if not (principal / ".codegraph").is_dir():
         return "sin_indice", None
-    created = not (folder / ".codegraph").is_dir()
+    created = not (folder / ".codegraph/codegraph.db").is_file()
     command = ["codegraph", "init", "-y", "--local-only"] if created else ["codegraph", "sync"]
     error, detail = ejecutar(folder, command)
     return (error or ("creado" if created else "al_dia")), detail
@@ -107,7 +127,7 @@ def preparar(folder):
     with (local / "grafos.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         for name, action in (
-            ("graphify", lambda: graphify(folder, principal, common)),
+            ("graphify", lambda: graphify(folder, principal, common, local)),
             ("codegraph", lambda: codegraph(folder, principal)),
         ):
             try:
