@@ -247,6 +247,24 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(session["command"],
                          "claude-personal --resume session-new --effort medium --autocompact 500k")
 
+    def test_retomar_con_todos_los_pasos_sin_completar_va_en_medium(self):
+        fixtures = self.local_fixtures()
+        path = fixtures / "orchestration-task-list-run_export.json"
+        payload = json.loads(path.read_text())
+        for task in payload["result"]["tasks"]:
+            if task["status"] == "completed":
+                task["status"] = "pending"
+        path.write_text(json.dumps(payload))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        row = next(row for row in report["orchestrators"] if row["run"] == "run_export")
+        self.assertRegex(row["progress"], r"^0/[1-9]")
+        session = next(row for row in report["sessions"] if row["run"] == "run_export")
+        self.assertEqual(session["command"],
+                         "claude-personal --resume session-new --effort medium --autocompact 500k")
+
     def test_retomar_sin_pasos_va_en_high(self):
         fixtures = self.local_fixtures()
         path = fixtures / "orchestration-task-list-run_export.json"

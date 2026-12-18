@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from datetime import datetime
 
 TIMEOUT = 120
 
@@ -39,6 +40,11 @@ def ejecutar(folder, command):
     if status:
         return "fallo", "exit_no_cero"
     return None, None
+
+
+def causa(exc):
+    errno = getattr(exc, "errno", None)
+    return {"tipo": type(exc).__name__, **({} if errno is None else {"errno": errno})}
 
 
 def omitir_copia(folder, names):
@@ -83,7 +89,7 @@ def graphify(folder, principal, common, local):
             return "fallo", "check_ignore"
     target = folder / "graphify-out"
     created = not (target / "graph.json").is_file()
-    if not target.exists():
+    if created:
         # El temporal vive junto al destino para que rename sea atómico.
         marker.touch()
         stage.mkdir()
@@ -92,7 +98,16 @@ def graphify(folder, principal, common, local):
             shutil.copytree(source, copy, ignore=omitir_copia)
             # Un manifest de otra generación puede ocultar cambios al actualizar.
             (copy / "manifest.json").unlink(missing_ok=True)
-            copy.rename(target)
+            if os.path.lexists(target):
+                # Sin graph.json la carpeta es un resto: se completa sin pisar nada,
+                # y graph.json va último para que nadie lo vea a medias.
+                for entry in copy.iterdir():
+                    if entry.name != "graph.json" and not os.path.lexists(target / entry.name):
+                        entry.rename(target / entry.name)
+                (target / "manifest.json").unlink(missing_ok=True)
+                (copy / "graph.json").rename(target / "graph.json")
+            else:
+                copy.rename(target)
         finally:
             shutil.rmtree(stage)
             marker.unlink()
@@ -130,11 +145,12 @@ def preparar(folder):
             ("graphify", lambda: graphify(folder, principal, common, local)),
             ("codegraph", lambda: codegraph(folder, principal)),
         ):
+            extra = {}
             try:
                 code, detail = action()
-            except (OSError, subprocess.SubprocessError):
-                code, detail = "fallo", "operacion"
-            results[name] = {"code": code}
+            except (OSError, subprocess.SubprocessError) as exc:
+                code, detail, extra = "fallo", "operacion", causa(exc)
+            results[name] = {"code": code, **extra}
             if detail:
                 results[name]["motivo"] = detail
     codes = {result["code"] for result in results.values()}
@@ -145,16 +161,18 @@ def preparar(folder):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    folder = Path(sys.argv[1] if len(sys.argv) == 2 else ".")
     try:
         if len(sys.argv) > 2:
             code, details = "fallo", {"motivo": "argumentos"}
         else:
-            code, details = preparar(Path(sys.argv[1] if len(sys.argv) == 2 else "."))
-    except (OSError, subprocess.SubprocessError, ValueError):
-        code, details = "fallo", {"motivo": "repositorio"}
+            code, details = preparar(folder)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        code, details = "fallo", {"motivo": "repositorio", **causa(exc)}
     degraded = code in ("fallo", "falta_comando")
     logging.log(logging.WARNING if degraded else logging.INFO, json.dumps({
-        "event": "grafos", "pid": os.getpid(),
+        "event": "grafos", "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "carpeta": os.fspath(folder.resolve()), "pid": os.getpid(),
         "outcome": "degradado" if degraded else "ok", "code": code, **details,
     }, ensure_ascii=False))
 

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 
 ROOT = Path(__file__).resolve().parents[2]
 GRAFOS = ROOT / "supervisar/skills/supervisar/scripts/grafos"
@@ -88,7 +89,7 @@ class GrafosTest(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         events = result.stderr.splitlines()
         self.assertEqual(len(events), 1, result.stderr)
-        event = json.loads(events[0])
+        event = self.event = json.loads(events[0])
         self.assertIn("outcome", event)
         return event["code"]
 
@@ -253,6 +254,92 @@ class GrafosTest(unittest.TestCase):
         while Path(f"/proc/{pid}").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertFalse(Path(f"/proc/{pid}").exists(), "graphify quedó colgado")
+
+    def hook(self):
+        entries = json.loads(PLUGIN.read_text())["hooks"]["SessionStart"]
+        return next(hook["command"] for entry in entries if entry["matcher"] == "startup|resume"
+                    for hook in entry["hooks"] if "grafos" in hook["command"])
+
+    def test_hook_deja_el_evento_en_el_log(self):
+        self.fake_indices()
+        self.fake_commands()
+        log = Path(self.env["HOME"]) / ".local/state/supervisar/grafos.log"
+        self.run_command(self.tree, "sh", "-c", self.hook())
+        deadline = time.monotonic() + 10
+        while not (log.is_file() and log.read_text().endswith("\n")) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        event = json.loads(log.read_text().splitlines()[0])
+        self.assertEqual((event["code"], event["carpeta"]), ("creado", str(self.tree.resolve())))
+        self.assertIsNotNone(datetime.fromisoformat(event["ts"]).utcoffset())
+
+    def test_hook_sale_bien_si_no_puede_escribir_el_log(self):
+        (Path(self.env["HOME"]) / ".local").write_text("archivo, no carpeta")
+        result = self.run_command(self.tree, "sh", "-c", self.hook())
+        self.assertEqual((result.stdout, result.stderr), ("", ""))
+
+    def test_completa_graphify_out_sin_graph_json(self):
+        self.fake_indices()
+        self.fake_commands()
+        (self.main / "graphify-out/GRAPH_REPORT.md").write_text("reporte")
+        graph = self.tree / "graphify-out"
+        (graph / "cache").mkdir(parents=True)
+        (graph / "cache/propio").write_text("mio")
+        (graph / "manifest.json").write_text("de otra generación")
+        self.assertEqual(self.call(), "creado")
+        self.assertFalse((graph / "manifest.json").exists())
+        self.assertEqual((graph / "graph.json").read_text(), "{}")
+        self.assertEqual((graph / "cache/propio").read_text(), "mio")
+        self.assertEqual((graph / "GRAPH_REPORT.md").read_text(), "reporte")
+        self.assertFalse((graph / ".graphify_root").exists())
+        self.assertFalse((self.tree / ".grafos-copy").exists())
+
+    def test_graph_json_se_publica_ultimo_con_rename(self):
+        self.fake_indices()
+        self.fake_commands()
+        (self.main / "graphify-out/GRAPH_REPORT.md").write_text("reporte")
+        (self.tree / "graphify-out").mkdir()
+        order = self.root / "orden"
+        program = """
+import pathlib, runpy
+m = runpy.run_path(%r)
+original = pathlib.Path.rename
+def spy(self, target):
+    with open(%r, 'a') as f:
+        f.write(self.name + '\\n')
+    return original(self, target)
+pathlib.Path.rename = spy
+m['main']()
+        """ % (str(GRAFOS), str(order))
+        self.run_command(self.tree, sys.executable, '-c', program)
+        self.assertEqual(order.read_text().splitlines()[-1], "graph.json")
+        self.assertIn("GRAPH_REPORT.md", order.read_text())
+
+    def test_graphify_que_sale_1_degrada_con_exit_no_cero(self):
+        self.fake_indices()
+        self.fake_commands()
+        self.fake("graphify", "sys.exit(1)\n")
+        self.assertEqual(self.call(), "fallo")
+        self.assertEqual(self.event["outcome"], "degradado")
+        self.assertEqual(self.event["graphify"], {"code": "fallo", "motivo": "exit_no_cero"})
+
+    def test_temporal_ajeno_sin_marcador_no_se_borra(self):
+        self.fake_indices()
+        self.fake_commands()
+        stage = self.tree / ".grafos-copy"
+        stage.mkdir()
+        (stage / "ajeno").write_text("no es mio")
+        self.assertEqual(self.call(), "fallo")
+        self.assertEqual(self.event["graphify"], {"code": "fallo", "motivo": "temporal_ocupado"})
+        self.assertEqual((stage / "ajeno").read_text(), "no es mio")
+
+    def test_error_de_sistema_deja_tipo_y_errno_sin_mensaje(self):
+        self.fake_indices()
+        self.fake_commands()
+        (self.tree / "graphify-out").write_text("archivo, no carpeta")
+        self.assertEqual(self.call(), "fallo")
+        self.assertEqual(self.event["graphify"], {
+            "code": "fallo", "motivo": "operacion",
+            "tipo": "NotADirectoryError", "errno": 20})
 
     def test_reintento_init_codegraph_interrumpido(self):
         self.fake_indices()
