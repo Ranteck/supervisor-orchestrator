@@ -194,7 +194,7 @@ class CanalTests(unittest.TestCase):
             self.assertEqual([r.returncode for r in results], [0, 0])
             self.assertEqual(set(self._estado()["activos"]), {"panel", "bot", "telegram"})
 
-    def test_json_invalido_sale_1_sin_reescribir(self):
+    def test_json_invalido_sale_4_sin_reescribir(self):
         self.canal_file.parent.mkdir(parents=True)
         self.canal_file.write_text("bot\n")
         act = {"id": "a" * 32, "desde_ms": 1, "anteriores": "pendiente", "por": "menu"}
@@ -210,9 +210,39 @@ class CanalTests(unittest.TestCase):
         for raw in invalidos:
             self.canales_file.write_bytes(raw)
             for args in (("--json",), ("prender", "telegram")):
-                self.assertEqual(self._run_canal(*args).returncode, 1)
+                self.assertEqual(self._run_canal(*args).returncode, 4)
                 self.assertEqual(self.canales_file.read_bytes(), raw)
                 self.assertEqual(self.canal_file.read_text(), "bot\n")
+
+    def test_json_grande_invalido(self):
+        self.canal_file.parent.mkdir(parents=True)
+        raw = b'{"version":2,"activos":{}}' + b" " * 4096
+        self.canales_file.write_bytes(raw)
+        self.assertNotEqual(self._run_canal().returncode, 0)
+        self.assertEqual(self.canales_file.read_bytes(), raw)
+
+    def test_json_invalido_se_recupera_solo_con_usar(self):
+        self.canal_file.parent.mkdir(parents=True)
+        self.canales_file.write_text("{")
+        self.canal_file.write_text("telegram\n")
+        for args in ((), ("prender", "bot"), ("apagar", "bot"),
+                     ("anteriores", "bot", "a" * 32, "si")):
+            self.assertEqual(self._run_canal(*args).returncode, 4)
+            self.assertEqual(self.canales_file.read_text(), "{")
+        self._cambio("panel")
+        self.assertEqual(set(self._estado()["activos"]), {"panel"})
+        self.assertEqual(self.canal_file.read_text(), "panel\n")
+
+    def test_legado_ausente_no_es_escritura_vieja(self):
+        self._cambio("prender", "telegram")
+        self.canal_file.unlink()
+        self.assertFalse(self._cambio()["canal_viejo"])
+
+    def test_apagar_corrige_legado_escrito_por_skill_vieja(self):
+        self._cambio("prender", "telegram")
+        self.canal_file.write_text("telegram\n")
+        self._cambio("apagar", "telegram")
+        self.assertEqual(self.canal_file.read_text(), "panel\n")
 
     def test_canal_viejo_reescrito_se_avisa(self):
         self._cambio("prender", "telegram")
@@ -299,7 +329,7 @@ class CanalTests(unittest.TestCase):
                 self.canal_file.write_bytes(crudo)
 
                 res = self._run_canal()
-                self.assertEqual(res.returncode, 1)
+                self.assertEqual(res.returncode, 4)
                 self.assertEqual(res.stdout, "")
                 self.assertEqual(len(self._lineas_usuario(res.stderr)), 1)
                 self.assertIn("inválido", res.stderr)
@@ -308,7 +338,7 @@ class CanalTests(unittest.TestCase):
                 self.assertEqual(self.canal_file.read_bytes(), crudo)
 
                 res_json = self._run_canal("--json")
-                self.assertEqual(res_json.returncode, 1)
+                self.assertEqual(res_json.returncode, 4)
                 self.assertEqual(len(self._lineas_usuario(res_json.stderr)), 1)
                 data = json.loads(res_json.stdout)
                 self.assertEqual(data["activos"], [])
@@ -325,7 +355,7 @@ class CanalTests(unittest.TestCase):
     def test_canal_ilegible_se_distingue_del_contenido_invalido(self):
         self.canal_file.mkdir(parents=True)
         res = self._run_canal()
-        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.returncode, 4)
         evento, = self._eventos(res.stderr)
         self.assertEqual(evento["code"], "IsADirectoryError")
         self.assertEqual(evento["outcome"], "error")
@@ -374,7 +404,7 @@ class CanalTests(unittest.TestCase):
         self.canal_file.unlink()
         self.canal_file.mkdir()
         res_dir = self._run_canal("telegram")
-        self.assertEqual(res_dir.returncode, 1)
+        self.assertEqual(res_dir.returncode, 4)
         self.assertEqual(res_dir.stdout, "")
         self.assertEqual(len(self._lineas_usuario(res_dir.stderr)), 1)
         self.assertTrue(self.canal_file.is_dir())
