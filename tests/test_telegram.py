@@ -13,6 +13,7 @@ import tempfile
 from threading import Thread
 import time
 import unittest
+import uuid
 from unittest.mock import Mock, patch
 
 
@@ -22,6 +23,7 @@ SCRIPT = SCRIPTS / "telegram"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import medidas  # noqa: E402
+import canales  # noqa: E402
 SPEC = importlib.util.spec_from_loader(
     "telegram_bot", importlib.machinery.SourceFileLoader("telegram_bot", str(SCRIPT))
 )
@@ -77,6 +79,7 @@ class TelegramTests(unittest.TestCase):
         scripts = self.tmp / "scripts"
         scripts.mkdir()
         shutil.copy2(SCRIPT, scripts / "telegram")
+        shutil.copy2(SCRIPTS / "canales.py", scripts / "canales.py")
         self.script = scripts / "telegram"
         estado = scripts / "estado"
         estado.write_text(
@@ -114,7 +117,7 @@ class TelegramTests(unittest.TestCase):
             "if mode == 'error':\n"
             "    sys.stderr.write('No se pudo leer el canal.\\n')\n"
             "    sys.exit(1)\n"
-            "args = sys.argv[1:]\n"
+            "args = sys.argv[1:-2]\n"
             "if not args:\n"
             "    sys.stdout.write('Canal: panel (entrega)\\n')\n"
             "    sys.exit(0)\n"
@@ -137,7 +140,7 @@ class TelegramTests(unittest.TestCase):
         self.escribir_repos(self.repo)
         self.mapa = {"chat_id": CHAT, "messages": {}}
         self.question = dict(
-            msg_id="msg_farol", orchestrator="orq-exportar", question="¿Exportar *hoy* <archivo>?",
+            msg_id="msg_farol", created_at="2026-12-14T10:00:00Z", orchestrator="orq-exportar", question="¿Exportar *hoy* <archivo>?",
             options=["a) Listar", "b) Exportar"], recommended=1, summary="Datos <listos> *hoy*", options_text="",
         )
 
@@ -855,6 +858,125 @@ base = Path(''', 1))
         fallo, = [e for e in events if e["operation"] == "guardar mensajes.json"]
         self.assertEqual(fallo["request_id"], enviados["request_id"])
 
+    def activar_telegram(self, por="menu", desde_ms=1765706400000):
+        self.escribir_canal("panel\n")
+        act = {"id": uuid.uuid4().hex, "desde_ms": desde_ms, "anteriores": "pendiente", "por": por}
+        self.canal_path.with_name("canales.json").write_text(json.dumps(
+            {"version": 2, "activos": {"telegram": act}}
+        ))
+        return act["id"]
+
+    def test_publica_solo_con_telegram_prendido(self):
+        self.escribir_estado(questions=[self.question])
+        self.activar_telegram(desde_ms=0)
+        self.proyectar()
+        self.assertEqual(len(self.mapa["messages"]), 1)
+        canales.cambiar("apagar", "telegram", por="menu", home=self.tmp)
+        self.escribir_canal("telegram\n")
+        self.escribir_estado(questions=[dict(self.question, msg_id="msg_nueva")])
+        self.proyectar()
+        self.assertEqual([m for m, _ in self.calls].count("sendMessage"), 1)
+        self.canal_path.with_name("canales.json").write_text("{")
+        self.proyectar()
+        self.assertEqual([m for m, _ in self.calls].count("sendMessage"), 1)
+
+    def test_corte_por_created_at_empate_es_nueva(self):
+        self.activar_telegram(desde_ms=1765706400000)
+        self.escribir_estado(questions=[
+            dict(self.question, created_at="2025-12-14T09:59:59.999Z"),
+            dict(self.question, msg_id="msg_empate", created_at="2025-12-14T10:00:00Z"),
+        ])
+        self.proyectar()
+        self.assertEqual([e["msg_id"] for e in self.mapa["messages"].values()], ["msg_empate"])
+
+    def test_anteriores_si_publica_una_vez(self):
+        id_ = self.activar_telegram(desde_ms=2_000_000_000_000)
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        self.assertEqual(self.calls, [])
+        canales.cambiar("anteriores", "telegram", por="menu", id=id_, respuesta="si", home=self.tmp)
+        self.proyectar()
+        self.proyectar()
+        self.assertEqual([m for m, _ in self.calls], ["sendMessage"])
+
+    def test_pregunta_anteriores_solo_si_por_telegram_y_una_vez_tras_reiniciar(self):
+        path = self.tmp / "mensajes.json"
+        self.escribir_estado(questions=[self.question])
+        for por in ("menu", "chat"):
+            self.activar_telegram(por, desde_ms=2_000_000_000_000)
+            self.proyectar()
+            self.assertEqual(self.calls, [])
+        id_ = self.activar_telegram("telegram", desde_ms=2_000_000_000_000)
+        self.proyectar()
+        self.assertEqual(len(self.calls), 1)
+        buttons = self.calls[0][1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual({b["callback_data"] for row in buttons for b in row},
+                         {f"a:{id_}:si", f"a:{id_}:no"})
+        bot.guardar_mapa(path, self.mapa)
+        self.mapa = bot.cargar_mapa(path, CHAT)
+        self.proyectar()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_botones_anteriores_vigentes_guardan_si_y_no(self):
+        self.escribir_estado(questions=[self.question])
+        for n, respuesta in enumerate(("no", "si")):
+            with self.subTest(respuesta=respuesta):
+                id_ = self.activar_telegram("telegram", desde_ms=2_000_000_000_000)
+                self.proyectar()
+                with patch.object(bot, "CANAL", SCRIPTS / "canal"), patch.dict(os.environ, {"HOME": str(self.tmp)}):
+                    self.atender(self.callback(f"a:{id_}:{respuesta}", update_id=10+n), self.leer())
+                self.assertEqual(self.calls[-1][1]["text"], "Respuesta guardada.")
+                self.assertEqual(canales.leer(self.tmp).activos["telegram"].anteriores, respuesta)
+                self.proyectar()
+                self.proyectar()
+                self.assertEqual(len(self.mapa["messages"]), int(respuesta == "si"))
+
+    def test_boton_anteriores_vencido_responde_vencio(self):
+        id_ = self.activar_telegram("telegram", desde_ms=2_000_000_000_000)
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        canales.cambiar("apagar", "telegram", por="menu", home=self.tmp)
+        canales.cambiar("prender", "telegram", por="menu", home=self.tmp)
+        with patch.object(bot, "CANAL", SCRIPTS / "canal"), patch.dict(os.environ, {"HOME": str(self.tmp)}):
+            self.atender(self.callback(f"a:{id_}:si"), self.leer())
+        self.assertIn("venció", self.calls[-1][1]["text"])
+        self.assertEqual(canales.leer(self.tmp).activos["telegram"].anteriores, "pendiente")
+        self.assertEqual(self.mapa["messages"], {})
+
+    def test_canal_prender_y_apagar_desde_telegram(self):
+        self.escribir_canal("panel\n")
+        with patch.object(bot, "CANAL", SCRIPTS / "canal"), patch.dict(os.environ, {"HOME": str(self.tmp)}):
+            self.atender(self.mensaje("/canal prender telegram"), {})
+            estado = canales.leer(self.tmp)
+            self.assertEqual(set(estado.activos), {"panel", "telegram"})
+            self.assertEqual(estado.activos["telegram"].por, "telegram")
+            self.atender(self.mensaje("/canal apagar telegram", update_id=11), {})
+        self.assertEqual(set(canales.leer(self.tmp).activos), {"panel"})
+
+    def test_apagado_igual_edita_respondida_sin_notificar(self):
+        self.activar_telegram(desde_ms=0)
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        canales.cambiar("apagar", "telegram", por="menu", home=self.tmp)
+        self.escribir_estado(questions=[dict(self.question, msg_id="msg_nueva")],
+                             closed_questions={"msg_farol": {"reason": "answered"}})
+        self.proyectar()
+        self.assertEqual([m for m, _ in self.calls], ["sendMessage", "editMessageText"])
+        self.assertIn("respondida", self.calls[-1][1]["text"])
+
+    def test_latido_lleva_contrato_2(self):
+        bot.guardar_latido(self.latido_path)
+        self.assertEqual(self.latido_path.read_text().splitlines()[1:], ["contrato 2"])
+
+    def test_otro_chat_ignorado_y_token_fuera_del_log(self):
+        id_ = self.activar_telegram("telegram")
+        with patch.object(bot, "CANAL", SCRIPTS / "canal"), patch.dict(os.environ, {"HOME": str(self.tmp)}):
+            self.atender(self.callback(f"a:{id_}:si", chat=CHAT+1, sender=CHAT+1), {})
+            self.atender(self.mensaje("/canal apagar telegram", update_id=11, chat=CHAT+1, sender=CHAT+1), {})
+        self.assertEqual(canales.leer(self.tmp).activos["telegram"].anteriores, "pendiente")
+        self.assertEqual(self.calls, [])
+        self.assertNotIn(TOKEN, self.stderr.getvalue())
+
     def test_publica_solo_con_canal_telegram(self):
         self.escribir_estado(questions=[self.question])
         for caso, valor in (
@@ -881,7 +1003,7 @@ base = Path(''', 1))
         self.proyectar()
         self.assertEqual(self.calls, [])
         # Solo la lectura del ciclo (registrar=True) registra el fallo; proyectar ya no.
-        self.assertIsNone(bot.leer_canal(self.canal_path, registrar=True))
+        self.assertIsNone(bot.leer_canal(self.tmp, registrar=True))
         events = [json.loads(line) for line in self.stderr.getvalue().splitlines()]
         self.assertTrue(any(e["operation"] == "leer canal" for e in events))
         self.canal_path.rmdir()
@@ -1228,7 +1350,8 @@ base = Path(''', 1))
             "No se pudo leer el canal.",
         ])
         logged_calls = [json.loads(line) for line in canal_log.read_text().splitlines()]
-        self.assertEqual(logged_calls, [[], ["bot"], ["telegram"], ["invalido"], []])
+        self.assertEqual(logged_calls, [args + ["--por", "telegram"] for args in
+                                        ([], ["bot"], ["telegram"], ["invalido"], [])])
         events = [json.loads(line) for line in self.stderr.getvalue().splitlines()]
         rechazos = [e for e in events if e["operation"] == "comando /canal" and e["code"] == "unauthorized_chat"]
         self.assertEqual(len(rechazos), 3)
@@ -1262,11 +1385,21 @@ base = Path(''', 1))
         real = TESTS.parent / "skills/supervisar/scripts/canal"
         with patch.object(bot, "CANAL", real), patch.dict(os.environ, {"HOME": str(self.tmp)}):
             self.atender(self.mensaje("/canal panel", update_id=10), {})
+            archivo = self.canal_path.with_name("canales.json")
+            guardado = archivo.read_bytes()
+            self.assertEqual(json.loads(guardado)["version"], 2)
+            self.assertEqual(self.canal_path.read_text(), "panel\n")
             self.canal_path.write_text("whatsapp\n", encoding="utf-8")
             self.atender(self.mensaje("/canal", update_id=11), {})
         enviados = [params["text"] for method, params in self.calls if method == "sendMessage"]
         self.assertIn("telegram → panel", enviados[0])
-        self.assertEqual(enviados[1], "Error: contenido inválido en el archivo de canal; no se modificó.")
+        self.assertIn("Canales: panel", enviados[1])
+        self.assertIn("Aviso: una skill vieja modificó el archivo canal.", enviados[1])
+        estado = canales.leer(self.tmp)
+        self.assertEqual(set(estado.activos), {"panel"})
+        self.assertTrue(estado.canal_viejo)
+        self.assertEqual(estado.origen, "json")
+        self.assertEqual(archivo.read_bytes(), guardado)
         self.assertEqual(self.canal_path.read_text(encoding="utf-8"), "whatsapp\n")
 
     def test_latido_se_escribe_aunque_un_mensaje_falle_con_4xx_persistente(self):
@@ -1352,15 +1485,20 @@ base = Path(''', 1))
             self.correr_main(llamar)
         except KeyboardInterrupt:
             pass
-        invalidos = [line for line in self.stderr.getvalue().splitlines() if '"invalid_channel"' in line]
+        invalidos = [line for line in self.stderr.getvalue().splitlines() if '"invalid_canal"' in line]
         self.assertEqual(len(invalidos), 1)
 
     def test_leer_canal_no_bloquea_con_un_fifo_ni_acepta_no_regulares(self):
-        fifo = self.tmp / "canal-fifo"
-        os.mkfifo(fifo)
-        self.assertIsNone(bot.leer_canal(fifo, registrar=True))
-        self.assertIn('"not_regular_file"', self.stderr.getvalue())
-        self.assertIsNone(bot.leer_canal(self.tmp))
+        self.canal_path.unlink()
+        for archivo in (self.canal_path, self.canal_path.with_name("canales.json")):
+            with self.subTest(archivo=archivo.name):
+                os.mkfifo(archivo)
+                self.assertIsNone(bot.leer_canal(self.tmp, registrar=True))
+                self.assertIn('"not_regular_file"', self.stderr.getvalue())
+                archivo.unlink()
+                archivo.mkdir()
+                self.assertIsNone(bot.leer_canal(self.tmp))
+                archivo.rmdir()
 
     def test_from_run_es_la_marca_del_canal_telegram(self):
         self.escribir_estado(questions=[self.question])

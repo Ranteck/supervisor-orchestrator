@@ -5,7 +5,7 @@ import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 import json
 import logging
@@ -25,12 +25,18 @@ import urllib.request
 import uuid
 
 
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import canales  # noqa: E402
+
+
 LOGGER = logging.getLogger("supervisar.telegram")
 REQUEST_ID = ContextVar("telegram_request_id", default=None)
 NIVEL_POLLING = ContextVar("telegram_polling_level", default=None)
 ESTADO = Path(__file__).resolve().with_name("estado")
 CANAL = Path(__file__).resolve().with_name("canal")
-CANALES_VALIDOS = {"panel", "bot", "telegram"}
 CIERRES = {
     "answered": "respondida", "resolved": "resuelta", "replaced": "reemplazada",
     "closed": "orquestador cerrado", "superseded": "orquestador reemplazado",
@@ -209,6 +215,7 @@ class Telegram:
 
 class Pregunta(TypedDict):
     msg_id: str
+    created_at: datetime
     orchestrator: str
     question: str
     options: list[str]
@@ -290,7 +297,15 @@ def leer_preguntas(rows, campo) -> list[Pregunta]:
         if "recommended" not in row or (recommended is not None and
                 (type(recommended) is not int or not 0 <= recommended < len(options))):
             raise ErrorLectura(operation, "invalid_field", f"{ruta}.recommended")
-        preguntas.append(Pregunta(**pregunta, options=options, recommended=recommended))
+        try:
+            created_at = datetime.fromisoformat(objeto(
+                row.get("created_at"), str, operation, f"{ruta}.created_at"
+            ).replace("Z", "+00:00"))
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+        except ValueError as error:
+            raise ErrorLectura(operation, "invalid_field", f"{ruta}.created_at") from error
+        preguntas.append(Pregunta(**pregunta, created_at=created_at, options=options, recommended=recommended))
     return preguntas
 
 
@@ -452,39 +467,22 @@ def editar_mensaje(telegram, chat_id, message_id, display, keyboard):
     return True
 
 
-def _resolver_canal_path(canal_path=None):
-    return Path(canal_path) if canal_path is not None else Path.home() / ".local/state/supervisar/canal"
+def leer_canal(home=None, *, registrar=False) -> canales.Activacion | None:
+    """Lee la activación Telegram del estado compartido."""
+    estado = canales.leer(home)
+    if registrar and estado.invalido:
+        evento("leer canal", estado.invalido, logging.WARNING)
+    elif registrar and estado.canal_viejo:
+        evento("leer canal", "legacy_written", logging.WARNING)
+    return estado.activos.get("telegram")
 
 
-def leer_canal(path, *, registrar=False) -> str | None:
-    """Lee el canal elegido; solo registra un canal inválido con registrar=True.
-
-    Solo la lectura del inicio de cada ciclo registra, para no repetir el WARNING por proyecto.
-    """
-    def invalido(code):
-        if registrar:
-            evento("leer canal", code, logging.WARNING)
-        return None
-
-    try:
-        # O_NONBLOCK: abrir un FIFO sin escritor no debe colgar el servicio.
-        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as source:
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                return invalido("not_regular_file")
-            raw = source.read(32)
-    except FileNotFoundError:
-        return "panel"
-    except OSError as error:
-        return invalido(type(error).__name__)
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return invalido("invalid_channel")
-    if text.endswith("\n"):
-        nombre = text[:-1]
-        if nombre in CANALES_VALIDOS:
-            return nombre
-    return invalido("invalid_channel")
+def admite(activacion, pregunta):
+    return activacion is not None and (
+        activacion.anteriores == "si"
+        or (pregunta["created_at"] - datetime(1970, 1, 1, tzinfo=timezone.utc))
+        // timedelta(milliseconds=1) >= activacion.desde_ms
+    )
 
 
 def _parsear_comando_canal(texto):
@@ -496,10 +494,11 @@ def _parsear_comando_canal(texto):
     return partes[1:]
 
 
-def _ejecutar_canal(canal_cmd, args):
+def _ejecutar_canal(canal_cmd, args, *, anteriores=False, home=None):
     try:
         res = subprocess.run(
-            [str(canal_cmd), *args], check=False, capture_output=True, encoding="utf-8", timeout=30,
+            [str(canal_cmd), *args, "--por", "telegram"], check=False, capture_output=True,
+            encoding="utf-8", timeout=30, env=dict(os.environ, HOME=str(home)) if home is not None else None,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         evento("comando /canal", type(error).__name__, logging.ERROR)
@@ -511,9 +510,15 @@ def _ejecutar_canal(canal_cmd, args):
             LOGGER.info(linea)
     if res.returncode == 0:
         evento("comando /canal", "ok", returncode=0)
+        if anteriores:
+            return "Respuesta guardada."
         return res.stdout.strip() or "Sin salida de canal."
-    code = "invalid_argument" if res.returncode == 2 else "canal_error"
+    code = {2: "invalid_argument", 3: "expired_activation"}.get(res.returncode, "canal_error")
     evento("comando /canal", code, logging.WARNING, returncode=res.returncode)
+    if anteriores and res.returncode == 3:
+        return "La pregunta de anteriores venció."
+    if anteriores:
+        return "No se pudo guardar la respuesta."
     if res.returncode in (1, 2) and "Traceback" not in res.stderr:
         usuario = "\n".join(linea for linea in lineas if linea and not linea.startswith("{"))
         if usuario:
@@ -521,13 +526,12 @@ def _ejecutar_canal(canal_cmd, args):
     return "No se pudo consultar o cambiar el canal."
 
 
-def proyectar(lecturas, mapa, telegram, *, canal_path=None, errores=None):
+def proyectar(lecturas, mapa, telegram, *, canal_home=None, errores=None):
     """Proyecta una lectura completa del listado de proyectos."""
-    return _proyectar(lecturas, mapa, telegram, completa=True, canal_path=canal_path, errores=errores)
+    return _proyectar(lecturas, mapa, telegram, completa=True, canal_home=canal_home, errores=errores)
 
 
-def _proyectar(lecturas, mapa, telegram, *, completa, canal_path=None, errores=None):
-    canal_file = _resolver_canal_path(canal_path)
+def _proyectar(lecturas, mapa, telegram, *, completa, canal_home=None, errores=None):
     chat_id = mapa["chat_id"]
     messages = mapa["messages"]
     if completa:
@@ -610,11 +614,15 @@ def _proyectar(lecturas, mapa, telegram, *, completa, canal_path=None, errores=N
         for msg_id, pregunta in abiertas.items():
             if msg_id in publicadas:
                 continue
-            if leer_canal(canal_file) != "telegram":
+            activacion = leer_canal(canal_home)
+            if activacion is None:
                 break
+            if not admite(activacion, pregunta):
+                continue
             # Un 429 puede ser largo: el canal pudo cambiar mientras se esperaba.
-            if telegram.esperar() and leer_canal(canal_file) != "telegram":
-                break
+            telegram.esperar()
+            if not admite(leer_canal(canal_home), pregunta):
+                continue
             text = texto_pregunta(lectura.nombre, pregunta)
             display, keyboard = texto_telegram(text), teclado(pregunta)
             try:
@@ -628,7 +636,32 @@ def _proyectar(lecturas, mapa, telegram, *, completa, canal_path=None, errores=N
                 project=proyecto, root=lectura.root, msg_id=msg_id, options=pregunta["options"], state="open",
                 text=text, display=display, keyboard=keyboard,
             )
+    if completa:
+        preguntar_anteriores(mapa, telegram, canal_home, errores)
     return mapa
+
+
+def preguntar_anteriores(mapa, telegram, canal_home, errores):
+    preguntadas = mapa.setdefault("anteriores_preguntadas", [])
+    activacion = leer_canal(canal_home)
+    if (activacion is None or activacion.por != "telegram"
+            or activacion.anteriores != "pendiente" or activacion.id in preguntadas):
+        return
+    telegram.esperar()
+    if leer_canal(canal_home) != activacion:
+        return
+    keyboard = {"inline_keyboard": [[
+        {"text": "Sí", "callback_data": f"a:{activacion.id}:si"},
+        {"text": "No", "callback_data": f"a:{activacion.id}:no"},
+    ]]}
+    try:
+        telegram.llamar("sendMessage", chat_id=mapa["chat_id"],
+                        text="¿Mandar las preguntas abiertas anteriores?", reply_markup=keyboard)
+    except TelegramError as error:
+        if errores is not None:
+            errores.append(error)
+    else:
+        preguntadas.append(activacion.id)
 
 
 def campos(value):
@@ -639,7 +672,7 @@ def pregunta_abierta(lectura, msg_id):
     return next((q for q in lectura.questions if q["msg_id"] == msg_id), None)
 
 
-def responder(update, mapa, lecturas, telegram, orca, *, canal_path=None, canal_cmd=None):
+def responder(update, mapa, lecturas, telegram, orca, *, canal_home=None, canal_cmd=None):
     chat = mapa["chat_id"]
     callback = campos(update.get("callback_query"))
     if callback:
@@ -670,7 +703,15 @@ def responder(update, mapa, lecturas, telegram, orca, *, canal_path=None, canal_
 
     if canal_args is not None:
         canal_script = Path(canal_cmd) if canal_cmd is not None else CANAL
-        avisar(texto_telegram(_ejecutar_canal(canal_script, canal_args)))
+        avisar(texto_telegram(_ejecutar_canal(canal_script, canal_args, home=canal_home)))
+        return
+
+    data = callback.get("data")
+    anterior = re.fullmatch(r"a:([0-9a-f]{32}):(si|no)", data) if isinstance(data, str) else None
+    if anterior is not None:
+        canal_script = Path(canal_cmd) if canal_cmd is not None else CANAL
+        avisar(_ejecutar_canal(canal_script, ["anteriores", "telegram", anterior[1], anterior[2]],
+                              anteriores=True, home=canal_home))
         return
 
     if callback_id is None and (not isinstance(cuerpo, str) or not cuerpo):
@@ -718,7 +759,7 @@ def responder(update, mapa, lecturas, telegram, orca, *, canal_path=None, canal_
             if not existe:
                 del mapa["messages"][f"{chat}:{message_id}"]
                 avisar("La pregunta ya no está disponible.")
-                _proyectar({proyecto: fresca}, mapa, telegram, completa=False, canal_path=canal_path)
+                _proyectar({proyecto: fresca}, mapa, telegram, completa=False, canal_home=canal_home)
             else:
                 entry["display"] = display
                 avisar("")
@@ -751,15 +792,15 @@ def responder(update, mapa, lecturas, telegram, orca, *, canal_path=None, canal_
         # Un timeout también pudo haber enviado el reply. Esta lectura no cuenta para reabrir.
         posterior = leer_proyecto_seguro(lectura.root, fresca.nombre, common=Path(proyecto))
         if posterior is not None:
-            _proyectar({proyecto: posterior}, mapa, telegram, completa=False, canal_path=canal_path)
+            _proyectar({proyecto: posterior}, mapa, telegram, completa=False, canal_home=canal_home)
 
 
-def atender(update, mapa, lecturas_frescas, telegram, orca, *, canal_path=None, canal_cmd=None):
+def atender(update, mapa, lecturas_frescas, telegram, orca, *, canal_home=None, canal_cmd=None):
     update_id = campos(update).get("update_id")
     if type(update_id) is int and update_id >= mapa.get("offset", 0):
         mapa["offset"] = update_id + 1
         responder(update, mapa, lecturas_frescas, telegram, orca,
-                  canal_path=canal_path, canal_cmd=canal_cmd)
+                  canal_home=canal_home, canal_cmd=canal_cmd)
     return mapa
 
 
@@ -819,7 +860,12 @@ def cargar_mapa(path, chat_id):
             clean_rows.append(buttons)
         clean["keyboard"] = {"inline_keyboard": clean_rows}
         messages[key] = clean
-    return {"chat_id": chat_id, "messages": messages, "offset": offset, "last_update_at": last_update_at}
+    preguntadas = objeto(datos.get("anteriores_preguntadas", []), list, operation, "anteriores_preguntadas")
+    for i, id_ in enumerate(preguntadas):
+        if not isinstance(id_, str) or not re.fullmatch(r"[0-9a-f]{32}", id_):
+            raise ErrorLectura(operation, "invalid_field", f"anteriores_preguntadas[{i}]")
+    return {"chat_id": chat_id, "messages": messages, "offset": offset, "last_update_at": last_update_at,
+            "anteriores_preguntadas": preguntadas}
 
 
 def _escribir_atomico(path, operation, writer):
@@ -848,18 +894,18 @@ def guardar_mapa(path, mapa):
 
 
 def guardar_latido(path):
-    marca = datetime.now(timezone.utc).isoformat(timespec="seconds") + "\n"
+    marca = datetime.now(timezone.utc).isoformat(timespec="seconds") + f"\ncontrato {canales.CONTRATO}\n"
     _escribir_atomico(path, "guardar latido", lambda tmp: tmp.write(marca))
 
 
-def servir(path, chat_id, telegram, orca="orca", *, canal_path=None, latido_path=None, canal_cmd=None):
-    canal_file = _resolver_canal_path(canal_path)
+def servir(path, chat_id, telegram, orca="orca", *, canal_home=None, latido_path=None, canal_cmd=None):
     latido_file = Path(latido_path) if latido_path is not None else Path(path).parent / "latido"
     canal_script = Path(canal_cmd) if canal_cmd is not None else CANAL
     telegram.llamar("getMe")
     mapa = cargar_mapa(path, chat_id)
     siguiente = time.monotonic()
     avisado = False
+    activacion_avisada = None
     fallos_polling = 0
     demora = 1
     error_api_entre_ciclos = False
@@ -867,7 +913,10 @@ def servir(path, chat_id, telegram, orca="orca", *, canal_path=None, latido_path
         if time.monotonic() >= siguiente:
             siguiente = time.monotonic() + INTERVALO_ESTADO
             with unidad_de_trabajo():
-                canal = leer_canal(canal_file, registrar=True)
+                canal = leer_canal(canal_home, registrar=True)
+                if canal is None or canal.id != activacion_avisada:
+                    avisado = False
+                activacion_avisada = canal.id if canal is not None else None
                 try:
                     lecturas = leer_proyectos(orca)
                 except ErrorLectura:
@@ -875,10 +924,10 @@ def servir(path, chat_id, telegram, orca="orca", *, canal_path=None, latido_path
                 fallo = lecturas is None or any(lectura.error for lectura in lecturas.values())
                 errores_api = []
                 if fallo and not avisado:
-                    if canal == "telegram":
-                        slept = telegram.esperar()
-                        # Un 429 puede ser largo: el canal pudo cambiar mientras se esperaba.
-                        if not slept or leer_canal(canal_file) == "telegram":
+                    if canal is not None:
+                        telegram.esperar()
+                        # El canal pudo cambiar durante la lectura de Orca o el retry_after.
+                        if leer_canal(canal_home) == canal:
                             try:
                                 telegram.llamar("sendMessage", chat_id=chat_id, text=ORCA_NO_DISPONIBLE)
                             except TelegramError as error:
@@ -889,7 +938,7 @@ def servir(path, chat_id, telegram, orca="orca", *, canal_path=None, latido_path
                 elif not fallo:
                     avisado = False
                 if lecturas is not None:
-                    proyectar(lecturas, mapa, telegram, canal_path=canal_file, errores=errores_api)
+                    proyectar(lecturas, mapa, telegram, canal_home=canal_home, errores=errores_api)
                 guardar_mapa(path, mapa)
                 if not any(error.api_caida for error in errores_api) \
                         and fallos_polling == 0 and not error_api_entre_ciclos:
@@ -930,7 +979,7 @@ def servir(path, chat_id, telegram, orca="orca", *, canal_path=None, latido_path
             with unidad_de_trabajo():
                 try:
                     atender(update, mapa, lecturas, telegram, orca,
-                            canal_path=canal_file, canal_cmd=canal_script)
+                            canal_home=canal_home, canal_cmd=canal_script)
                 except TelegramError as error:
                     # La API registró el fallo y el offset evita reenviar el reply. Frena el
                     # latido del próximo ciclo salvo un 4xx de un mensaje puntual (la API responde).
