@@ -513,13 +513,13 @@ def _ejecutar_canal(canal_cmd, args, *, anteriores=False, home=None):
         if anteriores:
             return "Respuesta guardada."
         return res.stdout.strip() or "Sin salida de canal."
-    code = {2: "invalid_argument", 3: "expired_activation"}.get(res.returncode, "canal_error")
+    code = {2: "invalid_argument", 3: "expired_activation", 4: "invalid_channels"}.get(res.returncode, "canal_error")
     evento("comando /canal", code, logging.WARNING, returncode=res.returncode)
     if anteriores and res.returncode == 3:
         return "La pregunta de anteriores venció."
     if anteriores:
         return "No se pudo guardar la respuesta."
-    if res.returncode in (1, 2) and "Traceback" not in res.stderr:
+    if res.returncode in (1, 2, 4) and "Traceback" not in res.stderr:
         usuario = "\n".join(linea for linea in lineas if linea and not linea.startswith("{"))
         if usuario:
             return usuario
@@ -643,25 +643,25 @@ def _proyectar(lecturas, mapa, telegram, *, completa, canal_home=None, errores=N
 
 def preguntar_anteriores(mapa, telegram, canal_home, errores):
     preguntadas = mapa.setdefault("anteriores_preguntadas", [])
-    activacion = leer_canal(canal_home)
-    if (activacion is None or activacion.por != "telegram"
-            or activacion.anteriores != "pendiente" or activacion.id in preguntadas):
-        return
-    telegram.esperar()
-    if leer_canal(canal_home) != activacion:
-        return
-    keyboard = {"inline_keyboard": [[
-        {"text": "Sí", "callback_data": f"a:{activacion.id}:si"},
-        {"text": "No", "callback_data": f"a:{activacion.id}:no"},
-    ]]}
-    try:
-        telegram.llamar("sendMessage", chat_id=mapa["chat_id"],
-                        text="¿Mandar las preguntas abiertas anteriores?", reply_markup=keyboard)
-    except TelegramError as error:
-        if errores is not None:
-            errores.append(error)
-    else:
-        preguntadas.append(activacion.id)
+    for canal, activacion in canales.leer(canal_home).activos.items():
+        if (canal == "panel" or activacion.por != "telegram"
+                or activacion.anteriores != "pendiente" or activacion.id in preguntadas):
+            continue
+        telegram.esperar()
+        if canales.leer(canal_home).activos.get(canal) != activacion:
+            continue
+        keyboard = {"inline_keyboard": [[
+            {"text": "Sí", "callback_data": f"a:{activacion.id}:{canal}:si"},
+            {"text": "No", "callback_data": f"a:{activacion.id}:{canal}:no"},
+        ]]}
+        try:
+            telegram.llamar("sendMessage", chat_id=mapa["chat_id"],
+                            text=f"¿Mandar las preguntas abiertas anteriores a {canal}?", reply_markup=keyboard)
+        except TelegramError as error:
+            if errores is not None:
+                errores.append(error)
+        else:
+            preguntadas.append(activacion.id)
 
 
 def campos(value):
@@ -707,10 +707,10 @@ def responder(update, mapa, lecturas, telegram, orca, *, canal_home=None, canal_
         return
 
     data = callback.get("data")
-    anterior = re.fullmatch(r"a:([0-9a-f]{32}):(si|no)", data) if isinstance(data, str) else None
+    anterior = re.fullmatch(r"a:([0-9a-f]{32}):(?:(bot|telegram):)?(si|no)", data) if isinstance(data, str) else None
     if anterior is not None:
         canal_script = Path(canal_cmd) if canal_cmd is not None else CANAL
-        avisar(_ejecutar_canal(canal_script, ["anteriores", "telegram", anterior[1], anterior[2]],
+        avisar(_ejecutar_canal(canal_script, ["anteriores", anterior[2] or "telegram", anterior[1], anterior[3]],
                               anteriores=True, home=canal_home))
         return
 

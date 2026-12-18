@@ -911,11 +911,34 @@ base = Path(''', 1))
         self.assertEqual(len(self.calls), 1)
         buttons = self.calls[0][1]["reply_markup"]["inline_keyboard"]
         self.assertEqual({b["callback_data"] for row in buttons for b in row},
-                         {f"a:{id_}:si", f"a:{id_}:no"})
+                         {f"a:{id_}:telegram:si", f"a:{id_}:telegram:no"})
         bot.guardar_mapa(path, self.mapa)
         self.mapa = bot.cargar_mapa(path, CHAT)
         self.proyectar()
         self.assertEqual(len(self.calls), 1)
+
+    def test_telegram_pregunta_por_cada_externo_activado_desde_telegram(self):
+        self.escribir_estado(questions=[self.question])
+        telegram_id = self.activar_telegram("telegram", desde_ms=2_000_000_000_000)
+        bot_id = canales.cambiar("prender", "bot", por="telegram", home=self.tmp).activos["bot"].id
+        self.proyectar()
+        self.proyectar()
+        datos = {b["callback_data"] for m, params in self.calls if m == "sendMessage"
+                 for row in params["reply_markup"]["inline_keyboard"] for b in row}
+        self.assertEqual(datos, {f"a:{id_}:{canal}:{r}" for canal, id_ in
+                                 (("telegram", telegram_id), ("bot", bot_id)) for r in ("si", "no")})
+        self.assertEqual(len(self.calls), 2)
+        with patch.object(bot, "CANAL", SCRIPTS / "canal"), patch.dict(os.environ, {"HOME": str(self.tmp)}):
+            self.atender(self.callback(f"a:{bot_id}:bot:si"), self.leer())
+        self.assertEqual(canales.leer(self.tmp).activos["bot"].anteriores, "si")
+        self.assertEqual(canales.leer(self.tmp).activos["telegram"].anteriores, "pendiente")
+
+    def test_publica_con_bot_y_telegram_prendidos(self):
+        self.activar_telegram(desde_ms=0)
+        canales.cambiar("prender", "bot", por="menu", home=self.tmp)
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        self.assertEqual([e["msg_id"] for e in self.mapa["messages"].values()], [self.question["msg_id"]])
 
     def test_botones_anteriores_vigentes_guardan_si_y_no(self):
         self.escribir_estado(questions=[self.question])
