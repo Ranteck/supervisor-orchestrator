@@ -889,6 +889,60 @@ base = Path(''', 1))
         self.proyectar()
         self.assertEqual([e["msg_id"] for e in self.mapa["messages"].values()], ["msg_empate"])
 
+    def test_pregunta_del_mismo_segundo_de_activacion_se_publica(self):
+        canales.cambiar("usar", "panel", por="menu", home=self.tmp)
+        with patch.object(canales.time, "time_ns", return_value=1797555480400000000):
+            activacion = canales.cambiar("prender", "telegram", por="menu", home=self.tmp).activos["telegram"]
+        canales.cambiar("anteriores", "telegram", por="menu", id=activacion.id, respuesta="no", home=self.tmp)
+        self.escribir_estado(questions=[dict(self.question, created_at="2026-12-18T00:58:00Z")])
+        self.proyectar()
+        self.assertEqual([m for m, _ in self.calls], ["sendMessage"])
+
+    def test_publicada_actualizada_tras_reactivar_sin_anteriores(self):
+        for anteriores in ("no", "pendiente"):
+            with self.subTest(anteriores=anteriores):
+                self.mapa["messages"].clear()
+                self.calls.clear()
+                self.activar_telegram(desde_ms=0)
+                self.escribir_estado(questions=[self.question])
+                self.proyectar()
+                canales.cambiar("apagar", "telegram", por="menu", home=self.tmp)
+                self.activar_telegram(desde_ms=2_000_000_000_000)
+                if anteriores == "no":
+                    activacion = canales.leer(self.tmp).activos["telegram"]
+                    canales.cambiar("anteriores", "telegram", por="menu", id=activacion.id, respuesta="no", home=self.tmp)
+                self.escribir_estado(questions=[dict(self.question, orchestrator="orq-otro")])
+                self.proyectar()
+                self.proyectar()
+                self.assertEqual([m for m, _ in self.calls], ["sendMessage", "editMessageText", "sendMessage"])
+                self.assertEqual(self.calls[1][1]["reply_markup"], {"inline_keyboard": []})
+                self.assertEqual(list(self.mapa["messages"]), [f"{CHAT}:2"])
+
+    def test_reintenta_reemplazo_actualizado_tras_fallo_y_reinicio(self):
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        self.activar_telegram(desde_ms=2_000_000_000_000)
+        self.escribir_estado(questions=[dict(self.question, orchestrator="orq-otro")])
+        real = self.api.llamar
+
+        def llamar(method, **params):
+            if method == "sendMessage":
+                self.api_response = (500, {"ok": False, "description": "Internal Server Error"})
+            try:
+                return real(method, **params)
+            finally:
+                self.api_response = None
+
+        with patch.object(self.api, "llamar", side_effect=llamar):
+            self.proyectar()
+        ruta = self.tmp / "mensajes.json"
+        bot.guardar_mapa(ruta, self.mapa)
+        self.mapa = bot.cargar_mapa(ruta, CHAT)
+        self.proyectar()
+        self.proyectar()
+        self.assertEqual([m for m, _ in self.calls], ["sendMessage", "editMessageText", "sendMessage", "sendMessage"])
+        self.assertEqual(list(self.mapa["messages"]), [f"{CHAT}:3"])
+
     def test_anteriores_si_publica_una_vez(self):
         id_ = self.activar_telegram(desde_ms=2_000_000_000_000)
         self.escribir_estado(questions=[self.question])

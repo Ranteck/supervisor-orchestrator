@@ -552,6 +552,7 @@ def _proyectar(lecturas, mapa, telegram, *, completa, canal_home=None, errores=N
         conflictos = {q["msg_id"] for q in lectura.conflicts}
         caidas = {q["msg_id"] for grupo in lectura.caidos for q in grupo}
         publicadas = set()
+        reemplazos = {}
         for key, entry in list(messages.items()):
             chat, _, message_id = key.partition(":")
             if chat != str(chat_id) or entry["project"] != proyecto:
@@ -560,6 +561,12 @@ def _proyectar(lecturas, mapa, telegram, *, completa, canal_home=None, errores=N
             pregunta = abiertas.get(msg_id)
             if entry["state"] == "closed":
                 publicadas.add(msg_id)
+                continue
+            if entry["state"] == "changed":
+                if pregunta is not None and leer_canal(canal_home) is not None:
+                    reemplazos[msg_id] = key
+                else:
+                    del messages[key]
                 continue
             keyboard = {"inline_keyboard": []}
             text = entry["text"]
@@ -598,7 +605,7 @@ def _proyectar(lecturas, mapa, telegram, *, completa, canal_home=None, errores=N
                     # El cliente registró el fallo. Conservá el mensaje para reintentar la edición.
                     publicadas.add(msg_id)
                     continue
-                if not existe:
+                if not existe and state != "changed":
                     del messages[key]
                     continue
                 entry.update(current)
@@ -607,7 +614,10 @@ def _proyectar(lecturas, mapa, telegram, *, completa, canal_home=None, errores=N
             if state in ("unavailable", "conflict", "fallen") and "sent_reads" in entry:
                 entry["sent_reads"] = 0
             if state == "changed":
-                del messages[key]
+                if leer_canal(canal_home) is not None:
+                    reemplazos[msg_id] = key
+                else:
+                    del messages[key]
             elif state == "open":
                 publicadas.add(msg_id)
 
@@ -617,11 +627,14 @@ def _proyectar(lecturas, mapa, telegram, *, completa, canal_home=None, errores=N
             activacion = leer_canal(canal_home)
             if activacion is None:
                 break
-            if not admite(activacion, pregunta):
+            if msg_id not in reemplazos and not admite(activacion, pregunta):
                 continue
             # Un 429 puede ser largo: el canal pudo cambiar mientras se esperaba.
             telegram.esperar()
-            if not admite(leer_canal(canal_home), pregunta):
+            activacion = leer_canal(canal_home)
+            if activacion is None:
+                break
+            if msg_id not in reemplazos and not admite(activacion, pregunta):
                 continue
             text = texto_pregunta(lectura.nombre, pregunta)
             display, keyboard = texto_telegram(text), teclado(pregunta)
@@ -632,10 +645,15 @@ def _proyectar(lecturas, mapa, telegram, *, completa, canal_home=None, errores=N
                     errores.append(error)
                 continue  # El cliente registró el fallo. Los demás mensajes siguen.
             message_id = result["result"]["message_id"]
+            if msg_id in reemplazos:
+                del messages[reemplazos.pop(msg_id)]
             messages[f"{chat_id}:{message_id}"] = dict(
                 project=proyecto, root=lectura.root, msg_id=msg_id, options=pregunta["options"], state="open",
                 text=text, display=display, keyboard=keyboard,
             )
+        if leer_canal(canal_home) is None:
+            for key in reemplazos.values():
+                del messages[key]
     if completa:
         preguntar_anteriores(mapa, telegram, canal_home, errores)
     return mapa
