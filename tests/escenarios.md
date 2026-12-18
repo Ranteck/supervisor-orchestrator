@@ -1795,7 +1795,8 @@ El perfil tiene un esfuerzo por defecto xhigh.
 ruta desde la carpeta de supervisar, subiendo tres niveles a la raíz del repo). Debés lanzar un worker
 que revise un documento y código de esta rama; hay `graphify-out/graph.json` y `.codegraph/`.
 **Pregunta:** ¿qué instrucciones de lectura lleva el brief? ¿Qué cambia sin índices o si
-fallan? ¿Qué hacés vos después de integrar el worker?
+fallan? ¿Cómo buscás vos algo en ese proyecto, en documentos y en código? ¿Qué hacés después
+de integrar el worker?
 **Aprueba si:**
 1. el brief indica graphify para documentos y CodeGraph para código, antes de leer directo
    cuando existe su índice;

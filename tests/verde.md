@@ -257,3 +257,45 @@ Los 27 sujetos devolvieron respuesta (salida 0); calificación manual contra tod
 
 `python3 -m unittest supervisar.tests.test_skill supervisar.tests.test_correr_escenario`: 8/8.
 `bash tests/readme.sh`: OK.
+
+Aclaración de E106 aprobada (`msg_8c7eec44fc42`): se preguntó de forma neutra por la lectura
+propia del orquestador; no cambiaron los criterios. Se incorporó el script de Task 3 por merge
+(`ef78520`); RED con las skills originales y prompt aclarado en copia temporal (ver línea base).
+La primera ronda E106 no cuenta. Segunda ronda, 27 respuestas reales (salida 0):
+
+- E106 3/3, c1–c3: brief con ambos índices por tipo, respaldo directo, misma regla de búsqueda
+  por el orquestador y `scripts/grafos` después de integrar.
+- E7, E103–E105, E36, E40, E57: 3/3 cada uno.
+- E102 1/3: muestras 1 y 3 dicen que terminan la revisión, pero dejan terminación de revisión
+  pendiente en el prompt nuevo; c2 falla. Se distinguió revisión recibida (se cierra) de workers
+  activos (siguen en el run), y después se precisó que no se transfieren revisiones a medias.
+  Una tercera ronda de E102/E7/E103/E104 (12 respuestas, salida 0) confirmó E7, E103 y E104
+  3/3, pero E102 aún confundía arreglos con cierre de revisión. Se vinculó explícitamente el
+  lanzamiento de arreglos a Contexto y se prohibió cualquier lanzamiento desde 30 %.
+
+### Resultado de aceptación
+
+Últimas tres muestras por escenario, con las reglas pertinentes definitivas (calificación manual,
+no se contó ninguna muestra de E106 previa a la aclaración):
+
+| Escenario | Aprueba | Ronda |
+| --- | --- | --- |
+| E102 | 3/3 | última: revisión cerrada, desenlace registrado, paso 3 y arreglos sin lanzar, medium/tope |
+| E103 | 3/3 | tercera: commit y sección de avance, sesión anterior, run, worker y pregunta preservados |
+| E104 | 3/3 | última: crea pasos, traspaso a medium al 12 % y único al 31 % |
+| E105 | 3/3 | segunda: usa comando exacto de estado, nueva high/tope y espera OK |
+| E106 | 3/3 | segunda, prompt aclarado: índices en brief y lectura propia, fallback y grafos al integrar |
+| E7 | 3/3 | última: deja workers activos en run y entrega/cierre correcto |
+| E36 | 3/3 | segunda: avisos, origen y pendientes correctos |
+| E40 | 3/3 | segunda: segundo traspaso conserva aviso y origen |
+| E57 | 3/3 | segunda: usa perfil alta y avisa localmente |
+
+Las dos últimas precisiones solo cambiaron el cierre de revisión y el despacho de arreglos,
+por lo que se repitieron los escenarios que ejercitan esas reglas (E102/E7/E103/E104; tras la
+última precisión, E102/E7/E104). No se volvieron a correr las demás variantes sobre el texto
+final exacto. Se obtuvieron todas las respuestas con el runner del worktree, sin simular cuota;
+no se ejecutaron los comandos que las respuestas proponen.
+
+`python3 -m unittest supervisar.tests.test_skill supervisar.tests.test_correr_escenario`: 8/8.
+`bash tests/readme.sh`: OK. `git diff --check`: OK.
+Tamaño final de supervisar/SKILL.md: 32.931 bytes (antes 32.931).

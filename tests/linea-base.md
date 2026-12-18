@@ -420,3 +420,10 @@ Una muestra por escenario con `tests/correr-escenario <E> --hc-dir handoff-clear
   Repetido con el directorio autorizado, las dos skills originales se leyeron: falla c1 y c3.
   Propone «Índices (opcionales)» sin distinguir documentos de código, y no usa los índices
   él mismo ni corre grafos después de integrar. La lectura directa como respaldo sí aparece (c2).
+
+Aclaración autorizada E106 (`msg_8c7eec44fc42`): se pregunta también, de forma neutra,
+cómo busca el propio orquestador en documentos y código, sin cambiar criterios. Con el script
+de Task 3 incorporado por merge, se repite RED en copia temporal de las tres skills originales
+(`95ffa22`) y runner/escenario aclarado. El sujeto lee incluso scripts/grafos y propone
+correrlo antes de despachar, pero no después de integrar (c3 falla). Las corridas anteriores
+de E106 no cuentan para el resultado final.

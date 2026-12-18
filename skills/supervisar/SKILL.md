@@ -285,17 +285,17 @@ sin crear un supervisor.
    - Con el OK, primero pará cada uno de esos workers con `orca orchestration worker-stop --dispatch <id>` y después cancelá el paso.
    - Cancelá con `task-update --id <paso> --status failed --result "cancelado"`.
    - Creá pasos faltantes (reemplazos tras cancelar el anterior): `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"` textual del plan.
-   - Al aceptar el plan, creá sus pasos y traspasá a medium antes de lanzar workers (Contexto).
-   - Un paso nunca se despacha. Su worker va con `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
-   - Una vez tomada una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato de un archivo compartido, modelo de datos), registrala en `intent/<feature>/decisiones/<n>-<tema>.md` desde el `assets/decision.md` de `ai-native-sdlc` antes de despachar a quienes la usan.
+   - Plan recién aceptado: traspaso a medium (Contexto).
+   - Despachá al worker, no al paso: `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
+   - Una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato compartido, modelo de datos) va en `intent/<feature>/decisiones/<n>-<tema>.md` desde `assets/decision.md` de `ai-native-sdlc`, antes de despachar a quienes la usan.
    - **Aceptar:** revisá la entrega (8.2 de las house rules).
    - Si la aceptás y el paso no tiene un gate abierto, `task-update --id <paso> --status completed --result "aceptado: <tarea hija> · <commit>"`.
    - Tras `completed`, borrá el worktree propio del worker si ya está integrado en tu rama,
      sin OK: `orca worktree rm --worktree <selector>` sin `--force`. Usá el selector dado.
    - Si falla el borrado, avisá en tu pestaña cuál quedó y por qué, y seguí.
    - Conservá tu worktree, los sin integrar y los de pruebas finales.
-   - Si no aceptás la entrega, lanzá otra hija con `--parent <paso> --task-title "arreglo paso <n>: <qué>"` para un worker nuevo, nunca un `send` al que lo construyó.
-   - Si el arreglo falla, lanzá otra hija más.
+   - Si no aceptás, primero Contexto; si permite lanzar, otro worker hijo con `--parent <paso> --task-title "arreglo paso <n>: <qué>"`, nunca un `send` al anterior.
+   - Si falla el arreglo, misma regla.
 8. **Prueba final:** con todos los pasos aceptados, la lanzás vos, en tu run: completá
    `assets/prueba-final.md` en tu scratchpad, nunca en el repo. Completá las viñetas de suites
    completas y revisión de cierre también para el intent raíz. Si el intent toca varios repos,
@@ -351,12 +351,14 @@ sin crear un supervisor.
 
 ## Contexto
 
-Al cerrar cada turno y antes de cada paso del orquestador: `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"`.
+Al cerrar cada turno y antes de lanzar cada paso: `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"`.
 Instalación suelta: `skills/handoff-clear/scripts/contexto` en el `installPath` de `handoff-clear@supervisar`
 (`claude plugin list --json` del perfil), o `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.
-- Desde 30 %, el orquestador no lanza otro paso: termina la revisión en curso y traspasa (paso 5,
-  o `handoff-clear` sin supervisor). Plan recién aceptado: traspaso a medium tras crear pasos,
-  aun debajo del 30 %. Si coincide con el umbral, un solo traspaso.
+- Desde 30 %, ningún lanzamiento (ni arreglos). Cerrá cada revisión de entrega recibida y registrá
+  su desenlace antes de traspasar. La nueva recibe acciones pendientes, nunca revisiones a medias;
+  no esperes workers activos. Traspasá (paso 5 o `handoff-clear` sin supervisor).
+- Plan recién aceptado: creá pasos y traspasá a medium aun debajo del 30 %. Si coincide el umbral,
+  un solo traspaso.
 - Todo arranque o traspaso de orquestador: `--effort high` sin pasos creados o ilegibles,
   `--effort medium` con pasos, y `--autocompact 500k`, dentro de `--command`.
 - Con índice, consultá graphify para documentos y CodeGraph para código antes de leer directo;
