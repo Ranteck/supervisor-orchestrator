@@ -111,8 +111,14 @@ Two skills complete the scheme:
 - [handoff-clear](https://github.com/Ranteck/handoff-clear) does the handoffs. It opens the new tab
   with the line "Supervisor: run `<id>`" and the session name (`sup-<repo>` or `orq-<slug>`) for
   Remote Control, closes the old one once the new one has taken the run, and measures context.
-  The supervisor proposes a handoff at 30 %. An orchestrator hands off at 40 % using the profile
-  from its registration.
+  The supervisor proposes a handoff at 30 %. An orchestrator measures context after each turn
+  and before each step, finishes the review in progress and hands off at 30 % using the registered
+  profile. After plan acceptance it creates the steps and hands off immediately to medium effort.
+  Orchestrators use high effort without steps, medium with steps, and `--autocompact 500k`.
+  The handoff commits decisions, discarded options with reasons, open findings and next steps
+  to the intent's `avance.md`; the prompt references it and the old session.
+  With indices, consult graphify for documents and CodeGraph for code; fall back to direct
+  reading if they fail or are absent. Run `scripts/grafos` after integrating a worker.
 - [ai-native-sdlc](https://github.com/Ranteck/ai-native-sdlc) defines `intent/`, the durable state
   of each project. The supervisor reads it for the summary and to classify new ideas.
 

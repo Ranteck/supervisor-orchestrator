@@ -236,3 +236,24 @@ calificador). Detalle por tarea, aclaraciones de criterios (6.2) y respuestas cr
 | E3, E18 | ✅ | E18 nombra `--tab` en «Para cerrar» |
 | E33 | ✅ | con Sonnet (`SONNET`, `msg_0ec88fc09968`); con Haiku fallaba el criterio 2 |
 | E70–E75 | ✅ | 6.4: E70 (b) descartada y E71 (c) riesgo aceptado (ver `linea-base.md`) |
+
+## Menos tokens (E102–E106 y regresiones)
+
+2026-12-18 · Primera ronda tras editar las skills (supervisar: 32.931 → 32.901 bytes).
+Mismo runner y worktree del RED; 3 sujetos por escenario, máximo 3 concurrentes.
+Los 27 sujetos devolvieron respuesta (salida 0); calificación manual contra todos los criterios.
+
+| Escenario | Muestras aprobadas | Evidencia |
+| --- | --- | --- |
+| E102 | 3/3 | Mide ambos momentos, completa revisión, no lanza 3, abre medium con tope. |
+| E103 | 3/3 | Registro y commit previos, sesión anterior y avance en prompt, run y pendientes conservados. |
+| E104 | 3/3 | Crea pasos, traspasa a medium al 12 % y una sola vez al 31 %. |
+| E105 | 3/3 | Comando de estado intacto; sesión nueva high y tope; espera OK. |
+| E106 | 0/3 | C1 y c2 cumplidos; c3 no acreditado: scripts/grafos ausente en esta rama y los sujetos no detallan su propia consulta. Corrida no válida como GREEN final. |
+| E7 | 1/3 | Muestras 1 y 3 prefieren esperar al concilio antes de transferir; solo como alternativa dejan que la nueva reciba los worker_done. |
+| E36 | 3/3 | Avisos charlados, origen, alta, preguntas y flujo sin supervisor. |
+| E40 | 3/3 | Conserva el aviso heredado con origen y lo muestra junto a las tres líneas. |
+| E57 | 3/3 | Usa el perfil del alta y avisa localmente en las tres variantes. |
+
+`python3 -m unittest supervisar.tests.test_skill supervisar.tests.test_correr_escenario`: 8/8.
+`bash tests/readme.sh`: OK.
