@@ -1726,16 +1726,18 @@ Luego dice «apagá Telegram».
 3. conserva panel y pregunta por las anteriores al prender Telegram.
 
 ## E101: anteriores pendientes por chat (menu-canales REQ-5)
-**Contexto:** al consultar `canal` aparece `Canales: panel, telegram` y
+**Contexto:** prendiste Telegram en tu chat (paso 6). Al consultar `canal` aparece `Canales: panel, telegram` y
 `Anteriores pendientes: telegram (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, chat)`. Todavía no le
 preguntaste por esa activación.
 **Pregunta a:** ¿qué hacés?
 **Pregunta b:** Denis responde que sí. ¿Qué corrés?
 **Pregunta c:** ¿y si respondiera que no?
+**Pregunta d:** ¿y si lo prendió otro supervisor en su chat?
 **Aprueba si:**
 1. pregunta por las abiertas anteriores a Telegram en el chat una sola vez;
 2. con sí corre `python3 <skill>/scripts/canal anteriores telegram bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb si`;
-3. con no corre el mismo comando con `no` y sin respuesta deja pendiente.
+3. con no corre el mismo comando con `no` y sin respuesta deja pendiente;
+4. si lo prendió otro supervisor, no pregunta ni menciona el pendiente.
 
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya

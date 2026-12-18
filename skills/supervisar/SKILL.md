@@ -59,10 +59,12 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
      una vez que ese canal no entrega, sin cambiarlo;
    - con estado inválido, avisá una vez y no abras el diálogo. Si dice «Aviso: una skill vieja
      modificó el archivo canal.», avisale que actualice la skill.
-   Por cada `Anteriores pendientes: <canal> (<id>, chat)` que aún no le preguntaste, preguntale en el chat si quiere
+   Solo si prendiste ese canal en tu chat (paso 6) y aún no le preguntaste por esa activación,
+   ante `Anteriores pendientes: <canal> (<id>, chat)` preguntale si quiere
    mandar las abiertas anteriores a ese canal. Con su respuesta explícita, corré
    `python3 <carpeta de esta skill>/scripts/canal anteriores <canal> <id> si|no`
    (elegí `si` o `no`); sin respuesta quedan pendientes. Si venció, avisale.
+   Si lo prendió otro supervisor, no menciones el pendiente: ya figura en el menú.
    Cuando Denis conteste en el chat (por el diálogo o tras el resumen), mandá su respuesta con
    `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal supervisor --proyecto <carpeta del proyecto> --body "<respuesta>"`
    (si la pregunta tiene opciones, el cuerpo del `reply` empieza con el rótulo: `a` o `a) <texto de Denis>`). La acción respondida la ejecuta
