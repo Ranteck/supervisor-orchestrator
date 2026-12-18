@@ -129,6 +129,30 @@ class CanalTests(unittest.TestCase):
         self.assertEqual(self._estado()["activos"]["bot"]["desde_ms"], 0)
         self.assertEqual(self.canal_file.read_text(), "panel\n")
 
+    def test_migracion_interrumpida_entre_archivos_se_recupera(self):
+        import canales
+        self.canal_file.parent.mkdir(parents=True)
+        for palabra in ("panel", "bot", "telegram", None):
+            with self.subTest(palabra=palabra):
+                self.canales_file.unlink(missing_ok=True)
+                self.canal_file.unlink(missing_ok=True)
+                if palabra:
+                    self.canal_file.write_text(palabra + "\n")
+                real = canales._escribir_atomico
+
+                def interrumpir(objetivo, contenido):
+                    if objetivo == self.canal_file:
+                        raise OSError(28, "lleno")
+                    real(objetivo, contenido)
+
+                with patch.object(canales, "_escribir_atomico", side_effect=interrumpir), self.assertRaises(OSError):
+                    canales.cambiar("prender", "telegram", por="menu", home=self.home)
+                guardado = canales.leer(self.home)
+                self.assertEqual(set(guardado.activos), {palabra or "panel", "telegram"})
+                recuperado = canales.cambiar("prender", "telegram", por="menu", home=self.home)
+                self.assertEqual(recuperado.activos, guardado.activos)
+                self.assertFalse(canales.leer(self.home).canal_viejo)
+
     def test_prender_y_apagar_solo_ese(self):
         self._cambio("prender", "bot")
         self._cambio("prender", "telegram")

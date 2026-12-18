@@ -918,6 +918,18 @@ base = Path(''', 1))
                 self.assertEqual(self.calls[1][1]["reply_markup"], {"inline_keyboard": []})
                 self.assertEqual(list(self.mapa["messages"]), [f"{CHAT}:2"])
 
+    def test_actualizada_con_telegram_apagado_no_publica_reemplazo(self):
+        self.escribir_estado(questions=[self.question])
+        self.proyectar()
+        canales.cambiar("apagar", "telegram", por="menu", home=self.tmp)
+        self.escribir_estado(questions=[dict(self.question, orchestrator="orq-otro")])
+        self.proyectar()
+        self.assertEqual([m for m, _ in self.calls], ["sendMessage", "editMessageText"])
+        self.assertFalse(self.mapa["messages"])
+        self.activar_telegram(desde_ms=2_000_000_000_000)
+        self.proyectar()
+        self.assertEqual([m for m, _ in self.calls], ["sendMessage", "editMessageText"])
+
     def test_reintenta_reemplazo_actualizado_tras_fallo_y_reinicio(self):
         self.escribir_estado(questions=[self.question])
         self.proyectar()
