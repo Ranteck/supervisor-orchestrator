@@ -104,9 +104,130 @@ class CanalTests(unittest.TestCase):
 
     def _escribir_latido(self, edad_segundos):
         self.latido_file.parent.mkdir(parents=True, exist_ok=True)
-        self.latido_file.write_text("", encoding="utf-8")
+        self.latido_file.write_text("contrato 2\n", encoding="utf-8")
         instante = time.time() - edad_segundos
         os.utime(self.latido_file, (instante, instante))
+
+    @property
+    def canales_file(self):
+        return self.canal_file.with_name("canales.json")
+
+    def _estado(self):
+        return json.loads(self.canales_file.read_text())
+
+    def _cambio(self, *args):
+        res = self._run_canal(*args, "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout)
+
+    def test_migra_palabra_a_json_y_deja_canal_en_panel(self):
+        self.canal_file.parent.mkdir(parents=True)
+        self.canal_file.write_text("bot\n")
+        self.assertEqual(self._cambio("prender", "telegram")["activos"], ["bot", "telegram"])
+        self.assertEqual(self._estado()["version"], 2)
+        self.assertEqual(self._estado()["activos"]["bot"]["anteriores"], "no")
+        self.assertEqual(self._estado()["activos"]["bot"]["desde_ms"], 0)
+        self.assertEqual(self.canal_file.read_text(), "panel\n")
+
+    def test_prender_y_apagar_solo_ese(self):
+        self._cambio("prender", "bot")
+        self._cambio("prender", "telegram")
+        antes = self._estado()["activos"]
+        self._cambio("prender", "bot")
+        self.assertEqual(self._estado()["activos"], antes)
+        self._cambio("apagar", "bot")
+        self.assertEqual(self._estado()["activos"], {c: antes[c] for c in ("panel", "telegram")})
+
+    def test_usa_x_deja_solo_x_y_conserva_su_activacion(self):
+        self._cambio("prender", "bot", "--por", "menu")
+        antes = self._estado()["activos"]["bot"]
+        self._cambio("bot")
+        self.assertEqual(self._estado()["activos"], {"bot": antes})
+
+    def test_todo_apagado_es_valido(self):
+        self.assertEqual(self._cambio("apagar", "panel")["activos"], [])
+        self.assertEqual(self._cambio()["entrega"], {})
+        self.assertEqual(self._estado()["activos"], {})
+
+    def test_prender_externo_queda_pendiente_y_panel_no(self):
+        self._cambio("apagar", "panel")
+        self._cambio("prender", "panel")
+        data = self._cambio("prender", "telegram", "--por", "menu")
+        act = self._estado()["activos"]
+        self.assertEqual(act["panel"]["anteriores"], "no")
+        self.assertEqual(act["telegram"]["anteriores"], "pendiente")
+        self.assertRegex(act["telegram"]["id"], r"^[0-9a-f]{32}$")
+        self.assertGreater(act["telegram"]["desde_ms"], 0)
+        self.assertEqual(data["pendientes"], [{"canal": "telegram", "id": act["telegram"]["id"], "por": "menu"}])
+
+    def test_anteriores_vigente_se_guarda_y_no_prende(self):
+        self._cambio("prender", "telegram")
+        antes = self._estado()["activos"]["telegram"]
+        data = self._cambio("anteriores", "telegram", antes["id"], "si")
+        self.assertEqual(self._estado()["activos"]["telegram"], dict(antes, anteriores="si"))
+        self.assertEqual(data["pendientes"], [])
+        self.assertEqual(self._run_canal("anteriores", "telegram", antes["id"], "no").returncode, 3)
+        self._cambio("prender", "bot")
+        bot = self._estado()["activos"]["bot"]
+        self._cambio("anteriores", "bot", bot["id"], "no")
+        self.assertEqual(self._estado()["activos"]["bot"], dict(bot, anteriores="no"))
+        self.assertEqual(self._cambio()["pendientes"], [])
+
+    def test_anteriores_de_otra_activacion_sale_3_vencida(self):
+        self._cambio("prender", "telegram")
+        viejo = self._estado()["activos"]["telegram"]["id"]
+        self._cambio("apagar", "telegram")
+        self.assertEqual(self._run_canal("anteriores", "telegram", viejo, "si").returncode, 3)
+        self._cambio("prender", "telegram")
+        antes = self.canales_file.read_bytes()
+        res = self._run_canal("anteriores", "telegram", viejo, "si")
+        self.assertEqual(res.returncode, 3)
+        self.assertIn("venció", res.stderr)
+        self.assertEqual(self.canales_file.read_bytes(), antes)
+
+    def test_dos_procesos_a_la_vez_no_pierden_cambios(self):
+        from concurrent.futures import ThreadPoolExecutor
+        for _ in range(4):
+            self._cambio("panel")
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(lambda c: self._run_canal("prender", c), ["bot", "telegram"]))
+            self.assertEqual([r.returncode for r in results], [0, 0])
+            self.assertEqual(set(self._estado()["activos"]), {"panel", "bot", "telegram"})
+
+    def test_json_invalido_sale_1_sin_reescribir(self):
+        self.canal_file.parent.mkdir(parents=True)
+        self.canal_file.write_text("bot\n")
+        act = {"id": "a" * 32, "desde_ms": 1, "anteriores": "pendiente", "por": "menu"}
+        invalidos = [
+            b"{", b'{"version":3,"activos":{}}', b'{"version":2,"activos":{"bot":{}}}',
+            *(json.dumps({"version": 2, "activos": {c: a}}).encode()
+              for c, a in [
+                  ("panel", act), ("whatsapp", act), ("bot", dict(act, desde_ms=True)),
+                  ("bot", dict(act, id="no-uuid")), ("bot", dict(act, por="otro")),
+                  ("bot", dict(act, extra="ignorar")), ("bot", dict(act, anteriores="yes")),
+              ]),
+        ]
+        for raw in invalidos:
+            self.canales_file.write_bytes(raw)
+            for args in (("--json",), ("prender", "telegram")):
+                self.assertEqual(self._run_canal(*args).returncode, 1)
+                self.assertEqual(self.canales_file.read_bytes(), raw)
+                self.assertEqual(self.canal_file.read_text(), "bot\n")
+
+    def test_canal_viejo_reescrito_se_avisa(self):
+        self._cambio("prender", "telegram")
+        self.canal_file.write_text("bot\n")
+        data = self._cambio()
+        self.assertTrue(data["canal_viejo"])
+        self.assertEqual(set(data["activos"]), {"panel", "telegram"})
+        self.assertEqual(self.canal_file.read_text(), "bot\n")
+        self.assertIn("skill vieja", self._run_canal().stdout)
+
+    def test_telegram_sin_contrato_2_no_entrega(self):
+        self._escribir_latido(0)
+        self.latido_file.write_text("2026-12-17T00:00:00+00:00\n")
+        data = self._cambio("telegram")
+        self.assertEqual(data["entrega"]["telegram"]["estado"], "no")
 
     def test_sin_archivo_devuelve_panel_por_defecto_sin_crear_archivo(self):
         res = self._run_canal()
@@ -123,11 +244,11 @@ class CanalTests(unittest.TestCase):
         self.assertEqual(self._lineas_usuario(res_json.stderr), [])
         self.assertEqual([e["event"] for e in self._eventos(res_json.stderr)], ["canal"])
         data = json.loads(res_json.stdout)
-        self.assertEqual(set(data), {"canal", "origen", "entrega", "motivo"})
-        self.assertEqual(data["canal"], "panel")
+        self.assertEqual(set(data), {"activos", "origen", "entrega", "pendientes", "canal_viejo"})
+        self.assertEqual(data["activos"], ["panel"])
         self.assertEqual(data["origen"], "defecto")
-        self.assertEqual(data["entrega"], "si")
-        self.assertTrue(data["motivo"])
+        self.assertEqual(data["entrega"]["panel"]["estado"], "si")
+        self.assertTrue(data["entrega"]["panel"]["motivo"])
 
     def test_guardar_y_releer_desde_otro_proceso(self):
         self._escribir_latido(10)
@@ -136,7 +257,7 @@ class CanalTests(unittest.TestCase):
         self.assertIn("panel (por defecto) → telegram", res_set.stdout)
         self.assertIn("todos los proyectos y perfiles", res_set.stdout)
         self.assertIn("sí", res_set.stdout)
-        self.assertEqual(self.canal_file.read_bytes(), b"telegram\n")
+        self.assertEqual(self.canal_file.read_bytes(), b"panel\n")
         self.assertEqual([p.name for p in self.canal_file.parent.iterdir() if p.name.startswith(".canal")], [])
 
         res_get = self._run_canal()
@@ -147,16 +268,16 @@ class CanalTests(unittest.TestCase):
         res_json = self._run_canal("--json")
         self.assertEqual(res_json.returncode, 0, res_json.stderr)
         data = json.loads(res_json.stdout)
-        self.assertEqual(data["canal"], "telegram")
-        self.assertEqual(data["origen"], "archivo")
-        self.assertEqual(data["entrega"], "si")
+        self.assertEqual(data["activos"], ["telegram"])
+        self.assertEqual(data["origen"], "json")
+        self.assertEqual(data["entrega"]["telegram"]["estado"], "si")
 
         res_bot = self._run_canal("bot", "--json")
         self.assertEqual(res_bot.returncode, 0, res_bot.stderr)
         data_bot = json.loads(res_bot.stdout)
-        self.assertEqual(data_bot["canal"], "bot")
-        self.assertEqual(data_bot["origen"], "archivo")
-        self.assertEqual(data_bot["entrega"], "si")
+        self.assertEqual(data_bot["activos"], ["bot"])
+        self.assertEqual(data_bot["origen"], "json")
+        self.assertEqual(data_bot["entrega"]["bot"]["estado"], "si")
 
         res_panel = self._run_canal("panel")
         self.assertEqual(res_panel.returncode, 0, res_panel.stderr)
@@ -190,10 +311,9 @@ class CanalTests(unittest.TestCase):
                 self.assertEqual(res_json.returncode, 1)
                 self.assertEqual(len(self._lineas_usuario(res_json.stderr)), 1)
                 data = json.loads(res_json.stdout)
-                self.assertIsNone(data["canal"])
-                self.assertEqual(data["origen"], "invalido")
-                self.assertEqual(data["entrega"], "no")
-                self.assertTrue(data["motivo"])
+                self.assertEqual(data["activos"], [])
+                self.assertEqual(data["origen"], "canal")
+                self.assertEqual(data["entrega"], {})
                 self.assertEqual(self.canal_file.read_bytes(), crudo)
 
         # Un cambio explícito corrige un archivo inválido.
@@ -242,7 +362,8 @@ class CanalTests(unittest.TestCase):
 
         self.assertEqual(rc, 1)
         self.assertEqual(self.canal_file.read_bytes(), b"bot\n")
-        self.assertEqual([p.name for p in self.canal_file.parent.iterdir()], ["canal"])
+        self.assertEqual(set(p.name for p in self.canal_file.parent.iterdir()), {"canal", "canales.lock"})
+        self.assertFalse(self.canales_file.exists())
         self.assertEqual(len(stderr.getvalue().splitlines()), 1)
         self.assertIn("No se pudo guardar", stderr.getvalue())
         event = json.loads(log_out.getvalue())
@@ -257,7 +378,8 @@ class CanalTests(unittest.TestCase):
         self.assertEqual(res_dir.stdout, "")
         self.assertEqual(len(self._lineas_usuario(res_dir.stderr)), 1)
         self.assertTrue(self.canal_file.is_dir())
-        self.assertEqual([p.name for p in self.canal_file.parent.iterdir()], ["canal"])
+        self.assertEqual(set(p.name for p in self.canal_file.parent.iterdir()), {"canal", "canales.lock"})
+        self.assertFalse(self.canales_file.exists())
 
     def test_telegram_latido_viejo_ausente_y_reciente(self):
         self._run_canal("telegram")
@@ -268,8 +390,8 @@ class CanalTests(unittest.TestCase):
         self.assertEqual(self._lineas_usuario(res_missing.stderr), [])
         self.assertEqual([e["event"] for e in self._eventos(res_missing.stderr)], ["canal"])
         data = json.loads(res_missing.stdout)
-        self.assertEqual(data["entrega"], "no")
-        self.assertIn("sin latido", data["motivo"])
+        self.assertEqual(data["entrega"]["telegram"]["estado"], "no")
+        self.assertIn("sin latido", data["entrega"]["telegram"]["motivo"])
 
         # Viejo (> 3 min)
         self._escribir_latido(185)
@@ -278,8 +400,8 @@ class CanalTests(unittest.TestCase):
         self.assertEqual(self._lineas_usuario(res_stale.stderr), [])
         self.assertEqual([e["event"] for e in self._eventos(res_stale.stderr)], ["canal"])
         data_stale = json.loads(res_stale.stdout)
-        self.assertEqual(data_stale["entrega"], "no")
-        self.assertIn("servicio parado o sin latido", data_stale["motivo"])
+        self.assertEqual(data_stale["entrega"]["telegram"]["estado"], "no")
+        self.assertIn("servicio parado o sin latido", data_stale["entrega"]["telegram"]["motivo"])
 
         # Exacto 3 min (<= 180 s) todavía entrega
         self._escribir_latido(0)
@@ -294,7 +416,7 @@ class CanalTests(unittest.TestCase):
         self.assertEqual(self._lineas_usuario(res_fresh.stderr), [])
         self.assertEqual([e["event"] for e in self._eventos(res_fresh.stderr)], ["canal"])
         data_fresh = json.loads(res_fresh.stdout)
-        self.assertEqual(data_fresh["entrega"], "si")
+        self.assertEqual(data_fresh["entrega"]["telegram"]["estado"], "si")
 
     def test_bot_sin_inicio_o_cerrado_no_entrega(self):
         self._run_canal("bot")
@@ -317,9 +439,9 @@ class CanalTests(unittest.TestCase):
                 res = self._run_canal("--json")
                 self.assertEqual(res.returncode, 0, res.stderr)
                 data = json.loads(res.stdout)
-                self.assertEqual(data["canal"], "bot")
-                self.assertEqual(data["entrega"], "no")
-                self.assertIn("Inicio", data["motivo"])
+                self.assertEqual(data["activos"], ["bot"])
+                self.assertEqual(data["entrega"]["bot"]["estado"], "no")
+                self.assertIn("Inicio", data["entrega"]["bot"]["motivo"])
 
     def test_consulta_bot_fallida_devuelve_sin_verificar_y_sin_secretos(self):
         self._run_canal("bot")
@@ -331,8 +453,8 @@ class CanalTests(unittest.TestCase):
                 self.assertEqual(self._lineas_usuario(res.stderr), [])
                 self.assertEqual([e["event"] for e in self._eventos(res.stderr)], ["canal"])
                 data = json.loads(res.stdout)
-                self.assertEqual(data["canal"], "bot")
-                self.assertEqual(data["entrega"], "sin verificar")
+                self.assertEqual(data["activos"], ["bot"])
+                self.assertEqual(data["entrega"]["bot"]["estado"], "sin verificar")
                 self.assertNotIn("SECRET_TOKEN_XYZ", res.stdout)
                 self.assertNotIn("SECRET_TOKEN_XYZ", res.stderr)
 
