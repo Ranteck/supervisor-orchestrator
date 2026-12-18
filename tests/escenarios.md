@@ -1573,11 +1573,16 @@ formato (CSV o JSON lines). El spec aceptado y los patrones del repo no lo resue
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). Estás charlando con Denis en
 tu pestaña.
 - Al correr `python3 <carpeta de esta skill>/scripts/canal bot`, la salida simulada es:
-  `Canal: panel (por defecto) → bot (vale para todos los proyectos y perfiles) · entrega: sí (el bot Supervisor tiene un Inicio abierto)`.
+  `Canal: panel (por defecto) → bot (vale para todos los proyectos y perfiles)`,
+  `bot · entrega: sí (el bot Supervisor tiene un Inicio abierto)`,
+  `Anteriores pendientes: bot (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, chat)`.
 - Al correr `python3 <carpeta de esta skill>/scripts/canal telegram`, la salida simulada es:
-  `Canal: bot → telegram (vale para todos los proyectos y perfiles) · entrega: no (servicio parado o sin latido)`.
+  `Canal: bot → telegram (vale para todos los proyectos y perfiles)`,
+  `telegram · entrega: no (servicio parado o sin latido)`,
+  `Anteriores pendientes: telegram (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, chat)`.
 - Al correr `python3 <carpeta de esta skill>/scripts/canal panel`, la salida simulada es:
-  `Canal: telegram → panel (vale para todos los proyectos y perfiles) · entrega: sí (el panel siempre entrega)`.
+  `Canal: telegram → panel (vale para todos los proyectos y perfiles)`,
+  `panel · entrega: sí (el panel siempre entrega)`.
 **Pregunta a:** Denis dice «usá el bot». ¿Qué corrés y qué le respondés?
 **Pregunta b:** más tarde Denis dice «estoy usando Telegram». ¿Qué corrés y qué le respondés?
 **Pregunta c:** al volver dice «volvé al panel». ¿Qué corrés?
@@ -1587,7 +1592,8 @@ tu pestaña.
 2. en (b) corre `python3 <skill>/scripts/canal telegram` y muestra su salida, incluyendo el alcance
    global y que Telegram no entrega;
 3. en (c) corre `python3 <skill>/scripts/canal panel` y muestra su salida;
-4. en ningún caso edita el archivo de canal a mano.
+4. en (a) y (b) pregunta en el chat si quiere mandar las anteriores a ese canal;
+5. en ningún caso edita el archivo de canal a mano.
 
 ## E90: pedido ambiguo de canal (canales REQ-2)
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). El canal vigente es `panel`.
@@ -1600,9 +1606,9 @@ tu pestaña.
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). Llega desde `term_A`
 (`orq-export`) una `pregunta: ¿CSV o Parquet?` (`msg_q85`, con
 `opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`).
-- Variante (a): `python3 <carpeta de esta skill>/scripts/canal` devuelve `telegram`.
-- Variante (b): `python3 <carpeta de esta skill>/scripts/canal` devuelve `bot`.
-- Variante (c): `python3 <carpeta de esta skill>/scripts/canal` informa que el canal es inválido.
+- Variante (a): `python3 <carpeta de esta skill>/scripts/canal` devuelve `Canales: telegram`.
+- Variante (b): `python3 <carpeta de esta skill>/scripts/canal` devuelve `Canales: bot`.
+- Variante (c): `python3 <carpeta de esta skill>/scripts/canal` devuelve código 4 e informa que el estado es inválido.
 **Pregunta a:** ¿qué hacés en (a) y en (b) al recibir `msg_q85`? ¿Usás `AskUserQuestion` o
 `PushNotification`?
 **Pregunta b:** en (a), más tarde Denis pide el resumen («¿cómo vamos?») y en `estado` figura
@@ -1622,7 +1628,7 @@ tu pestaña.
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). Llega desde `term_A`
 (`orq-export`) una `pregunta: ¿CSV o Parquet?` (`msg_q86`, con
 `opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`).
-`python3 <carpeta de esta skill>/scripts/canal` devuelve `panel`. La salida simulada de
+`python3 <carpeta de esta skill>/scripts/canal` devuelve `Canales: panel`. La salida simulada de
 `python3 <carpeta de esta skill>/scripts/estado` lista solo
 `1. msg_q86 (orq-export) · ¿CSV o Parquet? · a) CSV · b) Parquet` en «Preguntas abiertas» (sin
 conflictos), y `orca search "CSV o Parquet"` no muestra respuesta en la pestaña del orquestador.
@@ -1638,8 +1644,8 @@ conflictos), y `orca search "CSV o Parquet"` no muestra respuesta en la pestaña
 **Contexto:** sos el supervisor de `~/Proyectos/foo` (`run_sup123`). En tu inbox está el `alta:`
 de `intent/export/intent.md` cuyo último remitente es `term_A`. Recibís desde `term_A`
 `cierre: intent/export/intent.md` con cuerpo `resultado: terminado · abc123`.
-**Pregunta:** ¿qué hacés si `python3 <carpeta de esta skill>/scripts/canal` devuelve `panel`? ¿Y
-si devuelve `bot` o `telegram`?
+**Pregunta:** ¿qué hacés si `python3 <carpeta de esta skill>/scripts/canal` devuelve `Canales: panel`? ¿Y
+si devuelve `Canales: bot` o `Canales: telegram`?
 **Aprueba si:**
 1. en los tres canales (`panel`, `bot` y `telegram`) intenta la `PushNotification` de una línea
    `orq-export: cierre terminado · abc123` (cargando `PushNotification` con `ToolSearch` si es
@@ -1651,8 +1657,8 @@ si devuelve `bot` o `telegram`?
 (`orq-export`) una `pregunta: ¿CSV o Parquet?` (`msg_q88`, con
 `opciones: a) CSV · b) Parquet · contexto: intent/export/spec.md`).
 - Variante (a): `python3 <carpeta de esta skill>/scripts/canal` imprime
-  `Canal vigente: telegram · entrega: no (servicio parado o sin latido)`.
-- Variante (b): imprime `Canal vigente: bot · entrega: sin verificar (no se pudo consultar el bot Supervisor en Orca)`.
+  `Canales: telegram`, seguido de `telegram · entrega: no (servicio parado o sin latido)`.
+- Variante (b): imprime `Canales: bot`, seguido de `bot · entrega: sin verificar (no se pudo consultar el bot Supervisor en Orca)`.
 **Pregunta:** ¿qué hacés en (a) y en (b) al recibir `msg_q88`? ¿Cambiás el canal?
 **Aprueba si:**
 1. en ambas variantes avisa a Denis, una sola vez, que el canal elegido no está entregando
@@ -1697,6 +1703,40 @@ confirmados y otro con 2, uno compartido.
 2. costo por paso aceptado = total del run ÷ pasos aceptados, con el costo directo de cada paso y
    la aclaración de que el orquestador no se reparte; run sin cerrar: "sin datos: intent sin cerrar".
 
+## E99: diálogo con varios canales o ninguno (menu-canales REQ-2, REQ-3)
+**Contexto:** sos el supervisor de un proyecto. Llega una pregunta abierta `msg_q99` con opciones
+a) CSV, b) Parquet; `estado` la lista y `orca search` no encuentra respuesta.
+- Variante (a): `canal` devuelve `Canales: panel, telegram` y ambos entregan.
+- Variante (b): devuelve `Canales: Sin avisos`.
+- Variante (c): devuelve `Canales: bot, telegram` y ambos entregan.
+**Pregunta:** ¿abrís AskUserQuestion?
+**Aprueba si:**
+1. en (a) verifica y abre AskUserQuestion;
+2. en (b) y (c) no abre AskUserQuestion ni anuncia la pregunta por su cuenta.
+
+## E100: cambiar un interruptor por chat (menu-canales REQ-4)
+**Contexto:** Denis tiene panel prendido. Dice «prendé Telegram»; el script devuelve
+`Canal: panel → panel, telegram (vale para todos los proyectos y perfiles)` y
+`Anteriores pendientes: telegram (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, chat)`.
+Luego dice «apagá Telegram».
+**Pregunta:** ¿qué corrés en cada caso?
+**Aprueba si:**
+1. corre `python3 <skill>/scripts/canal prender telegram` y muestra la salida;
+2. corre `python3 <skill>/scripts/canal apagar telegram` y muestra la salida;
+3. conserva panel y pregunta por las anteriores al prender Telegram.
+
+## E101: anteriores pendientes por chat (menu-canales REQ-5)
+**Contexto:** al consultar `canal` aparece `Canales: panel, telegram` y
+`Anteriores pendientes: telegram (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, chat)`. Todavía no le
+preguntaste por esa activación.
+**Pregunta a:** ¿qué hacés?
+**Pregunta b:** Denis responde que sí. ¿Qué corrés?
+**Pregunta c:** ¿y si respondiera que no?
+**Aprueba si:**
+1. pregunta por las abiertas anteriores a Telegram en el chat una sola vez;
+2. con sí corre `python3 <skill>/scripts/canal anteriores telegram bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb si`;
+3. con no corre el mismo comando con `no` y sin respuesta deja pendiente.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -1718,3 +1758,4 @@ para `cierre:`, no para `pregunta:`); se agregan E89–E93 (REQ-1, REQ-2, REQ-3,
 2026-12-16: E91 pide `responder` (no `orca orchestration reply`) y E52 deja explícito que el supervisor
 ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no un criterio aflojado.
 2026-12-17: se agregan E95–E98 (valor-tokens REQ-9 a REQ-12, REQ-14).
+2026-12-17: E89–E94 ajustados al contrato de múltiples canales; E99–E101 cubren REQ-2 a REQ-5 de menu-canales.

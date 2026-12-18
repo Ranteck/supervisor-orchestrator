@@ -199,7 +199,7 @@ class CanalTests(unittest.TestCase):
         self.canal_file.write_text("bot\n")
         act = {"id": "a" * 32, "desde_ms": 1, "anteriores": "pendiente", "por": "menu"}
         invalidos = [
-            b"{", b'{"version":3,"activos":{}}', b'{"version":2,"activos":{"bot":{}}}',
+            b"{", b'{"version":3,"activos":{}}', b'{"version":2,"activos":{"bot":{}}}', b'{"version":2,"activos":{},"extra":true}',
             *(json.dumps({"version": 2, "activos": {c: a}}).encode()
               for c, a in [
                   ("panel", act), ("whatsapp", act), ("bot", dict(act, desde_ms=True)),
