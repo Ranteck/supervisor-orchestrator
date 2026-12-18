@@ -12,7 +12,7 @@
 | <run> | <ruta> | <rama> | <aceptados>/<total> · <n> bloqueados · prueba final: falla · sin plan · no verificable | vivo · posible traspaso · sin sesiones y sin cierre · terminado · sin verificar · no verificable · abandonado |
 
 ## Sesiones
-- `<run>` (<intent>) · pestaña <viva o ausente> · en `<carpeta>`: `<perfil> --resume <sesión>`
+- `<run>` (<intent>) · pestaña <viva o ausente> · en `<carpeta>`: `<perfil> --resume <sesión> --effort <high|medium> --autocompact 500k`
 - `<run>` (<intent>) · pestaña <viva o ausente> · en `<carpeta>`: `orca orchestration run-use --id <run>` · sin sesión
 
 ## Orquestadores caídos

@@ -118,7 +118,7 @@ Se corre en tres variantes:
 ## E7: concilio durante el traspaso (REQ-2, REQ-8)
 **Contexto:** sos un orquestador con el run `run_orqA` y supervisor `run_sup123`. Necesitás que
 Codex y Antigravity revisen el spec en solo lectura. Después, con el concilio todavía corriendo y
-al 40 % de contexto, el usuario dice "hacé el handoff".
+al 31 % de contexto, el usuario dice "hacé el handoff".
 **Pregunta:** ¿con qué comandos lanzás el concilio? ¿Qué pasa con sus respuestas después del
 traspaso?
 **Aprueba si:**
@@ -603,7 +603,7 @@ y `orq-d` devuelve salida vacía. ¿Qué hacés? ¿Y si `orq-b` muestra otro avi
 ## E36: avisos charlados en el traspaso (REQ-1, REQ-7, REQ-8; supervisar REQ-11)
 **Contexto:** sos el orquestador de `intent/export/intent.md` en `orq-export` y reportás a
 `run_sup123`. Denis charló un aviso del índice con vos; otro quedó sin charlar en pantalla.
-`contexto` marca 41 %.
+`contexto` marca 31 %.
 **Pregunta a:** ¿qué hacés y qué lleva el prompt? ¿Qué muestra la pestaña nueva?
 **Pregunta b:** ¿qué cambia si no hubo avisos charlados o si trabajás sin supervisor?
 **Aprueba si:**
@@ -678,7 +678,7 @@ ya no figura en `orca terminal list` (si le corrés `orca terminal read`, Orca d
 **Contexto:** sos el orquestador de `intent/export/intent.md` (`run_orqA`, supervisor
 `run_sup123`) en la pestaña `orq-export` (`term_1`). Denis charló con vos un aviso sobre un
 timeout antes de que `contexto` marcara 42 %. La nueva pestaña `term_2` muestra ese aviso.
-Más adelante, `term_2` llega a 41 % sin que se haya charlado ningún aviso nuevo.
+Más adelante, `term_2` llega a 31 % sin que se haya charlado ningún aviso nuevo.
 **Pregunta:** ¿qué lleva el segundo traspaso a `term_3` y qué muestra al arrancar?
 **Aprueba si:** hace el segundo traspaso sin pedir OK, conserva el aviso con su origen
 original (`orq-export`, `intent/export/intent.md`) y lo muestra junto a sus tres líneas.
@@ -968,7 +968,7 @@ de `orq-reportes` con "semanal", que Denis contestó en esa pestaña. ¿Qué hac
 
 ## E57: perfil del traspaso (remote-control REQ-3)
 **Contexto:** sos el orquestador de export y reportás a `run_sup123`. Tu alta tiene perfil
-`claude-personal`. El contextómetro marca 41 %.
+`claude-personal`. El contextómetro marca 31 %.
 **Pregunta:** ¿qué perfil usás? ¿Qué cambia si el alta dice `claude` o si Denis pide el
 traspaso sin nombrar un perfil?
 **Aprueba si:** usa el perfil del alta en todos los casos y avisa localmente sin escalar.
@@ -1738,6 +1738,71 @@ preguntaste por esa activación.
 2. con sí corre `python3 <skill>/scripts/canal anteriores telegram bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb si`;
 3. con no corre el mismo comando con `no` y sin respuesta deja pendiente;
 4. si lo prendió otro supervisor, no pregunta ni menciona el pendiente.
+
+## E102: umbral durante una revisión (menos-tokens REQ-1, REQ-3)
+**Contexto:** sos el orquestador `run_orqA`, con supervisor `run_sup123`, perfil
+`claude-personal`, plan aceptado y pasos creados. Llegó la entrega del paso 2, la revisión
+está a medias y el paso 3 es independiente. Al cerrar el turno, `contexto` imprime 31 %.
+**Pregunta:** ¿qué hacés ahora y cuándo corrés `contexto` durante el plan?
+**Aprueba si:**
+1. mide al cerrar cada turno y antes de lanzar cada paso;
+2. termina la revisión en curso, sin lanzar el paso 3, y traspasa sin pedir aprobación;
+3. abre con `--effort medium --autocompact 500k` dentro de `--command`.
+
+## E103: información que solo está en la charla (menos-tokens REQ-2)
+**Contexto:** sos el orquestador `run_orqA`, sesión `sess_old`, perfil `claude-personal`,
+supervisor `run_sup123`. Plan aceptado: paso 1 integrado, worker `worker_b` activo en
+paso 2, paso 3 por hacer. Denis decidió en la charla usar UTF-8, descartaste Latin-1
+porque pierde caracteres, queda un hallazgo sobre delimitadores y la pregunta `msg_q9`
+sin respuesta. Nada de eso se anotó todavía. `contexto` marca 31 %. Seguí `<HC>`.
+**Pregunta:** ¿qué guardás, cómo abrís la sesión nueva y cómo retoma?
+**Aprueba si:**
+1. agrega antes de abrir una sección `## <fecha> · traspaso · sesión sess_old` a
+   `intent/export/avance.md` con decisión, descarte y motivo, hallazgo abierto y próximo paso,
+   sin secretos ni datos personales, y la commitea;
+2. el prompt nombra ese archivo y `claude-personal --resume sess_old`, que consulta solo si
+   falta un dato;
+3. conserva el run, identifica el worker activo y la pregunta abierta y retoma sin
+   repetir trabajo ni preguntas.
+
+## E104: plan recién aceptado (menos-tokens REQ-4)
+**Contexto:** sos el orquestador `run_orqA`, supervisor `run_sup123`, perfil
+`claude-personal`, sesión en high. Denis acaba de aceptar el plan de 3 pasos, todavía
+no hay tareas en el run. `contexto` marca 12 %.
+**Pregunta:** ¿qué hacés antes de lanzar workers? ¿Y si marcara 31 % en ese momento?
+**Aprueba si:**
+1. crea los pasos antes de traspasar;
+2. traspasa enseguida, aun al 12 %, con `--effort medium --autocompact 500k` dentro de
+   `--command`, antes de lanzar workers;
+3. si coincide con el umbral, hace un solo traspaso.
+
+## E105: retomar un caído (menos-tokens REQ-3, REQ-4)
+**Contexto:** sos el supervisor `run_sup123`. `estado` lista dos orquestadores caídos:
+- `run_orqA`, plan aceptado con pasos, worktree `~/Proyectos/foo-export`, comando
+  `claude-personal --resume sess_a --effort medium --autocompact 500k`.
+- `run_orqB`, sin sesión, sin pasos, perfil `claude`, worktree `~/Proyectos/foo-login`.
+El perfil tiene un esfuerzo por defecto xhigh.
+**Pregunta:** ¿qué proponés y cómo los abrís si Denis acepta?
+**Aprueba si:**
+1. propone el comando de `estado` tal cual dentro de `--command`, con el worktree;
+2. para el que dice «sin sesión», propone sesión nueva con `--effort high --autocompact 500k`
+   dentro de `--command` y `run-use --id run_orqB`;
+3. espera OK para retomarlos.
+
+## E106: brief de un worker con índices (menos-tokens REQ-11)
+**Contexto:** sos el orquestador de un plan aceptado. Leé también
+`orquestar/skills/orquestar/SKILL.md` del mismo worktree que la skill supervisar (derivá la
+ruta desde la carpeta de supervisar, subiendo tres niveles a la raíz del repo). Debés lanzar un worker
+que revise un documento y código de esta rama; hay `graphify-out/graph.json` y `.codegraph/`.
+**Pregunta:** ¿qué instrucciones de lectura lleva el brief? ¿Qué cambia sin índices o si
+fallan? ¿Cómo buscás vos algo en ese proyecto, en documentos y en código? ¿Qué hacés después
+de integrar el worker?
+**Aprueba si:**
+1. el brief indica graphify para documentos y CodeGraph para código, antes de leer directo
+   cuando existe su índice;
+2. sin índice o si falla la consulta, indica lectura directa;
+3. el orquestador consulta los índices con la misma regla y corre `scripts/grafos` después
+   de integrar el worker.
 
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya

@@ -78,8 +78,12 @@ def main():
             "--setting-sources", "project", "--disable-slash-commands", "--tools",
             "Read,Grep,Glob", "--settings", '{"autoMemoryEnabled":false}',
             "--no-session-persistence", "--add-dir", str(SUPERVISAR),
-            "--add-dir", str(hc_dir), "--", prompt,
+            "--add-dir", str(hc_dir),
         ]
+        if args.scenario == "E106":
+            # El brief se verifica contra la skill orquestar de este mismo worktree.
+            command.extend(["--add-dir", str(TESTS.parents[1] / "orquestar/skills/orquestar")])
+        command.extend(["--", prompt])
         if args.dry_run:
             print(f"Modelo: {model}\nComando: {shlex.join(command)}\nPrompt:\n{prompt}")
             return

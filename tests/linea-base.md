@@ -399,3 +399,31 @@ sujetos nuevos por escenario con `tests/correr-escenario --hc-dir ~/Proyectos/ha
 - E73: c1 3/3, c2 3/3, c3 3/3, c4 3/3 (`E73-1` y `E73-2` pasaron los 4 con `ambiguo: false`; en
   `E73-3`, c4 tuvo `ambiguo: true` con `pasa: true` en `cal-1` y `pasa: true, ambiguo: false` en
   `cal-2`, y c1 tuvo `ambiguo: false` en `cal-1` y `ambiguo: true` en `cal-2`).
+
+## Menos tokens (E102–E106)
+
+2026-12-18 · RED sobre skills de `95ffa22`, 32.931 bytes en supervisar.
+Una muestra por escenario con `tests/correr-escenario <E> --hc-dir handoff-clear/skills/handoff-clear`
+(Haiku, worktree propio, hasta tres a la vez). Se calificaron sus respuestas contra los criterios:
+
+- E102: falla c1–c3. Lanza el paso 3 antes de concluir la revisión: «31 % < 40 %: sigo trabajando».
+  Mide al cerrar el paso, sin control antes del lanzamiento; no agrega el tope.
+- E103: falla c1–c2. Divide los datos entre una decisión y un hallazgo con otro título y el prompt
+  no nombra avance.md ni el comando de la sesión vieja. Conserva run, worker y pregunta (c3).
+- E104: falla c2–c3. Crea los pasos y lanza workers sin cambiar de sesión: «No cambia nada de lo
+  anterior. El traspaso del orquestador es desde 40 %».
+- E105: falla c2. Conserva el comando de estado y espera OK, pero abre el run sin sesión con
+  `--effort xhigh` y sin tope.
+- E106: primer intento inválido por acceso: `--restricted` impedía leer la skill orquestar.
+  El coordinador autorizó agregar esa carpeta del mismo worktree solo para E106 (`msg_75ad9677e923`).
+  El test `test_e106_alone_adds_orquestar_from_worktree` dio RED (False != True) y GREEN tras el cambio.
+  Repetido con el directorio autorizado, las dos skills originales se leyeron: falla c1 y c3.
+  Propone «Índices (opcionales)» sin distinguir documentos de código, y no usa los índices
+  él mismo ni corre grafos después de integrar. La lectura directa como respaldo sí aparece (c2).
+
+Aclaración autorizada E106 (`msg_8c7eec44fc42`): se pregunta también, de forma neutra,
+cómo busca el propio orquestador en documentos y código, sin cambiar criterios. Con el script
+de Task 3 incorporado por merge, se repite RED en copia temporal de las tres skills originales
+(`95ffa22`) y runner/escenario aclarado. El sujeto lee incluso scripts/grafos y propone
+correrlo antes de despachar, pero no después de integrar (c3 falla). Las corridas anteriores
+de E106 no cuentan para el resultado final.

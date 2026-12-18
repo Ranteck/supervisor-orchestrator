@@ -40,6 +40,15 @@ class CorrerEscenarioTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Modelo: sonnet\n", result.stdout)
 
+    def test_e106_alone_adds_orquestar_from_worktree(self):
+        directory = RUNNER.parents[2] / "orquestar/skills/orquestar"
+        for scenario in ("E106", "E4"):
+            with self.subTest(scenario=scenario):
+                result = self.dry_run(scenario)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                command = result.stdout.split("\nPrompt:\n", 1)[0]
+                self.assertEqual(f"--add-dir {directory}" in command, scenario == "E106")
+
     def test_e9_excludes_inline_criterion(self):
         result = self.dry_run("E9")
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -4,6 +4,7 @@ description: Usar SIEMPRE al arrancar o retomar como orquestador de un intent ("
 ---
 
 # Supervisar
+Tras un resumen automático, volvé a cargar `supervisar` antes de seguir.
 
 Cada proyecto (un repo con todos sus worktrees) tiene a lo sumo un supervisor, que coordina sus
 orquestadores por Orca. Su estado vive en
@@ -82,8 +83,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    elija cuál vale, verificá en `estado` que siga abierto y mandá
    `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal supervisor --proyecto <carpeta del proyecto> --body 'definitiva: <elección>'`
    (con su rótulo si eligió una opción; escapá las comillas simples como en `send`); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
-   Si `estado` lista un caído (releelo si llega `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<perfil> --resume <sesión>"`
-   (o `orca orchestration run-use --id <run>` en una sesión nueva si dice «sin sesión»). Esperá el OK explícito de Denis para retomarlo.
+   Si `estado` lista un caído (releelo ante `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<comando de estado>"` sin rearmar el comando.
+   Si dice «sin sesión», proponé una nueva con el perfil del alta, `run-use --id <run>` en el prompt, esfuerzo y tope de Contexto. Esperá OK explícito.
    Si llega `vigía: orquestador quieto`, mostrale al usuario el run y el resultado del despertar
    (leído, `retenido: <motivo>` o sin efecto); con `retenido: borrador`, decile que esa pestaña tiene
    texto sin enviar.
@@ -129,8 +130,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    reusalo; si tiene sesión viva o la rama existe sin worktree, avisá y frená; si no existe,
    `orca worktree create --name <slug> --branch feat/<slug> --base-branch <rama principal>`; y
    verificá que la rama del destino sea exactamente `feat/<slug>`). Después usá `handoff-clear` con
-   carpeta `branch:feat/<slug>`, nombre de sesión `orq-<slug>`, el perfil aprobado, que esta
-   pestaña sigue abierta y la línea "Supervisor: run `<id>`; cargá `supervisar`" (sin tu run).
+   carpeta `branch:feat/<slug>`, nombre `orq-<slug>`, perfil aprobado, esfuerzo y tope de Contexto,
+   pestaña actual abierta y "Supervisor: run `<id>`; cargá `supervisar`" (sin tu run).
 6. **Canal:** si Denis dice «usá X» (p. ej. «volvé al panel», «estoy usando Telegram»), corré
    `python3 <carpeta de esta skill>/scripts/canal <canal>` para dejar solo ese canal
    (`panel`, `bot` —el bot Supervisor de Orca— o `telegram`). Para «prendé/apagá X»,
@@ -216,17 +217,17 @@ sin crear un supervisor.
    `pregunta:` nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`)
    y después preguntá en tu pestaña.
 5. **Traspaso:**
-   - Por contexto o a pedido, avisá en tu pestaña y seguí `handoff-clear`: abrí con
-     `orca terminal create --command 'claude-personal -n orq-<slug> --effort <nivel> -- "$(cat <archivo>)"'`
-     si el alta dice `claude-personal`, o con `claude` si dice `claude`. Usá el esfuerzo de tu
-     rol y avisá sin preguntar por el lanzamiento ni por el perfil. En la mudanza, agregá el
-     selector del paso 3. `CLAUDE_CONFIG_DIR` solo sirve para el alta de la sesión.
-   - En la pestaña vieja, repetí `orca terminal wait --terminal <nueva> --for tui-idle` y
-     `orca orchestration run-current`, con el límite de `handoff-clear`. Si `run-current` da
-     `none`, corré `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab` como última
-     acción, sin pedir OK. Si al vencer el plazo sigue dando el run, dejá abierta la vieja y avisá.
+   - Por contexto o a pedido, avisá en tu pestaña y seguí `handoff-clear` (registro previo y prompt):
+     `orca terminal create --command '<perfil del alta> -n orq-<slug> --effort <nivel> --autocompact 500k -- "$(cat <archivo>)"'`.
+     Nivel según Contexto. Sin preguntar por lanzamiento ni perfil; en mudanza, selector del paso 3.
+   - En la vieja, repetí `orca terminal wait --terminal <nueva> --for tui-idle` y
+     `orca orchestration run-current` hasta `none` o el plazo de `handoff-clear`. Solo con `none`,
+     cerrá sin OK como última acción: `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`;
+     si vence con el run, dejala abierta y avisá.
    - El prompt lleva `run-use --id <tu run>`, "Supervisor: run `<id>`; cargá `supervisar`" y los ids de preguntas sin respuesta.
-   - Si hubo avisos charlados, incluí solo esos (sin leer el archivo del mod), en texto propio, sin `✦` ni secretos y con su pestaña (su título, `orq-<slug>`, no el handle) e intent de origen (los heredados conservan el suyo), completos aunque acortes el resto, para que la nueva los muestre con su origen junto a sus tres líneas (si no hubo, nada).
+   - Prompt: solo avisos charlados, completos en texto propio, sin leer el mod, sin `✦` ni secretos,
+     con título de pestaña `orq-<slug>` e intent de origen (también heredados). La nueva los muestra
+     con su origen junto a sus tres líneas; si no hubo, nada.
    - Al retomar el run, la nueva manda el alta al supervisor y renombra su pestaña (pasos 2 y 3).
 6. **Al terminar o abandonar el intent:**
    - El `cierre` `terminado` va solo si la última prueba final aprobó (paso 8) y su registro ya está commiteado.
@@ -274,27 +275,27 @@ sin crear un supervisor.
      `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`. Si no podés, avisá.
    - Si dio `run_not_found`, no cierres la pestaña y mostrale al usuario el resultado del cierre (terminado con su commit o abandonado con su motivo) y que el envío falló.
 7. **Pasos del plan:**
-   - Aplicá este paso solo con supervisor y `plan.md` aceptado. Antes de la aceptación, no crees pasos.
-   - Cada `### Tarea <n>` o `### Task <n>` es un paso. Si no hay, cada ítem de "Orden de trabajo" es un paso.
-   - Si el plan no tiene pasos, mandá una `pregunta:` antes de lanzar workers.
-   - Compará los pasos sin cancelar de `orca orchestration task-list --run <tu run> --full --json` con el plan, también al retomar.
-   - Antes de cancelar los que sobran o cambiaron de título o `--spec`, corré siempre `orca orchestration worker-list --run <tu run>` y `orca orchestration gate-list --run <tu run>`, aunque parezca obvio.
-   - Si alguno tiene un worker sin `released` (incluidas sus hijas) o un gate sin resolver (uno ya resuelto no frena), mandá `pregunta:` y esperá el OK antes de cancelarlo.
-   - Mientras esperás ese OK, no aceptes su entrega ni la de sus hijas, ni cierres el intent.
+   - Solo con supervisor y `plan.md` aceptado; antes, no crees pasos.
+   - Un paso por `### Tarea <n>` o `### Task <n>`; si no hay, por ítem de "Orden de trabajo".
+   - Sin pasos en el plan, mandá `pregunta:` antes de lanzar workers.
+   - Compará los pasos no cancelados (`orca orchestration task-list --run <tu run> --full --json`) con el plan, también al retomar.
+   - Antes de cancelar pasos sobrantes o de título o `--spec` cambiado, corré siempre `orca orchestration worker-list --run <tu run>` y `orca orchestration gate-list --run <tu run>`.
+   - Con worker sin `released` (incluidas hijas) o gate sin resolver, mandá `pregunta:` y esperá OK antes de cancelar.
+   - Hasta ese OK, no aceptes entregas del paso o sus hijas ni cierres el intent.
    - Con el OK, primero pará cada uno de esos workers con `orca orchestration worker-stop --dispatch <id>` y después cancelá el paso.
    - Cancelá con `task-update --id <paso> --status failed --result "cancelado"`.
-   - Creá los pasos que falten (los reemplazos, recién después de cancelar el paso anterior) con `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"`, copiando el texto del plan sin cambios.
-   - Un paso nunca se despacha. Su worker va con `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
-   - Una vez tomada una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato de un archivo compartido, modelo de datos), registrala en `intent/<feature>/decisiones/<n>-<tema>.md` desde el `assets/decision.md` de `ai-native-sdlc` antes de despachar a quienes la usan.
-   - **Aceptar:** que el worker termine no alcanza. Revisá su entrega (8.2 de las house rules).
+   - Creá pasos faltantes (reemplazos tras cancelar el anterior): `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"` textual del plan.
+   - Plan recién aceptado: traspaso a medium (Contexto).
+   - Despachá al worker, no al paso: `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
+   - Una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato compartido, modelo de datos) va en `intent/<feature>/decisiones/<n>-<tema>.md` desde `assets/decision.md` de `ai-native-sdlc`, antes de despachar a quienes la usan.
+   - **Aceptar:** revisá la entrega (8.2 de las house rules).
    - Si la aceptás y el paso no tiene un gate abierto, `task-update --id <paso> --status completed --result "aceptado: <tarea hija> · <commit>"`.
-   - Después de marcar el paso como `completed`, si su worker usó un worktree propio ya integrado
-     en tu rama, borralo ahí mismo sin pedir OK con `orca worktree rm --worktree <selector>`
-     sin `--force`. Usá el selector dado, también si es el nombre del worktree.
+   - Tras `completed`, borrá el worktree propio del worker si ya está integrado en tu rama,
+     sin OK: `orca worktree rm --worktree <selector>` sin `--force`. Usá el selector dado.
    - Si falla el borrado, avisá en tu pestaña cuál quedó y por qué, y seguí.
    - Conservá tu worktree, los sin integrar y los de pruebas finales.
-   - Si no aceptás la entrega, lanzá otra hija con `--parent <paso> --task-title "arreglo paso <n>: <qué>"` para un worker nuevo, nunca un `send` al que lo construyó.
-   - Si el arreglo falla, lanzá otra hija más.
+   - Si no aceptás, primero Contexto; si permite lanzar, otro worker hijo con `--parent <paso> --task-title "arreglo paso <n>: <qué>"`, nunca un `send` al anterior.
+   - Si falla el arreglo, misma regla.
 8. **Prueba final:** con todos los pasos aceptados, la lanzás vos, en tu run: completá
    `assets/prueba-final.md` en tu scratchpad, nunca en el repo. Completá las viñetas de suites
    completas y revisión de cierre también para el intent raíz. Si el intent toca varios repos,
@@ -350,7 +351,18 @@ sin crear un supervisor.
 
 ## Contexto
 
-Al terminar cada mensaje (supervisor) o cada tarea (orquestador), corré `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"` (si no existe porque instalaste `supervisar` sin el plugin, usá `skills/handoff-clear/scripts/contexto` dentro del `installPath` de `handoff-clear@supervisar` según `claude plugin list --json` en este perfil, o `python3 ~/.claude/skills/handoff-clear/scripts/contexto` con symlinks). Desde 40 %, el orquestador hace el traspaso con supervisor según el paso 5; sin supervisor, sigue el flujo de `handoff-clear`. Desde 30 %, el supervisor propone
-el traspaso con `handoff-clear`, pasa nombre de sesión `sup-<repo>`, su run como la orquestación
-en curso (`run-use --id <tu run>` en el prompt) y "Sos el supervisor; cargá `supervisar`" en vez
-de la línea "Supervisor: run".
+Al cerrar cada turno y antes de lanzar cada paso: `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"`.
+Instalación suelta: `skills/handoff-clear/scripts/contexto` en el `installPath` de `handoff-clear@supervisar`
+(`claude plugin list --json` del perfil), o `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.
+- Desde 30 %, ningún lanzamiento (ni arreglos). Cerrá cada revisión de entrega recibida y registrá
+  su desenlace antes de traspasar. La nueva recibe acciones pendientes, nunca revisiones a medias;
+  no esperes workers activos. Traspasá (paso 5 o `handoff-clear` sin supervisor).
+- Plan recién aceptado: creá pasos y traspasá a medium aun debajo del 30 %. Si coincide el umbral,
+  un solo traspaso.
+- Todo arranque o traspaso de orquestador: `--effort high` sin pasos creados o ilegibles,
+  `--effort medium` con pasos, y `--autocompact 500k`, dentro de `--command`.
+- Con índice, consultá graphify para documentos y CodeGraph para código antes de leer directo;
+  si falla o falta, leé directo. Indicá esto en cada brief. Tras integrar un worker,
+  corré `python3 <carpeta de esta skill>/scripts/grafos`.
+- Desde 30 %, el supervisor propone `handoff-clear`, nombre `sup-<repo>`, `run-use --id <tu run>`
+  y "Sos el supervisor; cargá `supervisar`" en vez de "Supervisor: run".
