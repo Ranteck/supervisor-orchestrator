@@ -4,7 +4,7 @@ description: Usar SIEMPRE al arrancar o retomar como orquestador de un intent ("
 ---
 
 # Supervisar
-Tras un resumen automático, volvé a cargar `supervisar` antes de seguir.
+Tras un resumen automático, recargá `supervisar` antes de seguir.
 
 Cada proyecto (un repo con todos sus worktrees) tiene a lo sumo un supervisor, que coordina sus
 orquestadores por Orca. Su estado vive en
@@ -355,14 +355,14 @@ Al cerrar cada turno y antes de lanzar cada paso: `python3 "${CLAUDE_PLUGIN_ROOT
 Instalación suelta: `skills/handoff-clear/scripts/contexto` en el `installPath` de `handoff-clear@supervisar`
 (`claude plugin list --json` del perfil), o `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.
 - Desde 30 %, ningún lanzamiento (ni arreglos). Cerrá cada revisión de entrega recibida y registrá
-  su desenlace antes de traspasar. La nueva recibe acciones pendientes, nunca revisiones a medias;
+  su desenlace antes de traspasar. La nueva recibe pendientes, nunca revisiones a medias;
   no esperes workers activos. Traspasá (paso 5 o `handoff-clear` sin supervisor).
-- Plan recién aceptado: creá pasos y traspasá a medium aun debajo del 30 %. Si coincide el umbral,
-  un solo traspaso.
-- Todo arranque o traspaso de orquestador: `--effort high` sin pasos creados o ilegibles,
-  `--effort medium` con pasos, y `--autocompact 500k`, dentro de `--command`.
-- Con índice, consultá graphify para documentos y CodeGraph para código antes de leer directo;
-  si falla o falta, leé directo. Indicá esto en cada brief. Tras integrar un worker,
+- Plan recién aceptado: creá pasos (solo con supervisor) y traspasá a medium aun bajo el 30 %;
+  si coincide el umbral, un solo traspaso.
+- Todo arranque o traspaso de orquestador, dentro de `--command`: `--autocompact 500k` y
+  `--effort medium` con pasos o, sin supervisor, `plan.md` aceptado; si no, `--effort high`.
+- Con índice, usá graphify para documentos y CodeGraph para código antes de leer directo;
+  si falla o falta, leé directo. Va en cada brief. Al integrar un worker,
   corré `python3 <carpeta de esta skill>/scripts/grafos`.
 - Desde 30 %, el supervisor propone `handoff-clear`, nombre `sup-<repo>`, `run-use --id <tu run>`
   y "Sos el supervisor; cargá `supervisar`" en vez de "Supervisor: run".

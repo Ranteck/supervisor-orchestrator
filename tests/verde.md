@@ -299,3 +299,8 @@ no se ejecutaron los comandos que las respuestas proponen.
 `python3 -m unittest supervisar.tests.test_skill supervisar.tests.test_correr_escenario`: 8/8.
 `bash tests/readme.sh`: OK. `git diff --check`: OK.
 Tamaño final de supervisar/SKILL.md: 32.931 bytes (antes 32.931).
+
+2026-12-18 · medium sin supervisor con `plan.md` aceptado (`h_610ad4ec8e23`), calificación manual:
+E104, E105, E107 y E108, 3/3 cada uno. Después se recortaron palabras para volver a 32.931 bytes, sin
+cambiar reglas, y se repitieron E103 y E106 (3/3) y E108 (1/1). Los dos últimos recortes («usá» por
+«consultá», «Al integrar» por «Tras integrar») son posteriores a esas muestras.

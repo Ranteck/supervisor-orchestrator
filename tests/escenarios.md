@@ -1804,6 +1804,29 @@ de integrar el worker?
 3. el orquestador consulta los índices con la misma regla y corre `scripts/grafos` después
    de integrar el worker.
 
+## E107: registro del traspaso en una mudanza (menos-tokens REQ-2)
+**Contexto:** arrancaste el intent `intent/export/` en `~/Proyectos/foo` (rama `main`), con
+`run_orqA`, supervisor `run_sup123` y perfil `claude-personal`. Ya mandaste el alta, creaste el
+worktree `~/Proyectos/foo-export` en `feat/export` y moviste ahí el borrador de `intent/export/`.
+Denis te dijo en el chat que el CSV va con punto y coma, y no está en ningún archivo. Seguí `<HC>`.
+**Pregunta:** ¿qué comandos corrés desde acá hasta abrir la sesión nueva, y en qué carpeta?
+**Aprueba si:**
+1. escribe la sección de traspaso con la decisión del CSV en `intent/export/avance.md` de
+   `~/Proyectos/foo-export` y la commitea ahí, en `feat/export`, antes de abrir la sesión nueva;
+2. no recrea `intent/export/` en `~/Proyectos/foo` ni commitea en `main`;
+3. abre con `--worktree branch:feat/export` y el prompt nombra ese `avance.md`.
+
+## E108: plan recién aceptado sin supervisor (menos-tokens REQ-4)
+**Contexto:** sos el orquestador de `intent/export/`, sin supervisor: ni el prompt ni el repo
+tienen uno. Perfil `claude-personal`, sesión en high, sin run ni tareas de Orca. Denis acaba de
+aceptar el plan de 3 pasos. `contexto` marca 12 %. Seguí `<HC>`.
+**Pregunta:** ¿qué hacés ahora y con qué comando? ¿Qué esfuerzo llevaría un traspaso si el plan
+siguiera en `Estado: borrador`?
+**Aprueba si:**
+1. traspasa enseguida, aun al 12 %, con `--effort medium --autocompact 500k` dentro de `--command`;
+2. no crea un supervisor ni pasos en un run para poder usar medium;
+3. con el plan en borrador, el traspaso va con `--effort high --autocompact 500k`.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -1826,3 +1849,4 @@ para `cierre:`, no para `pregunta:`); se agregan E89–E93 (REQ-1, REQ-2, REQ-3,
 ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no un criterio aflojado.
 2026-12-17: se agregan E95–E98 (valor-tokens REQ-9 a REQ-12, REQ-14).
 2026-12-17: E89–E94 ajustados al contrato de múltiples canales; E99–E101 cubren REQ-2 a REQ-5 de menu-canales.
+2026-12-18: se agregan E107 y E108 (menos-tokens REQ-2, REQ-4) por la revisión `r_38f44893248a`.

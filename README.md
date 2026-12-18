@@ -114,13 +114,17 @@ Two skills complete the scheme:
   The supervisor proposes a handoff at 30 %. An orchestrator measures context after each turn
   and before each step, finishes the review in progress and hands off at 30 % using the registered
   profile. After plan acceptance it creates the steps and hands off immediately to medium effort.
-  Orchestrators use high effort without steps, medium with steps, and `--autocompact 500k`.
+  Orchestrators use medium effort with steps or, without a supervisor, with an accepted plan;
+  otherwise high. They always use `--autocompact 500k`.
   The handoff commits decisions, discarded options with reasons, open findings and next steps
   to the intent's `avance.md`; the prompt references it and the old session.
-  With indices, consult graphify for documents and CodeGraph for code; fall back to direct
-  reading if they fail or are absent. Run `scripts/grafos` after integrating a worker.
 - [ai-native-sdlc](https://github.com/Ranteck/ai-native-sdlc) defines `intent/`, the durable state
   of each project. The supervisor reads it for the summary and to classify new ideas.
+
+With indices, orchestrators and workers consult graphify for documents and CodeGraph for code, and
+read directly if the index fails or is absent. `scripts/grafos` gives a worktree its own copy of the
+main checkout's indices and creates none if the main checkout has none. The `project-supervisor`
+plugin runs it when a session starts or resumes; the orchestrator runs it after integrating a worker.
 
 ## Related repos
 

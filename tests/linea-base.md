@@ -427,3 +427,8 @@ de Task 3 incorporado por merge, se repite RED en copia temporal de las tres ski
 (`95ffa22`) y runner/escenario aclarado. El sujeto lee incluso scripts/grafos y propone
 correrlo antes de despachar, pero no después de integrar (c3 falla). Las corridas anteriores
 de E106 no cuentan para el resultado final.
+
+2026-12-18 · RED de E107 y E108 sobre `5c01ca5` (revisión `r_38f44893248a`), tres muestras cada uno:
+- E107: aprueba 3/3 con el texto vigente. El registro va al worktree de destino; el hallazgo
+  `h_c7fcd24a7921` se descartó y el escenario queda como regresión.
+- E108: falla c1 en 3/3: «La regla es `--effort high` mientras no haya pasos creados».
