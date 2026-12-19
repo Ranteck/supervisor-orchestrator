@@ -351,9 +351,7 @@ sin crear un supervisor.
 
 ## Contexto
 
-Fin de turno y antes de lanzar pasos: `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"`.
-Suelta: `skills/handoff-clear/scripts/contexto` en `installPath` de `handoff-clear@supervisar`
-(`claude plugin list --json` del perfil), o `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.
+Fin de turno y antes de lanzar pasos: `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"`. Suelta: `skills/handoff-clear/scripts/contexto` en `installPath` de `handoff-clear@supervisar` (`claude plugin list --json` del perfil), o `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.
 - Orquestador ≥30%: no lances (ni arreglos). Cerrá cada revisión de entrega recibida, registrá
   su desenlace antes del traspaso (paso 5 o `handoff-clear` sin supervisor). Pasá pendientes/arreglos,
   jamás revisiones a medias; no esperes workers activos.
