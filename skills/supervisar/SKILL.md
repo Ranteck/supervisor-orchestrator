@@ -351,17 +351,9 @@ sin crear un supervisor.
 
 ## Contexto
 
-Fin de turno y antes de lanzar pasos: `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"`. Suelta: `skills/handoff-clear/scripts/contexto` en `installPath` de `handoff-clear@supervisar` (`claude plugin list --json` del perfil), o `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.
-- Orquestador ≥30%: no lances (ni arreglos). Cerrá cada revisión de entrega recibida, registrá
-  su desenlace antes del traspaso (paso 5 o `handoff-clear` sin supervisor). Pasá pendientes/arreglos,
-  jamás revisiones a medias; no esperes workers activos.
-- Plan recién aceptado: creá pasos (solo con supervisor), traspaso a medium aun bajo 30 %;
-  si coincide, una vez.
-- Orquestador al abrir/traspasar, en `--command`: `--autocompact 500k` y `--effort medium`
-  con pasos o, sin supervisor, `plan.md` aceptado; si no, `--effort high`.
-- Cada brief, Lectura obliga al worker: `python3 <ruta absoluta de scripts/grafos>` en su carpeta
-  y esperar su fin antes de consultar: graphify documentos, CodeGraph código;
-  sin índice, `fallo`/`falta_comando` o consulta fallida: lectura directa. Orquestador: igual
-  al arrancar, `grafos` tras integrar workers.
-- Supervisor desde 30 %: propone `handoff-clear`, `sup-<repo>`, `run-use --id <tu run>`
-  y "Sos el supervisor; cargá `supervisar`" en vez de "Supervisor: run".
+Fin de turno y antes de lanzar pasos: `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"`. Suelta: `skills/handoff-clear/scripts/contexto` en `installPath` de `handoff-clear@supervisar` (`claude plugin list --json` del perfil) o `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.
+- Orquestador ≥30%: no lances ni arreglos. Cerrá revisiones recibidas y registrá desenlaces; traspasá (paso 5 o `handoff-clear` sin supervisor) pendientes/arreglos, jamás revisiones a medias; no esperes workers activos.
+- Plan recién aceptado: creá pasos solo con supervisor; traspaso medium aun <30%; si coincide, una vez.
+- Orquestador, abrir/traspasar, `--command`: `--autocompact 500k`, `--effort medium` con pasos o sin supervisor con `plan.md` aceptado; si no, `--effort high`.
+- Lectura (ambos): el brief manda al worker `python3 <ruta absoluta de scripts/grafos>` en la carpeta del worker; esperar fin. Docs: `graphify query "<pregunta>"`; código: `codegraph explore "<pregunta o símbolos>"`. Solo sin índice, `fallo`/`falta_comando` o consulta fallida: lectura directa. Orquestador: `grafos` al arrancar y siempre tras integrar (aun sin cambios).
+- Supervisor ≥30%: propone `handoff-clear`, `sup-<repo>`, `run-use --id <tu run>` y "Sos el supervisor; cargá `supervisar`" en vez de "Supervisor: run".

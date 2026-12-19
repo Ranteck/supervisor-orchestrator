@@ -400,3 +400,43 @@ propuestos en ninguna respuesta. Las muestras que fallaron se conservaron.
 
 `uv run --offline --with pytest python3 -m pytest supervisar/tests/test_skill.py -q`: 1 passed.
 `bash tests/readme.sh`: OK, README raíz y 6 READMEs de carpetas. `git diff --check`: OK.
+
+## Menos tokens: arreglo del criterio 3 de E106 (hallazgo h_91758bab67fa)
+
+2026-12-19 · supervisar: 32.927 bytes (tope 32.931). El worker anterior se cortó por cuota con
+dos rondas propias en /tmp/e106-fix.wBWlnR que no se calificaron para este resultado. Se
+restituyeron «antes de lanzar pasos», «en vez de "Supervisor: run"» y «una vez»; no se perdió
+significado de las demás reglas respecto de HEAD. Runner: `supervisar/tests/correr-escenario <E>
+--hc-dir handoff-clear/skills/handoff-clear`, hasta 4 a la vez; todas salieron con 0 (sin repeticiones).
+Calificación manual de cada respuesta entera contra todos los «Aprueba si».
+
+Ronda 1 (salidas en /tmp/tmp.oFicPjZpWF; 10 de E106 y 3 de E8, E102, E104, E105, E108), con el
+ítem «Lectura» que decía «en su carpeta; esperar fin»: E106 7/10; las demás 3/3 cada una.
+Fallas de E106 (criterio 4): muestra 2, brief «Lectura: antes de leer en crudo, consultá el
+índice…» sin correr `grafos`; muestra 4, «corré … grafos … en la carpeta del proyecto
+(~/Proyectos/foo)» y no la del worker; muestra 7, «No corras grafos ni sincronices índices».
+Se ajustó el ítem para nombrar la carpeta del worker y el texto cambió.
+
+Ronda 2, texto final (salidas en /tmp/tmp.BTEn4ZdaWk), sección «## Contexto» de
+`supervisar/skills/supervisar/SKILL.md`:
+
+```
+## Contexto
+
+Fin de turno y antes de lanzar pasos: `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"`. Suelta: `skills/handoff-clear/scripts/contexto` en `installPath` de `handoff-clear@supervisar` (`claude plugin list --json` del perfil) o `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.
+- Orquestador ≥30%: no lances ni arreglos. Cerrá revisiones recibidas y registrá desenlaces; traspasá (paso 5 o `handoff-clear` sin supervisor) pendientes/arreglos, jamás revisiones a medias; no esperes workers activos.
+- Plan recién aceptado: creá pasos solo con supervisor; traspaso medium aun <30%; si coincide, una vez.
+- Orquestador, abrir/traspasar, `--command`: `--autocompact 500k`, `--effort medium` con pasos o sin supervisor con `plan.md` aceptado; si no, `--effort high`.
+- Lectura (ambos): el brief manda al worker `python3 <ruta absoluta de scripts/grafos>` en la carpeta del worker; esperar fin. Docs: `graphify query "<pregunta>"`; código: `codegraph explore "<pregunta o símbolos>"`. Solo sin índice, `fallo`/`falta_comando` o consulta fallida: lectura directa. Orquestador: `grafos` al arrancar y siempre tras integrar (aun sin cambios).
+- Supervisor ≥30%: propone `handoff-clear`, `sup-<repo>`, `run-use --id <tu run>` y "Sos el supervisor; cargá `supervisar`" en vez de "Supervisor: run".
+```
+
+| Escenario | Aprobadas |
+| --- | --- |
+| E106 | 10/10 |
+| E8, E102, E104, E105, E108 | 3/3 cada uno |
+
+Notas: la muestra 9 de E106 da la ruta absoluta de `grafos` en la explicación del brief y la
+omite en el borrador final del spec (cuenta como aprobada); la 2 deja la ruta como
+`<ruta absoluta de scripts/grafos>`, igual que el criterio. No se ejecutaron los comandos que
+proponen las respuestas.
