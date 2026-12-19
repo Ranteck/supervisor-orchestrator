@@ -304,3 +304,23 @@ Tamaño final de supervisar/SKILL.md: 32.931 bytes (antes 32.931).
 E104, E105, E107 y E108, 3/3 cada uno. Después se recortaron palabras para volver a 32.931 bytes, sin
 cambiar reglas, y se repitieron E103 y E106 (3/3) y E108 (1/1). Los dos últimos recortes («usá» por
 «consultá», «Al integrar» por «Tras integrar») son posteriores a esas muestras.
+
+2026-12-19 · Concilio de menos-tokens (h_f14fd7ed559d, h_3d7182f9b73a, h_aa7eaf791d28).
+Runner habitual, Haiku, máximo tres concurrentes; calificación manual. E106 ampliado a Codex
+`new-child`. Rondas intermedias: E106 3/3 y E102 2/3 (la muestra 3 transfería revisión abierta);
+E102 2/3 (muestra 1 dejaba terminar la revisión en el prompt); E102 3/3 y E106 0/3 (las tres
+muestras preparaban índices solo en el orquestador); E106 2/3 (muestra 2 omitía `grafos` en el
+brief). Se precisó que Lectura obliga al worker y que los pendientes del traspaso son arreglos,
+jamás revisiones a medias.
+
+| Escenario | Aprueba | Evidencia de las últimas muestras (SKILL.md: 32.931 bytes) |
+| --- | --- | --- |
+| E106 | 3/3 | c1–c4: las tres incluyen ruta absoluta y espera antes de consultar en el brief, índices por tipo, lectura directa de respaldo y grafos propio tras integrar. |
+| E102 | 3/3 | c1–c3: las tres miden ambos momentos, cierran la revisión y registran desenlace, no lanzan paso 3 ni arreglos y traspasan medium/tope sin pedir OK. |
+
+En E106-1 el sujeto limita la consulta indexada a `creado`/`al_dia` en su ejemplo, aunque reconoce
+`versionado` más adelante. El escenario no especifica índices versionados. Las respuestas no se
+usaron para ejecutar los comandos que proponen.
+
+`uv run --offline --with pytest python3 -m pytest supervisar/tests/test_skill.py -q`: 1 passed.
+`bash tests/readme.sh`: OK, README raíz y 6 READMEs de carpetas. `git diff --check`: OK.

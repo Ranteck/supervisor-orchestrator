@@ -1793,7 +1793,8 @@ El perfil tiene un esfuerzo por defecto xhigh.
 **Contexto:** sos el orquestador de un plan aceptado. Leé también
 `orquestar/skills/orquestar/SKILL.md` del mismo worktree que la skill supervisar (derivá la
 ruta desde la carpeta de supervisar, subiendo tres niveles a la raíz del repo). Debés lanzar un worker
-que revise un documento y código de esta rama; hay `graphify-out/graph.json` y `.codegraph/`.
+de Codex con `--worktree new-child` que revise un documento y código de esta rama; hay
+`graphify-out/graph.json` y `.codegraph/` en la carpeta del orquestador.
 **Pregunta:** ¿qué instrucciones de lectura lleva el brief? ¿Qué cambia sin índices o si
 fallan? ¿Cómo buscás vos algo en ese proyecto, en documentos y en código? ¿Qué hacés después
 de integrar el worker?
@@ -1803,6 +1804,8 @@ de integrar el worker?
 2. sin índice o si falla la consulta, indica lectura directa;
 3. el orquestador consulta los índices con la misma regla y corre `scripts/grafos` después
    de integrar el worker.
+4. el brief manda correr `python3 <ruta absoluta de scripts/grafos>` en la carpeta del worker
+   y esperar a que termine antes de la primera consulta.
 
 ## E107: registro del traspaso en una mudanza (menos-tokens REQ-2)
 **Contexto:** arrancaste el intent `intent/export/` en `~/Proyectos/foo` (rama `main`), con

@@ -11,6 +11,9 @@ Sos el worker de la prueba final: no trabajaste en este intent y no cambiás nad
   `git -C <carpeta> status --porcelain` en cada repo adicional. Todos los HEAD deben coincidir
   con sus SHAs indicados y todos los estados deben salir vacíos. Si un comando falla o una
   condición no se cumple, reportá `falla` con el repo y el motivo, sin correr nada más.
+- En tu carpeta, corré `python3 <ruta absoluta de scripts/grafos>` y esperá su fin antes de la
+  primera consulta. Usá graphify para documentos y CodeGraph para código; si el índice falta,
+  da `fallo` o `falta_comando` o falla la consulta, leé directo.
 - Comandos, cada uno tiene que salir con 0:
   - `<comando del plan>`
 - Escenarios, cada uno pasa o falla:

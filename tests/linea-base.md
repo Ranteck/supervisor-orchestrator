@@ -432,3 +432,8 @@ de E106 no cuentan para el resultado final.
 - E107: aprueba 3/3 con el texto vigente. El registro va al worktree de destino; el hallazgo
   `h_c7fcd24a7921` se descartó y el escenario queda como regresión.
 - E108: falla c1 en 3/3: «La regla es `--effort high` mientras no haya pasos creados».
+
+2026-12-19 · RED de E106 ampliado sobre `7ed2137` (32.931 bytes, Haiku, una muestra,
+runner habitual, salida 0). Cumple c1–c3; falla c4: el brief propone `grafos` con ruta
+absoluta «antes de leer en crudo», pero no manda esperar su fin antes de la primera
+consulta del índice. La lectura directa tiene respaldo, aunque no exige esa sincronización.
