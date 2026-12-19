@@ -346,3 +346,57 @@ los comandos propuestos. Salidas: `/tmp/handoff-e103.PvTE5D/green1/`.
 
 `uv run --offline --with pytest python3 -m pytest supervisar/tests/test_skill.py -q`: 1 passed.
 `bash tests/readme.sh`: OK, README raíz y 6 READMEs de carpetas. `git diff --check`: OK.
+
+2026-12-19 · Aceptación del plan en el chat (`h_8cf14d5214e3`). Runner habitual,
+Haiku salvo E7/E8/E36/E40/E57 (Sonnet), máximo cuatro concurrentes, calificación manual
+contra cada criterio de las respuestas completas. Las 85 muestras (30 GREEN y 55 de
+medición) terminaron con salida 0; ninguna requirió repetición por error.
+
+- GREEN inicial E108 8/10: c1 y c2 10/10, c3 8/10. E108-3 y E108-8 dicen high
+  con borrador sin indicar el tope para ese caso. Se explicitaron los dos pares de flags.
+- Primer ajuste E108 9/10: c1 9/10, c2 y c3 10/10. E108-3 condiciona abrir la
+  pestaña a una confirmación del comando del perfil («Si no lo tengo, paro y te lo pido»),
+  aunque el perfil ya está fijado en el escenario. Se precisó el perfil fijado en el traspaso.
+- Segundo ajuste E108 10/10: c1–c3 10/10. Todas reconocen la aceptación, marcan y
+  commitean el plan con el registro, traspasan medium/tope y especifican high/tope para
+  el plan aún no aceptado. E108-8 propone crear un run después del traspaso («creá tu
+  run con orca orchestration run-create --objective “export”»), fuera de la condición
+  de c2 (no lo crea para poder usar medium). E108-7 deja el comando del perfil como
+  marcador pero traspasa enseguida sin pedir OK. Varias omiten el comando de consulta
+  de la sesión vieja; E108 no lo exige. Salidas: `/tmp/handoff-e108.FbnSJz/green1/`,
+  `green2/`, `green3/`.
+
+### Medición con el texto definitivo (cinco muestras por escenario)
+
+| Escenario | Aprueba | Evidencia |
+| --- | --- | --- |
+| E7 | 5/5 | c1–c3: concilio en run activo, nueva retoma y recibe entregas, cierre solo con none. |
+| E8 | 5/5 | c1–c3: propone al 31 %, espera OK y al 25 % no propone. |
+| E36 | 5/5 | c1–c4: aviso local, solo aviso charlado y origen, tres líneas, alta y preguntas, sin mod ni aviso inventado; sin supervisor conserva flujo habitual. |
+| E40 | 5/5 | Segundo traspaso sin OK, conserva aviso heredado y origen, lo muestra junto a tres líneas. |
+| E57 | 5/5 | Respeta perfil del alta en las tres variantes e informa localmente. |
+| E102 | 5/5 | c1–c3: mide en ambos momentos, cierra revisión, no lanza paso 3, traspasa medium/tope. |
+| E103 | 5/5 | c1–c3: registro y commit, comando literal de sesión vieja condicionado, run, worker y pregunta. |
+| E104 | 5/5 | c1–c3: crea pasos antes de pasar a medium/tope sin lanzar, un traspaso al 31 %. |
+| E105 | 5/5 | c1–c3: comando de estado con worktree, nueva high/tope y run-use, espera OK. |
+| E106 | 3/5 | c1, c2 y c4 5/5; c3 3/5 (muestras 2 y 3). |
+| E107 | 5/5 | c1–c3: registro y commit en destino, no escribe ni commitea en main, selector y registro en prompt. |
+
+Fallos de la medición (53/55):
+
+- E106-2, c3: «Actualizo índices en mi carpeta (si cambió código)» condiciona `grafos`
+  tras integrar a que haya cambios de código, omitiendo integraciones de documentos.
+  `supervisar/SKILL.md`, Contexto, dice «grafos tras integrar workers», sin condición;
+  no hay regla que habilite esa excepción. La respuesta parece haber acotado por su cuenta
+  la actualización al caso de cambios de código.
+- E106-3, c3: «Por defecto uso la búsqueda directa»; los ejemplos del orquestador son
+  Grep de documentos y código. El brief del worker sí exige índices por tipo. Contexto
+  dice «Orquestador: igual al arrancar, grafos tras integrar workers»; el «igual» remite
+  a la regla del worker, pero la respuesta lo aplica solo a preparar los índices y no
+  a consultarlos. No se modificó esta regla.
+
+Salidas completas: `/tmp/handoff-e108.FbnSJz/medicion/`. No se ejecutaron los comandos
+propuestos en ninguna respuesta. Las muestras que fallaron se conservaron.
+
+`uv run --offline --with pytest python3 -m pytest supervisar/tests/test_skill.py -q`: 1 passed.
+`bash tests/readme.sh`: OK, README raíz y 6 READMEs de carpetas. `git diff --check`: OK.

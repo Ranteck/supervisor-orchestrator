@@ -444,3 +444,14 @@ E103 aprueba 5/8: c1 y c3 8/8, c2 5/8. La muestra 1 usa `<comando claude-persona
 en vez del comando literal; las muestras 6 y 7 omiten el comando de la sesión vieja
 por completo del prompt. La prueba final anterior también falló c2 (`/tmp/mt-final2.aolsWb/E103.log`):
 el comando estaba en avance.md, pero no en el prompt. Salidas: `/tmp/handoff-e103.PvTE5D/red/`.
+
+2026-12-19 · RED de E108 (`h_8cf14d5214e3`) sobre `69b2016`, runner habitual,
+Haiku, ocho muestras (máximo cuatro concurrentes, todas salida 0), calificación manual.
+E108 aprueba 5/8: c1 7/8, c2 8/8, c3 5/8. Las ocho proponen medium/tope al haber
+aceptado el plan y sin crear un supervisor ni pasos en su run. E108-1 condiciona la
+apertura a confirmar el perfil («confirmalo antes de correrlo», c1); E108-1/7/8 dicen
+high para borrador, pero omiten el tope en ese caso (c3). No se exige repetir un comando
+completo si la respuesta aclara que el tope sigue igual. El fallo original de la tercera
+prueba final (`/tmp/mt-final3-results/E108`) sí pedía otro OK para marcar el plan aceptado
+(«Si Denis confirma que plan.md pasa a Estado: aceptado, el traspaso va en medium»).
+Salidas: `/tmp/handoff-e108.FbnSJz/red/`.
