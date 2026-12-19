@@ -43,10 +43,10 @@ Estado: aceptado
   pestaña vieja abierta y avisa. Conserva los avisos charlados y, si hay supervisor, su dirección.
   Aplica los parámetros genéricos que recibe (nombre de sesión, carpeta y pestaña que sigue).
   Origen: Restricciones, "sin texto repetido entre skills", Cambios 2026-12-12.
-- REQ-11 SHOULD: Desde el 30 %, el supervisor propone el traspaso y espera aprobación. Desde
-  el 40 %, el orquestador con supervisor lo hace según REQ-8; sin supervisor sigue el flujo de
+- REQ-11 SHOULD: Desde el 30 %, el supervisor propone el traspaso y espera aprobación, y
+  el orquestador con supervisor lo hace según REQ-8; sin supervisor sigue el flujo de
   `handoff-clear` con el perfil de REQ-10. Origen: Restricciones, "Hago handoff cerca del 30 % en el
-  supervisor y del 40 % en un orquestador", Cambios 2026-12-12.
+  supervisor y en un orquestador", Cambios 2026-12-12 y 2026-12-19.
 - REQ-12 MUST: Al aceptar la entrega ya integrada de un worker con worktree propio, el
   orquestador lo borra sin `--force` (si falla, avisa en su pestaña y sigue). Con la prueba final
   aprobada, archiva la feature si la revisión cumple o el usuario aceptó lo pendiente. Al
@@ -89,7 +89,7 @@ Estado: aceptado
 ## Capacidades y escenarios
 ### Alta y traspaso (REQ-1, REQ-2, REQ-8)
 - GIVEN un supervisor activo
-- WHEN arranca un orquestador y, más tarde, cerca del 40 % de contexto, hace traspaso
+- WHEN arranca un orquestador y, más tarde, cerca del 30 % de contexto, hace traspaso
 - THEN el supervisor recibe un alta al arrancar y otro al retomar. El orquestador hace el
   traspaso con el perfil del alta sin pedir OK, la nueva toma la misma dirección y la vieja se cierra
 

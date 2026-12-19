@@ -40,7 +40,7 @@ cada sesión.
 - El estado durable sigue en `intent/` de cada proyecto.
 - Mínima y genérica, sin texto repetido entre skills; una skill por tarea.
 - Preferentemente, el supervisor corre en un modelo de alta capacidad.
-- Las sesiones usan ventana de 1M. Hago handoff cerca del 30 % en el supervisor y del 40 % en un
+- Las sesiones usan ventana de 1M. Hago handoff cerca del 30 % en el supervisor y en un
   orquestador; no compacto, porque compactar hace que se olvide de las reglas. El que más rápido se llena es el supervisor; un orquestador
   con varios workers, no tanto.
 
@@ -81,3 +81,5 @@ SQLite propia a favor de un script que relee las fuentes de Orca). Aprobado por 
 2026-12-12: el supervisor resuelve las acciones que ya cubren las reglas y me trae las
 decisiones pendientes, incluido lanzar o redirigir orquestadores.
 Denis: "So it shouldn't reach the supervisor level, these things."
+2026-12-19: el orquestador pasa del 40 % al 30 %, porque en la práctica el traspaso al 40 % nunca ocurría:
+el resumen automático llegaba antes (`intent/menos-tokens/`). Aprobado por Denis (`msg_8517c72f8274`).
