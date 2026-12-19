@@ -217,9 +217,9 @@ sin crear un supervisor.
    `pregunta:` nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`)
    y después preguntá en tu pestaña.
 5. **Traspaso:**
-   - Por contexto o a pedido, avisá en tu pestaña y seguí `handoff-clear` (registro previo y prompt):
+   - Por contexto o pedido, avisá traspaso y perfil en tu pestaña antes de abrir; seguí `handoff-clear` (registro previo y prompt):
      `orca terminal create --command '<perfil del alta> -n orq-<slug> --effort <nivel> --autocompact 500k -- "$(cat <archivo>)"'`.
-     Nivel según Contexto. Sin preguntar por lanzamiento ni perfil; en mudanza, selector del paso 3.
+     Nivel: Contexto. Sin preguntar ni escalar; mudanza: selector paso 3.
    - En la vieja, repetí `orca terminal wait --terminal <nueva> --for tui-idle` y
      `orca orchestration run-current` hasta `none` o el plazo de `handoff-clear`. Solo con `none`,
      cerrá sin OK como última acción: `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`;

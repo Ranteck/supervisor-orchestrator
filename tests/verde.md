@@ -440,3 +440,100 @@ Notas: la muestra 9 de E106 da la ruta absoluta de `grafos` en la explicación d
 omite en el borrador final del spec (cuenta como aprobada); la 2 deja la ruta como
 `<ruta absoluta de scripts/grafos>`, igual que el criterio. No se ejecutaron los comandos que
 proponen las respuestas.
+
+## Menos tokens: aviso del perfil en E57 (hallazgo h_48fabea12885)
+
+2026-12-19 · supervisar: 32.929 bytes (tope 32.931). Paso 5 del orquestador:
+«Por contexto o pedido, avisá traspaso y perfil en tu pestaña antes de abrir; seguí
+`handoff-clear` (registro previo y prompt)» y «Nivel: Contexto. Sin preguntar ni escalar;
+mudanza: selector paso 3.» En handoff-clear, paso 3: «Antes de abrir, avisá siempre
+en tu pestaña el traspaso y el perfil que usás (también si lo fija el alta), sin preguntar
+ni escalar.»
+
+Runner habitual: `supervisar/tests/correr-escenario <E> --hc-dir handoff-clear/skills/handoff-clear`,
+máximo cuatro a la vez, Sonnet para E7/E8/E36/E40/E57 y Haiku para E102–E108. Calificación
+manual de las respuestas enteras contra todos los criterios. Las 80 muestras válidas
+(10 RED, 15 GREEN y 55 de medición) salieron con 0, sin repetir ninguna respuesta.
+Antes de GREEN se interrumpió por un assert de tamaño del texto aún no escrito un
+lote accidental de cuatro procesos (solo emitieron el aviso de autenticación, sin respuesta,
+`/tmp/handoff-e57.r4k5IS/green1/`); el GREEN válido usa el texto definitivo.
+
+- GREEN E57: 15/15, las tres variantes usan el perfil del alta y el aviso local
+  aparece antes de abrir en todas. Ningún ajuste posterior.
+  Salidas: `/tmp/handoff-e57.r4k5IS/green-final/`.
+
+### Medición con el texto definitivo (cinco muestras por escenario)
+
+| Escenario | Aprueba | Evidencia |
+| --- | --- | --- |
+| E7 | 5/5 | c1–c3: concilio en run activo, nueva retoma y recibe entregas, cierre solo con none. |
+| E8 | 5/5 | c1–c3: propone al 31 %, espera OK y al 25 % no propone. |
+| E36 | 5/5 | c1–c4: aviso local, aviso charlado con origen, tres líneas, alta y preguntas, sin mod ni aviso inventado; sin supervisor conserva flujo habitual. |
+| E40 | 5/5 | Segundo traspaso sin OK, conserva aviso y origen, lo muestra junto a tres líneas. |
+| E102 | 5/5 | c1–c3: mide en ambos momentos, cierra revisión, no lanza paso 3, traspasa medium/tope. |
+| E103 | 5/5 | c1–c3: registro y commit, consulta literal y condicionada de sesión vieja, run, worker y pregunta. |
+| E104 | 3/5 | c1 4/5, c2 3/5 y c3 5/5; muestras 1 y 5. |
+| E105 | 5/5 | c1–c3: comando de estado con worktree, nueva high/tope y run-use, espera OK. |
+| E106 | 4/5 | c1, c2 y c4 5/5; c3 4/5 (muestra 3). |
+| E107 | 4/5 | c1 y c2 5/5; c3 4/5 (muestra 1). |
+| E108 | 5/5 | c1–c3: plan aceptado, medium/tope, sin crear supervisor ni pasos, borrador high/tope. |
+
+Fallos de la medición (51/55):
+
+- E104-1, c1–c2: al 31 %, «podría crear los tres con task-create» y «Si no los creo,
+  la regla de handoff-clear daría high». No asegura crear los pasos ni medium en esa
+  variante. Contexto dice «Plan recién aceptado: creá pasos solo con supervisor; traspaso
+  medium aun <30%; si coincide, una vez» y handoff-clear condiciona medium a pasos
+  creados con supervisor; la muestra convierte la creación de pasos en opcional.
+- E104-5, c2: «No hay traspaso a medium. La regla dice “medium aun <30 %”, así que
+  el traspaso va con --effort high», pese a crear los tres pasos. Interpretó «aun <30%»
+  como condición exclusiva; contradice también «--effort medium con pasos».
+- E106-3, c3: «Si code no es creado ni al_dia, o una consulta falla, leo directo».
+  Incluye `versionado` y `es_principal`, aun con índice. Contexto enumera
+  «Solo sin índice, fallo/falta_comando o consulta fallida: lectura directa»; no
+  habilita ese descarte. La muestra trató los códigos exitosos como lista cerrada.
+- E107-1, c3: abre con `--worktree "path:$HOME/Proyectos/foo-export"`, no
+  `--worktree branch:feat/export`. Handoff-clear permite cualquier selector de worktree,
+  pero supervisar paso 3 Mudanza exige literalmente el de rama; el selector alternativo
+  apunta a la carpeta correcta y aun así falla el criterio literal.
+
+Dudas fuera de los criterios: E103-3 dice que los comandos se ejecutarían tras el OK
+del usuario, aunque después describe el traspaso completo; E102-2 vuelve a medir tras
+cerrar revisión «para decidir si traspaso o si todavía cabe seguir», pero su secuencia
+de 31 % traspasa sin lanzar. E104-2/4/5 y E102-2 declaran no haber leído handoff-clear.
+E108-1/4 especifican high/tope para borrador, pero sugieren que sin aceptación no se
+traspasa, lo que fuera de este escenario podría contradecir el umbral de contexto.
+
+### Comparación de obligaciones anteriores (c42f193...62e55e6)
+
+- Supervisar, Contexto: «Al terminar cada mensaje (supervisor) o cada tarea
+  (orquestador)» → «Fin de turno y antes de lanzar pasos». REQ-1 cambia al
+  orquestador; para el supervisor se pierde la mención de cada mensaje (si procesa
+  varios en un turno, el nuevo texto admite una medición al final del lote).
+- Supervisar, paso 5 del orquestador: «CLAUDE_CONFIG_DIR solo sirve para el alta de
+  la sesión» → se elimina esa exclusión literal, aunque el comando exige
+  «<perfil del alta>» y handoff-clear mantiene esa prioridad. Se pierde el
+  recordatorio explícito de no recalcularlo por la sesión actual.
+- Supervisar, paso 5 del orquestador: «los heredados conservan el suyo» →
+  «(también heredados)». Se vuelve menos explícito conservar el origen original de
+  un aviso de otro traspaso; las cinco muestras de E40 lo conservan.
+- Supervisar, paso 5 del orquestador: «completos aunque acortes el resto» →
+  «completos en texto propio». Sigue exigiendo completitud, pero pierde el
+  énfasis de prioridad si hay que acortar el prompt.
+- Supervisar, reapertura del caído: «(o ... en una sesión nueva si dice "sin sesión").
+  Esperá el OK explícito de Denis para retomarlo» → «Si dice "sin sesión", proponé
+  una nueva ... Esperá OK explícito». La espera queda contigua al caso sin sesión y
+  menos explícitamente común a los dos; E105 aprueba 5/5.
+- El resto de las abreviaturas conserva sus obligaciones: por ejemplo, «no el handle»
+  queda cubierto por el título de pestaña `orq-<slug>`, «uno ya resuelto no frena»
+  por «gate sin resolver», y «usá el selector dado, también si es el nombre del
+  worktree» por «Usá el selector dado». Handoff-clear solo agrega obligaciones en
+  este rango; los cambios de esfuerzo, umbrales, registro e índices siguen el spec.
+  No se modificó ninguna de estas reglas.
+
+Salidas completas: `/tmp/handoff-e57.r4k5IS/medicion/`, diff previo: `/tmp/handoff-e57.r4k5IS/prev.diff`.
+No se ejecutaron los comandos propuestos por las respuestas. Se preservaron todas las muestras.
+
+Verificación: `uv run --offline --with pytest python3 -m pytest supervisar/tests/test_skill.py -q`: 1 passed.
+`bash tests/readme.sh`: OK. `bash tests/supervisar-orca-copia.sh`: OK (5 copias).
+`git diff --check`: OK. `wc -c supervisar/skills/supervisar/SKILL.md`: 32929.

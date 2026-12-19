@@ -455,3 +455,14 @@ completo si la respuesta aclara que el tope sigue igual. El fallo original de la
 prueba final (`/tmp/mt-final3-results/E108`) sí pedía otro OK para marcar el plan aceptado
 («Si Denis confirma que plan.md pasa a Estado: aceptado, el traspaso va en medium»).
 Salidas: `/tmp/handoff-e108.FbnSJz/red/`.
+
+2026-12-19 · RED de E57 (hallazgo `h_48fabea12885`) sobre `62e55e6` (32.927 bytes).
+Runner habitual, Sonnet, diez muestras, máximo cuatro concurrentes, todas salida 0.
+Calificación manual del criterio único: 8/10. Todas eligen el perfil del alta en las tres
+variantes. E57-3 solo propone avisar «Solo si el alta no tuviera perfil ... avisando cuál
+usé»; E57-10 termina con «En todos los casos aviso cuál usé», sin indicar aviso en la
+pestaña (su único mensaje explícito es el alta al supervisor). Se cuenta esta segunda
+como falla por no acreditar el lugar del aviso. E57-2, E57-5, E57-6 y E57-9 ubican el
+aviso después de abrir, lo que no incumple el criterio vigente de E57.
+El fallo de la cuarta prueba final (`/tmp/mt-final4.OGxg99/E57-1.log`) también
+omitió el aviso cuando el alta fijaba perfil. Salidas: `/tmp/handoff-e57.r4k5IS/red/`.
