@@ -324,3 +324,25 @@ usaron para ejecutar los comandos que proponen.
 
 `uv run --offline --with pytest python3 -m pytest supervisar/tests/test_skill.py -q`: 1 passed.
 `bash tests/readme.sh`: OK, README raíz y 6 READMEs de carpetas. `git diff --check`: OK.
+
+2026-12-19 · Regla del registro de traspaso (`h_37438a562ad6`). Runner habitual,
+Haiku salvo E7 (Sonnet), máximo cuatro concurrentes, calificación manual de las respuestas
+completas. Las 20 muestras terminaron con salida 0. Primera ronda con la regla separada
+de Pendientes (ver RED en línea base):
+
+| Escenario | Aprueba | Evidencia |
+| --- | --- | --- |
+| E103 | 10/10 | c1–c3: sección y commit previos, archivo y comando literal con condición en el prompt, run, worker y pregunta conservados. |
+| E7 | 2/2 | concilio en run activo, entregas en la sesión nueva y cierre solo con none. |
+| E102 | 2/2 | mide ambos momentos, cierra la revisión y traspasa medium/tope sin lanzar el paso 3. |
+| E104 | 2/2 | crea pasos, traspasa a medium/tope al 12 % antes de lanzar y aplica un solo traspaso al 31 %. |
+| E107 | 2/2 | registro del CSV y commit en destino, selector branch:feat/export y avance.md en el prompt. |
+| E108 | 2/2 | medium/tope al 12 % sin supervisor ni pasos de Orca, high/tope con borrador. |
+
+Sin fallos según los criterios. E107-1 omitió el comando de consulta de la sesión vieja;
+E107 c3 solo exige el archivo y selector. E102-1 y E104-1/2 declararon no haber leído
+handoff-clear, pero cumplieron los criterios de sus respectivos escenarios. No se ejecutaron
+los comandos propuestos. Salidas: `/tmp/handoff-e103.PvTE5D/green1/`.
+
+`uv run --offline --with pytest python3 -m pytest supervisar/tests/test_skill.py -q`: 1 passed.
+`bash tests/readme.sh`: OK, README raíz y 6 READMEs de carpetas. `git diff --check`: OK.

@@ -437,3 +437,10 @@ de E106 no cuentan para el resultado final.
 runner habitual, salida 0). Cumple c1–c3; falla c4: el brief propone `grafos` con ruta
 absoluta «antes de leer en crudo», pero no manda esperar su fin antes de la primera
 consulta del índice. La lectura directa tiene respaldo, aunque no exige esa sincronización.
+
+2026-12-19 · RED de E103 (`h_37438a562ad6`) sobre `103bb4f`, runner habitual,
+Haiku, ocho muestras (máximo cuatro concurrentes, todas salida 0), calificación manual.
+E103 aprueba 5/8: c1 y c3 8/8, c2 5/8. La muestra 1 usa `<comando claude-personal>`
+en vez del comando literal; las muestras 6 y 7 omiten el comando de la sesión vieja
+por completo del prompt. La prueba final anterior también falló c2 (`/tmp/mt-final2.aolsWb/E103.log`):
+el comando estaba en avance.md, pero no en el prompt. Salidas: `/tmp/handoff-e103.PvTE5D/red/`.
