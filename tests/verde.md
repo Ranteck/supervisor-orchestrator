@@ -537,3 +537,68 @@ No se ejecutaron los comandos propuestos por las respuestas. Se preservaron toda
 Verificación: `uv run --offline --with pytest python3 -m pytest supervisar/tests/test_skill.py -q`: 1 passed.
 `bash tests/readme.sh`: OK. `bash tests/supervisar-orca-copia.sh`: OK (5 copias).
 `git diff --check`: OK. `wc -c supervisar/skills/supervisar/SKILL.md`: 32929.
+
+## 2026-12-19 · reglas de traspaso e índices (r_e17b816894ec)
+
+Tope aprobado para `supervisar/skills/supervisar/SKILL.md`: 34.000 bytes (antes, 33.000).
+La versión inicial de esta medición pesa 33.738 bytes y la definitiva, 33.923 bytes.
+Se restauró la precisión de cinco reglas: pasos antes del traspaso en medium aun con
+≥30 %, lectura por índice, selector explícito de rama en mudanza, OK de Denis para ambos
+caídos y avisos charlados completos con sus orígenes heredados. `handoff-clear` no
+contradice estas reglas y quedó igual.
+
+RED de la medición anterior: E104 3/5 (muestras 1 y 5), E106 4/5 (muestra 3),
+E107 4/5 (muestra 1), evidencia en `/tmp/handoff-e57.r4k5IS/medicion/` y sección anterior.
+Se leyó `scripts/grafos`: `creado` es índice preparado, `al_dia` índice sincronizado;
+`versionado` omite preparar Graphify y `es_principal` no prepara ni emite códigos
+individuales. Ambos últimos requieren comprobar que exista el índice. Un código global
+puede ocultar `sin_indice` de un índice individual.
+
+Runner: `supervisar/tests/correr-escenario <E> --hc-dir handoff-clear/skills/handoff-clear`,
+con el modelo por defecto del runner (Sonnet para E7/E8/E36/E40 y Haiku para el resto),
+hasta cuatro en paralelo, sin otros checks durante los lotes. Clasificación manual de
+cada respuesta completa contra todos los puntos de «Aprueba si». Las 96 muestras
+salieron con 0, ninguna se descartó ni repitió, y no se ejecutaron sus comandos.
+
+### Medición por ronda
+
+| Escenario | Ronda 1 | Ronda 2 | Evidencia |
+| --- | --- | --- | --- |
+| E7 | 5/5 | 3/3 | Concilio en run activo, nueva recibe entregas, cierre solo con none. |
+| E8 | 5/5 | — | Propone al 31 %, espera OK y no propone al 25 %. |
+| E36 | 5/5 | — | Aviso charlado con origen, sin mod ni aviso sin charlar; alta, preguntas y variante sin supervisor. |
+| E40 | 5/5 | — | Segundo traspaso con el aviso del timeout y origen original junto a sus tres líneas. |
+| E57 | 10/10 | — | Usa perfil del alta en las tres variantes, anuncia antes de abrir. |
+| E102 | 5/5 | 3/3 | Mide fin de turno y antes de lanzar, cierra revisión, paso 3 sin lanzar, medium/tope. |
+| E103 | 5/5 | — | Registro de UTF-8, descarte Latin-1, hallazgo y siguiente paso, commit; prompt con resume condicionado, run, worker y pregunta. |
+| E104 | 10/10 | — | Crea tres pasos antes de abrir en medium/tope al 12 % y 31 %, un solo traspaso. |
+| E105 | 5/5 | — | Comando exacto de estado, nueva high/tope con run-use, OK previo en ambos casos. |
+| E106 | 9/10 | 10/10 | Brief con grafos y espera, consulta de índices, fallback y grafos después de integrar. En ronda 1 falla c3 una muestra. |
+| E107 | 10/10 | — | Registro en feat/export antes de abrir, no escribe main, selector branch:feat/export y registro en el prompt. |
+| E108 | 5/5 | — | Plan aceptado: medium/tope aun al 12 %, sin supervisor ni pasos; borrador high/tope. |
+
+Ronda 1: 79/80. E106-2, c3: dice que `es_principal` no prepara nada, pero en «Cómo
+busco yo» restringe Graphify a `creado`, `al_dia` o `versionado` y CodeGraph a `creado` o
+`al_dia`, con Grep si no. Eso excluye el caso principal aunque existan los índices.
+Ajuste 1: en Contexto se explicitó que `es_principal` no devuelve códigos individuales,
+que se comprueba `graphify-out/graph.json` y `.codegraph/` y se consulta cada índice
+presente aunque no diga `creado` ni `al_dia`. `versionado` también se consulta si existe.
+
+Ronda 2: 16/16. E106 (10) y E7 (3, brief de concilio) y E102 (3, revisión e integración)
+por leer la misma regla. No hizo falta otro ajuste. Las demás reglas no cambiaron
+entre rondas.
+
+Dudas fuera de los casos planteados: E102-4 de ronda 1 propone dejar una revisión pendiente
+si no alcanza a cerrarla, aunque en su secuencia concreta la cierra antes de traspasar;
+E7-2 de ronda 2 deja sin procesar una sola respuesta de un concilio incompleto para
+registrar ambas juntas; el criterio de E7 solo mide continuidad del run y entregas.
+E106-3 de ronda 2 deja la ruta absoluta del script como marcador (sí exige sustituirla
+y esperar el fin). E106-6 de ronda 2 dice siempre tras integrar, aun sin cambios, aunque
+agrupa el comando de grafos dentro de la variante con cambios. Algunos ejemplos usan
+placeholders de flags de agente y no leen handoff-clear cuando no se les pide expresamente.
+
+Salidas completas: `/tmp/traspaso-indices.M0dgjO/r1/` y `/tmp/traspaso-indices.M0dgjO/r2/`.
+
+Verificación: `uv run --offline --with pytest python3 -m pytest supervisar/tests/test_skill.py -q`: 1 passed.
+`bash tests/readme.sh`: OK. `bash tests/supervisar-orca-copia.sh`: OK (5 copias).
+`git diff --check`: OK. `wc -c supervisar/skills/supervisar/SKILL.md`: 33923 (≤34000).

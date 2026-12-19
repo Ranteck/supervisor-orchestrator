@@ -84,7 +84,7 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal supervisor --proyecto <carpeta del proyecto> --body 'definitiva: <elección>'`
    (con su rótulo si eligió una opción; escapá las comillas simples como en `send`); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
    Si `estado` lista un caído (releelo ante `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<comando de estado>"` sin rearmar el comando.
-   Si dice «sin sesión», proponé una nueva con el perfil del alta, `run-use --id <run>` en el prompt, esfuerzo y tope de Contexto. Esperá OK explícito.
+   Si dice «sin sesión», proponé una nueva con el perfil del alta, `run-use --id <run>` en el prompt, esfuerzo y tope de Contexto. En ambos casos, esperá el OK explícito de Denis antes de retomarlo.
    Si llega `vigía: orquestador quieto`, mostrale al usuario el run y el resultado del despertar
    (leído, `retenido: <motivo>` o sin efecto); con `retenido: borrador`, decile que esa pestaña tiene
    texto sin enviar.
@@ -219,14 +219,14 @@ sin crear un supervisor.
 5. **Traspaso:**
    - Por contexto o pedido, avisá traspaso y perfil en tu pestaña antes de abrir; seguí `handoff-clear` (registro previo y prompt):
      `orca terminal create --command '<perfil del alta> -n orq-<slug> --effort <nivel> --autocompact 500k -- "$(cat <archivo>)"'`.
-     Nivel: Contexto. Sin preguntar ni escalar; mudanza: selector paso 3.
+     Nivel: Contexto. Sin preguntar ni escalar. En una mudanza, agregá `--worktree branch:feat/<slug>` a `orca terminal create`.
    - En la vieja, repetí `orca terminal wait --terminal <nueva> --for tui-idle` y
      `orca orchestration run-current` hasta `none` o el plazo de `handoff-clear`. Solo con `none`,
      cerrá sin OK como última acción: `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`;
      si vence con el run, dejala abierta y avisá.
    - El prompt lleva `run-use --id <tu run>`, "Supervisor: run `<id>`; cargá `supervisar`" y los ids de preguntas sin respuesta.
-   - Prompt: solo avisos charlados, completos en texto propio, sin leer el mod, sin `✦` ni secretos,
-     con título de pestaña `orq-<slug>` e intent de origen (también heredados). La nueva los muestra
+   - Prompt: solo avisos charlados, completos aunque acortes el resto del prompt, en texto propio, sin leer el mod, sin `✦` ni secretos,
+     con título de pestaña `orq-<slug>` e intent de origen. Los heredados conservan su pestaña e intent de origen. La nueva los muestra
      con su origen junto a sus tres líneas; si no hubo, nada.
    - Al retomar el run, la nueva manda el alta al supervisor y renombra su pestaña (pasos 2 y 3).
 6. **Al terminar o abandonar el intent:**
@@ -353,7 +353,7 @@ sin crear un supervisor.
 
 Fin de turno y antes de lanzar pasos: `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"`. Suelta: `skills/handoff-clear/scripts/contexto` en `installPath` de `handoff-clear@supervisar` (`claude plugin list --json` del perfil) o `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.
 - Orquestador ≥30%: no lances ni arreglos. Cerrá revisiones recibidas y registrá desenlaces; traspasá (paso 5 o `handoff-clear` sin supervisor) pendientes/arreglos, jamás revisiones a medias; no esperes workers activos.
-- Plan recién aceptado: creá pasos solo con supervisor; traspaso medium aun <30%; si coincide, una vez.
+- Plan recién aceptado: con supervisor, primero creá todos los pasos del plan, con cualquier porcentaje de contexto, incluso desde 30 % (crear pasos no es lanzar workers). Sin supervisor, no crees pasos. Después traspasá enseguida con `--effort medium --autocompact 500k`, sea cual sea el contexto, antes de lanzar workers. Si además llegaste al 30 %, hacé un solo traspaso, también en medium.
 - Orquestador, abrir/traspasar, `--command`: `--autocompact 500k`, `--effort medium` con pasos o sin supervisor con `plan.md` aceptado; si no, `--effort high`.
-- Lectura (ambos): el brief manda al worker `python3 <ruta absoluta de scripts/grafos>` en la carpeta del worker; esperar fin. Docs: `graphify query "<pregunta>"`; código: `codegraph explore "<pregunta o símbolos>"`. Solo sin índice, `fallo`/`falta_comando` o consulta fallida: lectura directa. Orquestador: `grafos` al arrancar y siempre tras integrar (aun sin cambios).
+- Lectura (ambos): el brief manda al worker `python3 <ruta absoluta de scripts/grafos>` en la carpeta del worker; esperar fin. Docs: `graphify query "<pregunta>"`; código: `codegraph explore "<pregunta o símbolos>"`. Consultá los índices con cualquier `code` exitoso (`creado`, `al_dia`, `versionado`, `es_principal`). `versionado` omite crear o actualizar Graphify: si existe, consultalo. Con `es_principal`, `grafos` no prepara nada ni devuelve códigos por índice: comprobá si existen `graphify-out/graph.json` y `.codegraph/` y consultá cada índice presente, aunque no diga `creado` ni `al_dia`. El código global también puede ocultar un `sin_indice` individual: comprobá cada índice por separado. Leé directo solo si falta su índice (`sin_indice`), con `fallo` o `falta_comando`, o si falla la consulta. Orquestador: `grafos` al arrancar y siempre tras integrar (aun sin cambios).
 - Supervisor ≥30%: propone `handoff-clear`, `sup-<repo>`, `run-use --id <tu run>` y "Sos el supervisor; cargá `supervisar`" en vez de "Supervisor: run".
