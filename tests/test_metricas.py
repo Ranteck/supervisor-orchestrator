@@ -1085,5 +1085,332 @@ class FormatoVerificacionTest(unittest.TestCase):
         self.assertIn("confirmados por dólar: 0.50", detalle.split("`a`")[1])
 
 
+class PilotoMetricasTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.fix_dir = self.base / "orca_fix"
+        self.fix_dir.mkdir()
+        self.bin_dir = self.base / "bin"
+        self.bin_dir.mkdir()
+        self.otel_dir = self.base / "otel"
+        self.otel_dir.mkdir()
+        orca = self.bin_dir / "orca"
+        orca.write_text(FAKE_ORCA, encoding="utf-8")
+        orca.chmod(0o755)
+        self.inbox = []
+        self._save_inbox()
+        self.env = dict(
+            os.environ,
+            PATH=f"{self.bin_dir}:{os.environ['PATH']}",
+            FIXTURE_ORCA_DIR=str(self.fix_dir),
+            FIXTURE_REPO=str(self.base),
+            SUPERVISAR_OTEL_DIR=str(self.otel_dir),
+        )
+        self.env.pop("SUPERVISAR_AHORA", None)
+
+    def _save_inbox(self):
+        (self.fix_dir / "inbox.json").write_text(
+            json.dumps({"id": "fix-inbox", "ok": True, "result": {"messages": self.inbox}}),
+            encoding="utf-8",
+        )
+
+    def _init_repo(self, name, sup_run, *, nivel_events=None):
+        repo = self.base / name
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Fixture"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "fix@example.test"], check=True)
+        (repo / "README.md").write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+        sup_dir = repo / ".git" / "supervisar"
+        sup_dir.mkdir(parents=True, exist_ok=True)
+        (sup_dir / "run").write_text(f"{sup_run}\n", encoding="utf-8")
+        if nivel_events is not None:
+            (sup_dir / "niveles.jsonl").write_text(
+                "".join(json.dumps(e) + "\n" for e in nivel_events), encoding="utf-8"
+            )
+        return repo
+
+    def _run_piloto(self, *args, cwd=None, ahora=None):
+        env = dict(self.env)
+        if ahora:
+            env["SUPERVISAR_AHORA"] = ahora
+        return subprocess.run(
+            [sys.executable, str(METRICAS_PATH), "--piloto", *args],
+            cwd=cwd or self.base,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+
+    def test_piloto_sin_datos_en_ninguna_medida(self):
+        repo_a = self._init_repo("repo-foco", "run_sup_a")
+        res = self._run_piloto("--proyecto", str(repo_a), "--json", ahora="2026-12-20T12:00:00Z")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["modo"], "piloto")
+        self.assertIsNone(data["piloto_inicio"])
+        self.assertEqual(data["cierres"], 0)
+        self.assertIsNone(data["preguntas_fuera_tanda"]["promedio"])
+        self.assertTrue(data["preguntas_fuera_tanda"]["sin_datos_motivo"])
+        self.assertIsNone(data["decisiones_revertidas"]["proporcion"])
+        self.assertTrue(data["decisiones_revertidas"]["sin_datos_motivo"])
+        self.assertIsNone(data["espera_mayor_freno_s"])
+        self.assertTrue(data["espera_mayor_freno_motivo"])
+
+        md = self._run_piloto("--proyecto", str(repo_a), ahora="2026-12-20T12:00:00Z")
+        self.assertEqual(md.returncode, 0, md.stderr)
+        self.assertIn("sin datos", md.stdout.casefold())
+
+    def test_piloto_tres_repos_cierres_repetidos_archivada_y_medidas_con_datos(self):
+        # Repo 1: en foco (sin segundo-plano en niveles.jsonl), aunque tenga cierres no entran al piloto
+        repo_foco = self._init_repo("repo-foco", "run_sup_foco")
+        # Repo 2: segundo-plano desde 2026-12-01
+        repo_2 = self._init_repo(
+            "repo-dos", "run_sup_2",
+            nivel_events=[{"fecha": "2026-12-01T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_s2"}],
+        )
+        # Repo 3: segundo-plano desde 2026-12-05
+        repo_3 = self._init_repo(
+            "repo-tres", "run_sup_3",
+            nivel_events=[{"fecha": "2026-12-05T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_s3"}],
+        )
+
+        # Feature archivada en repo_2 con 2 decisiones (1 revertida de Firmó: orquestador, 1 sin revertir de Firmó: Denis)
+        arch_dir = repo_2 / "intent" / "archivo" / "feat-a" / "decisiones"
+        arch_dir.mkdir(parents=True)
+        (repo_2 / "intent" / "archivo" / "feat-a" / "intent.md").write_text("# A\nEstado: aceptado\n", encoding="utf-8")
+        (arch_dir / "1-d1.md").write_text(
+            "# 1. D1\nEstado: revertida por Denis · 2026-12-10 · msg_r1 · Fecha: 2026-12-02 · Firmó: orquestador\n",
+            encoding="utf-8",
+        )
+        (arch_dir / "2-d2.md").write_text(
+            "# 2. D2\nEstado: aceptada · Fecha: 2026-12-02 · Firmó: orquestador\n",
+            encoding="utf-8",
+        )
+        (arch_dir / "3-denis.md").write_text(
+            "# 3. D3\nEstado: revertida por Denis · 2026-12-10 · msg_r2 · Fecha: 2026-12-02 · Firmó: Denis\n",
+            encoding="utf-8",
+        )
+        (repo_2 / ".git" / "supervisar" / "firmas.jsonl").write_text(
+            json.dumps({"tipo": "firma", "slug": "feat-a", "artefacto": "intent", "ruta": "intent/feat-a/intent.md", "firmante": "Denis"}) + "\n",
+            encoding="utf-8",
+        )
+
+        # Feature activa cerrada en repo_3 con 4 decisiones de orquestador (0 revertidas)
+        dec_3 = repo_3 / "intent" / "feat-b" / "decisiones"
+        dec_3.mkdir(parents=True)
+        (repo_3 / "intent" / "feat-b" / "intent.md").write_text("# B\nEstado: aceptado\n", encoding="utf-8")
+        for idx in range(1, 5):
+            (dec_3 / f"{idx}-d.md").write_text(
+                f"# {idx}. D\nEstado: aceptada · Fecha: 2026-12-06 · Firmó: orquestador\n",
+                encoding="utf-8",
+            )
+        (repo_3 / ".git" / "supervisar" / "firmas.jsonl").write_text(
+            json.dumps({"tipo": "firma", "slug": "feat-b", "artefacto": "intent", "ruta": "intent/feat-b/intent.md", "firmante": "Denis"}) + "\n",
+            encoding="utf-8",
+        )
+
+        # Feature en repo_foco (no delegada, no entra)
+        self.inbox = [
+            _msg("m_foco_a", "alta: intent/x/intent.md", f"proyecto: {repo_foco} · rama: feat/x · run: run_foco",
+                 from_handle="term_f1", to_handle="run:run_sup_foco", created_at="2026-12-02T10:00:00Z", run_id="run_foco"),
+            _msg("m_foco_c", "cierre: intent/x/intent.md", "resultado: terminado · " + "a" * 40,
+                 from_handle="term_f1", to_handle="run:run_sup_foco", created_at="2026-12-03T10:00:00Z", run_id="run_foco"),
+
+            # repo_2 feat-a: 1 pregunta en tanda, 2 fuera de tanda, 1 freno (espera 300s), Y cierre repetido!
+            _msg("m_2_alta", "alta: intent/feat-a/intent.md", f"proyecto: {repo_2} · rama: feat/a · run: run_2a",
+                 from_handle="term_2a", to_handle="run:run_sup_2", created_at="2026-12-02T10:00:00Z", run_id="run_2a"),
+            _msg("m_2_tanda", "pregunta: ¿En tanda?",
+                 "opciones: a) si (recomendada) · b) no · tanda: feat-a@1234567890ab 1/1 · contexto: intent/feat-a/intent.md",
+                 from_handle="term_2a", to_handle="run:run_sup_2", created_at="2026-12-02T10:05:00Z", run_id="run_2a"),
+            _msg("m_2_ft1", "pregunta: ¿Duda tardía 1?",
+                 "opciones: a) x · b) y · contexto: app.py",
+                 from_handle="term_2a", to_handle="run:run_sup_2", created_at="2026-12-02T10:10:00Z", run_id="run_2a"),
+            _msg("m_2_ft2", "pregunta: ¿Duda tardía 2?",
+                 "opciones: a) x · b) y · contexto: app.py",
+                 from_handle="term_2a", to_handle="run:run_sup_2", created_at="2026-12-02T10:15:00Z", run_id="run_2a"),
+            _msg("m_2_freno", "pregunta: freno: integrar main",
+                 "opciones: a) Autorizar · b) Rechazar · permiso: {}",
+                 from_handle="term_2a", to_handle="run:run_sup_2", created_at="2026-12-02T10:20:00Z", run_id="run_2a"),
+            _msg("m_2_freno_r", "Re: pregunta", "a",
+                 from_handle="term_sup_2", to_handle="term_2a", created_at="2026-12-02T10:25:00Z",
+                 thread_id="m_2_freno", run_id="run_2a"),
+            _msg("m_2_cierre1", "cierre: intent/feat-a/intent.md", "resultado: terminado · " + "b" * 40,
+                 from_handle="term_2a", to_handle="run:run_sup_2", created_at="2026-12-02T11:00:00Z", run_id="run_2a"),
+            _msg("m_2_cierre2", "cierre: intent/feat-a/intent.md", "resultado: terminado · " + "b" * 40,
+                 from_handle="term_2a", to_handle="run:run_sup_2", created_at="2026-12-02T11:05:00Z", run_id="run_2a"),
+
+            # repo_3 feat-b: 0 fuera de tanda, 1 freno (espera 900s)
+            _msg("m_3_alta", "alta: intent/feat-b/intent.md", f"proyecto: {repo_3} · rama: feat/b · run: run_3b",
+                 from_handle="term_3b", to_handle="run:run_sup_3", created_at="2026-12-06T10:00:00Z", run_id="run_3b"),
+            _msg("m_3_freno", "pregunta: freno: publicar origin/main",
+                 "opciones: a) Autorizar · b) Rechazar · permiso: {}",
+                 from_handle="term_3b", to_handle="run:run_sup_3", created_at="2026-12-06T10:10:00Z", run_id="run_3b"),
+            _msg("m_3_freno_r", "Re: pregunta", "a",
+                 from_handle="term_sup_3", to_handle="term_3b", created_at="2026-12-06T10:25:00Z",
+                 thread_id="m_3_freno", run_id="run_3b"),
+            _msg("m_3_cierre", "cierre: intent/feat-b/intent.md", "resultado: terminado · " + "c" * 40,
+                 from_handle="term_3b", to_handle="run:run_sup_3", created_at="2026-12-06T11:00:00Z", run_id="run_3b"),
+        ]
+        self._save_inbox()
+        (repo_2 / ".git" / "supervisar" / "respuestas.jsonl").write_text(
+            json.dumps({"reply_id": "m_2_freno_r", "canal": "supervisor"}) + "\n", encoding="utf-8"
+        )
+        (repo_3 / ".git" / "supervisar" / "respuestas.jsonl").write_text(
+            json.dumps({"reply_id": "m_3_freno_r", "canal": "panel"}) + "\n", encoding="utf-8"
+        )
+        for rid in ("run_foco", "run_2a", "run_3b"):
+            (self.fix_dir / f"worker-list-{rid}.json").write_text(
+                json.dumps({"id": "w", "ok": True, "result": {"workers": [], "page": {"limit": 100, "total": 0, "hasMore": False, "nextCursor": None}}}),
+                encoding="utf-8",
+            )
+
+        res = self._run_piloto(
+            "--proyecto", str(repo_foco),
+            "--proyecto", str(repo_2),
+            "--proyecto", str(repo_3),
+            "--json",
+            ahora="2026-12-16T10:00:00Z",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        # Cierres repetidos de feat-a cuentan una sola vez -> 2 features cerradas (feat-a y feat-b)
+        self.assertEqual(data["cierres"], 2)
+        self.assertEqual(data["piloto_inicio"], "2026-12-01T10:00:00Z")
+        self.assertTrue(data["cumple_umbral"])  # >= 14 días (15 días)
+        # Preguntas fuera de tanda: feat-a tiene 2 (tanda y freno aparte), feat-b tiene 0 -> total 2, max 2, promedio 1.0
+        self.assertEqual(data["preguntas_fuera_tanda"]["total"], 2)
+        self.assertEqual(data["preguntas_fuera_tanda"]["maximo"], 2)
+        self.assertEqual(data["preguntas_fuera_tanda"]["promedio"], 1.0)
+        # Decisiones revertidas sobre las que dicen Firmó: orquestador: 1 de 6 (2 en feat-a + 4 en feat-b; Firmó: Denis excluida)
+        self.assertEqual(data["decisiones_revertidas"]["revertidas"], 1)
+        self.assertEqual(data["decisiones_revertidas"]["total_orquestador"], 6)
+        self.assertAlmostEqual(data["decisiones_revertidas"]["proporcion"], 1 / 6)
+        # Espera mayor de un freno: 900s (15 min)
+        self.assertEqual(data["espera_mayor_freno_s"], 900.0)
+
+    def test_piloto_medidas_parciales_sin_frenos_ni_decisiones_orquestador(self):
+        repo = self._init_repo(
+            "repo-parcial", "run_sup_p",
+            nivel_events=[{"fecha": "2026-12-10T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sp"}],
+        )
+        feat = repo / "intent" / "feat-p"
+        feat.mkdir(parents=True)
+        (feat / "intent.md").write_text("# P\nEstado: aceptado\n", encoding="utf-8")
+        (repo / ".git" / "supervisar" / "firmas.jsonl").write_text(
+            json.dumps({"tipo": "firma", "slug": "feat-p", "artefacto": "intent", "ruta": "intent/feat-p/intent.md", "firmante": "Denis"}) + "\n",
+            encoding="utf-8",
+        )
+        self.inbox = [
+            _msg("m_p_a", "alta: intent/feat-p/intent.md", f"proyecto: {repo} · rama: feat/p · run: run_p",
+                 from_handle="term_p", to_handle="run:run_sup_p", created_at="2026-12-11T10:00:00Z", run_id="run_p"),
+            _msg("m_p_c", "cierre: intent/feat-p/intent.md", "resultado: terminado · " + "d" * 40,
+                 from_handle="term_p", to_handle="run:run_sup_p", created_at="2026-12-11T11:00:00Z", run_id="run_p"),
+        ]
+        self._save_inbox()
+        (self.fix_dir / "worker-list-run_p.json").write_text(
+            json.dumps({"id": "w", "ok": True, "result": {"workers": [], "page": {"limit": 100, "total": 0, "hasMore": False, "nextCursor": None}}}),
+            encoding="utf-8",
+        )
+        res = self._run_piloto("--proyecto", str(repo), "--json", ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["cierres"], 1)
+        self.assertFalse(data["cumple_umbral"])
+        self.assertEqual(data["preguntas_fuera_tanda"]["total"], 0)
+        self.assertIsNone(data["decisiones_revertidas"]["proporcion"])
+        self.assertIn("orquestador", data["decisiones_revertidas"]["sin_datos_motivo"])
+        self.assertIsNone(data["espera_mayor_freno_s"])
+        self.assertIn("freno", data["espera_mayor_freno_motivo"])
+
+        # Sin --piloto, --proyecto falla
+        bad = subprocess.run(
+            [sys.executable, str(METRICAS_PATH), "--proyecto", str(repo)],
+            cwd=repo, env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(bad.returncode, 1)
+
+    def test_piloto_cierre_firmado_sin_alta_en_inbox_informa_faltante_nunca_cero_ni_meta_cumplida(self):
+        repo = self._init_repo(
+            "repo-sin-alta", "run_sup_sa",
+            nivel_events=[{"fecha": "2026-12-10T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sa"}],
+        )
+        feat = repo / "intent" / "feat-sa"
+        feat.mkdir(parents=True)
+        (feat / "intent.md").write_text("# SA\nEstado: aceptado\n", encoding="utf-8")
+        (repo / ".git" / "supervisar" / "firmas.jsonl").write_text(
+            json.dumps({"tipo": "firma", "slug": "feat-sa", "artefacto": "intent", "ruta": "intent/feat-sa/intent.md", "firmante": "Denis"}) + "\n",
+            encoding="utf-8",
+        )
+        self.inbox = [
+            _msg("m_sa_c", "cierre: intent/feat-sa/intent.md", "resultado: terminado · " + "e" * 40,
+                 from_handle="term_sa_o", to_handle="run:run_sup_sa", created_at="2026-12-11T11:00:00Z", run_id="run_sa"),
+        ]
+        self._save_inbox()
+
+        res = self._run_piloto("--proyecto", str(repo), "--json", ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["cierres"], 1)
+        f = data["features"][0]
+        self.assertEqual(f["runs"], [])
+        self.assertIsNone(f["fuera_de_tanda"])
+        self.assertIsNone(f["en_tanda"])
+        self.assertIsNone(f["frenos_cantidad"])
+        self.assertTrue(f.get("preguntas_sin_datos_motivo"))
+
+        pft = data["preguntas_fuera_tanda"]
+        self.assertIsNone(pft["total"])
+        self.assertIsNone(pft["promedio"])
+        self.assertIsNone(pft["maximo"])
+        self.assertIsNone(pft["cumple_meta"])
+        self.assertTrue(pft["sin_datos_motivo"])
+
+        self.assertIsNone(data["espera_mayor_freno_s"])
+        self.assertIn("alta", data["espera_mayor_freno_motivo"])
+
+        md = self._run_piloto("--proyecto", str(repo), ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(md.returncode, 0, md.stderr)
+        self.assertIn("sin datos", md.stdout.casefold())
+        self.assertNotIn("cumple (<=", md.stdout.casefold())
+
+        # Mixto: otra feature sí tiene alta y 1 pregunta fuera de tanda, pero la de sin alta sigue faltante -> parcial y sin meta cumplida
+        feat2 = repo / "intent" / "feat-con-alta"
+        feat2.mkdir(parents=True)
+        (feat2 / "intent.md").write_text("# CA\nEstado: aceptado\n", encoding="utf-8")
+        (repo / ".git" / "supervisar" / "firmas.jsonl").write_text(
+            json.dumps({"tipo": "firma", "slug": "feat-sa", "artefacto": "intent", "ruta": "intent/feat-sa/intent.md", "firmante": "Denis"}) + "\n"
+            + json.dumps({"tipo": "firma", "slug": "feat-con-alta", "artefacto": "intent", "ruta": "intent/feat-con-alta/intent.md", "firmante": "Denis"}) + "\n",
+            encoding="utf-8",
+        )
+        self.inbox.extend([
+            _msg("m_ca_a", "alta: intent/feat-con-alta/intent.md", f"proyecto: {repo} · rama: feat/ca · run: run_ca",
+                 from_handle="term_ca", to_handle="run:run_sup_sa", created_at="2026-12-11T12:00:00Z", run_id="run_ca"),
+            _msg("m_ca_q", "pregunta: ¿Duda?", "opciones: a) x · b) y · contexto: app.py",
+                 from_handle="term_ca", to_handle="run:run_sup_sa", created_at="2026-12-11T12:05:00Z", run_id="run_ca"),
+            _msg("m_ca_c", "cierre: intent/feat-con-alta/intent.md", "resultado: terminado · " + "f" * 40,
+                 from_handle="term_ca", to_handle="run:run_sup_sa", created_at="2026-12-11T13:00:00Z", run_id="run_ca"),
+        ])
+        self._save_inbox()
+        (self.fix_dir / "worker-list-run_ca.json").write_text(
+            json.dumps({"id": "w", "ok": True, "result": {"workers": [], "page": {"limit": 100, "total": 0, "hasMore": False, "nextCursor": None}}}),
+            encoding="utf-8",
+        )
+        res_mix = self._run_piloto("--proyecto", str(repo), "--json", ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(res_mix.returncode, 0, res_mix.stderr)
+        mix = json.loads(res_mix.stdout)
+        self.assertTrue(mix["preguntas_fuera_tanda"].get("parcial"))
+        self.assertIsNone(mix["preguntas_fuera_tanda"]["cumple_meta"])
+        md_mix = self._run_piloto("--proyecto", str(repo), ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(md_mix.returncode, 0, md_mix.stderr)
+        self.assertNotIn("no cumple (> 3)", md_mix.stdout.casefold())
+        self.assertNotIn("cumple (<= 3)", md_mix.stdout.casefold())
+
+
 if __name__ == "__main__":
     unittest.main()

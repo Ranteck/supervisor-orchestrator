@@ -1510,3 +1510,117 @@ class EstadoTest(unittest.TestCase):
         self.assertFalse(sessions["run_legacy"]["live"])
         self.assertEqual(report["questions"][0]["terminal"], "term_new")
         self.assertIn("posible traspaso", str(report["notices"]))
+
+    def test_aviso_piloto_a_los_14_dias_sale_una_vez_y_json_no_lo_gasta(self):
+        fixtures = self.local_fixtures()
+        sup_dir = self.repo / ".git" / "supervisar"
+        (sup_dir / "niveles.jsonl").write_text(
+            json.dumps({"fecha": "2026-12-01T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sup"}) + "\n",
+            encoding="utf-8",
+        )
+
+        # Antes de 14 días: no avisa
+        env_antes = dict(self.env, SUPERVISAR_AHORA="2026-12-14T10:00:00Z")
+        antes = subprocess.run([sys.executable, str(ESTADO)], cwd=self.repo, env=env_antes, capture_output=True, text=True)
+        self.assertEqual(antes.returncode, 0, antes.stderr)
+        self.assertNotIn("Piloto:", antes.stdout)
+        self.assertFalse((sup_dir / "piloto-aviso").exists())
+
+        # A los 14 días: --json lo ve pero NO lo gasta
+        env_14 = dict(self.env, SUPERVISAR_AHORA="2026-12-15T10:00:00Z")
+        lectura_json = subprocess.run([sys.executable, str(ESTADO), "--json"], cwd=self.repo, env=env_14, capture_output=True, text=True)
+        self.assertEqual(lectura_json.returncode, 0, lectura_json.stderr)
+        self.assertTrue(any("Piloto:" in n for n in json.loads(lectura_json.stdout)["notices"]))
+        self.assertFalse((sup_dir / "piloto-aviso").exists())
+
+        # Primera lectura humana: sale el aviso y queda marcado
+        primera_humana = subprocess.run([sys.executable, str(ESTADO)], cwd=self.repo, env=env_14, capture_output=True, text=True)
+        self.assertEqual(primera_humana.returncode, 0, primera_humana.stderr)
+        self.assertIn("Piloto:", primera_humana.stdout)
+        self.assertTrue((sup_dir / "piloto-aviso").is_file())
+
+        # Segunda lectura humana: ya no sale
+        segunda_humana = subprocess.run([sys.executable, str(ESTADO)], cwd=self.repo, env=env_14, capture_output=True, text=True)
+        self.assertEqual(segunda_humana.returncode, 0, segunda_humana.stderr)
+        self.assertNotIn("Piloto:", segunda_humana.stdout)
+        self.assertFalse(any("Piloto:" in n for n in json.loads(
+            subprocess.run([sys.executable, str(ESTADO), "--json"], cwd=self.repo, env=env_14, capture_output=True, text=True).stdout
+        )["notices"]))
+
+    def test_aviso_piloto_a_los_5_cierres_delegados_y_copia_sola(self):
+        fixtures = self.local_fixtures()
+        sup_dir = self.repo / ".git" / "supervisar"
+        (sup_dir / "niveles.jsonl").write_text(
+            json.dumps({"fecha": "2026-12-10T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sup"}) + "\n",
+            encoding="utf-8",
+        )
+        firmas = []
+        msgs = [
+            {"id": "m_alta", "created_at": "2026-12-11T09:00:00Z", "from_handle": "term_sup_o",
+             "to_handle": "run:run_sup", "subject": "alta: intent/f1/intent.md",
+             "body": f"proyecto: {self.repo} · rama: feat/f1 · run: run_f1"},
+        ]
+        for idx in range(1, 6):
+            ruta = f"intent/f{idx}/intent.md"
+            firmas.append({"tipo": "firma", "slug": f"f{idx}", "artefacto": "intent", "ruta": ruta, "firmante": "Denis"})
+            msgs.append({
+                "id": f"m_c_{idx}", "created_at": f"2026-12-11T1{idx}:00:00Z",
+                "from_handle": f"term_o_{idx}", "to_handle": "run:run_sup",
+                "subject": f"cierre: {ruta}", "body": f"resultado: terminado · {'a' * 40}",
+            })
+        # Un cierre repetido de f1 y uno sin firma (f6) no deben sumar como 6to cierre
+        msgs.append({
+            "id": "m_c_1_dup", "created_at": "2026-12-11T19:00:00Z",
+            "from_handle": "term_o_1", "to_handle": "run:run_sup",
+            "subject": "cierre: intent/f1/intent.md", "body": f"resultado: terminado · {'a' * 40}",
+        })
+        msgs.append({
+            "id": "m_c_6_nofirma", "created_at": "2026-12-11T19:05:00Z",
+            "from_handle": "term_o_6", "to_handle": "run:run_sup",
+            "subject": "cierre: intent/f6/intent.md", "body": f"resultado: terminado · {'a' * 40}",
+        })
+        (sup_dir / "firmas.jsonl").write_text("".join(json.dumps(f) + "\n" for f in firmas), encoding="utf-8")
+        (fixtures / "orchestration-inbox-run_sup.json").write_text(
+            json.dumps({"id": "fix", "ok": True, "result": {"messages": msgs}}), encoding="utf-8"
+        )
+        (fixtures / "orchestration-task-list-run_f1.json").write_text(
+            json.dumps({"id": "fix", "ok": True, "result": {"runId": "run_f1", "tasks": []}}), encoding="utf-8"
+        )
+
+        env_5 = dict(self.env, SUPERVISAR_AHORA="2026-12-12T10:00:00Z")
+        with tempfile.TemporaryDirectory() as solo:
+            copia = Path(solo) / "estado"
+            shutil.copy2(ESTADO, copia)
+            shutil.copy2(ESTADO.with_name("avisos"), Path(solo) / "avisos")
+            res = subprocess.run([sys.executable, str(copia)], cwd=self.repo, env=env_5, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("Piloto:", res.stdout)
+            self.assertIn("5 cierres", res.stdout)
+            res2 = subprocess.run([sys.executable, str(copia)], cwd=self.repo, env=env_5, capture_output=True, text=True)
+            self.assertNotIn("Piloto:", res2.stdout)
+
+    def test_aviso_piloto_con_linea_corrupta_en_niveles_devuelve_invalid_niveles(self):
+        self.local_fixtures()
+        sup_dir = self.repo / ".git" / "supervisar"
+        valid_line = json.dumps({
+            "fecha": "2026-12-01T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sup",
+        })
+        env_14 = dict(self.env, SUPERVISAR_AHORA="2026-12-16T10:00:00Z")
+        for corrupt_line in (
+            "{roto",
+            json.dumps({"fecha": "2026-12-02T10:00:00Z", "anterior": "foco", "nuevo": "otro"}),
+            json.dumps({"fecha": "no-es-fecha", "anterior": "foco", "nuevo": "foco"}),
+        ):
+            with self.subTest(linea=corrupt_line):
+                (sup_dir / "niveles.jsonl").write_text(f"{valid_line}\n{corrupt_line}\n", encoding="utf-8")
+                res = subprocess.run([sys.executable, str(ESTADO), "--json"], cwd=self.repo, env=env_14, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                ev = json.loads(res.stderr)
+                self.assertEqual(ev["outcome"], "degraded")
+                self.assertEqual(ev.get("pilot_code"), "invalid_niveles")
+                self.assertEqual(ev.get("code"), "invalid_niveles")
+                self.assertFalse(any("Piloto:" in n for n in json.loads(res.stdout)["notices"]))
+                self.assertFalse((sup_dir / "piloto-aviso").exists())
+                md = subprocess.run([sys.executable, str(ESTADO)], cwd=self.repo, env=env_14, capture_output=True, text=True)
+                self.assertEqual(md.returncode, 0, md.stderr)
+                self.assertIn("niveles", md.stdout.casefold())

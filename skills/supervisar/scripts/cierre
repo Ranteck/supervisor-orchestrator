@@ -1,0 +1,1009 @@
+#!/usr/bin/env python3
+"""Puerta de cierre, resumen ordenado y reversión de decisiones (REQ-7, REQ-8, REQ-9).
+
+Subcomandos (`--proyecto <ruta>` opcional, por defecto `.`):
+- `cierre frena <slug>`: corre `firma verificar <slug> --hasta plan` y valida la última
+  `prueba final` de `avance.md` (aprobada, commit ancestro de HEAD del que HEAD difiere
+  solo en `intent/`, líneas de revisión comprensibles, sin `no cumple` y sin `no verificable`
+  de Restricciones, del flujo o que nombra un freno, salvo excepción aceptada por Denis
+  mediante `control.respuesta_de_denis` en una `pregunta:` con `punto: <sección> · "<cita>"`,
+  `versión: <sha probado>` y `opciones: a) Aceptar · b) Rechazar` cuya única opción que
+  acepta es `a) Aceptar`).
+- `cierre resumen <slug>`: busca en `intent/<slug>/` o `intent/archivo/<slug>/` e imprime
+  el resumen ordenado empezando por «Lo más dudoso» (no verificable REQ-8 y decisiones según
+  `hallazgos.jsonl` `--sobre decision:<slug>/<n>`), qué se hizo, qué se descartó, costo
+  («parcial» si falta tarifa o cobertura) y cómo revertir.
+- `cierre revertir <slug> <n> --fuente <msg_id|pestaña>`: marca la decisión como
+  `revertida por Denis · <fecha> · <fuente>` y commitea solo ese archivo sin saltear hooks.
+
+Salidas: resultado por stdout, un único evento JSON por stderr; 0 ok, 4 rechazado, 1 error.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import importlib.machinery
+import importlib.util
+import json
+import logging
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import uuid
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import control  # noqa: E402
+import medidas  # noqa: E402
+
+estado = medidas.estado
+
+_MAX_BYTES_ARCHIVO = 16 * 1024 * 1024
+_MAX_BYTES_RUN = 256
+_RUN_RE = re.compile(r"run_[\w-]+")
+_SHA40_RE = re.compile(r"[0-9a-fA-F]{40}")
+_PF_HEADER_CANDIDATE_RE = re.compile(r"^##\s+[^·\n]+·\s*prueba final\b")
+_PF_HEADER_STRICT_RE = re.compile(r"^##\s+\d{4}-\d{2}-\d{2}\s+·\s+prueba final\s+·\s+run\s+[^\s·]+\s+·\s+\S.*$")
+_PF_BODY_FIRST_RE = re.compile(r"^prueba final:\s*(aprueba|falla)\s+·\s+commit\s+([0-9a-fA-F]{40})\s*$")
+_CMD_CHECK_RE = re.compile(r"→\s*(?:exit\s+\d+\b|(?:pasa|falla|previa)\b)")
+_REVIEW_VERDICT_RE = re.compile(r"→\s*(?:no cumple|no verificable|cumple)\b")
+_REVIEW_LINE_RE = re.compile(
+    r"^(?:-\s+)?(?P<lhs>.+?)\s*→\s*(?P<ver>no cumple|no verificable|cumple)"
+    r"(?:\s*\([^)]*\)|\s+para\s+[^·:;]+)?\s*(?:·|:|;)\s*(?P<ev>\S.*)$"
+)
+_REVIEW_SECTION_HINT_RE = re.compile(
+    r"^(?:-\s+)?(?:Revisi[oó]n\s*·\s*)?(?:Resultado(?:\s+esperado|\s+\d+)?|Restricci[oó]n(?:es)?(?:\s+\d+)?|"
+    r"Fuera de alcance|Preguntas abiertas(?:\s+y\s+Cambios)?|Cambios(?:\s+\d{4}-\d{2}-\d{2})?|"
+    r"Finalizaci[oó]n|Flujo(?:\s+de\s+punta\s+a\s+punta|\s+visual[^·→]*)?|"
+    r"Usuarios y sistemas(?:\s+afectados)?|Entrega|Medida|Visual|Comprobaci[oó]n)\b",
+    re.IGNORECASE,
+)
+_FRENO_WORD_RE = re.compile(r"\bfrenos?\b", re.IGNORECASE)
+LOGGER = logging.getLogger("supervisar.cierre")
+
+
+class CierreError(Exception):
+    """Error controlado con código de salida y metadatos para el evento JSON."""
+
+    def __init__(self, operation, code, message, *, exit_code=1, level=logging.ERROR, outcome="error", **extra):
+        super().__init__(message)
+        self.operation = operation
+        self.code = code
+        self.exit_code = exit_code
+        self.level = level
+        self.outcome = outcome
+        self.extra = extra
+
+
+class _CierreParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise CierreError("validar argumentos", "invalid_args", message)
+
+
+def _cargar_script(modulo_nombre: str, archivo: str):
+    ruta = SCRIPTS_DIR / archivo
+    loader = importlib.machinery.SourceFileLoader(modulo_nombre, str(ruta))
+    spec = importlib.util.spec_from_loader(modulo_nombre, loader)
+    modulo = importlib.util.module_from_spec(spec)
+    loader.exec_module(modulo)
+    return modulo
+
+
+nivel_mod = _cargar_script("supervisar_nivel", "nivel")
+
+
+def _log(level, unit_id, operation, outcome, code, **extra):
+    payload = {
+        "event": "cierre",
+        "level": logging.getLevelName(level),
+        "unit_id": unit_id,
+        "operation": operation,
+        "outcome": outcome,
+        "code": code,
+        **extra,
+    }
+    LOGGER.log(level, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+
+def _ahora_dt() -> datetime:
+    raw = os.environ.get("SUPERVISAR_AHORA")
+    if raw:
+        dt, _ = medidas.parsear_fecha(raw)
+        if dt is not None:
+            return dt
+    return datetime.now(timezone.utc)
+
+
+def _git(proyecto: Path, operation: str, *args) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(proyecto), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise CierreError(operation, type(error).__name__, "no se pudo ejecutar git") from error
+    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+
+def _repo_context(proyecto: Path) -> tuple[Path, Path]:
+    if not proyecto.is_dir():
+        raise CierreError("validar proyecto", "invalid_project", "la carpeta del proyecto no existe")
+    try:
+        sup_dir = control.carpeta(proyecto)
+    except control.ControlError as error:
+        raise CierreError(error.operation, error.code, str(error)) from error
+    rc, toplevel, _ = _git(proyecto, "git rev-parse", "rev-parse", "--path-format=absolute", "--show-toplevel")
+    if rc != 0 or not toplevel:
+        raise CierreError("git rev-parse", "not_a_git_repo", "no se pudo resolver la raíz del worktree")
+    return Path(toplevel), sup_dir
+
+
+def _validar_slug(raw_slug: str) -> str:
+    try:
+        return nivel_mod._validar_slug(raw_slug)
+    except nivel_mod.NivelError as error:
+        raise CierreError(error.operation, error.code, str(error),
+                          exit_code=4, level=logging.WARNING, outcome="rejected") from error
+
+
+def _leer_texto_regular(objetivo: Path, rel_desc: str) -> str | None:
+    crudo, err = control._leer_archivo_regular(objetivo, _MAX_BYTES_ARCHIVO)
+    if err == "missing":
+        return None
+    if err == "not_regular_file":
+        raise CierreError("leer archivo", "not_regular_file", f"{rel_desc} no es un archivo regular",
+                          exit_code=4, level=logging.WARNING, outcome="rejected", ruta=rel_desc)
+    if err == "too_large":
+        raise CierreError("leer archivo", "file_too_large", f"{rel_desc} supera el límite de tamaño",
+                          exit_code=4, level=logging.WARNING, outcome="rejected", ruta=rel_desc)
+    if err is not None:
+        raise CierreError("leer archivo", err, f"no se pudo leer {rel_desc}")
+    try:
+        return crudo.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise CierreError("leer archivo", "invalid_encoding", f"{rel_desc} no es UTF-8 válido",
+                          exit_code=4, level=logging.WARNING, outcome="rejected", ruta=rel_desc) from error
+
+
+def _buscar_feature(root: Path, sup_dir: Path, slug: str, *, permitir_archivo: bool) -> tuple[Path, str, str]:
+    """Devuelve (feature_dir, feature_rel, intent_rel) usando `medidas.buscar_feature_dir`."""
+    project_name = sup_dir.parent.parent.name
+    feature_dir, feature_rel, intent_rel = medidas.buscar_feature_dir(
+        root, slug, project_name, permitir_archivo=permitir_archivo
+    )
+    if feature_dir is None:
+        raise CierreError("buscar feature", "missing_feature", f"no existe la feature {slug!r} en intent/",
+                          exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug)
+    return feature_dir, feature_rel, intent_rel
+
+
+def _strip_quotes(text: str) -> str:
+    t = text.strip()
+    if len(t) >= 2 and ((t[0] == '"' and t[-1] == '"') or (t[0] == "«" and t[-1] == "»")):
+        return t[1:-1].strip()
+    return t
+
+
+def parsear_ultima_prueba_final(texto: str) -> dict:
+    """Extrae y valida la última sección `prueba final` y sus líneas de revisión de cierre."""
+    secciones = re.split(r"(?m)^(?=## )", texto)
+    pf_secs = [sec for sec in secciones if sec.strip() and _PF_HEADER_CANDIDATE_RE.match(sec.splitlines()[0])]
+    if not pf_secs:
+        return {
+            "encontrada": False,
+            "veredicto": None,
+            "commit": None,
+            "revisiones": [],
+            "errores": ["falta sección de prueba final en avance.md"],
+        }
+
+    ultima = pf_secs[-1]
+    lineas = ultima.splitlines()
+    titulo = lineas[0].strip()
+    errores: list[str] = []
+    if not _PF_HEADER_STRICT_RE.fullmatch(titulo):
+        errores.append(f"título de prueba final inválido: {titulo}")
+
+    cuerpo_lineas = [(idx, l.strip()) for idx, l in enumerate(lineas[1:], 2) if l.strip()]
+    if not cuerpo_lineas:
+        errores.append("la última prueba final no tiene cuerpo")
+        return {"encontrada": True, "titulo": titulo, "veredicto": None, "commit": None, "revisiones": [], "errores": errores}
+
+    primera_idx, primera_linea = cuerpo_lineas[0]
+    m_head = _PF_BODY_FIRST_RE.fullmatch(primera_linea)
+    if not m_head:
+        errores.append(f"primera línea de prueba final inválida (línea {primera_idx}): {primera_linea}")
+        veredicto_pf = None
+        commit_pf = None
+        resto = cuerpo_lineas
+    else:
+        veredicto_pf = m_head.group(1)
+        commit_pf = m_head.group(2).lower()
+        resto = cuerpo_lineas[1:]
+
+    revisiones: list[dict] = []
+    en_bloque_revision = False
+    for idx, linea in resto:
+        if linea.startswith("repo "):
+            continue
+        if re.match(r"^Revisi[oó]n de cierre\b", linea, re.IGNORECASE):
+            en_bloque_revision = True
+            continue
+        if _CMD_CHECK_RE.search(linea) and not _REVIEW_VERDICT_RE.search(linea):
+            continue
+        if linea.startswith(("deuda ·", "causa:", "nota:", "Verificación previa:", "Deuda:", "Revisión:")):
+            continue
+
+        es_candidata = "→" in linea or bool(_REVIEW_SECTION_HINT_RE.match(linea)) or (en_bloque_revision and "->" in linea)
+        if not es_candidata:
+            continue
+
+        m_rev = _REVIEW_LINE_RE.fullmatch(linea)
+        if not m_rev:
+            errores.append(f"línea de revisión incomprensible: {linea}")
+            continue
+        lhs = m_rev.group("lhs").strip()
+        if not lhs or lhs[0] in ('"', "«", "·"):
+            errores.append(f"línea de revisión sin sección: {linea}")
+            continue
+        if " · " in lhs:
+            seccion, _, cita_raw = lhs.partition(" · ")
+            seccion = seccion.strip()
+            cita = _strip_quotes(cita_raw)
+        else:
+            seccion = lhs
+            cita = ""
+        if seccion.casefold() == "revisión" and cita:
+            m_sub = re.match(r'^([^"«]+?)\s+(["«].*["»])$', cita_raw.strip())
+            if m_sub:
+                seccion = m_sub.group(1).strip()
+                cita = _strip_quotes(m_sub.group(2))
+        revisiones.append({
+            "linea": idx,
+            "seccion": seccion,
+            "cita": cita,
+            "veredicto": m_rev.group("ver"),
+            "evidencia": m_rev.group("ev").strip(),
+            "raw": linea,
+        })
+
+    return {
+        "encontrada": True,
+        "titulo": titulo,
+        "veredicto": veredicto_pf,
+        "commit": commit_pf,
+        "revisiones": revisiones,
+        "errores": errores,
+    }
+
+
+def _es_punto_bloqueante(rev: dict) -> bool:
+    if rev["veredicto"] == "no cumple":
+        return True
+    if rev["veredicto"] != "no verificable":
+        return False
+    sec_cf = rev["seccion"].casefold()
+    if "restricci" in sec_cf or "flujo" in sec_cf:
+        return True
+    return bool(_FRENO_WORD_RE.search(rev["raw"]))
+
+
+def _normalizar_texto(texto: str) -> str:
+    return " ".join(texto.split()).casefold()
+
+
+def _parse_punto_excepcion(raw_punto: str) -> tuple[str, str] | None:
+    """Extrae `(seccion_norm, cita_norm)` de `punto: <sección> · "<cita>"`, o `None` si falta cita."""
+    if " · " not in raw_punto:
+        return None
+    seccion_raw, _, cita_raw = raw_punto.partition(" · ")
+    cita_raw = cita_raw.strip()
+    if len(cita_raw) < 2 or not (
+        (cita_raw[0] == '"' and cita_raw[-1] == '"')
+        or (cita_raw[0] == "«" and cita_raw[-1] == "»")
+    ):
+        return None
+    seccion = _normalizar_texto(seccion_raw)
+    cita = _normalizar_texto(_strip_quotes(cita_raw))
+    if not seccion or not cita:
+        return None
+    return seccion, cita
+
+
+def _opciones_excepcion_validas(options: list[str]) -> bool:
+    """Valida el formato `opciones: a) Aceptar · b) Rechazar` (solo `a)` acepta)."""
+    if len(options) != 2:
+        return False
+    lbl_a, _, txt_a = options[0].partition(")")
+    lbl_b, _, txt_b = options[1].partition(")")
+    if lbl_a.strip().casefold() != "a" or lbl_b.strip().casefold() != "b":
+        return False
+    norm_a = _normalizar_texto(txt_a)
+    norm_b = _normalizar_texto(txt_b)
+    return (
+        bool(re.fullmatch(r"aceptar(?:\s+.+)?", norm_a))
+        and "rechazar" not in norm_a
+        and bool(re.fullmatch(r"rechazar(?:\s+.+)?", norm_b))
+        and "aceptar" not in norm_b
+    )
+
+
+def _cargar_excepciones_denis(
+    root: Path,
+    sup_dir: Path,
+    intent_rel: str,
+    sha_probado: str,
+) -> list[dict]:
+    """Lee excepciones aceptadas por Denis (`respuesta_de_denis == 'a'`).
+
+    Campos requeridos en el body de `pregunta:`:
+    - `punto: <sección> · "<cita>"`: sección y cita exactas del punto a exceptuar.
+    - `versión: <sha_probado>`: commit probado al que aplica la excepción.
+    - `opciones: a) Aceptar · b) Rechazar`: la única opción que aprueba es `a) Aceptar`.
+    """
+    run_bytes, run_err = control._leer_archivo_regular(sup_dir / "run", _MAX_BYTES_RUN)
+    if run_err is not None:
+        raise CierreError("leer supervisar/run", "missing_run" if run_err == "missing" else run_err,
+                          "no se pudo leer supervisar/run para verificar excepciones")
+    sup_run = run_bytes.decode("utf-8", errors="replace").strip()
+    if not _RUN_RE.fullmatch(sup_run):
+        raise CierreError("leer supervisar/run", "invalid_run", "supervisar/run inválido")
+    try:
+        mail = estado.inbox()
+    except (estado.ReadError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        code = error.code if isinstance(error, estado.ReadError) else type(error).__name__
+        raise CierreError("orca orchestration inbox", code, str(error)) from error
+
+    sup_messages = [m for m in mail if m["to_handle"] == f"run:{sup_run}"]
+    registrations, _, _, senders, _, _, _, _ = estado.identify(sup_messages)
+    replaced = estado._replaced_ids(sup_messages)
+
+    aceptadas = []
+    for msg in sup_messages:
+        if not msg["subject"].startswith("pregunta: "):
+            continue
+        qid = msg["id"]
+        if qid.casefold() in replaced:
+            continue
+        q_run = senders.get(qid)
+        if q_run and q_run in registrations and registrations[q_run][0] != intent_rel:
+            continue
+        ver = estado.question_version(msg["body"])
+        if not ver or ver.casefold() != sha_probado.casefold():
+            continue
+        options, _, _, _, _ = estado.question_fields(msg["body"])
+        if not _opciones_excepcion_validas(options):
+            continue
+        data, _ = estado._body_fields(msg["body"])
+        raw_punto = next((v for k, v in data.items() if k.casefold() == "punto"), "")
+        punto = _parse_punto_excepcion(raw_punto)
+        if punto is None:
+            continue
+        if control.respuesta_de_denis(root, qid) != "a":
+            continue
+        aceptadas.append({
+            "msg_id": qid,
+            "seccion": punto[0],
+            "cita": punto[1],
+        })
+    return aceptadas
+
+
+def _punto_aceptado(rev: dict, excepciones: list[dict]) -> bool:
+    seccion = _normalizar_texto(rev["seccion"])
+    cita = _normalizar_texto(rev["cita"])
+    if not seccion or not cita:
+        return False
+    return any(seccion == exc["seccion"] and cita == exc["cita"] for exc in excepciones)
+
+
+def _cmd_frena(root: Path, sup_dir: Path, raw_slug: str, unit_id: str) -> int:
+    slug = _validar_slug(raw_slug)
+    motivos: list[dict] = []
+
+    # 1. firma verificar <slug> --hasta plan
+    try:
+        proc_firma = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "firma"), "--proyecto", str(root), "verificar", slug, "--hasta", "plan"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise CierreError("ejecutar firma verificar", type(error).__name__, "no se pudo ejecutar firma") from error
+
+    if proc_firma.returncode not in (0, 4):
+        raise CierreError("firma verificar", "firma_error",
+                          proc_firma.stderr.strip() or "firma verificar devolvió un error")
+    if proc_firma.returncode == 4:
+        detalle = "firma verificar --hasta plan rechazó"
+        code_f = "invalid_signature"
+        for linea in reversed(proc_firma.stderr.splitlines()):
+            if linea.strip():
+                try:
+                    ev_f = json.loads(linea)
+                    detalle = ev_f.get("detail") or detalle
+                    code_f = ev_f.get("code") or code_f
+                    break
+                except ValueError:
+                    pass
+        motivos.append({"code": code_f, "detail": f"firma: {detalle}"})
+
+    # 2. Localizar intent/<slug>/avance.md
+    try:
+        feature_dir, feature_rel, intent_rel = _buscar_feature(root, sup_dir, slug, permitir_archivo=False)
+    except CierreError as err:
+        if err.exit_code == 4:
+            motivos.append({"code": err.code, "detail": str(err)})
+            for m in motivos:
+                print(m["detail"])
+            _log(logging.WARNING, unit_id, "frena", "rejected", motivos[0]["code"],
+                 slug=slug, motivos=motivos)
+            return 4
+        raise
+
+    avance_rel = f"{feature_rel}/avance.md"
+    avance_txt = _leer_texto_regular(feature_dir / "avance.md", avance_rel)
+    if avance_txt is None:
+        motivos.append({"code": "missing_avance", "detail": f"falta {avance_rel}"})
+    else:
+        parsed = parsear_ultima_prueba_final(avance_txt)
+        for err_msg in parsed["errores"]:
+            motivos.append({"code": "invalid_prueba_final", "detail": err_msg})
+        if parsed["veredicto"] == "falla":
+            motivos.append({"code": "prueba_final_failed", "detail": "la última prueba final falló"})
+        elif parsed["veredicto"] == "aprueba" and not parsed["revisiones"] and not parsed["errores"]:
+            motivos.append({"code": "missing_review_lines", "detail": "la última prueba final no tiene líneas de revisión"})
+
+        sha_pf = parsed.get("commit")
+        if sha_pf:
+            rc_ver, sha_full, _ = _git(root, "git rev-parse", "rev-parse", "--verify", "--quiet", f"{sha_pf}^{{commit}}")
+            if rc_ver != 0 or not _SHA40_RE.fullmatch(sha_full):
+                motivos.append({"code": "missing_tested_commit", "detail": f"no existe el commit probado {sha_pf}"})
+            else:
+                rc_anc, _, _ = _git(root, "git merge-base", "merge-base", "--is-ancestor", sha_full, "HEAD")
+                if rc_anc != 0:
+                    motivos.append({"code": "tested_commit_not_ancestor",
+                                    "detail": f"el commit probado {sha_pf} no es ancestro de HEAD"})
+                else:
+                    rc_diff, diff_out, _ = _git(
+                        root, "git diff", "-c", "core.quotepath=false",
+                        "diff", "--no-renames", "--name-only", sha_full, "HEAD",
+                    )
+                    if rc_diff != 0:
+                        raise CierreError("git diff", "git_diff_failed", "no se pudo comparar commit probado con HEAD")
+                    fuera_intent = [p for p in diff_out.splitlines() if p.strip() and not p.startswith("intent/")]
+                    if fuera_intent:
+                        motivos.append({
+                            "code": "commit_after_prueba_final",
+                            "detail": f"HEAD difiere del commit probado {sha_pf[:12]} fuera de intent/: {', '.join(fuera_intent)}",
+                        })
+
+        # Estado limpio fuera de intent/ y avance.md commiteado
+        rc_st, st_out, _ = _git(root, "git status", "status", "--porcelain")
+        if rc_st != 0:
+            raise CierreError("git status", "git_status_failed", "no se pudo consultar git status")
+        sucios_fuera = []
+        for row in st_out.splitlines():
+            if len(row) > 3:
+                path_st = row[3:].split(" -> ")[-1].strip()
+                if not path_st.startswith("intent/"):
+                    sucios_fuera.append(path_st)
+        if sucios_fuera:
+            motivos.append({
+                "code": "uncommitted_changes",
+                "detail": f"hay cambios sin commitear fuera de intent/: {', '.join(sucios_fuera)}",
+            })
+        if avance_txt is not None:
+            rc_av, av_head, _ = _git(root, "git show", "show", f"HEAD:{avance_rel}")
+            if rc_av != 0 or av_head != avance_txt.strip():
+                # Comparación exacta con cat-file/show raw
+                proc_raw = subprocess.run(
+                    ["git", "-C", str(root), "show", f"HEAD:{avance_rel}"],
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+                )
+                if proc_raw.returncode != 0 or proc_raw.stdout.decode("utf-8", errors="replace") != avance_txt:
+                    motivos.append({"code": "uncommitted_avance", "detail": f"{avance_rel} tiene cambios sin commitear"})
+
+        bloqueantes = [r for r in parsed["revisiones"] if _es_punto_bloqueante(r)]
+        if bloqueantes:
+            if not sha_pf:
+                for r in bloqueantes:
+                    motivos.append({"code": "blocking_review_line", "detail": r["raw"]})
+            else:
+                excepciones = _cargar_excepciones_denis(root, sup_dir, intent_rel, sha_pf)
+                for r in bloqueantes:
+                    if not _punto_aceptado(r, excepciones):
+                        code_r = "no_cumple" if r["veredicto"] == "no cumple" else "blocking_no_verificable"
+                        motivos.append({"code": code_r, "detail": r["raw"]})
+
+    if motivos:
+        for m in motivos:
+            print(m["detail"])
+        _log(logging.WARNING, unit_id, "frena", "rejected", motivos[0]["code"],
+             slug=slug, motivos=motivos)
+        return 4
+
+    print("ok")
+    _log(logging.INFO, unit_id, "frena", "success", "ok", slug=slug)
+    return 0
+
+
+def _clasificar_decisiones(decisiones: list[dict], hallazgos: dict) -> list[dict]:
+    """Ordena decisiones según `hallazgos.jsonl` (--sobre decision:<slug>/<n>), nunca según el autor."""
+    por_rev = {}
+    for h in hallazgos["hallazgos"].values():
+        por_rev.setdefault(h["revision"], []).append(h)
+
+    clasificadas = []
+    for dec in decisiones:
+        sobre = dec["sobre"]
+        revs = [r for r in hallazgos["revisiones"].values() if r.get("sobre") == sobre]
+
+        tiene_revisor_previo = False
+        tiene_disenso_o_riesgo = False
+        tiene_hallazgo_cierre = False
+        motivos_duda = []
+
+        for rev in revs:
+            propios = {
+                c.removeprefix("terminal:")
+                for r in rev["revisores"]
+                if (c := r["clave"]).startswith("terminal:")
+            }
+            es_independiente = any(r["clave"] != f"terminal:{rev['autor']}" for r in rev["revisores"])
+            if not es_independiente or rev["autor"] in propios and len(rev["revisores"]) == 1:
+                continue
+            paso = rev["paso"]
+            if paso in ("concilio", "adversario", "revision", "fable"):
+                tiene_revisor_previo = True
+            for h in por_rev.get(rev["id"], ()):
+                if h["desenlace"] in ("riesgo", "descartado"):
+                    tiene_disenso_o_riesgo = True
+                if paso == "prueba-final":
+                    tiene_hallazgo_cierre = True
+
+        if tiene_disenso_o_riesgo:
+            base_tier = 0
+            motivos_duda.append("disenso o riesgo aceptado")
+        elif not tiene_revisor_previo:
+            base_tier = 1
+            motivos_duda.append("nadie más revisó")
+        elif dec["sin_verificar"]:
+            base_tier = 2
+            motivos_duda.append(f"Sin verificar: {dec['sin_verificar']}")
+        else:
+            base_tier = 3
+
+        if dec["sin_verificar"] and base_tier != 2:
+            motivos_duda.append(f"Sin verificar: {dec['sin_verificar']}")
+        if not tiene_revisor_previo and base_tier != 1:
+            motivos_duda.append("nadie más revisó")
+        if tiene_hallazgo_cierre:
+            motivos_duda.append("hallazgo del revisor de cierre")
+
+        # Un hallazgo del revisor de cierre sube una; nada la baja.
+        effective_tier = max(0, base_tier - 1) if tiene_hallazgo_cierre else base_tier
+        clasificadas.append({
+            **dec,
+            "base_tier": base_tier,
+            "effective_tier": effective_tier,
+            "tiene_hallazgo_cierre": tiene_hallazgo_cierre,
+            "dudosa": base_tier < 3 or tiene_hallazgo_cierre,
+            "motivos_duda": motivos_duda,
+        })
+
+    clasificadas.sort(key=lambda d: (d["effective_tier"], not d["tiene_hallazgo_cierre"], d["base_tier"], d["n_int"]))
+    return clasificadas
+
+
+def _campo_plan(plan_txt: str, etiqueta: str) -> str | None:
+    lineas = plan_txt.splitlines()
+    for idx, linea in enumerate(lineas):
+        m = re.match(rf"^\s*{re.escape(etiqueta)}\s*:\s*(.+)$", linea)
+        if not m:
+            continue
+        partes = [m.group(1).strip()]
+        for cont in lineas[idx + 1:]:
+            s = cont.strip()
+            if not s or s.startswith("#") or re.match(r"^[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚáéíóúÑñ ]+\s*:", s):
+                break
+            partes.append(s)
+        return " ".join(partes)
+    return None
+
+
+def _opcion_fue_elegida(opt: str, elegida: str) -> bool:
+    if not elegida.strip():
+        return False
+    m_head = re.match(r"^\*\*([^*]+)\*\*", elegida.strip())
+    elegida_head = m_head.group(1) if m_head else re.split(r"[,.;:\n]", elegida.strip(), maxsplit=1)[0]
+    elegida_head_cf = " ".join(elegida_head.split()).casefold()
+    opt_key = re.split(r"[—–:]", opt, maxsplit=1)[0].strip().rstrip(".").strip()
+    if not opt_key:
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(opt_key.casefold())}(?!\w)", elegida_head_cf))
+
+
+def _medir_costo_feature(root: Path, sup_dir: Path, intent_rel: str, hallazgos_path: Path) -> tuple[dict, str | None]:
+    """Intenta medir el costo de los runs de la feature sin fallar si falta Orca o telemetría."""
+    run_bytes, run_err = control._leer_archivo_regular(sup_dir / "run", _MAX_BYTES_RUN)
+    if run_err is not None:
+        return {}, f"sin datos: {'falta supervisar/run' if run_err == 'missing' else run_err}"
+    sup_run = run_bytes.decode("utf-8", errors="replace").strip()
+    if not _RUN_RE.fullmatch(sup_run):
+        return {}, "sin datos: supervisar/run inválido"
+    sup_term_bytes, _ = control._leer_archivo_regular(sup_dir / "terminal", _MAX_BYTES_RUN)
+    sup_terminal = sup_term_bytes.decode("utf-8", errors="replace").strip() if sup_term_bytes else ""
+
+    try:
+        mensajes_globales = estado.inbox()
+        terminals_list = estado.orca_rows("terminal", "list", "--limit", "10000", key="terminals", limit=10000)
+    except (estado.ReadError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        code = error.code if isinstance(error, estado.ReadError) else type(error).__name__
+        return {}, f"sin datos: no se pudo leer Orca ({code})"
+
+    sup_messages = [m for m in mensajes_globales if m.get("to_handle") == f"run:{sup_run}"]
+    runs_info = medidas.identificar_runs(sup_messages)
+    run_ids = [
+        rid for rid, altas in runs_info["altas_por_run"].items()
+        if any(a[2] == intent_rel for a in altas)
+    ]
+    if not run_ids:
+        return {}, "sin datos: sin runs registrados para este intent"
+
+    tasks_por_run = {}
+    workers_por_run = {}
+    for rid in run_ids:
+        try:
+            tasks_por_run[rid] = estado.orca_rows(
+                "orchestration", "task-list", "--run", rid, "--full", key="tasks", missing_run=True
+            )
+            workers_por_run[rid] = estado.orca_rows(
+                "orchestration", "worker-list", "--run", rid, "--full", "--limit", "100",
+                key="workers", missing_run=True, limit=100, paginate=True,
+            )
+        except (estado.ReadError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+            code = error.code if isinstance(error, estado.ReadError) else type(error).__name__
+            return {}, f"sin datos: no se pudo leer tareas/workers ({code})"
+
+    rc_wt, wt_out, _ = _git(root, "git worktree list", "worktree", "list", "--porcelain", "-z")
+    repo_worktrees = {
+        str(Path(line).resolve())
+        for field in (wt_out.split("\0") if rc_wt == 0 else ())
+        if (line := field.removeprefix("worktree ")) != field and line
+    }
+    otel_dir = Path(os.environ.get("SUPERVISAR_OTEL_DIR", medidas.DIR_OTEL_DEFECTO)).expanduser()
+    agy_dir = Path(os.environ["SUPERVISAR_AGY_DIR"]).expanduser() if os.environ.get("SUPERVISAR_AGY_DIR") else None
+    ahora = _ahora_dt()
+
+    reportes = []
+    for rid in run_ids:
+        primera_msg = runs_info["primera_alta"][rid][0]
+        t_min, _ = medidas.parsear_fecha(primera_msg.get("created_at"))
+        cierre_msg = runs_info["cierres"].get(rid)
+        t_max, _ = (medidas.parsear_fecha(cierre_msg.get("created_at")) if cierre_msg else (None, None))
+        rep = medidas.medir_run(
+            rid,
+            mensajes_globales=mensajes_globales,
+            tasks=tasks_por_run.get(rid),
+            workers=workers_por_run.get(rid),
+            tasks_por_run=tasks_por_run,
+            workers_por_run=workers_por_run,
+            otel_dir=otel_dir,
+            repo_worktrees=repo_worktrees,
+            root_path=root,
+            sup_terminal=sup_terminal,
+            supervisor_run=sup_run,
+            terminals_list=terminals_list,
+            registro_path=sup_dir / "respuestas.jsonl",
+            hallazgos_path=hallazgos_path,
+            agy_dir=agy_dir,
+            ahora=ahora,
+            t_min=t_min,
+            t_max=t_max or ahora,
+        )
+        reportes.append(rep)
+
+    agr = medidas._sumar_consumos([
+        {
+            "tokens": r["tokens"],
+            "costo_usd": r["costo_usd"],
+            "costo_parcial": r["costo_parcial"],
+            "sin_tarifa_modelos": r["sin_tarifa_modelos"],
+            "total_parcial": r["cobertura"]["total_parcial"],
+            "tiene_tokens": r["tokens"]["entrada_nueva"] is not None or r["tokens"]["salida"] is not None,
+        }
+        for r in reportes
+    ])
+    motivos = sorted({m for r in reportes for m in r["cobertura"]["motivos"]})
+    parcial = agr["costo_parcial"] or agr["total_parcial"] or any(r["cobertura"]["total_parcial"] for r in reportes)
+    return {
+        "runs": len(reportes),
+        "tokens": agr["tokens"],
+        "costo_usd": agr["costo_usd"],
+        "parcial": parcial,
+        "sin_tarifa": agr["sin_tarifa_modelos"],
+        "motivos": motivos,
+    }, None
+
+
+def _cmd_resumen(root: Path, sup_dir: Path, raw_slug: str, unit_id: str) -> int:
+    slug = _validar_slug(raw_slug)
+    feature_dir, feature_rel, intent_rel = _buscar_feature(root, sup_dir, slug, permitir_archivo=True)
+
+    degraded = False
+    hallazgos_path = sup_dir / "hallazgos.jsonl"
+    try:
+        hallazgos = medidas.leer_hallazgos(hallazgos_path)
+    except medidas.MedidasError as error:
+        hallazgos = {"revisiones": {}, "hallazgos": {}, "escapes": [], "invalidas": 0}
+        degraded = True
+        hallazgos_err = f"sin datos: {error.code}"
+    else:
+        hallazgos_err = None
+        if hallazgos["invalidas"]:
+            degraded = True
+
+    avance_txt = _leer_texto_regular(feature_dir / "avance.md", f"{feature_rel}/avance.md")
+    pf_info = parsear_ultima_prueba_final(avance_txt) if avance_txt is not None else None
+    no_verificables = [
+        r for r in (pf_info["revisiones"] if pf_info else ())
+        if r["veredicto"] == "no verificable"
+    ]
+
+    decisiones = medidas.leer_decisiones_feature(feature_dir, slug)
+    clasificadas = _clasificar_decisiones(decisiones, hallazgos)
+    dudosas = [d for d in clasificadas if d["dudosa"]]
+
+    plan_txt = _leer_texto_regular(feature_dir / "plan.md", f"{feature_rel}/plan.md")
+    como_deshacer_plan = _campo_plan(plan_txt, "Cómo deshacer") if plan_txt else None
+
+    costo_info, costo_err = _medir_costo_feature(root, sup_dir, intent_rel, hallazgos_path)
+    if costo_err or (costo_info and (costo_info["parcial"] or costo_info["costo_usd"] is None)):
+        degraded = True
+
+    lines = [f"# Resumen de cierre: {slug}", "", "## Lo más dudoso"]
+    if hallazgos_err:
+        lines.append(f"- Hallazgos: {hallazgos_err}")
+    if avance_txt is None:
+        lines.append("- Prueba final: sin datos (falta avance.md)")
+        degraded = True
+    elif not pf_info["encontrada"]:
+        lines.append("- Prueba final: sin datos (sin sección de prueba final en avance.md)")
+        degraded = True
+    else:
+        for r in no_verificables:
+            cita_txt = f" · {r['cita']}" if r["cita"] else ""
+            lines.append(f"- No verificable ({r['seccion']}{cita_txt}): {r['evidencia']}")
+
+    for d in dudosas:
+        motivo_txt = "; ".join(d["motivos_duda"])
+        rev_txt = d["como_revertir"] or "sin datos (falta ## Cómo revertirla)"
+        lines.append(f"- Decisión {d['n']} ({d['titulo']}) [{motivo_txt}] · cómo revertir: {rev_txt}")
+
+    if not no_verificables and not dudosas and avance_txt is not None and pf_info and pf_info["encontrada"]:
+        lines.append("- Sin puntos no verificables ni decisiones dudosas.")
+
+    lines.extend(["", "## Qué se hizo"])
+    if pf_info and pf_info.get("commit"):
+        lines.append(f"- Prueba final ({pf_info['veredicto']}): commit `{pf_info['commit']}`")
+    else:
+        lines.append(f"- Feature en `{feature_rel}/` (sin commit de prueba final registrado)")
+    for d in decisiones:
+        if d["elegida"]:
+            lines.append(f"- Decisión {d['n']} ({d['titulo']}): {d['elegida']}")
+
+    lines.extend(["", "## Qué se descartó"])
+    descartes = []
+    for d in decisiones:
+        for opt in d["opciones"]:
+            if not _opcion_fue_elegida(opt, d["elegida"]):
+                descartes.append(f"Decisión {d['n']}: {opt}")
+    if not descartes:
+        lines.append("- Sin descartes registrados.")
+    else:
+        lines.extend(f"- {item}" for item in descartes)
+
+    lines.extend(["", "## Costo"])
+    if costo_err:
+        lines.append(f"- {costo_err}")
+    else:
+        tok = costo_info["tokens"]
+        ent = tok.get("entrada_nueva")
+        cache = tok.get("cache_leida")
+        sal = tok.get("salida")
+        if ent is None and sal is None:
+            tok_txt = "sin datos"
+        else:
+            tok_txt = f"entrada nueva: {ent} · caché: {cache} · salida: {sal}"
+        usd = costo_info["costo_usd"]
+        if usd is None:
+            motivos_txt = ", ".join(costo_info["motivos"]) or ("sin tarifa: " + ", ".join(costo_info["sin_tarifa"]) if costo_info["sin_tarifa"] else "sin telemetría")
+            cost_txt = f"sin datos ({motivos_txt})"
+        else:
+            parcial_txt = " (parcial)" if costo_info["parcial"] else ""
+            extra = []
+            if costo_info["sin_tarifa"]:
+                extra.append(f"sin tarifa {', '.join(costo_info['sin_tarifa'])}")
+            if costo_info["motivos"]:
+                extra.extend(costo_info["motivos"])
+            extra_txt = f" [{'; '.join(extra)}]" if extra else ""
+            cost_txt = f"${usd:.4f}{parcial_txt}{extra_txt}"
+        lines.append(f"- Runs: {costo_info['runs']} · tokens: {tok_txt} · costo: {cost_txt}")
+
+    lines.extend(["", "## Cómo revertir"])
+    lines.append(f"- Plan: {como_deshacer_plan or 'sin datos (falta Cómo deshacer en plan.md)'}")
+    for d in decisiones:
+        rev_txt = d["como_revertir"] or "sin datos (falta ## Cómo revertirla)"
+        lines.append(f"- Decisión {d['n']} ({d['titulo']}): {rev_txt}")
+
+    print("\n".join(lines))
+    _log(logging.WARNING if degraded else logging.INFO, unit_id, "resumen",
+         "degraded" if degraded else "success", "partial_data" if degraded else "ok",
+         slug=slug, decisiones=len(decisiones), dudosas=len(dudosas))
+    return 0
+
+
+def _validar_fuente(raw_fuente: str) -> str:
+    fuente = raw_fuente.strip()
+    if not fuente or any(ord(c) < 32 or ord(c) == 127 for c in fuente) or " · " in fuente or ":" in fuente:
+        raise CierreError("validar fuente", "invalid_fuente", "fuente inválida (se espera msg_id o pestaña)",
+                          exit_code=4, level=logging.WARNING, outcome="rejected")
+    return fuente
+
+
+def _cmd_revertir(root: Path, sup_dir: Path, raw_slug: str, raw_n: str, raw_fuente: str, unit_id: str) -> int:
+    slug = _validar_slug(raw_slug)
+    if not re.fullmatch(r"\d+", raw_n.strip()):
+        raise CierreError("validar decisión", "invalid_decision_number", "número de decisión inválido",
+                          exit_code=4, level=logging.WARNING, outcome="rejected")
+    n_int = int(raw_n.strip())
+    fuente = _validar_fuente(raw_fuente)
+    feature_dir, feature_rel, _ = _buscar_feature(root, sup_dir, slug, permitir_archivo=True)
+
+    dec_dir = feature_dir / "decisiones"
+    if not dec_dir.is_dir():
+        raise CierreError("buscar decisión", "decision_not_found", f"no existe {feature_rel}/decisiones/",
+                          exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, decision=n_int)
+
+    candidatos = []
+    for path in sorted(dec_dir.iterdir()):
+        if path.is_file() and path.suffix == ".md":
+            m = re.match(r"^(\d+)(?:-|\.)", path.name)
+            if m and int(m.group(1)) == n_int:
+                candidatos.append(path)
+    if not candidatos:
+        raise CierreError("buscar decisión", "decision_not_found",
+                          f"no se encontró la decisión {n_int} en {feature_rel}/decisiones/",
+                          exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, decision=n_int)
+    if len(candidatos) > 1:
+        raise CierreError("buscar decisión", "ambiguous_decision",
+                          f"hay varias decisiones con número {n_int} en {feature_rel}/decisiones/",
+                          exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, decision=n_int)
+
+    dec_path = candidatos[0]
+    rel_dec = dec_path.relative_to(root).as_posix()
+    rc_st, st_dec, _ = _git(root, "git status", "status", "--porcelain", "-uall", "--", rel_dec)
+    if rc_st != 0:
+        raise CierreError("git status", "git_status_failed", f"no se pudo consultar el estado de {rel_dec}")
+    if st_dec:
+        raise CierreError("verificar estado de decisión", "dirty_decision",
+                          f"{rel_dec} tiene cambios sin commitear o stageados",
+                          exit_code=4, level=logging.WARNING, outcome="rejected", ruta=rel_dec)
+    original_bytes = dec_path.read_bytes()
+    try:
+        texto = original_bytes.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise CierreError("leer decisión", "invalid_encoding", f"{rel_dec} no es UTF-8 válido",
+                          exit_code=4, level=logging.WARNING, outcome="rejected") from error
+
+    idx_header, campos = medidas.parsear_cabecera_decision(texto)
+    if idx_header is None:
+        raise CierreError("leer decisión", "missing_estado_header", f"{rel_dec} no tiene cabecera Estado:",
+                          exit_code=4, level=logging.WARNING, outcome="rejected", ruta=rel_dec)
+
+    estado_actual = campos.get("Estado", "")
+    if estado_actual.casefold().startswith("revertida por denis"):
+        print(f"ya revertida: {rel_dec}")
+        _log(logging.INFO, unit_id, "revertir", "success", "ok",
+             slug=slug, decision=n_int, ruta=rel_dec, changed=False)
+        return 0
+
+    fecha_hoy = _ahora_dt().strftime("%Y-%m-%d")
+    nuevo_estado = f"revertida por Denis · {fecha_hoy} · {fuente}"
+    lineas = texto.splitlines(keepends=True)
+    eol = "\r\n" if lineas[idx_header].endswith("\r\n") else ("\n" if lineas[idx_header].endswith("\n") else "")
+    nuevas_partes = [f"Estado: {nuevo_estado}"]
+    for k, v in campos.items():
+        if k != "Estado":
+            nuevas_partes.append(f"{k}: {v}")
+    lineas[idx_header] = " · ".join(nuevas_partes) + eol
+    nuevo_texto = "".join(lineas).encode("utf-8")
+
+    tmp = tempfile.NamedTemporaryFile(mode="wb", dir=dec_path.parent, prefix=f".{dec_path.name}.", delete=False)
+    tmp_path = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(nuevo_texto)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, dec_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    rc_tracked, _, _ = _git(root, "git ls-files", "ls-files", "--error-unmatch", "--", rel_dec)
+    estaba_untracked = rc_tracked != 0
+    if estaba_untracked:
+        rc_add, _, err_add = _git(root, "git add", "add", "--", rel_dec)
+        if rc_add != 0:
+            dec_path.write_bytes(original_bytes)
+            raise CierreError("git add", "git_add_failed", err_add or "no se pudo preparar la decisión",
+                              exit_code=4, level=logging.WARNING, outcome="rejected", ruta=rel_dec)
+
+    rc_commit, _, err_commit = _git(
+        root, "git commit",
+        "commit", "--only", "-m", f"docs({slug}): revert decision {n_int}", "--", rel_dec,
+    )
+    if rc_commit != 0:
+        dec_path.write_bytes(original_bytes)
+        if estaba_untracked:
+            _git(root, "git reset", "reset", "-q", "--", rel_dec)
+        raise CierreError("git commit", "commit_rejected",
+                          err_commit or "git commit rechazó el commit de reversión",
+                          exit_code=4, level=logging.WARNING, outcome="rejected", ruta=rel_dec)
+
+    print(f"revertida: {rel_dec}")
+    _log(logging.INFO, unit_id, "revertir", "success", "ok",
+         slug=slug, decision=n_int, fuente=fuente, ruta=rel_dec, changed=True)
+    return 0
+
+
+def _parser():
+    parser = _CierreParser(description="Verifica el cierre, arma el resumen ordenado y revierte decisiones.")
+    parser.add_argument("--proyecto", default=".", help="carpeta del repositorio git (por defecto, la actual)")
+    sub = parser.add_subparsers(dest="comando", required=True)
+
+    p_frena = sub.add_parser("frena", help="verifica si algo frena el cierre/merge de la feature")
+    p_frena.add_argument("--proyecto", default=argparse.SUPPRESS)
+    p_frena.add_argument("slug")
+
+    p_res = sub.add_parser("resumen", help="imprime el resumen ordenado de cierre")
+    p_res.add_argument("--proyecto", default=argparse.SUPPRESS)
+    p_res.add_argument("slug")
+
+    p_rev = sub.add_parser("revertir", help="marca una decisión como revertida por Denis y la commitea")
+    p_rev.add_argument("--proyecto", default=argparse.SUPPRESS)
+    p_rev.add_argument("slug")
+    p_rev.add_argument("decision")
+    p_rev.add_argument("--fuente", required=True, help="msg_id o pestaña donde Denis pidió revertir")
+    return parser
+
+
+def main(argv=None):
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    unit_id = uuid.uuid4().hex
+    try:
+        args = _parser().parse_args(argv)
+        root, sup_dir = _repo_context(Path(args.proyecto))
+        if args.comando == "frena":
+            return _cmd_frena(root, sup_dir, args.slug, unit_id)
+        if args.comando == "resumen":
+            return _cmd_resumen(root, sup_dir, args.slug, unit_id)
+        return _cmd_revertir(root, sup_dir, args.slug, args.decision, args.fuente, unit_id)
+    except CierreError as error:
+        _log(error.level, unit_id, error.operation, error.outcome, error.code, detail=str(error), **error.extra)
+        return error.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

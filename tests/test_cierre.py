@@ -1,0 +1,980 @@
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TESTS = Path(__file__).resolve().parent
+REPO_ROOT = TESTS.parents[1]
+SCRIPTS_DIR = TESTS.parent / "skills" / "supervisar" / "scripts"
+CIERRE = SCRIPTS_DIR / "cierre"
+FIRMA = SCRIPTS_DIR / "firma"
+
+
+def _load_cierre():
+    loader = importlib.machinery.SourceFileLoader("supervisar_cierre_test", str(CIERRE))
+    spec = importlib.util.spec_from_loader("supervisar_cierre_test", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+class CierreTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        self._git(self.repo, "init", "-q", "-b", "main")
+        self._git(self.repo, "config", "user.name", "Fixture")
+        self._git(self.repo, "config", "user.email", "fixture@example.test")
+        (self.repo / "README.md").write_text("base\n", encoding="utf-8")
+        self._git(self.repo, "add", "README.md")
+        self._git(self.repo, "commit", "-q", "-m", "init")
+
+        self.wt = self.base / "wt"
+        self._git(self.repo, "worktree", "add", "-q", "-b", "feat/demo", str(self.wt))
+
+        self.sup_dir = self.repo / ".git" / "supervisar"
+        self.sup_dir.mkdir(parents=True, exist_ok=True)
+        (self.sup_dir / "run").write_text("run_sup\n", encoding="utf-8")
+        (self.sup_dir / "terminal").write_text("term_sup\n", encoding="utf-8")
+        (self.sup_dir / "nivel").write_text("segundo-plano\n", encoding="utf-8")
+
+        self.orca_dir = self.base / "orca_bin"
+        self.orca_dir.mkdir()
+        self.inbox_file = self.base / "inbox.json"
+        self.workers_dir = self.base / "workers"
+        self.tasks_dir = self.base / "tasks"
+        self.workers_dir.mkdir()
+        self.tasks_dir.mkdir()
+        self._set_inbox([])
+
+        self.orca = self.orca_dir / "orca"
+        self.orca.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "if os.environ.get('CIERRE_FAIL_ORCA') == '1':\n"
+            "    print(json.dumps({'ok': False, 'error': {'code': 'orca_down'}}))\n"
+            "    sys.exit(1)\n"
+            "if args[:2] == ['orchestration', 'inbox']:\n"
+            "    msgs = json.loads(Path(os.environ['CIERRE_INBOX']).read_text(encoding='utf-8'))\n"
+            "    print(json.dumps({'id': 'req_i', 'ok': True, 'result': {'messages': msgs}}))\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['orchestration', 'worker-list']:\n"
+            "    run_id = args[args.index('--run') + 1]\n"
+            "    p = Path(os.environ['CIERRE_WORKERS']) / f'{run_id}.json'\n"
+            "    workers = json.loads(p.read_text(encoding='utf-8')) if p.exists() else []\n"
+            "    print(json.dumps({\n"
+            "        'id': 'req_w', 'ok': True,\n"
+            "        'result': {\n"
+            "            'workers': workers,\n"
+            "            'page': {'limit': 100, 'total': len(workers), 'hasMore': False, 'nextCursor': None},\n"
+            "        },\n"
+            "    }))\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['orchestration', 'task-list']:\n"
+            "    run_id = args[args.index('--run') + 1]\n"
+            "    p = Path(os.environ['CIERRE_TASKS']) / f'{run_id}.json'\n"
+            "    tasks = json.loads(p.read_text(encoding='utf-8')) if p.exists() else []\n"
+            "    print(json.dumps({'id': 'req_t', 'ok': True, 'result': {'runId': run_id, 'tasks': tasks}}))\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['worktree', 'ps']:\n"
+            "    print(json.dumps({'id': 'req_wt', 'ok': True, 'result': {'worktrees': []}}))\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['terminal', 'list']:\n"
+            "    print(json.dumps({'id': 'req_tl', 'ok': True, 'result': {'terminals': []}}))\n"
+            "    sys.exit(0)\n"
+            "print(json.dumps({'ok': False, 'error': {'code': 'unexpected'}}))\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        self.orca.chmod(0o755)
+
+        self.otel_dir = self.base / "otel"
+        self.otel_dir.mkdir()
+
+        self.env = dict(
+            os.environ,
+            PATH=f"{self.orca_dir}:{os.environ['PATH']}",
+            CIERRE_INBOX=str(self.inbox_file),
+            CIERRE_WORKERS=str(self.workers_dir),
+            CIERRE_TASKS=str(self.tasks_dir),
+            SUPERVISAR_OTEL_DIR=str(self.otel_dir),
+        )
+        self.env.pop("ORCA_TERMINAL_HANDLE", None)
+        self.env.pop("CIERRE_FAIL_ORCA", None)
+        self.env.pop("SUPERVISAR_AHORA", None)
+
+    @staticmethod
+    def _git(cwd, *args):
+        proc = subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return proc.stdout.strip()
+
+    def _run(self, *args, cwd=None, fail_orca=False, ahora=None):
+        env = dict(self.env)
+        if fail_orca:
+            env["CIERRE_FAIL_ORCA"] = "1"
+        if ahora is not None:
+            env["SUPERVISAR_AHORA"] = ahora
+        return subprocess.run(
+            [sys.executable, str(CIERRE), *args],
+            cwd=cwd or self.wt,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+
+    @staticmethod
+    def _evento(stderr):
+        lineas = [line for line in stderr.splitlines() if line.strip()]
+        assert len(lineas) == 1, f"se esperaba un solo evento JSON en stderr, llegó: {stderr!r}"
+        return json.loads(lineas[0])
+
+    def _set_inbox(self, messages):
+        self.inbox_file.write_text(json.dumps(messages, ensure_ascii=False), encoding="utf-8")
+
+    def _set_workers(self, run_id, workers):
+        (self.workers_dir / f"{run_id}.json").write_text(
+            json.dumps(workers, ensure_ascii=False), encoding="utf-8"
+        )
+
+    def _set_tasks(self, run_id, tasks):
+        (self.tasks_dir / f"{run_id}.json").write_text(
+            json.dumps(tasks, ensure_ascii=False), encoding="utf-8"
+        )
+
+    def _write_respuestas(self, entries):
+        (self.sup_dir / "respuestas.jsonl").write_text(
+            "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries),
+            encoding="utf-8",
+        )
+
+    def _write_hallazgos(self, eventos):
+        (self.sup_dir / "hallazgos.jsonl").write_text(
+            "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in eventos),
+            encoding="utf-8",
+        )
+
+    def _huella(self, relpath):
+        res = subprocess.run(
+            [sys.executable, str(FIRMA), "huella", relpath],
+            cwd=self.wt,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+
+    def _sha256_canon(self, path: Path) -> str:
+        import hashlib
+        raw = path.read_text(encoding="utf-8")
+        lines = raw.splitlines(keepends=True)
+        for i, l in enumerate(lines):
+            if "Estado:" in l:
+                eol = "\n" if l.endswith("\n") else ""
+                core = l.rstrip("\r\n")
+                parts = [
+                    "Estado:" if p.partition(":")[0].strip() == "Estado"
+                    else p
+                    for p in core.split(" · ")
+                    if p.partition(":")[0].strip() not in ("Firmó", "Revisión")
+                ]
+                lines[i] = " · ".join(parts) + eol
+                break
+        return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
+
+    def _crear_feature_firmada(self, slug="demo", *, nivel="segundo-plano", archivar=False):
+        (self.sup_dir / "nivel").write_text(f"{nivel}\n", encoding="utf-8")
+        base = self.wt / "intent" / slug
+        base.mkdir(parents=True, exist_ok=True)
+        (base / "intent.md").write_text(
+            f"# Intención: {slug}\nEstado: aceptado · Firmó: Denis\n\n## Resultado esperado\nFunciona.\n",
+            encoding="utf-8",
+        )
+        (base / "spec.md").write_text(
+            f"# Spec: {slug}\nEstado: aceptado · Firmó: orquestador · Revisión: ctx_spec\n\n## Requisitos\n- REQ-1 MUST: anda.\n",
+            encoding="utf-8",
+        )
+        (base / "plan.md").write_text(
+            f"# Plan: {slug}\nEstado: aceptado · Firmó: orquestador · Revisión: ctx_plan\n\n"
+            "## Entrega y vuelta atrás\n"
+            "Antes de la prueba final: tests verdes.\n"
+            "Después del merge: nada.\n"
+            "Comprobación: exit 0.\n"
+            "Señal para volver atrás: fallo.\n"
+            "Cómo deshacer: git revert <sha>.\n",
+            encoding="utf-8",
+        )
+        (self.wt / "app.py").write_text("def ok():\n    return True\n", encoding="utf-8")
+        self._git(self.wt, "add", f"intent/{slug}", "app.py")
+        self._git(self.wt, "commit", "-q", "-m", f"feat({slug}): impl")
+        sha_impl = self._git(self.wt, "rev-parse", "HEAD")
+
+        if nivel == "segundo-plano":
+            hi = self._sha256_canon(base / "intent.md")
+            hs = self._sha256_canon(base / "spec.md")
+            hp = self._sha256_canon(base / "plan.md")
+            firmas = [
+                {
+                    "tipo": "firma", "fecha": "2026-12-20T10:00:00Z", "slug": slug,
+                    "artefacto": "intent", "ruta": f"intent/{slug}/intent.md",
+                    "huella": hi, "huella12": hi[:12], "commit": sha_impl,
+                    "firmante": "Denis", "pregunta": "msg_aprob", "tanda": f"{slug}@{hi[:12]}",
+                    "antecedentes": {},
+                },
+                {
+                    "tipo": "firma", "fecha": "2026-12-20T10:05:00Z", "slug": slug,
+                    "artefacto": "spec", "ruta": f"intent/{slug}/spec.md",
+                    "huella": hs, "huella12": hs[:12], "commit": sha_impl,
+                    "firmante": "orquestador", "revisor": "ctx_spec", "run": "run_1",
+                    "veredicto": "aprobado",
+                    "antecedentes": {f"intent/{slug}/intent.md": hi},
+                },
+                {
+                    "tipo": "firma", "fecha": "2026-12-20T10:10:00Z", "slug": slug,
+                    "artefacto": "plan", "ruta": f"intent/{slug}/plan.md",
+                    "huella": hp, "huella12": hp[:12], "commit": sha_impl,
+                    "firmante": "orquestador", "revisor": "ctx_plan", "run": "run_1",
+                    "veredicto": "aprobado",
+                    "antecedentes": {f"intent/{slug}/intent.md": hi, f"intent/{slug}/spec.md": hs},
+                },
+            ]
+            (self.sup_dir / "firmas.jsonl").write_text(
+                "".join(json.dumps(f) + "\n" for f in firmas), encoding="utf-8"
+            )
+
+        if archivar:
+            arch_base = self.wt / "intent" / "archivo" / slug
+            arch_base.parent.mkdir(parents=True, exist_ok=True)
+            self._git(self.wt, "mv", f"intent/{slug}", f"intent/archivo/{slug}")
+            self._git(self.wt, "commit", "-q", "-m", f"docs: archive {slug}")
+            base = arch_base
+        return base, sha_impl
+
+    def _escribir_avance(self, base: Path, contenido: str, *, commit=True):
+        (base / "avance.md").write_text(contenido, encoding="utf-8")
+        if commit:
+            rel = (base / "avance.md").relative_to(self.wt)
+            self._git(self.wt, "add", str(rel))
+            self._git(self.wt, "commit", "-q", "-m", "docs: avance")
+
+    def _alta_msg(self, slug="demo", run_id="run_1"):
+        return {
+            "id": f"msg_alta_{run_id}",
+            "created_at": "2026-12-20T10:00:00Z",
+            "subject": f"alta: intent/{slug}/intent.md",
+            "body": f"proyecto: {self.wt} · rama: feat/demo · run: {run_id}",
+            "from_handle": f"term_orq_{run_id}",
+            "to_handle": "run:run_sup",
+            "run_id": run_id,
+        }
+
+    # --- Tests de cierre frena ---
+
+    def test_frena_pasa_cuando_todo_valido_y_head_difiere_solo_en_intent(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"# Avance\n\n"
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
+            f"Resultado esperado · \"Funciona\" → cumple · app.py:1\n"
+            f"Resultado esperado · \"En vivo\" → no verificable · sin red en test\n"
+            f"Restricciones · \"Sin secretos\" → cumple · revisado\n"
+            f"Flujo · \"Punta a punta\" → cumple · test verde\n",
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        ev = self._evento(res.stderr)
+        self.assertEqual(ev["outcome"], "success")
+
+    def test_frena_falla_si_firma_plan_invalida_tras_editar_plan(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f"Resultado esperado · \"Funciona\" → cumple · app.py:1\n",
+        )
+        # Actualizar plan sin re-firmar invalida firma verificar --hasta plan
+        (base / "plan.md").write_text(
+            (base / "plan.md").read_text(encoding="utf-8") + "\nNota extra.\n",
+            encoding="utf-8",
+        )
+        self._git(self.wt, "add", f"intent/demo/plan.md")
+        self._git(self.wt, "commit", "-q", "-m", "docs: edit plan")
+
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        ev = self._evento(res.stderr)
+        self.assertEqual(ev["outcome"], "rejected")
+
+    def test_frena_manda_ultima_prueba_final_aunque_anterior_aprobara(self):
+        base, sha1 = self._crear_feature_firmada("demo")
+        (self.wt / "app.py").write_text("def ok():\n    return False\n", encoding="utf-8")
+        self._git(self.wt, "add", "app.py")
+        self._git(self.wt, "commit", "-q", "-m", "fix: second")
+        sha2 = self._git(self.wt, "rev-parse", "HEAD")
+
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf1\n\n"
+            f"prueba final: aprueba · commit {sha1}\n"
+            f"Resultado esperado · \"Funciona\" → cumple · app.py:1\n\n"
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf2\n\n"
+            f"prueba final: falla · commit {sha2}\n"
+            f"Resultado esperado · \"Funciona\" → no cumple · falló\n",
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4)
+
+    def test_frena_aprobada_sin_lineas_de_revision(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n",
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4)
+
+    def test_frena_linea_de_revision_incomprensible(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f"Resultado esperado · \"Funciona\" → dudoso · sin evidencia clara\n",
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4)
+
+    def test_frena_commit_posterior_fuera_de_intent(self):
+        base, sha = self._crear_feature_firmada("demo")
+        (self.wt / "app.py").write_text("def ok():\n    return 42\n", encoding="utf-8")
+        self._git(self.wt, "add", "app.py")
+        self._git(self.wt, "commit", "-q", "-m", "feat: post test code change")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f"Resultado esperado · \"Funciona\" → cumple · app.py:1\n",
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4)
+
+    def test_frena_reglas_de_bloqueo_y_junta_todos_los_motivos(self):
+        casos = [
+            ("no_cumple", 'Resultado esperado · "Funciona" → no cumple · falta X'),
+            ("restricciones_nv", 'Restricciones · "Sin secretos" → no verificable · sin probar'),
+            ("flujo_nv", 'Flujo de punta a punta · "Cierre" → no verificable · sin probar'),
+            ("freno_nv", 'Resultado esperado · "El freno detiene push" → no verificable · sin probar'),
+        ]
+        for nombre, linea in casos:
+            with self.subTest(nombre=nombre):
+                self.setUp()
+                base, sha = self._crear_feature_firmada("demo")
+                self._escribir_avance(
+                    base,
+                    f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+                    f"prueba final: aprueba · commit {sha}\n"
+                    f"{linea}\n",
+                )
+                res = self._run("frena", "demo")
+                self.assertEqual(res.returncode, 4, res.stdout)
+
+        # Dos bloqueos + firma inválida: salen todos los motivos juntos
+        self.setUp()
+        base, sha = self._crear_feature_firmada("demo")
+        (base / "plan.md").write_text(
+            (base / "plan.md").read_text(encoding="utf-8") + "\nCambio.\n", encoding="utf-8"
+        )
+        self._git(self.wt, "add", "intent/demo/plan.md")
+        self._git(self.wt, "commit", "-q", "-m", "docs: change plan")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Punto A" → no cumple · falta A\n'
+            f'Restricciones · "Punto B" → no verificable · falta B\n',
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4)
+        self.assertIn("Punto A", res.stdout)
+        self.assertIn("Punto B", res.stdout)
+        ev = self._evento(res.stderr)
+        self.assertGreaterEqual(len(ev.get("motivos", [])), 3)
+
+    def test_frena_excepcion_de_denis_vale_solo_para_su_punto_y_sha(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Restricciones · "Sin secretos en disco" → no verificable · falta probar\n',
+        )
+        self._set_inbox([
+            self._alta_msg("demo", "run_1"),
+            {
+                "id": "msg_exc_1",
+                "created_at": "2026-12-20T11:00:00Z",
+                "subject": 'pregunta: ¿Aceptás Restricciones · "Sin secretos en disco"?',
+                "body": f'opciones: a) Aceptar · b) Rechazar · punto: Restricciones · "Sin secretos en disco" · versión: {sha} · contexto: intent/demo/avance.md',
+                "from_handle": "term_orq_run_1",
+                "to_handle": "run:run_sup",
+            },
+            {
+                "id": "msg_rep_1",
+                "created_at": "2026-12-20T11:01:00Z",
+                "subject": "Re: pregunta",
+                "body": "a",
+                "thread_id": "msg_exc_1",
+                "from_handle": "term_sup",
+                "to_handle": "term_orq_run_1",
+            },
+        ])
+        self._write_respuestas([{"reply_id": "msg_rep_1", "canal": "supervisor"}])
+
+        # Con la excepción válida para ese punto y SHA: pasa
+        ok = self._run("frena", "demo")
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+        # No vale si vino por canal reglas
+        self._write_respuestas([{"reply_id": "msg_rep_1", "canal": "reglas"}])
+        self.assertEqual(self._run("frena", "demo").returncode, 4)
+
+        # Restaurar canal válido, pero agregar otro punto bloqueante -> ese otro sigue frenando
+        self._write_respuestas([{"reply_id": "msg_rep_1", "canal": "supervisor"}])
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Restricciones · "Sin secretos en disco" → no verificable · falta probar\n'
+            f'Flujo · "Cierre limpio" → no verificable · sin probar\n',
+        )
+        otro = self._run("frena", "demo")
+        self.assertEqual(otro.returncode, 4)
+        self.assertIn("Cierre limpio", otro.stdout)
+
+        # Otra prueba final con otro SHA: la excepción del SHA anterior NO vale
+        (self.wt / "app.py").write_text("def ok():\n    return 2\n", encoding="utf-8")
+        self._git(self.wt, "add", "app.py")
+        self._git(self.wt, "commit", "-q", "-m", "feat: v2")
+        sha2 = self._git(self.wt, "rev-parse", "HEAD")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf2\n\n"
+            f"prueba final: aprueba · commit {sha2}\n"
+            f'Restricciones · "Sin secretos en disco" → no verificable · falta probar\n',
+        )
+        self.assertEqual(self._run("frena", "demo").returncode, 4)
+
+    def test_frena_revision_con_flecha_en_evidencia_no_se_descarta(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n'
+            f'Restricciones · "no publicar" → no cumple · bash t.sh → exit 1\n',
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        self.assertIn("no publicar", res.stdout)
+
+        # Una revisión válida cuya evidencia incluye una flecha de comando sí pasa
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · pytest → exit 0\n',
+        )
+        ok = self._run("frena", "demo")
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+    def test_frena_detecta_rename_fuera_de_intent_tras_prueba_final(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._git(self.wt, "mv", "app.py", "intent/app.py")
+        self._git(self.wt, "commit", "-q", "-m", "refactor: move app under intent")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        self.assertIn("app.py", res.stdout)
+        ev = self._evento(res.stderr)
+        self.assertTrue(any(m.get("code") == "commit_after_prueba_final" for m in ev.get("motivos", [])))
+
+    def test_frena_excepcion_requiere_punto_exacto_y_cita_no_vacia(self):
+        # 1. Excepción para "no publicar documentos" no cubre "publicar" por subcadena ni otra sección
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Restricciones · "publicar" → no verificable · sin probar\n',
+        )
+        self._set_inbox([
+            self._alta_msg("demo", "run_1"),
+            {
+                "id": "msg_exc_sub",
+                "created_at": "2026-12-20T11:00:00Z",
+                "subject": 'pregunta: ¿Aceptás Restricciones · "no publicar documentos"?',
+                "body": f'opciones: a) Aceptar · b) Rechazar · punto: Restricciones · "no publicar documentos" · versión: {sha}',
+                "from_handle": "term_orq_run_1",
+                "to_handle": "run:run_sup",
+            },
+            {
+                "id": "msg_rep_sub",
+                "created_at": "2026-12-20T11:01:00Z",
+                "subject": "Re: pregunta",
+                "body": "a",
+                "thread_id": "msg_exc_sub",
+                "from_handle": "term_sup",
+                "to_handle": "term_orq_run_1",
+            },
+        ])
+        self._write_respuestas([{"reply_id": "msg_rep_sub", "canal": "supervisor"}])
+        res_sub = self._run("frena", "demo")
+        self.assertEqual(res_sub.returncode, 4, res_sub.stdout + res_sub.stderr)
+
+        # 2. Misma cita pero distinta sección no exceptúa
+        self._set_inbox([
+            self._alta_msg("demo", "run_1"),
+            {
+                "id": "msg_exc_sec",
+                "created_at": "2026-12-20T11:00:00Z",
+                "subject": 'pregunta: ¿Aceptás Flujo · "publicar"?',
+                "body": f'opciones: a) Aceptar · b) Rechazar · punto: Flujo · "publicar" · versión: {sha}',
+                "from_handle": "term_orq_run_1",
+                "to_handle": "run:run_sup",
+            },
+            {
+                "id": "msg_rep_sec",
+                "created_at": "2026-12-20T11:01:00Z",
+                "subject": "Re: pregunta",
+                "body": "a",
+                "thread_id": "msg_exc_sec",
+                "from_handle": "term_sup",
+                "to_handle": "term_orq_run_1",
+            },
+        ])
+        self._write_respuestas([{"reply_id": "msg_rep_sec", "canal": "supervisor"}])
+        self.assertEqual(self._run("frena", "demo").returncode, 4)
+
+        # 3. Pregunta sin campo punto: (solo en subject) no exceptúa
+        self._set_inbox([
+            self._alta_msg("demo", "run_1"),
+            {
+                "id": "msg_exc_nopunto",
+                "created_at": "2026-12-20T11:00:00Z",
+                "subject": 'pregunta: ¿Aceptás Restricciones · "publicar"?',
+                "body": f"opciones: a) Aceptar · b) Rechazar · versión: {sha}",
+                "from_handle": "term_orq_run_1",
+                "to_handle": "run:run_sup",
+            },
+            {
+                "id": "msg_rep_nopunto",
+                "created_at": "2026-12-20T11:01:00Z",
+                "subject": "Re: pregunta",
+                "body": "a",
+                "thread_id": "msg_exc_nopunto",
+                "from_handle": "term_sup",
+                "to_handle": "term_orq_run_1",
+            },
+        ])
+        self._write_respuestas([{"reply_id": "msg_rep_nopunto", "canal": "supervisor"}])
+        self.assertEqual(self._run("frena", "demo").returncode, 4)
+
+        # 4. Línea de revisión sin cita no se acepta por mención aunque exista pregunta con esa sección
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f"Restricciones → no verificable · sin probar\n",
+        )
+        self._set_inbox([
+            self._alta_msg("demo", "run_1"),
+            {
+                "id": "msg_exc_nocita",
+                "created_at": "2026-12-20T11:00:00Z",
+                "subject": "pregunta: ¿Aceptás Restricciones?",
+                "body": f'opciones: a) Aceptar · b) Rechazar · punto: Restricciones · "" · versión: {sha}',
+                "from_handle": "term_orq_run_1",
+                "to_handle": "run:run_sup",
+            },
+            {
+                "id": "msg_rep_nocita",
+                "created_at": "2026-12-20T11:01:00Z",
+                "subject": "Re: pregunta",
+                "body": "a",
+                "thread_id": "msg_exc_nocita",
+                "from_handle": "term_sup",
+                "to_handle": "term_orq_run_1",
+            },
+        ])
+        self._write_respuestas([{"reply_id": "msg_rep_nocita", "canal": "supervisor"}])
+        self.assertEqual(self._run("frena", "demo").returncode, 4)
+
+    def test_frena_excepcion_rechaza_formato_opciones_invertido_o_invalido(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Restricciones · "Sin secretos en disco" → no verificable · falta probar\n',
+        )
+        for bad_opts in (
+            "a) Rechazar · b) Aceptar",
+            "a) Sí · b) No",
+            "a) Aceptar",
+            "1) Aceptar · 2) Rechazar",
+        ):
+            with self.subTest(opciones=bad_opts):
+                self._set_inbox([
+                    self._alta_msg("demo", "run_1"),
+                    {
+                        "id": "msg_exc_bad",
+                        "created_at": "2026-12-20T11:00:00Z",
+                        "subject": 'pregunta: ¿Aceptás Restricciones · "Sin secretos en disco"?',
+                        "body": f'opciones: {bad_opts} · punto: Restricciones · "Sin secretos en disco" · versión: {sha}',
+                        "from_handle": "term_orq_run_1",
+                        "to_handle": "run:run_sup",
+                    },
+                    {
+                        "id": "msg_rep_bad",
+                        "created_at": "2026-12-20T11:01:00Z",
+                        "subject": "Re: pregunta",
+                        "body": "a",
+                        "thread_id": "msg_exc_bad",
+                        "from_handle": "term_sup",
+                        "to_handle": "term_orq_run_1",
+                    },
+                ])
+                self._write_respuestas([{"reply_id": "msg_rep_bad", "canal": "supervisor"}])
+                res = self._run("frena", "demo")
+                self.assertEqual(res.returncode, 4, f"no debía aceptar con {bad_opts!r}: {res.stdout}")
+
+    def test_parser_avance_real_en_intent_archivo(self):
+        cierre = _load_cierre()
+        archivos = sorted((REPO_ROOT / "intent" / "archivo").glob("*/avance.md"))
+        self.assertTrue(archivos)
+        for p in archivos:
+            with self.subTest(archivo=str(p.relative_to(REPO_ROOT))):
+                parsed = cierre.parsear_ultima_prueba_final(p.read_text(encoding="utf-8"))
+                self.assertEqual(parsed["veredicto"], "aprueba")
+                self.assertTrue(parsed["revisiones"])
+                self.assertEqual(parsed["errores"], [])
+
+    # --- Tests de cierre resumen ---
+
+    def test_resumen_ordena_lo_mas_dudoso_segun_hallazgos_y_sobre_archivada(self):
+        base, sha = self._crear_feature_firmada("demo")
+        dec_dir = base / "decisiones"
+        dec_dir.mkdir()
+        # 1: limpia en todo salvo Sin verificar:
+        (dec_dir / "1-cache.md").write_text(
+            "# 1. Caché\nEstado: aceptada · Fecha: 2026-12-20 · Firmó: orquestador\n\n"
+            "## Opciones\n- **A.** Pros: simple. Contras: lento.\n- **B.** Pros: rápido. Contras: complejo.\n\n"
+            "## Elegida y por qué\nA, por simple.\nSin verificar: latencia bajo carga\n\n"
+            "## Cómo revertirla\nRevertir caché.\n",
+            encoding="utf-8",
+        )
+        # 2: nadie más revisó (solo autor, sin revisor independiente)
+        (dec_dir / "2-cola.md").write_text(
+            "# 2. Cola\nEstado: aceptada · Fecha: 2026-12-20 · Firmó: orquestador\n\n"
+            "## Opciones\n- **X.** Pros: ok. Contras: no.\n- **Y.** Pros: no. Contras: si.\n\n"
+            "## Elegida y por qué\nX.\nSin verificar: ninguno\n\n"
+            "## Cómo revertirla\nRevertir cola.\n",
+            encoding="utf-8",
+        )
+        # 3: tuvo riesgo aceptado / disenso
+        (dec_dir / "3-retry.md").write_text(
+            "# 3. Reintentos\nEstado: aceptada · Fecha: 2026-12-20 · Firmó: orquestador\n\n"
+            "## Opciones\n- **R1.** Pros: ok. Contras: .\n- **R2.** Pros: .\n\n"
+            "## Elegida y por qué\nR1.\nSin verificar: ninguno\n\n"
+            "## Cómo revertirla\nRevertir retry.\n",
+            encoding="utf-8",
+        )
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Métrica en prod" → no verificable · sin tráfico real\n',
+        )
+        # Archivar antes del resumen
+        self._git(self.wt, "add", "intent/demo")
+        self._git(self.wt, "commit", "-q", "-m", "docs: add decisions")
+        (self.wt / "intent" / "archivo").mkdir(parents=True, exist_ok=True)
+        self._git(self.wt, "mv", "intent/demo", "intent/archivo/demo")
+        self._git(self.wt, "commit", "-q", "-m", "docs: archive demo")
+
+        self._write_hallazgos([
+            # 1: revisada independientemente, sin riesgo/descartado -> queda 3ra (solo Sin verificar)
+            {"tipo": "revision", "id": "r_" + "1" * 12, "fecha": "2026-12-20T10:15:00Z",
+             "run": "run_1", "paso": "concilio", "sobre": "decision:demo/1",
+             "base": "0" * 40, "commit": sha, "autor": "term_orq",
+             "revisores": [{"nombre": "rev", "clave": "dispatch:ctx_1", "modelo": None, "effort": None}]},
+            # 2: solo el propio autor -> no cuenta como revisada -> queda 2da
+            {"tipo": "revision", "id": "r_" + "2" * 12, "fecha": "2026-12-20T10:16:00Z",
+             "run": "run_1", "paso": "concilio", "sobre": "decision:demo/2",
+             "base": "0" * 40, "commit": sha, "autor": "term_orq",
+             "revisores": [{"nombre": "autor", "clave": "terminal:term_orq", "modelo": None, "effort": None}]},
+            # 3: revisada independientemente con riesgo aceptado -> queda 1ra
+            {"tipo": "revision", "id": "r_" + "3" * 12, "fecha": "2026-12-20T10:17:00Z",
+             "run": "run_1", "paso": "concilio", "sobre": "decision:demo/3",
+             "base": "0" * 40, "commit": sha, "autor": "term_orq",
+             "revisores": [{"nombre": "rev", "clave": "dispatch:ctx_2", "modelo": None, "effort": None}]},
+            {"tipo": "hallazgo", "id": "h_" + "3" * 12, "revision": "r_" + "3" * 12,
+             "encontrado_por": ["rev"], "severidad": "importante", "desenlace": "riesgo",
+             "ubicacion": "decision:demo/3", "titulo": "Riesgo de backoff"},
+        ])
+
+        res = self._run("resumen", "demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = res.stdout
+        self.assertIn("## Lo más dudoso", out)
+        self.assertIn("Métrica en prod", out)
+        self.assertIn("## Qué se hizo", out)
+        self.assertIn("## Qué se descartó", out)
+        self.assertIn("## Costo", out)
+        self.assertIn("## Cómo revertir", out)
+
+        # Orden dentro de Lo más dudoso: no verificable, luego 3 (riesgo), 2 (sin revisor), 1 (Sin verificar)
+        pos_nv = out.index("Métrica en prod")
+        pos_3 = out.index("Reintentos")
+        pos_2 = out.index("Cola")
+        pos_1 = out.index("Caché")
+        self.assertLess(pos_nv, pos_3)
+        self.assertLess(pos_3, pos_2)
+        self.assertLess(pos_2, pos_1)
+        self.assertIn("Revertir retry", out)
+        self.assertIn("Revertir cola", out)
+        self.assertIn("Revertir caché", out)
+
+        # Un hallazgo del revisor de cierre (prueba-final) sobre decisión 1 la sube sobre la 2; nada la baja
+        self._write_hallazgos([
+            {"tipo": "revision", "id": "r_" + "1" * 12, "fecha": "2026-12-20T10:15:00Z",
+             "run": "run_1", "paso": "concilio", "sobre": "decision:demo/1",
+             "base": "0" * 40, "commit": sha, "autor": "term_orq",
+             "revisores": [{"nombre": "rev", "clave": "dispatch:ctx_1", "modelo": None, "effort": None}]},
+            {"tipo": "revision", "id": "r_" + "4" * 12, "fecha": "2026-12-20T10:30:00Z",
+             "run": "run_1", "paso": "prueba-final", "sobre": "decision:demo/1",
+             "base": "0" * 40, "commit": sha, "autor": "term_orq",
+             "revisores": [{"nombre": "pf", "clave": "dispatch:ctx_pf", "modelo": None, "effort": None}]},
+            {"tipo": "hallazgo", "id": "h_" + "4" * 12, "revision": "r_" + "4" * 12,
+             "encontrado_por": ["pf"], "severidad": "importante", "desenlace": "aplicado",
+             "ubicacion": "decision:demo/1", "titulo": "Falta timeout"},
+            # Revisión limpia de prueba-final sobre decisión 2 NO la baja
+            {"tipo": "revision", "id": "r_" + "5" * 12, "fecha": "2026-12-20T10:31:00Z",
+             "run": "run_1", "paso": "prueba-final", "sobre": "decision:demo/2",
+             "base": "0" * 40, "commit": sha, "autor": "term_orq",
+             "revisores": [{"nombre": "pf", "clave": "dispatch:ctx_pf", "modelo": None, "effort": None}]},
+        ])
+        res2 = self._run("resumen", "demo")
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertLess(res2.stdout.index("Caché"), res2.stdout.index("Cola"))
+
+    def test_resumen_costo_parcial_si_falta_tarifa_o_cobertura(self):
+        base, sha = self._crear_feature_firmada("demo", archivar=True)
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        self._set_inbox([self._alta_msg("demo", "run_1")])
+        self._set_tasks("run_1", [
+            {"id": "t_1", "task_title": "paso 1: algo", "status": "completed", "parent_id": None, "dispatch_id": "ctx_w1"},
+            {"id": "t_2", "task_title": "paso 2: otro", "status": "completed", "parent_id": None, "dispatch_id": "ctx_w2"},
+        ])
+        self._set_workers("run_1", [
+            {"dispatchId": "ctx_w1", "taskId": "t_1", "agentTerminalHandle": "term_w1",
+             "projection": {"provider": {"id": "claude-code", "model": "claude-opus-5-5"}}},
+            {"dispatchId": "ctx_w2", "taskId": "t_2", "agentTerminalHandle": "term_w2",
+             "projection": {"provider": {"id": "openai", "model": "modelo-sin-tarifa-x"}}},
+        ])
+        ev1 = {
+            "recibido": "2026-12-20T10:02:00Z",
+            "senal": "logs",
+            "servicio": "claude-code",
+            "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_w1", "orca.worktree.id": f"repo::{self.wt}"},
+            "nombre": "claude_code.api_request",
+            "inicio": "2026-12-20T10:02:00Z",
+            "atributos": {"session.id": "s1", "model": "claude-opus-5-5", "input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20, "cost_usd": 0.05},
+        }
+        ev2 = {
+            "recibido": "2026-12-20T10:03:00Z",
+            "senal": "logs",
+            "servicio": "codex_cli_rs",
+            "recurso": {"service.name": "codex_cli_rs", "orca.terminal.handle": "term_w2", "orca.worktree.id": f"repo::{self.wt}"},
+            "nombre": "codex.sse_event",
+            "inicio": "2026-12-20T10:03:00Z",
+            "atributos": {"conversation.id": "c1", "model": "modelo-sin-tarifa-x", "input_token_count": 80, "cached_token_count": 0, "output_token_count": 10},
+        }
+        (self.otel_dir / "2026-12-20.jsonl").write_text(
+            json.dumps(ev1) + "\n" + json.dumps(ev2) + "\n",
+            encoding="utf-8",
+        )
+        res = self._run("resumen", "demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("parcial", res.stdout.casefold())
+
+    # --- Tests de cierre revertir ---
+
+    def test_revertir_archivada_commitea_solo_decision_sin_arrastrar_ni_repetir(self):
+        base, _ = self._crear_feature_firmada("demo", archivar=True)
+        dec_dir = base / "decisiones"
+        dec_dir.mkdir()
+        dec_file = dec_dir / "1-elegir.md"
+        dec_file.write_text(
+            "# 1. Elegir\nEstado: aceptada · Fecha: 2026-12-19 · Firmó: orquestador\n\n"
+            "## Contexto\nctx\n\n## Opciones\n- **A.** Pros: x. Contras: y.\n\n"
+            "## Elegida y por qué\nA\nSin verificar: ninguno\n\n"
+            "## Cómo revertirla\nDeshacer A.\n\n## Quién decidió\norquestador\n",
+            encoding="utf-8",
+        )
+        self._git(self.wt, "add", str(dec_file.relative_to(self.wt)))
+        self._git(self.wt, "commit", "-q", "-m", "docs: add decision 1")
+
+        # Dejar otro archivo staged en el índice y otro sucio en el worktree
+        (self.wt / "staged.txt").write_text("staged\n", encoding="utf-8")
+        self._git(self.wt, "add", "staged.txt")
+        (self.wt / "app.py").write_text("dirty\n", encoding="utf-8")
+
+        res = self._run("revertir", "demo", "1", "--fuente", "msg_rev_1", ahora="2026-12-20T12:00:00Z")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+        contenido = dec_file.read_text(encoding="utf-8")
+        self.assertIn("Estado: revertida por Denis · 2026-12-20 · msg_rev_1", contenido)
+        self.assertIn("Firmó: orquestador", contenido)
+
+        committed = self._git(self.wt, "show", "--name-only", "--format=", "HEAD").splitlines()
+        self.assertEqual(committed, ["intent/archivo/demo/decisiones/1-elegir.md"])
+        self.assertEqual(self._git(self.wt, "diff", "--cached", "--name-only").splitlines(), ["staged.txt"])
+        self.assertEqual((self.wt / "app.py").read_text(encoding="utf-8"), "dirty\n")
+
+        # Repetir con la misma decisión no hace otro commit
+        head_antes = self._git(self.wt, "rev-parse", "HEAD")
+        res2 = self._run("revertir", "demo", "1", "--fuente", "msg_rev_1", ahora="2026-12-21T12:00:00Z")
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        self.assertEqual(self._git(self.wt, "rev-parse", "HEAD"), head_antes)
+
+    def test_revertir_no_saltea_hooks_y_restaura_si_hook_rechaza(self):
+        base, _ = self._crear_feature_firmada("demo", archivar=True)
+        dec_dir = base / "decisiones"
+        dec_dir.mkdir()
+        dec_file = dec_dir / "1-elegir.md"
+        original = (
+            "# 1. Elegir\nEstado: aceptada · Fecha: 2026-12-19 · Firmó: orquestador\n\n"
+            "## Cómo revertirla\nDeshacer.\n"
+        )
+        dec_file.write_text(original, encoding="utf-8")
+        self._git(self.wt, "add", str(dec_file.relative_to(self.wt)))
+        self._git(self.wt, "commit", "-q", "-m", "docs: add decision 1")
+
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/usr/bin/env sh\necho hook_blocked >&2\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+
+        res = self._run("revertir", "demo", "1", "--fuente", "term_sup")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        self.assertEqual(dec_file.read_text(encoding="utf-8"), original)
+
+    def test_revertir_sale_4_sin_tocar_si_decision_tiene_cambios_stageados_o_sin_commitear(self):
+        base, _ = self._crear_feature_firmada("demo", archivar=True)
+        dec_dir = base / "decisiones"
+        dec_dir.mkdir()
+        dec_file = dec_dir / "1-elegir.md"
+        committed_txt = (
+            "# 1. Elegir\nEstado: aceptada · Fecha: 2026-12-19 · Firmó: orquestador\n\n"
+            "## Cómo revertirla\nDeshacer.\n"
+        )
+        dec_file.write_text(committed_txt, encoding="utf-8")
+        rel_dec = str(dec_file.relative_to(self.wt))
+        self._git(self.wt, "add", rel_dec)
+        self._git(self.wt, "commit", "-q", "-m", "docs: add decision 1")
+
+        # Caso 1: cambio ajeno ya stageado en el mismo archivo de la decisión
+        staged_txt = committed_txt + "\nNota ajena stageada.\n"
+        dec_file.write_text(staged_txt, encoding="utf-8")
+        self._git(self.wt, "add", rel_dec)
+        head_antes = self._git(self.wt, "rev-parse", "HEAD")
+
+        res_staged = self._run("revertir", "demo", "1", "--fuente", "msg_rev_1")
+        self.assertEqual(res_staged.returncode, 4, res_staged.stdout + res_staged.stderr)
+        self.assertEqual(self._git(self.wt, "rev-parse", "HEAD"), head_antes)
+        self.assertEqual(dec_file.read_text(encoding="utf-8"), staged_txt)
+        self.assertEqual(self._git(self.wt, "diff", "--cached", "--name-only").splitlines(), [rel_dec])
+
+        # Caso 2: cambio sin commitear en el worktree sobre el archivo de la decisión
+        self._git(self.wt, "reset", "-q", "HEAD", "--", rel_dec)
+        dirty_txt = committed_txt + "\nCambio local sin stage.\n"
+        dec_file.write_text(dirty_txt, encoding="utf-8")
+
+        res_dirty = self._run("revertir", "demo", "1", "--fuente", "msg_rev_1")
+        self.assertEqual(res_dirty.returncode, 4, res_dirty.stdout + res_dirty.stderr)
+        self.assertEqual(self._git(self.wt, "rev-parse", "HEAD"), head_antes)
+        self.assertEqual(dec_file.read_text(encoding="utf-8"), dirty_txt)
+
+    def test_resumen_descarta_opciones_no_elegidas_y_lee_como_deshacer_multilinea(self):
+        base, sha = self._crear_feature_firmada("demo")
+        (base / "plan.md").write_text(
+            "# Plan: demo\nEstado: aceptado · Firmó: orquestador · Revisión: ctx_plan\n\n"
+            "## Entrega y vuelta atrás\n"
+            "Antes de la prueba final: ok.\n"
+            "Después del merge: nada.\n"
+            "Comprobación: ok.\n"
+            "Señal para volver atrás: fallo.\n"
+            "Cómo deshacer: primer paso del plan\n"
+            "  y segundo paso en otra línea.\n",
+            encoding="utf-8",
+        )
+        dec_dir = base / "decisiones"
+        dec_dir.mkdir()
+        (dec_dir / "1-op.md").write_text(
+            "# 1. Opciones\nEstado: aceptada · Fecha: 2026-12-20 · Firmó: orquestador\n\n"
+            "## Opciones\n"
+            "- **Opción A — hacer X.** Pros: p. Contras: c.\n"
+            "- **Opción B — hacer Y.** Pros: p. Contras: c.\n\n"
+            "## Elegida y por qué\n**Opción B**, porque conviene.\n\n"
+            "## Cómo revertirla\nVolver a A.\n",
+            encoding="utf-8",
+        )
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        res = self._run("resumen", "demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("segundo paso en otra línea", res.stdout)
+        descarto_sec = res.stdout.split("## Qué se descartó", 1)[1].split("## Costo", 1)[0]
+        self.assertIn("Opción A", descarto_sec)
+        self.assertNotIn("Opción B", descarto_sec)
+
+
+if __name__ == "__main__":
+    unittest.main()

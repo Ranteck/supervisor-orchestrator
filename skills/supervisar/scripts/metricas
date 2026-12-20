@@ -115,6 +115,22 @@ def _parsear_fecha_cli(raw_value, field_name, *, fin_de_dia):
 def _validar_argumentos(args, ahora=None):
     has_slug = args.slug is not None
     has_range = args.desde is not None or args.hasta is not None
+    has_piloto = bool(getattr(args, "piloto", False))
+    has_proyecto = bool(getattr(args, "proyecto", None))
+    if has_proyecto and not has_piloto:
+        raise MetricasError(
+            "validar argumentos",
+            "invalid_args",
+            "--proyecto requiere --piloto",
+        )
+    if has_piloto:
+        if has_slug or has_range:
+            raise MetricasError(
+                "validar argumentos",
+                "mutually_exclusive_args",
+                "--piloto no se combina con slug ni con --desde/--hasta",
+            )
+        return "piloto", None, None, None
     if has_slug and has_range:
         raise MetricasError(
             "validar argumentos",
@@ -125,7 +141,7 @@ def _validar_argumentos(args, ahora=None):
         raise MetricasError(
             "validar argumentos",
             "missing_target",
-            "indicá un slug o --desde",
+            "indicá un slug, --desde o --piloto",
         )
     if args.hasta is not None and args.desde is None:
         raise MetricasError(
@@ -147,6 +163,37 @@ def _validar_argumentos(args, ahora=None):
             "--desde no puede ser posterior a --hasta",
         )
     return "rango", None, desde_dt, hasta_dt
+
+
+def _resolver_proyecto_piloto(ruta_raw):
+    proyecto = Path(ruta_raw)
+    if not proyecto.is_dir():
+        raise MetricasError("validar proyecto", "invalid_project", f"la carpeta del proyecto no existe: {ruta_raw}")
+    try:
+        common = Path(estado.git("-C", str(proyecto), "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        root = Path(estado.git("-C", str(proyecto), "rev-parse", "--path-format=absolute", "--show-toplevel").strip())
+    except estado.ReadError as error:
+        raise MetricasError("git rev-parse", "not_a_git_repo", f"no es un repositorio git: {ruta_raw}") from error
+    run_file = common / "supervisar/run"
+    supervisor_run = None
+    run_motivo = None
+    try:
+        val = run_file.read_text(encoding="utf-8").strip()
+        if val and re.fullmatch(r"run_[\w-]+", val):
+            supervisor_run = val
+        else:
+            run_motivo = "supervisar/run inválido"
+    except FileNotFoundError:
+        run_motivo = "falta supervisar/run"
+    except (OSError, UnicodeError) as error:
+        raise MetricasError("leer supervisar/run", "run_read_failed", f"no se pudo leer {run_file}") from error
+    return {
+        "nombre": common.parent.name,
+        "root": root,
+        "common": common,
+        "supervisor_run": supervisor_run,
+        "run_motivo": run_motivo,
+    }
 
 
 def _resolver_repo():
@@ -762,6 +809,82 @@ def _render_rango_markdown(res):
     return "\n".join(lines)
 
 
+def _render_piloto_markdown(res):
+    inicio_txt = _iso_utc(res["piloto_inicio"]) if res["piloto_inicio"] is not None else "sin datos (ningún proyecto entró en segundo-plano)"
+    dias_txt = f"{res['dias']:.1f} días" if res["dias"] is not None else "sin datos"
+    umbral_txt = "sí (14 días o 5 cierres)" if res["cumple_umbral"] else "no"
+    lines = [
+        "# Métricas del piloto",
+        "",
+        f"- **Inicio en segundo-plano:** {inicio_txt}",
+        f"- **Tiempo transcurrido:** {dias_txt}",
+        f"- **Features delegadas cerradas:** {res['cierres']}",
+        f"- **Umbral de evaluación (14 días o 5 cierres):** {umbral_txt}",
+        "",
+        "## Medidas (REQ-11)",
+    ]
+    pft = res["preguntas_fuera_tanda"]
+    if pft["sin_datos_motivo"]:
+        lines.append(f"- **Preguntas fuera de la tanda (freno aparte):** sin datos ({pft['sin_datos_motivo']})")
+    else:
+        parcial_pft = " (parcial)" if pft.get("parcial") else ""
+        if pft["cumple_meta"] is None:
+            meta_pft = "sin datos (parcial)"
+        else:
+            meta_pft = "cumple (<= 3)" if pft["cumple_meta"] else "no cumple (> 3)"
+        lines.append(
+            f"- **Preguntas fuera de la tanda (freno aparte){parcial_pft}:** promedio {pft['promedio']:.2f} por feature"
+            f" · máximo {pft['maximo']} · total {pft['total']} · meta: {meta_pft}"
+        )
+
+    dr = res["decisiones_revertidas"]
+    if dr["sin_datos_motivo"]:
+        lines.append(f"- **Decisiones revertidas (Firmó: orquestador):** sin datos ({dr['sin_datos_motivo']})")
+    else:
+        parcial_dr = " (parcial)" if dr.get("parcial") else ""
+        meta_dr = "cumple (< 1/5)" if dr["cumple_meta"] else "no cumple (>= 1/5)"
+        lines.append(
+            f"- **Decisiones revertidas (Firmó: orquestador){parcial_dr}:** {dr['revertidas']} de {dr['total_orquestador']}"
+            f" ({dr['proporcion']:.1%}) · meta: {meta_dr}"
+        )
+
+    if res["espera_mayor_freno_s"] is None:
+        lines.append(f"- **Espera mayor de un freno:** sin datos ({res['espera_mayor_freno_motivo']})")
+    else:
+        parcial_fr = f" ({res['espera_mayor_freno_motivo']})" if res["espera_mayor_freno_motivo"] else ""
+        lines.append(f"- **Espera mayor de un freno:** {_formatear_duracion(res['espera_mayor_freno_s'])}{parcial_fr}")
+
+    lines.extend(["", "## Por proyecto"])
+    for p in res["proyectos"]:
+        ini_p = _iso_utc(p["piloto_inicio"]) if p["piloto_inicio"] is not None else "sin inicio en segundo-plano"
+        mot = f" · {p['motivo']}" if p.get("motivo") else ""
+        lines.append(f"- `{p['nombre']}`: inicio {ini_p} · cierres delegados: {p['cierres']}{mot}")
+
+    lines.extend(["", "## Por feature delegada cerrada"])
+    if not res["features"]:
+        lines.append("- Sin features delegadas cerradas en el piloto.")
+    for f in res["features"]:
+        if f.get("preguntas_sin_datos_motivo"):
+            preg_txt = f"preguntas: sin datos ({f['preguntas_sin_datos_motivo']})"
+        else:
+            freno_txt = _formatear_duracion(f["frenos_espera_mayor_s"]) if f["frenos_espera_mayor_s"] is not None else "sin frenos"
+            preg_txt = (
+                f"fuera de tanda: {f['fuera_de_tanda']} · en tanda: {f['en_tanda']}"
+                f" · frenos: {f['frenos_cantidad']} (espera mayor: {freno_txt})"
+            )
+        dec_txt = (
+            f"{f['decisiones_revertidas']}/{f['decisiones_orquestador']} revertidas"
+            if f["decisiones_sin_datos_motivo"] is None
+            else f"sin datos ({f['decisiones_sin_datos_motivo']})"
+        )
+        lines.append(
+            f"- `{f['proyecto']}` · `{f['intent']}` · cierre: {_iso_utc(f['cierre_at'])}"
+            f" · {preg_txt}"
+            f" · decisiones orquestador: {dec_txt}"
+        )
+    return "\n".join(lines)
+
+
 def _serializar_json(obj):
     if isinstance(obj, datetime):
         return _iso_utc(obj)
@@ -811,12 +934,76 @@ def main(argv=None):
     parser.add_argument("slug", nargs="?", help="slug o ruta del intent (p. ej. telegram)")
     parser.add_argument("--desde", help="fecha inicial ISO o YYYY-MM-DD (UTC por defecto)")
     parser.add_argument("--hasta", help="fecha final ISO o YYYY-MM-DD (incluye el día completo)")
+    parser.add_argument("--piloto", action="store_true", help="muestra las medidas del piloto en segundo plano (REQ-11)")
+    parser.add_argument("--proyecto", action="append", default=None, help="carpeta de proyecto git para --piloto (repetible)")
     parser.add_argument("--json", action="store_true", help="emite el mismo contenido en JSON")
 
     try:
         args = parser.parse_args(argv)
-        ahora = datetime.now(timezone.utc)
+        raw_ahora = os.environ.get("SUPERVISAR_AHORA")
+        ahora = None
+        if raw_ahora:
+            ahora, _ = medidas.parsear_fecha(raw_ahora)
+        if ahora is None:
+            ahora = datetime.now(timezone.utc)
         modo, slug, desde_dt, hasta_dt = _validar_argumentos(args, ahora=ahora)
+        if modo == "piloto":
+            rutas_proy = args.proyecto or [str(Path.cwd())]
+            vistos_common = set()
+            proyectos = []
+            for rp in rutas_proy:
+                info = _resolver_proyecto_piloto(rp)
+                key = str(info["common"].resolve())
+                if key not in vistos_common:
+                    vistos_common.add(key)
+                    proyectos.append(info)
+            mensajes_globales = estado.inbox()
+            workers_por_run = {}
+            for proy in proyectos:
+                if not proy["supervisor_run"]:
+                    continue
+                sup_msgs = [m for m in mensajes_globales if m.get("to_handle") == f"run:{proy['supervisor_run']}"]
+                rinfo = medidas.identificar_runs(sup_msgs)
+                for rid in rinfo["primera_alta"]:
+                    if rid not in workers_por_run:
+                        workers_por_run[rid] = estado.orca_rows(
+                            "orchestration", "worker-list", "--run", rid, "--full",
+                            "--limit", "100", key="workers", missing_run=True, limit=100, paginate=True,
+                        )
+            res_piloto = medidas.medir_piloto(
+                proyectos,
+                mensajes_globales=mensajes_globales,
+                workers_por_run=workers_por_run,
+                ahora=ahora,
+            )
+            payload_json = {"modo": "piloto", **res_piloto}
+            salida = (
+                json.dumps(_serializar_json(payload_json), ensure_ascii=False, indent=2)
+                if args.json
+                else _render_piloto_markdown(res_piloto)
+            )
+            degraded = bool(
+                res_piloto["lineas_niveles_invalidas"]
+                or res_piloto["lineas_firmas_invalidas"]
+                or res_piloto["lineas_registro_invalidas"]
+                or any(p.get("motivo") for p in res_piloto["proyectos"])
+                or res_piloto["preguntas_fuera_tanda"]["sin_datos_motivo"] is not None
+                or res_piloto["preguntas_fuera_tanda"].get("parcial")
+                or res_piloto["decisiones_revertidas"]["sin_datos_motivo"] is not None
+                or res_piloto["decisiones_revertidas"].get("parcial")
+                or any(f.get("preguntas_sin_datos_motivo") for f in res_piloto["features"])
+                or res_piloto["espera_mayor_freno_s"] is None
+            )
+            print(salida)
+            _log(
+                logging.WARNING if degraded else logging.INFO,
+                "degraded" if degraded else "success",
+                "partial_data" if degraded else "ok",
+                mode="piloto",
+                proyectos=len(proyectos),
+                cierres=res_piloto["cierres"],
+            )
+            return 0
         repo = _resolver_repo()
         orca = _recoger_datos_orca(repo["supervisor_run"])
         modelos_worker_done = medidas.modelos_worker_done(orca["mensajes_globales"])
