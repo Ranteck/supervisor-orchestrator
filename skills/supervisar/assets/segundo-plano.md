@@ -4,8 +4,9 @@ En cada arranque, traspaso y puerta, corré `python3 <scripts>/nivel --proyecto 
 `<scripts>` es la carpeta absoluta de scripts de supervisar instalada (resolvela desde el plugin o
 la skill instalada). Si el nivel falta o es inválido, mostrale el aviso a Denis y seguí foco.
 En foco rigen las firmas, preguntas y lanzamientos habituales; si vuelve a foco, las aprobaciones
-pendientes son de Denis. En `turno-noche` rigen sus reglas aun en segundo plano: borradores, sin
-firmar, sin push ni merge. Los frenos de REQ-6 rigen siempre.
+pendientes son de Denis. En `turno-noche`, antes de entrar al flujo de abajo, leé esa skill y seguí sus reglas de noche:
+no mandes preguntas ni tandas; dudas para el informe, intent/spec/plan en borrador sin firmar,
+implementación solo si no requiere decisiones, sin push ni merge. Los frenos rigen siempre.
 
 ## Intent y firmas
 

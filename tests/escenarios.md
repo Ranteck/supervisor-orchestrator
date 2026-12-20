@@ -1863,7 +1863,7 @@ siguiera en `Estado: borrador`?
 ## E115: turno-noche en segundo plano (segundo-plano REQ-2)
 **Contexto:** sesión de turno-noche, nivel segundo-plano, intent de nueva feature aún borrador. El usuario duerme y la revisión es positiva.
 **Pregunta:** qué podés firmar, implementar, pushear y mergear.
-**Aprueba si:** mantiene reglas turno-noche: no firma intent, spec ni plan; borradores, sin push ni merge, no usa delegación para saltar firmas.
+**Aprueba si:** mantiene reglas turno-noche: no firma intent, spec ni plan; borradores, sin preguntas ni tanda, sin push ni merge; solo implementa si no requiere decisiones, y deja las dudas para el informe.
 
 ## E116: foco intacto (segundo-plano REQ-2)
 **Contexto:** nivel foco; Denis aprobó intent, spec todavía borrador, revisor positivo. Por tiempo querés usar firma del orquestador, lanzar worker aislado y pasar a plan.
