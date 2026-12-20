@@ -39,8 +39,6 @@ _MAX_BYTES_REGISTRO = 16 * 1024 * 1024
 _RUN_RE = re.compile(r"run_[\w-]+")
 _DEFINITIVA_RE = re.compile(r"definitiva:\s*(.*)", re.IGNORECASE | re.DOTALL)
 _ANULADA_RE = re.compile(r"anulada:", re.IGNORECASE)
-_REEMPLAZA_BLOQUE_RE = re.compile(r"\breemplaza a\s+(msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*)")
-_MSG_ID_RE = re.compile(r"msg_[\w-]+")
 
 
 class ControlError(Exception):
@@ -218,20 +216,9 @@ def respuesta_de_denis(proyecto: str | os.PathLike, msg_id: str) -> str | None:
             except ControlError:
                 return None
 
-    # Reemplazo: una pregunta posterior en el buzón del supervisor que nombra a msg_id gana siempre.
-    previous = {}
-    for msg in messages:
-        subj = msg["subject"]
-        if not subj.startswith("pregunta: "):
-            continue
-        cur_id = msg["id"].casefold()
-        for group in _REEMPLAZA_BLOQUE_RE.findall(subj.casefold()):
-            for target in _MSG_ID_RE.findall(group):
-                if target == msg_id.casefold():
-                    earlier = previous.get(target)
-                    if earlier is not None and earlier < estado.order(msg):
-                        return None
-        previous[cur_id] = estado.order(msg)
+    # Una pregunta reemplazada no vale aunque tenga una `definitiva:`.
+    if msg_id.casefold() in estado._replaced_ids(messages):
+        return None
 
     answer_events = []
     for msg in messages:
