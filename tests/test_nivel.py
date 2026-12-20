@@ -178,6 +178,28 @@ class NivelTests(unittest.TestCase):
         self.assertEqual(len(entradas), 1)
         self.assertEqual((entradas[0]["anterior"], entradas[0]["nuevo"]), ("foco", "foco"))
 
+    def test_fijar_si_falla_historial_no_cambia_nivel_y_reintento_registra(self):
+        self._registrar_terminal("term_sup")
+        self.historial_file.mkdir()
+
+        res_fallo = self._run("fijar", "segundo-plano", handle="term_sup")
+        self.assertEqual(res_fallo.returncode, 1, res_fallo.stderr)
+        self.assertEqual(self._evento(res_fallo.stderr)["outcome"], "error")
+        self.assertFalse(self.nivel_file.exists())
+        self.assertEqual(self._run().stdout, "foco\n")
+
+        self.historial_file.rmdir()
+        res_reintento = self._run("fijar", "segundo-plano", handle="term_sup")
+        self.assertEqual(res_reintento.returncode, 0, res_reintento.stderr)
+        self.assertEqual(res_reintento.stdout, "segundo-plano\n")
+        self.assertEqual(self.nivel_file.read_text(encoding="utf-8"), "segundo-plano\n")
+        entradas = [json.loads(l) for l in self.historial_file.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(entradas), 1)
+        self.assertEqual(
+            (entradas[0]["anterior"], entradas[0]["nuevo"], entradas[0]["pestaña"]),
+            ("foco", "segundo-plano", "term_sup"),
+        )
+
     def test_pausar_y_reanudar_en_pausas_compartido_entre_worktrees(self):
         res1 = self._run("pausar", "export", cwd=self.wt)
         self.assertEqual(res1.returncode, 0, res1.stderr)
