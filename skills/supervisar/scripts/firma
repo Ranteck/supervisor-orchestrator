@@ -1,0 +1,1113 @@
+#!/usr/bin/env python3
+"""Gestiona y verifica firmas de intent, spec y plan sobre su versión exacta en Git.
+
+Archivo de estado compartido `<git-common-dir>/supervisar/firmas.jsonl` (UTF-8 JSON Lines,
+escrito con `control.agregar` bajo `fcntl.flock`):
+- Registro de firma (`"tipo": "firma"`):
+  `{"tipo":"firma","fecha":"<UTC ISO8601Z>","slug":"<slug>","artefacto":"intent|spec|plan",`
+  `"ruta":"<relpath>","huella":"<sha256-64>","huella12":"<sha256-12>","commit":"<head-sha40>",`
+  `"firmante":"Denis|orquestador","pregunta":"<msg_id>" | "revisor":"<ctx_...>","run":"<run_id>",`
+  `"veredicto":"aprobado","antecedentes":{"<relpath>":"<sha256-64>",...}}`.
+- Registro de revisión no aprobada (`"tipo": "revision"`):
+  `{"tipo":"revision","fecha":"<UTC ISO8601Z>","slug":"<slug>","artefacto":"spec|plan",`
+  `"ruta":"<relpath>","huella":"<sha256-64>","huella12":"<sha256-12>","commit":"<sha40>",`
+  `"revisor":"<ctx_...>","run":"<run_id>","veredicto":"con-cambios|rechazado|sin-veredicto"}`.
+  Dos revisiones seguidas del mismo archivo sin `aprobado` salen con código 4 y motivo `preguntar`.
+
+Cálculo de huella:
+- SHA-256 sobre el archivo commiteado en `HEAD` tras quitar en la línea de cabecera `Estado:`
+  únicamente el valor de `Estado:` (dejando `"Estado:"`) y los campos `Firmó:` y `Revisión:`;
+  `Autor:`, `Fecha:` y el resto de la línea y del archivo cuentan íntegramente.
+- La cabecera escrita en disco (`Estado: aceptado · Firmó: orquestador · Revisión: <ctx_…>`)
+  es solo informativa: cambiarla no altera la huella y editarla a mano no crea una firma.
+
+Aprobación del intent (`firma intent`):
+- Exige nivel `segundo-plano`, archivo igual en `HEAD` y en disco, última tanda del slug
+  (`batch` de `estado --json`) marcada `complete` con cada pregunta contestada según
+  `control.respuesta_de_denis`, y una `pregunta:` aparte (sin `tanda:`) con `versión: <huella12>`
+  cuya única opción que aprueba es `a)` (normalizada a `"a"` por `control.respuesta_de_denis`
+  sobre `opciones:` etiquetadas). Cualquier otra opción o formato se rechaza con código 4.
+
+Contrato del CLI (`--proyecto <ruta>` opcional, por defecto `.`):
+- `firma huella <ruta>`: imprime los 12 primeros hex de la huella en `HEAD`.
+- `firma intent <slug> --pregunta <msg_id>`: firma `intent.md` si tanda y aprobación son válidas.
+- `firma spec|plan <slug> --revisor <ctx_…>`: firma `spec.md` o `plan.md` validando `worker_done`,
+  dispatch del run, tarea `revisión <ruta>`, autoría ajena, inicio >= commit, igualdad entre
+  commit/HEAD/disco y firma válida de antecedentes.
+- `firma verificar <slug> [--hasta intent|spec|plan]`: imprime `no-delegado` (en `foco`, con
+  `Estado: aceptado` y disco igual a `HEAD`) o `válida` (en `segundo-plano`, cadena válida en
+  `firmas.jsonl` y disco igual a `HEAD`).
+
+Salidas: resultado por stdout; un único evento JSON por stderr; 0 ok, 4 rechazado con motivo, 1 error.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import logging
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import uuid
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import control  # noqa: E402
+import medidas  # noqa: E402
+
+ARTEFACTOS = ("intent", "spec", "plan")
+_MAX_BYTES_ARCHIVO = 16 * 1024 * 1024
+_MAX_BYTES_RUN = 256
+_RUN_RE = re.compile(r"run_[\w-]+")
+_MSG_RE = re.compile(r"msg_[\w-]+")
+_CTX_RE = re.compile(r"ctx_[\w-]+")
+_SHA_RE = re.compile(r"[0-9a-fA-F]{7,40}")
+_SHA40_RE = re.compile(r"[0-9a-f]{40}")
+_VEREDICTO_RE = re.compile(
+    r"^revisión:\s*(?P<ruta>.+?)\s*·\s*commit\s+(?P<sha>[0-9a-fA-F]{7,40})\s*·\s*"
+    r"(?P<veredicto>aprobado|con-cambios|rechazado)\s*$"
+)
+_ESTADOS_FALLIDOS_WORKER = frozenset({"failed", "error", "errored", "cancelled", "timed_out", "stopped"})
+LOGGER = logging.getLogger("supervisar.firma")
+
+
+class FirmaError(Exception):
+    """Error controlado con código de salida y metadatos para el evento JSON."""
+
+    def __init__(self, operation, code, message, *, exit_code=1, level=logging.ERROR, outcome="error", **extra):
+        super().__init__(message)
+        self.operation = operation
+        self.code = code
+        self.exit_code = exit_code
+        self.level = level
+        self.outcome = outcome
+        self.extra = extra
+
+
+class _FirmaParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise FirmaError("validar argumentos", "invalid_args", message)
+
+
+def _cargar_script(modulo_nombre: str, archivo: str):
+    ruta = SCRIPTS_DIR / archivo
+    loader = importlib.machinery.SourceFileLoader(modulo_nombre, str(ruta))
+    spec = importlib.util.spec_from_loader(modulo_nombre, loader)
+    modulo = importlib.util.module_from_spec(spec)
+    loader.exec_module(modulo)
+    return modulo
+
+
+estado = _cargar_script("supervisar_estado", "estado")
+nivel_mod = _cargar_script("supervisar_nivel", "nivel")
+
+
+def _log(level, unit_id, operation, outcome, code, **extra):
+    payload = {
+        "event": "firma",
+        "level": logging.getLevelName(level),
+        "unit_id": unit_id,
+        "operation": operation,
+        "outcome": outcome,
+        "code": code,
+        **extra,
+    }
+    LOGGER.log(level, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+
+def _ahora() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _git_raw(proyecto: Path, operation: str, *args) -> tuple[int, bytes, bytes]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(proyecto), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise FirmaError(operation, type(error).__name__, "no se pudo ejecutar git") from error
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _git_text(proyecto: Path, operation: str, *args) -> tuple[int, str]:
+    rc, out, _ = _git_raw(proyecto, operation, *args)
+    return rc, out.decode("utf-8", errors="replace").strip()
+
+
+def _repo_context(proyecto: Path) -> tuple[Path, Path]:
+    if not proyecto.is_dir():
+        raise FirmaError("validar proyecto", "invalid_project", "la carpeta del proyecto no existe")
+    try:
+        sup_dir = control.carpeta(proyecto)
+    except control.ControlError as error:
+        raise FirmaError(error.operation, error.code, str(error)) from error
+    rc, toplevel = _git_text(proyecto, "git rev-parse", "rev-parse", "--path-format=absolute", "--show-toplevel")
+    if rc != 0 or not toplevel:
+        raise FirmaError("git rev-parse", "not_a_git_repo", "no se pudo resolver la raíz del worktree")
+    return Path(toplevel), sup_dir
+
+
+def _validar_slug(raw_slug: str) -> str:
+    try:
+        return nivel_mod._validar_slug(raw_slug)
+    except nivel_mod.NivelError as error:
+        raise FirmaError(error.operation, error.code, str(error), exit_code=4, level=logging.WARNING, outcome="rejected") from error
+
+
+def _leer_disco_bytes(root: Path, relpath: str) -> bytes | None:
+    objetivo = root / relpath
+    try:
+        with open(objetivo, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as fuente:
+            if not stat.S_ISREG(os.fstat(fuente.fileno()).st_mode):
+                raise FirmaError("leer archivo", "not_regular_file", f"{relpath} no es un archivo regular",
+                                 exit_code=4, level=logging.WARNING, outcome="rejected", ruta=relpath)
+            crudo = fuente.read(_MAX_BYTES_ARCHIVO + 1)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise FirmaError("leer archivo", type(error).__name__, f"no se pudo leer {relpath}") from error
+    if len(crudo) > _MAX_BYTES_ARCHIVO:
+        raise FirmaError("leer archivo", "file_too_large", f"{relpath} supera el límite de tamaño",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", ruta=relpath)
+    return crudo
+
+
+def _leer_commit_bytes(root: Path, ref: str, relpath: str) -> bytes | None:
+    rc_e, _, _ = _git_raw(root, "git cat-file", "cat-file", "-e", f"{ref}:{relpath}")
+    if rc_e != 0:
+        return None
+    rc, out, _ = _git_raw(root, "git show", "show", f"{ref}:{relpath}")
+    if rc != 0:
+        raise FirmaError("git show", "git_show_failed", f"no se pudo leer {relpath} en {ref}")
+    return out
+
+
+def _relpath_en_repo(root: Path, raw_ruta: str) -> str:
+    if not raw_ruta or "\x00" in raw_ruta:
+        raise FirmaError("validar ruta", "invalid_path", "ruta inválida", exit_code=4, level=logging.WARNING, outcome="rejected")
+    p = Path(raw_ruta)
+    root_res = root.resolve()
+    try:
+        candidato = p.resolve() if p.is_absolute() else (root_res / p).resolve()
+        rel = candidato.relative_to(root_res)
+    except ValueError as error:
+        raise FirmaError("validar ruta", "path_outside_repo", "la ruta queda fuera del repositorio",
+                         exit_code=4, level=logging.WARNING, outcome="rejected") from error
+    posix = rel.as_posix()
+    if posix in ("", "."):
+        raise FirmaError("validar ruta", "invalid_path", "ruta inválida", exit_code=4, level=logging.WARNING, outcome="rejected")
+    return posix
+
+
+def _rutas_slug(root: Path, sup_dir: Path, slug: str) -> dict[str, str]:
+    base = f"intent/{slug}"
+    feat_intent = f"{base}/intent.md"
+    project_name = sup_dir.parent.parent.name
+    if slug == project_name:
+        en_feat = (root / feat_intent).exists() or _leer_commit_bytes(root, "HEAD", feat_intent) is not None
+        en_raiz = (root / "intent/intent.md").exists() or _leer_commit_bytes(root, "HEAD", "intent/intent.md") is not None
+        if not en_feat and en_raiz:
+            base = "intent"
+    return {art: f"{base}/{art}.md" for art in ARTEFACTOS}
+
+
+def _split_line_eol(linea: str) -> tuple[str, str]:
+    if linea.endswith("\r\n"):
+        return linea[:-2], "\r\n"
+    if linea.endswith("\n"):
+        return linea[:-1], "\n"
+    return linea, ""
+
+
+def _parse_estado_header(texto: str) -> tuple[int, str, str, list[str]] | None:
+    """Devuelve (indice_linea, core, eol, campos) de la cabecera `Estado:` antes de `## `."""
+    for idx, linea in enumerate(texto.splitlines(keepends=True)):
+        core, eol = _split_line_eol(linea)
+        if core.lstrip().startswith("## "):
+            break
+        partes = core.split(" · ")
+        if any(p.partition(":")[0].strip() == "Estado" and ":" in p for p in partes):
+            return idx, core, eol, partes
+    return None
+
+
+def _canonicalizar_bytes(raw: bytes, relpath: str) -> bytes:
+    try:
+        texto = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise FirmaError("decodificar archivo", "invalid_encoding", f"{relpath} no es UTF-8 válido",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", ruta=relpath) from error
+    lineas = texto.splitlines(keepends=True)
+    header = _parse_estado_header(texto)
+    if header is not None:
+        idx, _, eol, partes = header
+        canon_partes = []
+        for parte in partes:
+            clave, sep, _ = parte.partition(":")
+            nombre = clave.strip()
+            if sep == ":" and nombre == "Estado":
+                canon_partes.append("Estado:")
+            elif sep == ":" and nombre in ("Firmó", "Revisión"):
+                continue
+            else:
+                canon_partes.append(parte)
+        lineas[idx] = " · ".join(canon_partes) + eol
+    return "".join(lineas).encode("utf-8")
+
+
+def _huella_bytes(raw: bytes, relpath: str) -> str:
+    return hashlib.sha256(_canonicalizar_bytes(raw, relpath)).hexdigest()
+
+
+def _cabecera_campos(raw: bytes, relpath: str) -> dict[str, str] | None:
+    try:
+        texto = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise FirmaError("decodificar archivo", "invalid_encoding", f"{relpath} no es UTF-8 válido",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", ruta=relpath) from error
+    header = _parse_estado_header(texto)
+    if header is None:
+        return None
+    _, _, _, partes = header
+    out = {}
+    for parte in partes:
+        clave, sep, valor = parte.partition(":")
+        if sep == ":":
+            out[clave.strip()] = valor.strip()
+    return out
+
+
+def _actualizar_cabecera_disco(root: Path, relpath: str, *, firmo: str, revision: str | None = None) -> None:
+    objetivo = root / relpath
+    raw = _leer_disco_bytes(root, relpath)
+    if raw is None:
+        raise FirmaError("actualizar cabecera", "missing_file", f"falta {relpath} en disco",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", ruta=relpath)
+    texto = raw.decode("utf-8")
+    lineas = texto.splitlines(keepends=True)
+    header = _parse_estado_header(texto)
+    if header is None:
+        raise FirmaError("actualizar cabecera", "missing_estado_header",
+                         f"{relpath} no tiene cabecera Estado:",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", ruta=relpath)
+    idx, _, eol, partes = header
+    nuevas = []
+    for parte in partes:
+        clave, sep, _ = parte.partition(":")
+        nombre = clave.strip()
+        if sep == ":" and nombre == "Estado":
+            nuevas.append("Estado: aceptado")
+        elif sep == ":" and nombre in ("Firmó", "Revisión"):
+            continue
+        else:
+            nuevas.append(parte)
+    nuevas.append(f"Firmó: {firmo}")
+    if revision is not None:
+        nuevas.append(f"Revisión: {revision}")
+    lineas[idx] = " · ".join(nuevas) + eol
+    contenido = "".join(lineas).encode("utf-8")
+
+    tmp = tempfile.NamedTemporaryFile(mode="wb", dir=objetivo.parent, prefix=f".{objetivo.name}.", delete=False)
+    ruta_tmp = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(contenido)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(ruta_tmp, objetivo)
+    finally:
+        ruta_tmp.unlink(missing_ok=True)
+
+
+def _exigir_head_igual_disco(root: Path, relpath: str, artefacto: str) -> tuple[bytes, str]:
+    disco = _leer_disco_bytes(root, relpath)
+    head = _leer_commit_bytes(root, "HEAD", relpath)
+    if disco is None and head is None:
+        raise FirmaError("verificar archivo", f"missing_{artefacto}", f"falta {relpath}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", ruta=relpath, artefacto=artefacto)
+    if head is None:
+        raise FirmaError("verificar archivo", "not_committed", f"{relpath} no está commiteado en HEAD",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", ruta=relpath, artefacto=artefacto)
+    if disco is None or disco != head:
+        raise FirmaError("verificar archivo", "uncommitted_changes", f"{relpath} tiene cambios sin commitear respecto a HEAD",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", ruta=relpath, artefacto=artefacto)
+    return head, _huella_bytes(head, relpath)
+
+
+def _leer_nivel_actual(sup_dir: Path) -> str:
+    valor, origen, code = nivel_mod._leer_nivel(sup_dir)
+    if code is not None and origen != "archivo":
+        return "foco"
+    return valor
+
+
+def _leer_supervisor_run(sup_dir: Path) -> str:
+    crudo, err = control._leer_archivo_regular(sup_dir / "run", _MAX_BYTES_RUN)
+    if err == "missing":
+        raise FirmaError("leer supervisar/run", "missing_run", "falta supervisar/run")
+    if err is not None:
+        raise FirmaError("leer supervisar/run", err, "supervisar/run inválido")
+    try:
+        sup_run = crudo.decode("utf-8").strip()
+    except UnicodeDecodeError as error:
+        raise FirmaError("leer supervisar/run", "invalid_run", "supervisar/run inválido") from error
+    if not _RUN_RE.fullmatch(sup_run):
+        raise FirmaError("leer supervisar/run", "invalid_run", "supervisar/run no contiene un run válido")
+    return sup_run
+
+
+def _leer_firmas(sup_dir: Path) -> tuple[dict[tuple[str, str, str], dict], list[dict]]:
+    ruta = sup_dir / "firmas.jsonl"
+    crudo, err = control._leer_archivo_regular(ruta, _MAX_BYTES_ARCHIVO)
+    if err == "missing":
+        return {}, []
+    if err is not None:
+        raise FirmaError("leer firmas.jsonl", "invalid_firmas_file", "no se pudo leer firmas.jsonl",
+                         exit_code=4, level=logging.WARNING, outcome="rejected")
+    firmas: dict[tuple[str, str, str], dict] = {}
+    revisiones: list[dict] = []
+    for linea in crudo.splitlines():
+        if not linea.strip():
+            continue
+        try:
+            dato = json.loads(linea.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(dato, dict):
+            continue
+        tipo = dato.get("tipo")
+        if tipo == "firma":
+            slug = dato.get("slug")
+            artefacto = dato.get("artefacto")
+            rel = dato.get("ruta")
+            if isinstance(slug, str) and isinstance(artefacto, str) and isinstance(rel, str):
+                firmas[(slug, artefacto, rel)] = dato
+        elif tipo == "revision":
+            revisiones.append(dato)
+    return firmas, revisiones
+
+
+def _leer_estado_json(root: Path) -> dict:
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "estado"), "--json"],
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise FirmaError("ejecutar estado", type(error).__name__, "no se pudo ejecutar estado") from error
+    if proc.returncode != 0:
+        raise FirmaError("ejecutar estado", "estado_failed", "estado devolvió un error", returncode=proc.returncode)
+    try:
+        report = json.loads(proc.stdout)
+    except ValueError as error:
+        raise FirmaError("leer estado", "invalid_json", "estado no devolvió JSON válido") from error
+    if not isinstance(report, dict):
+        raise FirmaError("leer estado", "invalid_json", "estado devolvió un formato inválido")
+    return report
+
+
+def _orca_inbox() -> list[dict]:
+    try:
+        return estado.inbox()
+    except (estado.ReadError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        code = error.code if isinstance(error, estado.ReadError) else type(error).__name__
+        raise FirmaError("orca orchestration inbox", code, str(error)) from error
+
+
+def _orca_rows(operation: str, *args, key: str, paginate: bool = False) -> list[dict]:
+    try:
+        rows = estado.orca_rows(*args, key=key, missing_run=True, limit=100 if paginate else None, paginate=paginate)
+    except (estado.ReadError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        code = error.code if isinstance(error, estado.ReadError) else type(error).__name__
+        raise FirmaError(operation, code, str(error)) from error
+    return rows or []
+
+
+def _cmd_huella(root: Path, raw_ruta: str, unit_id: str) -> int:
+    relpath = _relpath_en_repo(root, raw_ruta)
+    head = _leer_commit_bytes(root, "HEAD", relpath)
+    if head is None:
+        raise FirmaError("huella", "not_committed", f"{relpath} no está commiteado en HEAD",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", ruta=relpath)
+    huella = _huella_bytes(head, relpath)
+    huella12 = huella[:12]
+    print(huella12)
+    _log(logging.INFO, unit_id, "huella", "success", "ok", ruta=relpath, huella=huella, huella12=huella12)
+    return 0
+
+
+def _cmd_intent(root: Path, sup_dir: Path, raw_slug: str, msg_id: str, unit_id: str) -> int:
+    slug = _validar_slug(raw_slug)
+    if not _MSG_RE.fullmatch(msg_id):
+        raise FirmaError("validar pregunta", "invalid_question_id", "id de pregunta inválido",
+                         exit_code=4, level=logging.WARNING, outcome="rejected")
+    if _leer_nivel_actual(sup_dir) != "segundo-plano":
+        raise FirmaError("firmar intent", "not_segundo_plano",
+                         "el proyecto está en foco; las firmas las hace Denis",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug)
+
+    rutas = _rutas_slug(root, sup_dir, slug)
+    intent_rel = rutas["intent"]
+    head_bytes, huella = _exigir_head_igual_disco(root, intent_rel, "intent")
+    if _cabecera_campos(head_bytes, intent_rel) is None:
+        raise FirmaError("firmar intent", "missing_estado_header", f"{intent_rel} no tiene cabecera Estado:",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, ruta=intent_rel)
+    huella12 = huella[:12]
+
+    # 1. Última tanda del slug completa y todas sus respuestas validadas por control.respuesta_de_denis.
+    report = _leer_estado_json(root)
+    batches = report.get("batch")
+    if not isinstance(batches, dict):
+        raise FirmaError("leer batch", "invalid_batch_report", "estado no devolvió batch válido")
+    canon_slug = estado.intent_slug(intent_rel, sup_dir.parent.parent.name)
+    candidatos = [
+        b for b in batches.values()
+        if isinstance(b, dict) and b.get("slug") in (slug, canon_slug)
+    ]
+    if not candidatos:
+        raise FirmaError("verificar tanda", "missing_batch", f"no hay tanda registrada para {slug}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug)
+    ultima_tanda = max(
+        candidatos,
+        key=lambda b: (str(b.get("last_created_at", "")), str(b.get("created_at", "")), str(b.get("id", ""))),
+    )
+    if ultima_tanda.get("complete") is not True:
+        raise FirmaError("verificar tanda", "incomplete_batch",
+                         f"la tanda {ultima_tanda.get('id')} no está completa",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, tanda=ultima_tanda.get("id"))
+    tanda_questions = ultima_tanda.get("questions")
+    if not isinstance(tanda_questions, list) or not tanda_questions:
+        raise FirmaError("verificar tanda", "incomplete_batch",
+                         f"la tanda {ultima_tanda.get('id')} no tiene preguntas",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, tanda=ultima_tanda.get("id"))
+    for q in tanda_questions:
+        qid = q.get("msg_id") if isinstance(q, dict) else None
+        if not qid or control.respuesta_de_denis(root, qid) is None:
+            raise FirmaError("verificar tanda", "invalid_batch_answer",
+                             f"la pregunta {qid} de la tanda no tiene respuesta válida de Denis",
+                             exit_code=4, level=logging.WARNING, outcome="rejected",
+                             slug=slug, tanda=ultima_tanda.get("id"), pregunta=qid)
+
+    # 2. Aprobación aparte (sin tanda:, con versión: <huella12>, opción a) de respuesta_de_denis).
+    sup_run = _leer_supervisor_run(sup_dir)
+    mail = _orca_inbox()
+    sup_messages = [m for m in mail if m["to_handle"] == f"run:{sup_run}"]
+    q_msg = next((m for m in sup_messages if m["id"] == msg_id and m["subject"].startswith("pregunta: ")), None)
+    if q_msg is None:
+        raise FirmaError("verificar aprobación", "question_not_found", f"no se encontró la pregunta {msg_id}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, pregunta=msg_id)
+    if q_msg["subject"].startswith("pregunta: freno:"):
+        raise FirmaError("verificar aprobación", "freno_not_approval", "una pregunta freno: no aprueba el intent",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, pregunta=msg_id)
+
+    registrations, _, _, senders, _, _, _, _ = estado.identify(sup_messages)
+    q_run = senders.get(msg_id)
+    if q_run and q_run in registrations and registrations[q_run][0] != intent_rel:
+        raise FirmaError("verificar aprobación", "wrong_intent_question",
+                         f"la pregunta {msg_id} pertenece a otro intent",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, pregunta=msg_id)
+
+    if estado.question_batch(q_msg["body"]) is not None:
+        raise FirmaError("verificar aprobación", "approval_in_batch",
+                         "la aprobación del intent debe ser una pregunta aparte sin tanda:",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, pregunta=msg_id)
+
+    version_val = estado.question_version(q_msg["body"])
+    if version_val != huella12:
+        raise FirmaError("verificar aprobación", "version_mismatch",
+                         f"la aprobación es para versión {version_val!r}, actual {huella12}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, pregunta=msg_id, version_pregunta=version_val, huella12=huella12)
+
+    options, _, _, _, _ = estado.question_fields(q_msg["body"])
+    if not options:
+        raise FirmaError("verificar aprobación", "missing_approval_options",
+                         "la pregunta de aprobación debe tener opciones etiquetadas con a)",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, pregunta=msg_id)
+
+    respuesta = control.respuesta_de_denis(root, msg_id)
+    if respuesta is None:
+        raise FirmaError("verificar aprobación", "invalid_approval_answer",
+                         "la aprobación no tiene respuesta vigente de Denis",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, pregunta=msg_id)
+    if respuesta != "a":
+        raise FirmaError("verificar aprobación", "approval_rejected",
+                         f"la opción elegida ({respuesta}) no aprueba el intent (se requiere a)",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, pregunta=msg_id, respuesta=respuesta)
+
+    rc_head, head_sha = _git_text(root, "git rev-parse", "rev-parse", "HEAD")
+    if rc_head != 0 or not _SHA40_RE.fullmatch(head_sha):
+        raise FirmaError("git rev-parse", "missing_head", "no se pudo resolver HEAD")
+
+    evento = {
+        "tipo": "firma",
+        "fecha": _ahora(),
+        "slug": slug,
+        "artefacto": "intent",
+        "ruta": intent_rel,
+        "huella": huella,
+        "huella12": huella12,
+        "commit": head_sha,
+        "firmante": "Denis",
+        "pregunta": msg_id,
+        "tanda": ultima_tanda.get("id"),
+        "antecedentes": {},
+    }
+    try:
+        control.agregar(sup_dir, "firmas.jsonl", evento)
+    except (control.ControlError, OSError) as error:
+        raise FirmaError("escribir firmas.jsonl", type(error).__name__, "no se pudo registrar la firma") from error
+
+    _actualizar_cabecera_disco(root, intent_rel, firmo="Denis")
+    print(f"firmada: {intent_rel} ({huella12})")
+    _log(logging.INFO, unit_id, "intent", "success", "ok",
+         slug=slug, artefacto="intent", ruta=intent_rel, huella=huella, huella12=huella12, pregunta=msg_id)
+    return 0
+
+
+def _verificar_cadena_firmas(
+    root: Path,
+    sup_dir: Path,
+    slug: str,
+    rutas: dict[str, str],
+    etapas: tuple[str, ...],
+) -> tuple[dict[str, str], dict[str, dict]]:
+    firmas, _ = _leer_firmas(sup_dir)
+    huellas: dict[str, str] = {}
+    registros: dict[str, dict] = {}
+    for idx, art in enumerate(etapas):
+        rel = rutas[art]
+        _, huella = _exigir_head_igual_disco(root, rel, art)
+        huellas[rel] = huella
+        reg = firmas.get((slug, art, rel))
+        if reg is None:
+            raise FirmaError("verificar firma", "missing_signature",
+                             f"falta firma registrada para {rel}",
+                             exit_code=4, level=logging.WARNING, outcome="rejected",
+                             slug=slug, artefacto=art, ruta=rel)
+        firmante_esperado = "Denis" if art == "intent" else "orquestador"
+        if reg.get("firmante") != firmante_esperado:
+            raise FirmaError("verificar firma", "invalid_signer",
+                             f"firmante inválido para {rel}",
+                             exit_code=4, level=logging.WARNING, outcome="rejected",
+                             slug=slug, artefacto=art, ruta=rel)
+        if reg.get("huella") != huella:
+            raise FirmaError("verificar firma", "signature_mismatch",
+                             f"{rel} cambió después de firmarse",
+                             exit_code=4, level=logging.WARNING, outcome="rejected",
+                             slug=slug, artefacto=art, ruta=rel)
+        antecedentes_reg = reg.get("antecedentes")
+        if not isinstance(antecedentes_reg, dict):
+            raise FirmaError("verificar firma", "invalid_signature_record",
+                             f"registro de firma inválido para {rel}",
+                             exit_code=4, level=logging.WARNING, outcome="rejected",
+                             slug=slug, artefacto=art, ruta=rel)
+        for prev_art in etapas[:idx]:
+            prev_rel = rutas[prev_art]
+            if antecedentes_reg.get(prev_rel) != huellas[prev_rel]:
+                raise FirmaError("verificar firma", "stale_antecedent",
+                                 f"la firma de {rel} quedó inválida porque cambió {prev_rel}",
+                                 exit_code=4, level=logging.WARNING, outcome="rejected",
+                                 slug=slug, artefacto=art, ruta=rel, antecedente=prev_rel)
+        registros[art] = reg
+    return huellas, registros
+
+
+def _payload_dict(raw) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            return {}
+    return {}
+
+
+def _resolver_alta_run(root: Path, sup_dir: Path, sup_messages: list[dict], intent_rel: str, slug: str) -> tuple[str, set[str]]:
+    common_dir = sup_dir.parent.resolve()
+    registered, _, _, _, _, _, _, latest_intent = estado.identify(sup_messages)
+    alta = latest_intent.get(intent_rel)
+    if alta is None:
+        raise FirmaError("buscar alta", "missing_alta", f"no hay alta registrada para {intent_rel}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, ruta=intent_rel)
+    alta_data = estado.fields(alta["body"])
+    run_id = alta_data.get("run", "").strip()
+    if not _RUN_RE.fullmatch(run_id):
+        raise FirmaError("buscar alta", "invalid_alta_run", f"el alta de {intent_rel} no tiene un run válido",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, ruta=intent_rel)
+    proy = Path(alta_data.get("proyecto", "")).expanduser()
+    if proy.is_dir():
+        try:
+            if control.carpeta(proy).parent.resolve() != common_dir:
+                raise FirmaError("buscar alta", "wrong_project_alta", f"el alta de {run_id} pertenece a otro proyecto",
+                                 exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, run=run_id)
+        except control.ControlError as error:
+            raise FirmaError("buscar alta", "invalid_alta_project", str(error),
+                             exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug) from error
+
+    orq_handles = set()
+    for msg in sup_messages:
+        kind, _, val = msg["subject"].partition(": ")
+        if kind == "alta" and val == intent_rel and estado.fields(msg["body"]).get("run") == run_id:
+            if msg.get("from_handle"):
+                orq_handles.add(msg["from_handle"])
+    if run_id in registered and registered[run_id][3].get("from_handle"):
+        orq_handles.add(registered[run_id][3]["from_handle"])
+    return run_id, orq_handles
+
+
+def _contar_revisiones_sin_aprobado(
+    revisiones_jsonl: list[dict],
+    firmas: dict[tuple[str, str, str], dict],
+    tasks: list[dict],
+    wd_por_dispatch: dict[str, dict],
+    slug: str,
+    artefacto: str,
+    relpath: str,
+    run_id: str,
+    ctx_actual: str,
+    veredicto_actual: str,
+) -> int:
+    """Cuenta revisiones seguidas sin `aprobado` hasta `ctx_actual` (deduplicando por dispatchId)."""
+    titulo_esperado = f"revisión {relpath}"
+    firma_actual = firmas.get((slug, artefacto, relpath))
+    fecha_firma_dt = None
+    if firma_actual and firma_actual.get("fecha"):
+        fecha_firma_dt, _ = medidas.parsear_fecha(firma_actual.get("fecha"))
+
+    min_dt = datetime.min.replace(tzinfo=timezone.utc)
+    max_dt = datetime.max.replace(tzinfo=timezone.utc)
+    secuencia: list[tuple[datetime, int, str, str]] = []
+    vistos: set[str] = set()
+
+    for idx, rev in enumerate(revisiones_jsonl):
+        if rev.get("ruta") != relpath:
+            continue
+        did = rev.get("revisor")
+        ver = rev.get("veredicto")
+        if not isinstance(did, str) or not did:
+            continue
+        rev_dt, _ = medidas.parsear_fecha(rev.get("fecha"))
+        if fecha_firma_dt is not None and rev_dt is not None and rev_dt <= fecha_firma_dt:
+            vistos.add(did)
+            continue
+        if isinstance(ver, str) and did not in vistos:
+            vistos.add(did)
+            secuencia.append((rev_dt or min_dt, idx, did, ver))
+
+    for idx, task in enumerate(tasks):
+        if str(task.get("run_id") or run_id) != run_id:
+            continue
+        if str(task.get("task_title", "")).strip() != titulo_esperado:
+            continue
+        did = task.get("dispatch_id")
+        if not isinstance(did, str) or not did or did in vistos:
+            continue
+        task_dt, _ = medidas.parsear_fecha(task.get("created_at"))
+        if did != ctx_actual and fecha_firma_dt is not None and task_dt is not None and task_dt <= fecha_firma_dt:
+            vistos.add(did)
+            continue
+        if did == ctx_actual:
+            ver = veredicto_actual
+            orden_dt = max_dt if task_dt is None else task_dt
+        else:
+            wd = wd_por_dispatch.get(did)
+            if wd is None:
+                continue
+            body = wd.get("body", "")
+            primera = body.splitlines()[0].strip() if body else ""
+            m = _VEREDICTO_RE.fullmatch(primera)
+            if m and m.group("ruta").strip() == relpath:
+                ver = m.group("veredicto")
+            else:
+                ver = "sin-veredicto"
+            orden_dt = task_dt or min_dt
+        vistos.add(did)
+        secuencia.append((orden_dt, 10000 + idx, did, ver))
+
+    if ctx_actual not in vistos:
+        secuencia.append((max_dt, 999999, ctx_actual, veredicto_actual))
+
+    secuencia.sort(key=lambda item: (item[0], item[1], item[2]))
+    seguidas = 0
+    for _, _, _, ver in secuencia:
+        if ver == "aprobado":
+            seguidas = 0
+        else:
+            seguidas += 1
+    return seguidas
+
+
+def _cmd_spec_o_plan(root: Path, sup_dir: Path, artefacto: str, raw_slug: str, ctx_id: str, unit_id: str) -> int:
+    slug = _validar_slug(raw_slug)
+    if not _CTX_RE.fullmatch(ctx_id):
+        raise FirmaError("validar revisor", "invalid_revisor_id", "id de dispatch inválido (se espera ctx_…)",
+                         exit_code=4, level=logging.WARNING, outcome="rejected")
+    if _leer_nivel_actual(sup_dir) != "segundo-plano":
+        raise FirmaError(f"firmar {artefacto}", "not_segundo_plano",
+                         "el proyecto está en foco; las firmas las hace Denis",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, artefacto=artefacto)
+
+    rutas = _rutas_slug(root, sup_dir, slug)
+    relpath = rutas[artefacto]
+    antecedentes = ("intent",) if artefacto == "spec" else ("intent", "spec")
+
+    # 1. Antecedentes válidos y firmados; archivo objetivo commiteado e igual en HEAD y disco.
+    huellas_ant, _ = _verificar_cadena_firmas(root, sup_dir, slug, rutas, antecedentes)
+    head_bytes, huella = _exigir_head_igual_disco(root, relpath, artefacto)
+    if _cabecera_campos(head_bytes, relpath) is None:
+        raise FirmaError(f"firmar {artefacto}", "missing_estado_header", f"{relpath} no tiene cabecera Estado:",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, ruta=relpath)
+    huella12 = huella[:12]
+
+    # 2. Datos del run y del dispatch revisor desde Orca.
+    sup_run = _leer_supervisor_run(sup_dir)
+    mail = _orca_inbox()
+    sup_messages = [m for m in mail if m["to_handle"] == f"run:{sup_run}"]
+    run_id, orq_handles = _resolver_alta_run(root, sup_dir, sup_messages, rutas["intent"], slug)
+
+    workers = _orca_rows("orca orchestration worker-list", "orchestration", "worker-list",
+                         "--run", run_id, "--full", "--limit", "100", key="workers", paginate=True)
+    tasks = _orca_rows("orca orchestration task-list", "orchestration", "task-list",
+                       "--run", run_id, "--full", key="tasks", paginate=False)
+
+    worker = next((w for w in workers if w.get("dispatchId") == ctx_id and w.get("runId", run_id) == run_id), None)
+    if worker is None:
+        raise FirmaError("validar revisor", "dispatch_not_in_run",
+                         f"el dispatch {ctx_id} no pertenece al run {run_id}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id, run=run_id)
+
+    proj = worker.get("projection") if isinstance(worker.get("projection"), dict) else {}
+    if proj.get("role") not in (None, "worker"):
+        raise FirmaError("validar revisor", "reviewer_not_worker",
+                         f"el dispatch {ctx_id} no tiene rol de worker",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id)
+
+    task_id = worker.get("taskId")
+    task = next((t for t in tasks if (task_id and t.get("id") == task_id) or t.get("dispatch_id") == ctx_id), None)
+    if task is None:
+        raise FirmaError("validar revisor", "task_not_found", f"no se encontró la tarea de {ctx_id} en {run_id}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id, run=run_id)
+
+    titulo_tarea = re.sub(r"\s+", " ", str(task.get("task_title", "")).strip())
+    if titulo_tarea != f"revisión {relpath}":
+        raise FirmaError("validar revisor", "wrong_task_title",
+                         f"la tarea del revisor es {titulo_tarea!r}, se esperaba 'revisión {relpath}'",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id, tarea=titulo_tarea)
+
+    # 3. Verificar que el revisor no sea el autor (orquestador ni worker que modificó el archivo).
+    wd_por_dispatch: dict[str, dict] = {}
+    autor_handles: set[str] = set(orq_handles)
+    autor_dispatches: set[str] = set()
+    actual_handle = os.environ.get("ORCA_TERMINAL_HANDLE", "").strip()
+    if actual_handle:
+        autor_handles.add(actual_handle)
+
+    objetivos_autor = {relpath, *(rutas[a] for a in antecedentes)}
+    for msg in mail:
+        if msg.get("type") != "worker_done":
+            continue
+        if msg.get("run_id") not in (None, run_id):
+            continue
+        if msg.get("run_id") != run_id and msg.get("to_handle") != f"run:{run_id}":
+            continue
+        pl = _payload_dict(msg.get("payload"))
+        did = pl.get("dispatchId")
+        if isinstance(did, str) and did:
+            wd_por_dispatch[did] = msg
+        files_mod = pl.get("filesModified")
+        if isinstance(files_mod, list) and any(f in objetivos_autor for f in files_mod):
+            if isinstance(did, str) and did:
+                autor_dispatches.add(did)
+            for h in (msg.get("from_handle"), pl.get("reportedBy"), pl.get("completedBy")):
+                if isinstance(h, str) and h:
+                    autor_handles.add(h)
+
+    for t in tasks:
+        res_d = _payload_dict(t.get("result"))
+        files_mod = res_d.get("filesModified")
+        if isinstance(files_mod, list) and any(f in objetivos_autor for f in files_mod):
+            if isinstance(t.get("dispatch_id"), str) and t.get("dispatch_id"):
+                autor_dispatches.add(t["dispatch_id"])
+            for h in (t.get("assignee_handle"), res_d.get("reportedBy"), res_d.get("completedBy")):
+                if isinstance(h, str) and h:
+                    autor_handles.add(h)
+
+    res_worker = worker.get("resource") if isinstance(worker.get("resource"), dict) else {}
+    rev_handle = worker.get("agentTerminalHandle") or res_worker.get("terminalHandle") or ""
+    prior_owners = set(res_worker.get("priorOwnerDispatchIds") or [])
+    if ctx_id in autor_dispatches or rev_handle in autor_handles or bool(prior_owners & autor_dispatches):
+        raise FirmaError("validar revisor", "reviewer_is_author",
+                         f"el dispatch {ctx_id} comparte autoría con {relpath}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id)
+
+    # 4. Leer worker_done y veredicto.
+    wd_msg = wd_por_dispatch.get(ctx_id)
+    if wd_msg is None:
+        raise FirmaError("leer veredicto", "missing_verdict",
+                         f"no hay worker_done del dispatch {ctx_id}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id)
+
+    wd_payload = _payload_dict(wd_msg.get("payload"))
+    if wd_payload.get("outcome") != "succeeded" or worker.get("workerState") in _ESTADOS_FALLIDOS_WORKER:
+        raise FirmaError("leer veredicto", "worker_failed",
+                         f"el revisor {ctx_id} no terminó con éxito",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id)
+
+    body = wd_msg.get("body", "")
+    primera = body.splitlines()[0].strip() if body.splitlines() else ""
+    match = _VEREDICTO_RE.fullmatch(primera)
+    if not match:
+        firmas_prev, rev_prev = _leer_firmas(sup_dir)
+        seguidas = _contar_revisiones_sin_aprobado(
+            rev_prev, firmas_prev, tasks, wd_por_dispatch, slug, artefacto, relpath, run_id, ctx_id, "sin-veredicto"
+        )
+        if not any(r.get("revisor") == ctx_id and r.get("ruta") == relpath for r in rev_prev):
+            control.agregar(sup_dir, "firmas.jsonl", {
+                "tipo": "revision", "fecha": _ahora(), "slug": slug, "artefacto": artefacto,
+                "ruta": relpath, "huella": huella, "huella12": huella12, "commit": "",
+                "revisor": ctx_id, "run": run_id, "veredicto": "sin-veredicto",
+            })
+        code_fail = "preguntar" if seguidas >= 2 else "missing_verdict"
+        raise FirmaError("leer veredicto", code_fail,
+                         "falta la línea `revisión: <ruta> · commit <sha> · <veredicto>` en worker_done",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id)
+
+    ruta_wd = match.group("ruta").strip()
+    sha_wd = match.group("sha").strip()
+    veredicto = match.group("veredicto")
+    if ruta_wd != relpath:
+        raise FirmaError("leer veredicto", "wrong_path",
+                         f"el veredicto revisó {ruta_wd!r} en vez de {relpath!r}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id, ruta_revisada=ruta_wd)
+
+    if veredicto != "aprobado":
+        firmas_prev, rev_prev = _leer_firmas(sup_dir)
+        seguidas = _contar_revisiones_sin_aprobado(
+            rev_prev, firmas_prev, tasks, wd_por_dispatch, slug, artefacto, relpath, run_id, ctx_id, veredicto
+        )
+        if not any(r.get("revisor") == ctx_id and r.get("ruta") == relpath for r in rev_prev):
+            control.agregar(sup_dir, "firmas.jsonl", {
+                "tipo": "revision", "fecha": _ahora(), "slug": slug, "artefacto": artefacto,
+                "ruta": relpath, "huella": huella, "huella12": huella12, "commit": sha_wd,
+                "revisor": ctx_id, "run": run_id, "veredicto": veredicto,
+            })
+        code_fail = "preguntar" if seguidas >= 2 else veredicto
+        raise FirmaError("leer veredicto", code_fail,
+                         f"revisión {veredicto} para {relpath}" + (" (dos seguidas sin aprobar)" if code_fail == "preguntar" else ""),
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id, veredicto=veredicto, seguidas=seguidas)
+
+    # 5. Validar commit revisado: existe, es ancestro de HEAD, revisor inició >= commit, y contenido igual.
+    rc_sha, sha_full = _git_text(root, "git rev-parse", "rev-parse", "--verify", "--quiet", f"{sha_wd}^{{commit}}")
+    if rc_sha != 0 or not _SHA40_RE.fullmatch(sha_full):
+        raise FirmaError("validar commit", "invalid_commit", f"commit revisado inexistente: {sha_wd}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id, commit=sha_wd)
+
+    rc_anc, _ = _git_text(root, "git merge-base", "merge-base", "--is-ancestor", sha_full, "HEAD")
+    if rc_anc != 0:
+        raise FirmaError("validar commit", "commit_not_ancestor", f"el commit {sha_wd} no pertenece a HEAD",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id, commit=sha_full)
+
+    rc_ct, ct_raw = _git_text(root, "git show", "show", "-s", "--format=%ct", sha_full)
+    if rc_ct != 0 or not ct_raw.isdigit():
+        raise FirmaError("validar commit", "invalid_commit_time", "no se pudo leer la fecha del commit")
+    commit_dt = datetime.fromtimestamp(int(ct_raw), tz=timezone.utc)
+
+    task_dt, dt_err = medidas.parsear_fecha(task.get("created_at"))
+    if task_dt is None:
+        raise FirmaError("validar revisor", "missing_task_time",
+                         f"no se pudo verificar cuándo inició el revisor ({dt_err})",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id)
+    if task_dt < commit_dt:
+        raise FirmaError("validar revisor", "reviewer_before_commit",
+                         f"el revisor {ctx_id} inició antes del commit {sha_wd}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id, commit=sha_full)
+
+    for check_art in (*antecedentes, artefacto):
+        check_rel = rutas[check_art]
+        bytes_commit = _leer_commit_bytes(root, sha_full, check_rel)
+        bytes_head = _leer_commit_bytes(root, "HEAD", check_rel)
+        bytes_disk = _leer_disco_bytes(root, check_rel)
+        if bytes_commit is None or bytes_head is None or bytes_disk is None:
+            raise FirmaError("comparar versiones", "missing_in_commit",
+                             f"falta {check_rel} en {sha_wd}, HEAD o disco",
+                             exit_code=4, level=logging.WARNING, outcome="rejected",
+                             slug=slug, artefacto=artefacto, ruta=check_rel)
+        if bytes_head != bytes_disk:
+            raise FirmaError("comparar versiones", "uncommitted_changes",
+                             f"{check_rel} tiene cambios sin commitear",
+                             exit_code=4, level=logging.WARNING, outcome="rejected",
+                             slug=slug, artefacto=artefacto, ruta=check_rel)
+        if bytes_commit != bytes_head:
+            raise FirmaError("comparar versiones", "stale_commit",
+                             f"{check_rel} cambió respecto al commit revisado {sha_wd}",
+                             exit_code=4, level=logging.WARNING, outcome="rejected",
+                             slug=slug, artefacto=artefacto, ruta=check_rel, commit=sha_full)
+
+    rc_head, head_sha = _git_text(root, "git rev-parse", "rev-parse", "HEAD")
+    if rc_head != 0 or not _SHA40_RE.fullmatch(head_sha):
+        raise FirmaError("git rev-parse", "missing_head", "no se pudo resolver HEAD")
+
+    evento = {
+        "tipo": "firma",
+        "fecha": _ahora(),
+        "slug": slug,
+        "artefacto": artefacto,
+        "ruta": relpath,
+        "huella": huella,
+        "huella12": huella12,
+        "commit": head_sha,
+        "commit_revision": sha_full,
+        "firmante": "orquestador",
+        "revisor": ctx_id,
+        "run": run_id,
+        "veredicto": "aprobado",
+        "antecedentes": huellas_ant,
+    }
+    try:
+        control.agregar(sup_dir, "firmas.jsonl", evento)
+    except (control.ControlError, OSError) as error:
+        raise FirmaError("escribir firmas.jsonl", type(error).__name__, "no se pudo registrar la firma") from error
+
+    _actualizar_cabecera_disco(root, relpath, firmo="orquestador", revision=ctx_id)
+    print(f"firmada: {relpath} ({huella12})")
+    _log(logging.INFO, unit_id, artefacto, "success", "ok",
+         slug=slug, artefacto=artefacto, ruta=relpath, huella=huella, huella12=huella12, revisor=ctx_id)
+    return 0
+
+
+def _etapas_verificar(root: Path, rutas: dict[str, str], hasta: str | None) -> tuple[str, ...]:
+    if hasta is not None:
+        idx = ARTEFACTOS.index(hasta)
+        return ARTEFACTOS[:idx + 1]
+    etapas = ["intent"]
+    has_spec = (root / rutas["spec"]).exists() or _leer_commit_bytes(root, "HEAD", rutas["spec"]) is not None
+    has_plan = (root / rutas["plan"]).exists() or _leer_commit_bytes(root, "HEAD", rutas["plan"]) is not None
+    if has_spec or has_plan:
+        etapas.append("spec")
+    if has_plan:
+        etapas.append("plan")
+    return tuple(etapas)
+
+
+def _cmd_verificar(root: Path, sup_dir: Path, raw_slug: str, hasta: str | None, unit_id: str) -> int:
+    slug = _validar_slug(raw_slug)
+    rutas = _rutas_slug(root, sup_dir, slug)
+    etapas = _etapas_verificar(root, rutas, hasta)
+    nivel_actual = _leer_nivel_actual(sup_dir)
+
+    if nivel_actual == "foco":
+        firmas, _ = _leer_firmas(sup_dir)
+        for art in etapas:
+            rel = rutas[art]
+            head_bytes, huella = _exigir_head_igual_disco(root, rel, art)
+            campos = _cabecera_campos(head_bytes, rel)
+            estado_val = campos.get("Estado", "").casefold() if campos else ""
+            if not estado_val.startswith("aceptad"):
+                raise FirmaError("verificar firma", "not_accepted",
+                                 f"{rel} todavía no está aceptado por Denis",
+                                 exit_code=4, level=logging.WARNING, outcome="rejected",
+                                 slug=slug, artefacto=art, ruta=rel)
+            if campos and campos.get("Firmó") == "orquestador":
+                reg = firmas.get((slug, art, rel))
+                if reg is None or reg.get("huella") != huella:
+                    raise FirmaError("verificar firma", "stale_orchestrator_header",
+                                     f"{rel} dice Firmó: orquestador sin firma vigente",
+                                     exit_code=4, level=logging.WARNING, outcome="rejected",
+                                     slug=slug, artefacto=art, ruta=rel)
+        print("no-delegado")
+        _log(logging.INFO, unit_id, "verificar", "success", "ok",
+             slug=slug, nivel="foco", resultado="no-delegado", etapas=list(etapas))
+        return 0
+
+    _verificar_cadena_firmas(root, sup_dir, slug, rutas, etapas)
+    print("válida")
+    _log(logging.INFO, unit_id, "verificar", "success", "ok",
+         slug=slug, nivel="segundo-plano", resultado="válida", etapas=list(etapas))
+    return 0
+
+
+def _parser():
+    parser = _FirmaParser(
+        description="Calcula huellas, registra y verifica firmas de intent, spec y plan."
+    )
+    parser.add_argument("--proyecto", default=".", help="carpeta del repositorio git (por defecto, la actual)")
+    sub = parser.add_subparsers(dest="comando", required=True)
+
+    p_huella = sub.add_parser("huella", help="imprime los 12 primeros caracteres de la huella en HEAD")
+    p_huella.add_argument("--proyecto", default=argparse.SUPPRESS)
+    p_huella.add_argument("ruta")
+
+    p_intent = sub.add_parser("intent", help="firma un intent tras completar su tanda y aprobación")
+    p_intent.add_argument("--proyecto", default=argparse.SUPPRESS)
+    p_intent.add_argument("slug")
+    p_intent.add_argument("--pregunta", required=True, help="msg_id de la pregunta de aprobación")
+
+    for art in ("spec", "plan"):
+        p_art = sub.add_parser(art, help=f"firma un {art} tras aprobación de revisor fresco")
+        p_art.add_argument("--proyecto", default=argparse.SUPPRESS)
+        p_art.add_argument("slug")
+        p_art.add_argument("--revisor", required=True, help="dispatch id ctx_… del revisor")
+
+    p_ver = sub.add_parser("verificar", help="verifica las firmas de la cadena hasta el artefacto indicado")
+    p_ver.add_argument("--proyecto", default=argparse.SUPPRESS)
+    p_ver.add_argument("slug")
+    p_ver.add_argument("--hasta", choices=ARTEFACTOS, default=None)
+    return parser
+
+
+def main(argv=None):
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    unit_id = uuid.uuid4().hex
+    try:
+        args = _parser().parse_args(argv)
+        root, sup_dir = _repo_context(Path(args.proyecto))
+        if args.comando == "huella":
+            return _cmd_huella(root, args.ruta, unit_id)
+        if args.comando == "intent":
+            return _cmd_intent(root, sup_dir, args.slug, args.pregunta, unit_id)
+        if args.comando in ("spec", "plan"):
+            return _cmd_spec_o_plan(root, sup_dir, args.comando, args.slug, args.revisor, unit_id)
+        return _cmd_verificar(root, sup_dir, args.slug, args.hasta, unit_id)
+    except FirmaError as error:
+        _log(error.level, unit_id, error.operation, error.outcome, error.code, detail=str(error), **error.extra)
+        return error.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
