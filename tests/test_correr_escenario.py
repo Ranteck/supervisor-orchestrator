@@ -1,5 +1,6 @@
 from pathlib import Path
 import re
+import os
 import subprocess
 import tempfile
 import unittest
@@ -86,6 +87,19 @@ class CorrerEscenarioTest(unittest.TestCase):
             self.assertEqual(focus.returncode, 0, focus.stderr)
             self.assertIn("nivel` devuelve foco", focus.stdout)
             self.assertNotIn("nivel` devuelve foco", result.stdout)
+
+    def test_new_scenarios_require_disposable_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / "claude"
+            fake.write_text("#!/bin/sh\nprintf 'launch\\n'\n")
+            fake.chmod(0o755)
+            result = subprocess.run(
+                [str(RUNNER), "E109", "--hc-dir", HC_DIR],
+                capture_output=True, text=True, timeout=3,
+                env={**os.environ, "PATH": directory + os.pathsep + os.environ["PATH"]},
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("perfil descartable", result.stderr)
 
     def test_unknown_scenario_fails(self):
         result = self.dry_run("E999")

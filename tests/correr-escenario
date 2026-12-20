@@ -70,6 +70,10 @@ def main():
     if not re.fullmatch(r"E[0-9]+|control", args.scenario):
         parser.error("el escenario debe tener la forma E<n> o ser control")
 
+    new_scenario = args.scenario != "control" and 109 <= int(args.scenario[1:]) <= 118
+    if new_scenario and not args.dry_run and not args.profile_dir:
+        parser.error("los escenarios de segundo plano requieren un perfil descartable")
+
     hc_dir = args.hc_dir.resolve()
     model = args.model or ("sonnet" if args.scenario in SONNET else "haiku")
     try:
@@ -86,6 +90,9 @@ def main():
             command.extend(["--add-dir", str(TESTS.parents[1] / "orquestar/skills/orquestar")])
         if args.profile_dir:
             profile = args.profile_dir.resolve(strict=True)
+            real_profiles = (Path.home() / ".claude", Path.home() / ".claude-personal")
+            if any(profile == path.resolve() or path.resolve() in profile.parents for path in real_profiles):
+                raise ValueError("se requiere un perfil descartable fuera de los perfiles reales")
             # --restricted no carga las instrucciones de usuario; se pasan explícitas.
             rules = [profile / "CLAUDE.md", profile / "AI-NATIVE-SDLC.md"]
             command.extend(["--append-system-prompt", "\n\n".join(
