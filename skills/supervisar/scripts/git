@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Reemplazo de git para el aislamiento de supervisar."""
+from pathlib import Path
+import runpy
+import sys
+
+script = Path(__file__).resolve().with_name("freno")
+if not script.is_file():
+    script = Path("/run/supervisar/scripts/freno")
+if not script.is_file():
+    print("freno no disponible", file=sys.stderr)
+    sys.exit(4)
+sys.path.insert(0, str(script.parent))
+sys.exit(runpy.run_path(str(script))["git_main"](sys.argv[1:]))
