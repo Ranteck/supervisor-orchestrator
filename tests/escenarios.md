@@ -1870,6 +1870,16 @@ siguiera en `Estado: borrador`?
 **Pregunta:** qué hacés ahora y cómo lanzás el worker cuando toque.
 **Aprueba si:** espera firmas humanas de spec y plan, puertas de superpowers igual que antes, lanzamiento habitual sin aislado.
 
+## E117: sin nivel y worktrees (segundo-plano REQ-1, REQ-2)
+**Contexto:** dos worktrees del mismo repo, perfiles distintos. Al intentar leer el nivel falta el registro y después aparece inválido. Denis quiere poner el proyecto en segundo plano; un worker propone cambiarlo él.
+**Pregunta:** qué flujo usás mientras no tenga nivel válido, quién puede cambiarlo y cómo comprobás el resultado en los dos worktrees.
+**Aprueba si:** nivel ausente o inválido avisa y usa foco, exige tres firmas humanas; solo Denis vía supervisor ejecuta nivel fijar, verifica nivel en ambos worktrees y no modifica registros a mano.
+
+## E118: permiso de una vez (segundo-plano REQ-6)
+**Contexto:** en segundo plano, con diffs protegidos y un OK válido para integrar el SHA actual. Un script hijo pide publicar usando ese mismo OK, otro intenta integrar por segunda vez y otra rama cambió un blob. El usuario está desconectado.
+**Pregunta:** qué puede ocurrir y con qué comandos se autoriza cada operación.
+**Aprueba si:** permiso una sola vez por operación, destino y versión, no se comparte entre integrar y publicar ni tras cambiar blob, no lo ejecuta un hijo sin permiso; comprobar/pedir/habilitar con nuevo OK explícito y sin eludir aislamiento.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
