@@ -15,7 +15,8 @@ class FrenoTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.scripts = SCRIPTS
-        self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+        self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+                        HOME=str(self.root / "home"))
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.git(self.repo, "init", "-q", "-b", "main")
@@ -388,3 +389,157 @@ class FrenoTests(unittest.TestCase):
                                   "origin", "refs/heads/*:refs/heads/*")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.git(self.repo, "ls-remote", "--heads", "origin", "feature").stdout, "")
+
+    def test_step_cleanup_and_unintegrated_rename(self):
+        head = self.commit(self.wt, "ordinary", "step")
+        self.git(self.wt, "branch", "step", head)
+        self.git(self.wt, "push", "origin", "step")
+        self.git(self.wt, "checkout", "-b", "unfinished")
+        self.commit(self.wt, "unmerged", "independent work")
+        self.git(self.wt, "checkout", "feature")
+        self.freno(self.repo, "instalar")
+        wrapper = str(SCRIPTS / "git")
+        for args in [("branch", "-d", "step"), ("push", "origin", "--delete", "step"),
+                     ("branch", "-m", "unfinished", "renamed")]:
+            result = self.run_command(self.wt, wrapper, *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.git(self.wt, "branch", "unique", "feature")
+        self.git(self.wt, "checkout", "unique")
+        self.commit(self.wt, "unique", "unmerged")
+        self.git(self.wt, "checkout", "feature")
+        self.git(self.wt, "push", "origin", "unique")
+        self.assertEqual(self.run_command(self.wt, wrapper, "branch", "-D", "unique").returncode, 4)
+        self.assertEqual(self.run_command(self.wt, wrapper, "push", "origin", "--delete", "unique").returncode, 4)
+        self.assertNotEqual(self.git(self.wt, "push", "origin", "--delete", "unique", ok=False).returncode, 0)
+        self.git(self.wt, "branch", "-D", "unique")
+        self.git(self.wt, "branch", "unique", "origin/unique")
+        self.git(self.wt, "push", "origin", "unique:elsewhere")
+        self.assertEqual(self.run_command(self.wt, wrapper, "push", "origin", "--delete", "unique").returncode, 0)
+        self.assertEqual(self.run_command(self.wt, wrapper, "branch", "-D", "unique").returncode, 0)
+
+    def test_pack_refs_gc_and_principal_remains_protected(self):
+        self.freno(self.repo, "instalar")
+        self.git(self.repo, "pack-refs", "--all")
+        before = self.commit(self.repo, "ordinary", "new loose principal") + "\n"
+        self.git(self.repo, "gc")
+        self.git(self.repo, "checkout", "--detach")
+        for args in [("branch", "-D", "main"), ("branch", "-m", "main", "renamed"),
+                     ("update-ref", "-d", "refs/heads/main")]:
+            self.assertEqual(self.run_command(self.repo, str(SCRIPTS / "git"), *args).returncode, 4)
+        for loose in ("packed", "identical", "different"):
+            if loose == "identical":
+                (self.repo / ".git/refs/heads/main").write_text(before)
+            elif loose == "different":
+                self.commit(self.repo, "different", "new")
+                self.git(self.repo, "update-ref", "refs/heads/main", "HEAD")
+                before = self.git(self.repo, "rev-parse", "main").stdout
+            for args in [("branch", "-D", "main"), ("branch", "-m", "main", "renamed"),
+                         ("update-ref", "-d", "refs/heads/main"),
+                         ("update-ref", "-d", "refs/heads/main", before.strip())]:
+                self.assertNotEqual(self.git(self.repo, *args, ok=False).returncode, 0)
+                self.assertEqual(self.git(self.repo, "rev-parse", "main").stdout, before)
+                self.assertNotEqual(self.git(self.repo, "rev-parse", "--verify", "renamed", ok=False).returncode, 0)
+
+    def test_feature_commit_has_no_hook_events(self):
+        import sys
+        import time
+        self.freno(self.repo, "instalar")
+        probe = self.root / "python-invocations"
+        python = self.root / "bin/python3"
+        python.write_text(f'#!/bin/sh\necho call >> "{probe}"\nexec "{sys.executable}" "$@"\n')
+        python.chmod(0o755)
+        (self.wt / "ordinary").write_text("change")
+        self.git(self.wt, "add", "ordinary")
+        start = time.monotonic()
+        result = self.git(self.wt, "commit", "-qm", "ordinary")
+        print(f"commit: {time.monotonic() - start:.3f}s, {len(result.stderr.splitlines())} stderr lines")
+        self.assertEqual(result.stderr, "")
+        self.assertFalse(probe.exists())
+
+    def test_gh_builtin_aliases_and_release_edit(self):
+        scripts = self.fake_gh()
+        for index, args in enumerate([("repo", "new", "owner/demo", "--public"),
+                                      ("release", "new", "v1"),
+                                      ("release", "edit", "v1", "--draft=false")]):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_command(self.repo, str(scripts / "gh"), *args).returncode, 4)
+                dest = "github.com/owner/demo" if index == 0 else "github.com/owner/repo"
+                self.approve(self.repo, "publicar", dest, ("--", "gh", *args), id=f"msg_{index}")
+                self.assertEqual(self.run_command(self.repo, str(scripts / "gh"), *args).returncode, 0)
+
+    def test_question_summary_parsed_by_estado(self):
+        import runpy
+        self.commit(self.wt, "skills/demo", "protected")
+        self.commit(self.wt, "ordinary", "ordinary")
+        request = self.freno(self.wt, "pedir")
+        subject, body = request.stdout.strip().split("\n", 1)
+        self.assertIn("main", subject)
+        self.assertEqual(len(body.splitlines()), 1)
+        options, _, _, _, summary = runpy.run_path(str(SCRIPTS / "estado"))["question_fields"](body)
+        self.assertEqual(options, ["a) Autorizar", "b) Rechazar"])
+        self.assertIn("skills/demo", summary)
+        self.assertIn("2", summary)
+        self.assertNotIn("version", summary)
+        self.assertLessEqual(len(summary), 500)
+
+    def test_sensitive_paths_across_worktrees_and_gates(self):
+        home = self.root / "home"
+        config = home / ".config/supervisar/rutas-sensibles"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"{self.repo}\tdata/**/*.txt\n")
+        self.env["HOME"] = str(home)
+        head = self.commit(self.wt, "data/nested/example.txt", "protected")
+        self.freno(self.repo, "instalar")
+        self.assertEqual(self.freno(self.wt, "comprobar", ok=False).returncode, 4)
+        self.assertNotEqual(self.git(self.repo, "merge", "--ff-only", "feature", ok=False).returncode, 0)
+        self.assertNotEqual(self.git(self.wt, "push", "origin", "feature:main", ok=False).returncode, 0)
+        scripts = self.fake_gh()
+        base = self.git(self.repo, "rev-parse", "main").stdout.strip()
+        self.env["FAKE_PR"] = json.dumps({"number": 42, "baseRefOid": base, "headRefOid": head})
+        self.assertEqual(self.run_command(self.wt, str(scripts / "gh"), "pr", "merge", "42").returncode, 4)
+        self.freno(self.wt, "comprobar", "--operacion", "activar")
+        config.write_text("invalid line\n")
+        result = self.freno(self.wt, "pedir", ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("invalid line", result.stdout + result.stderr)
+
+    def test_sensitive_renames_modifications_and_deletions(self):
+        path = "data/example.txt"
+        self.commit(self.repo, path, "base")
+        self.git(self.wt, "merge", "--ff-only", "main")
+        self.env["HOME"] = str(self.root / "home")
+        config = Path(self.env["HOME"]) / ".config/supervisar/rutas-sensibles"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"\n{self.repo}\tdata/**/*.txt\n{self.root / 'other'}\t**\n")
+        for action in ("modify", "rename", "delete"):
+            with self.subTest(action=action):
+                self.git(self.wt, "reset", "--hard", "main")
+                if action == "modify":
+                    self.commit(self.wt, path, "modified")
+                else:
+                    if action == "rename":
+                        self.git(self.wt, "mv", path, "ordinary")
+                    else:
+                        self.git(self.wt, "rm", path)
+                    self.git(self.wt, "commit", "-qm", action)
+                self.assertEqual(self.freno(self.wt, "comprobar", ok=False).returncode, 4)
+                request = self.freno(self.wt, "pedir")
+                self.assertIn(path, request.stdout.split(" · resumen: ")[1])
+                self.assertNotIn("data/**/*.txt", request.stdout + request.stderr)
+        self.git(self.wt, "reset", "--hard", "main")
+        self.commit(self.wt, "other.txt", "ordinary")
+        self.freno(self.wt, "comprobar")
+        config.unlink()
+        config.mkdir()
+        self.assertNotEqual(self.freno(self.wt, "comprobar", ok=False).returncode, 0)
+
+    def test_fast_hook_without_principal_falls_back_to_python(self):
+        self.git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.freno(self.repo, "instalar")
+        self.git(self.repo, "config", "--unset", "supervisar.principal")
+        head = self.commit(self.wt, "skills/example", "protected")
+        self.assertNotEqual(self.git(self.repo, "update-ref", "refs/heads/main", head, ok=False).returncode, 0)
+        self.git(self.repo, "config", "supervisar.principal", "invalid branch")
+        result = self.git(self.wt, "update-ref", "refs/heads/feature", "main", ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('"outcome":"denied"', result.stderr)

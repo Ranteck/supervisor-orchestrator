@@ -61,7 +61,6 @@ OCTET = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
 OPERATIONS = {"integrar", "publicar", "activar"}
 HOOKS = ("reference-transaction", "pre-push")
 PROTECTED_CONFIG = {"core.hookspath", "supervisar.principal"}
-PREFIX = "FRENO "
 SCRIPT = Path(__file__).resolve()
 
 
@@ -153,23 +152,65 @@ def archived(path, old, new):
     return path not in new and destination not in old and new.get(destination) == old[path]
 
 
-def changes(old, new, activation=False):
-    changed = {path: [old.get(path), new.get(path)] for path in sorted(old.keys() | new.keys())
-               if old.get(path) != new.get(path)}
-    protected = False
+def sensitive_patterns():
+    config = Path.home() / ".config/supervisar/rutas-sensibles"
+    try:
+        with open(config, opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise Denied("No se pudo leer rutas-sensibles")
+            lines = source.read().splitlines()
+    except FileNotFoundError:
+        if config.is_symlink():
+            raise Denied("No se pudo leer rutas-sensibles")
+        return []
+    except (OSError, UnicodeError) as error:
+        raise Denied("No se pudo leer rutas-sensibles") from error
+    worktrees = git_result("worktree", "list", "--porcelain", "-z")
+    first = worktrees.stdout.split(b"\0", 1)[0]
+    if worktrees.returncode or not first.startswith(b"worktree "):
+        raise Denied("No se pudo comprobar la carpeta principal")
+    main = Path(os.fsdecode(first[9:])).resolve()
+    patterns = []
+    for line in lines:
+        if not line.strip():
+            continue
+        fields = line.split("\t")
+        if len(fields) != 2:
+            raise Denied("Declaración de ruta sensible inválida")
+        root, pattern = fields
+        if (not Path(root).is_absolute() or not pattern.strip() or Path(pattern).is_absolute()
+                or ".." in Path(pattern).parts or any(ord(c) < 32 for c in root + pattern)):
+            raise Denied("Declaración de ruta sensible inválida")
+        if Path(root).resolve() == main:
+            patterns.append(pattern)
+    return patterns
+
+
+def protected_paths(changed, old, new, activation=False):
+    patterns = [] if activation else sensitive_patterns()
+    protected = []
     for path in changed:
         parts = Path(path).parts
         if activation:
-            protected |= parts[-1] in RULES or bool({".claude", ".codex"} & set(parts))
+            matches = parts[-1] in RULES or bool({".claude", ".codex"} & set(parts))
         else:
-            protected |= (bool(SEGMENTS.intersection(parts)) or parts[-1] in RULES
-                          or path.startswith("supervisar-orca/scripts/")
-                          or (parts[-1] == "intent.md" and accepted(old.get(path))
-                              and not archived(path, old, new)))
+            matches = (bool(SEGMENTS.intersection(parts)) or parts[-1] in RULES
+                       or path.startswith("supervisar-orca/scripts/")
+                       or (parts[-1] == "intent.md" and accepted(old.get(path))
+                           and not archived(path, old, new))
+                       or any(Path(path).full_match(pattern) for pattern in patterns))
+        if matches:
+            protected.append(path)
+    return protected
+
+
+def changes(old, new, activation=False):
+    changed = {path: [old.get(path), new.get(path)] for path in sorted(old.keys() | new.keys())
+               if old.get(path) != new.get(path)}
+    protected = protected_paths(changed, old, new, activation)
     if activation:
-        changed = {path: value for path, value in changed.items()
-                   if Path(path).name in RULES or {".claude", ".codex"} & set(Path(path).parts)}
-    return protected, changed
+        changed = {path: changed[path] for path in protected}
+    return bool(protected), changed
 
 
 def worktree_tree(path):
@@ -295,9 +336,29 @@ def finalize(transaction, phase):
 
 
 def request(permission, description=""):
-    print("pregunta: freno: " + permission["operacion"])
-    print("opciones: a) Autorizar, b) Rechazar · resumen: " + description
-          + "\n" + PREFIX + canonical(permission))
+    operation, dest, version = (permission[key] for key in ("operacion", "destino", "version"))
+    summary = f"{operation} a {dest}"
+    if isinstance(version, dict):
+        old = {path: pair[0] for path, pair in version.items() if pair[0] is not None}
+        new = {path: pair[1] for path, pair in version.items() if pair[1] is not None}
+        paths = protected_paths(version, old, new, operation == "activar")
+        summary += f"; {len(version)} archivos cambian; {len(paths)} rutas protegidas"
+        shown = []
+        for path in paths:
+            if len(summary) + sum(len(item) + 2 for item in shown) + len(path) > 460:
+                break
+            shown.append(path)
+        if shown:
+            summary += ": " + ", ".join(shown)
+        if len(shown) < len(paths):
+            summary += f" (+{len(paths) - len(shown)} más)"
+    elif description:
+        details = json.loads(description)
+        summary += f"; {len(details['archivos'])} archivos adjuntos; {shlex.join(details['comando'])}"
+    summary = " ".join(summary.split()).replace(" · ", " / ")[:500]
+    print(f"pregunta: freno: {operation} {dest}")
+    print("opciones: a) Autorizar · b) Rechazar · permiso: " + canonical(permission)
+          + " · resumen: " + summary)
 
 
 def enable(id_):
@@ -313,10 +374,12 @@ def enable(id_):
                      and row["subject"].startswith("pregunta: freno: ")]
         if len(questions) != 1:
             raise Denied("No se encontró la pregunta del freno")
-        lines = questions[0]["body"].splitlines()
-        if not lines or not lines[-1].startswith(PREFIX):
+        body = questions[0]["body"]
+        _, separator, rest = body.partition(" · permiso: ")
+        payload, end, _ = rest.partition(" · resumen: ")
+        if not separator or not end:
             raise Denied("Pregunta sin versión")
-        permission = json.loads(lines[-1][len(PREFIX):])
+        permission = json.loads(payload)
         if (set(permission) != {"operacion", "destino", "version"}
                 or permission["operacion"] not in OPERATIONS
                 or not isinstance(permission["destino"], str)
@@ -328,34 +391,39 @@ def enable(id_):
 def ref_transaction(phase):
     data = sys.stdin.read()
     if phase == "preparing":
-        return
+        return False
     branch = principal()
     rows = [line.split(" ", 2) for line in data.splitlines()]
     relevant = [row for row in rows if len(row) == 3 and row[2] == "refs/heads/" + branch]
-    if phase == "prepared":
-        for row in rows:
-            if len(row) != 3 or not row[2].startswith("refs/heads/") or not null_oid(row[1]):
-                continue
-            if row[2] != "refs/heads/" + branch and exists(row[2]):
-                if not ancestor(row[2], "refs/heads/" + branch):
-                    raise Denied("No se permite borrar una rama sin integrar")
     if not relevant:
-        return
+        return False
     transaction = digest(canonical([os.getppid(), relevant]).encode())
     if phase != "prepared":
         finalize(transaction, phase)
-        return
+        return False
     if len(relevant) != 1:
         raise Denied("Actualización múltiple de la principal")
-    old, new, _ = relevant[0]
-    if not OCTET.fullmatch(old) or not OCTET.fullmatch(new) or null_oid(new):
-        raise Denied("No se permite borrar o cambiar la referencia principal")
+    old, new, ref = relevant[0]
+    if not OCTET.fullmatch(old) or not OCTET.fullmatch(new):
+        raise Denied("No se permite cambiar la referencia principal")
+    if null_oid(new):
+        # Packing prunes only the loose copy after persisting the identical packed ref.
+        common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+        packed = common / "packed-refs"
+        if (not null_oid(old) and not (common / "packed-refs.lock").exists()
+                and (common / ref).is_file() and packed.is_file()
+                and os.fsencode(f"{old} {ref}") in packed.read_bytes().splitlines()
+                and (common / ref).read_text().strip() == old):
+            return False
+        raise Denied("No se permite borrar la referencia principal")
     remote = "refs/remotes/origin/" + branch
     if exists(remote) and ancestor(new, remote):
         return
     # update-ref without an expected old OID reports zero even for an existing ref.
     if null_oid(old) and exists("refs/heads/" + branch):
         old = git("rev-parse", "refs/heads/" + branch)
+        if old == new:
+            return False
     protected, version = changes(tree(old), tree(new))
     if protected:
         authorize(permit("integrar", branch, version), "reservar", transaction)
@@ -368,7 +436,7 @@ def pre_push(remote):
         local_ref, new, remote_ref, old = line.split()
         if remote_ref != "refs/heads/" + branch:
             if remote_ref.startswith("refs/heads/") and null_oid(new):
-                if not ancestor(old, "refs/heads/" + branch):
+                if not integrated(old, remote_ref.removeprefix("refs/heads/")):
                     raise Denied("No se permite borrar una rama remota sin integrar")
             continue
         if null_oid(new):
@@ -387,11 +455,29 @@ def pre_push(remote):
 
 
 def hook_text(name):
+    script = shlex.quote(str(SCRIPT))
+    fast = ""
+    if name == "reference-transaction":
+        fast = (
+            'if [ "$1" = preparing ]; then exit 0; fi\n'
+            'data=$(cat) || exit 1\n'
+            'binary=/usr/bin/git\n'
+            'if [ -x /run/supervisar/reales/git ]; then binary=/run/supervisar/reales/git; fi\n'
+            'branch=$("$binary" config --get supervisar.principal 2>/dev/null)\n'
+            'status=$?\n'
+            'if [ "$status" = 1 ]; then\n'
+            '  branch=$("$binary" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)\n'
+            '  status=$?\n  branch=${branch#origin/}\nfi\n'
+            'if [ "$status" = 0 ] && "$binary" check-ref-format "refs/heads/$branch" >/dev/null 2>&1; then\n'
+            """  if printf "%s\\n" "$data" | awk -v ref="refs/heads/$branch" '$3 == ref {found=1} END {exit found}'; then\n"""
+            '    exit 0\n  fi\nfi\n'
+            f'exec {script} {name} "$@" <<EOF\n$data\nEOF\n'
+        )
     return ("#!/bin/sh\n# supervisar freno\n"
-            f"if [ ! -x {shlex.quote(str(SCRIPT))} ]; then\n"
+            f"if [ ! -x {script} ]; then\n"
             "  echo 'freno no disponible: reinstalar los hooks de supervisar' >&2\n"
             "  exit 1\nfi\n"
-            f"exec {shlex.quote(str(SCRIPT))} {name} \"$@\"\n")
+            + (fast or f'exec {script} {name} "$@"\n'))
 
 
 def install(remove=False):
@@ -509,7 +595,8 @@ def report(name, operation, code, message, status):
 
 def gate(name, operation, action):
     try:
-        action()
+        if action() is False:
+            return 0
         return report(name, operation, "ok", "", 0)
     except Denied as error:
         return report(name, operation, "denied", str(error), 4)
@@ -544,6 +631,28 @@ def long_is(option, full):
     return key.startswith("--") and len(key) > 2 and full.startswith(key)
 
 
+def integrated(oid, branch, globals_=()):
+    refs = git("for-each-ref", "--contains", oid, "--format=%(refname) %(symref)",
+               "refs/heads", "refs/remotes", globals_=globals_)
+    remotes = git("remote", globals_=globals_).splitlines()
+    for row in refs.splitlines():
+        ref, _, symbolic = row.partition(" ")
+        if symbolic:
+            continue
+        if ref.startswith("refs/heads/"):
+            name = ref.removeprefix("refs/heads/")
+        else:
+            names = [ref.removeprefix("refs/remotes/" + remote + "/")
+                     for remote in remotes
+                     if ref.startswith("refs/remotes/" + remote + "/")]
+            if not names or branch in names or "HEAD" in names:
+                continue
+            name = names[0]
+        if name != branch:
+            return True
+    return False
+
+
 def check_remote_delete(remote, branch, globals_):
     main = principal(globals_)
     branch = branch.removeprefix("refs/heads/")
@@ -556,7 +665,7 @@ def check_remote_delete(remote, branch, globals_):
     rows = result.stdout.decode().splitlines()
     if rows:
         oid, actual = rows[0].split()
-        if len(rows) != 1 or actual != ref or not ancestor(oid, "refs/heads/" + main, globals_):
+        if len(rows) != 1 or actual != ref or not integrated(oid, branch, globals_):
             raise Denied("No se permite borrar una rama sin integrar")
 
 
@@ -592,6 +701,13 @@ def check_git(args, seen=()):
     if sub == "branch":
         deletion = any(long_is(arg, "--delete") or (arg.startswith("-") and not arg.startswith("--")
                        and any(flag in arg[1:] for flag in "dD")) for arg in options)
+        rename = any(long_is(arg, "--move") or (arg.startswith("-") and not arg.startswith("--")
+                     and any(flag in arg[1:] for flag in "mM")) for arg in options)
+        if rename:
+            names = [arg for arg in options if not arg.startswith("-")]
+            source = names[0] if len(names) > 1 else git("symbolic-ref", "--short", "HEAD", globals_=globals_)
+            if principal(globals_) in (source, names[-1] if names else ""):
+                raise Denied("No se permite renombrar la principal")
         if deletion:
             main = principal(globals_)
             for branch in (arg for arg in options if not arg.startswith("-")):
@@ -599,7 +715,7 @@ def check_git(args, seen=()):
                     raise Denied("No se permite borrar la principal")
                 ref = "refs/heads/" + branch
                 if git_result("rev-parse", "--verify", ref, globals_=globals_).returncode == 0:
-                    if not ancestor(ref, "refs/heads/" + main, globals_):
+                    if not integrated(ref, branch, globals_):
                         raise Denied("No se permite borrar una rama sin integrar")
     if sub == "push":
         if any(long_is(arg, "--no-verify") for arg in options):
@@ -642,7 +758,8 @@ def check_git(args, seen=()):
     if sub == "update-ref" and any(arg == "-d" or long_is(arg, "--delete") for arg in options):
         refs = [arg for arg in options if arg.startswith("refs/heads/")]
         for ref in refs:
-            if not ancestor(ref, "refs/heads/" + principal(globals_), globals_):
+            branch = ref.removeprefix("refs/heads/")
+            if branch == principal(globals_) or not integrated(ref, branch, globals_):
                 raise Denied("No se permite borrar una rama sin integrar")
 
 
@@ -677,6 +794,9 @@ GH_VALUES = {
                        "--notes-file": "--notes-file", "--notes": "--notes", "--title": "--title",
                        "--target": "--target", "--notes-start-tag": "--notes-start-tag",
                        "--discussion-category": "--discussion-category", "--latest": "--latest"},
+    "release edit": {"-F": "--notes-file", "-n": "--notes", "-t": "--title",
+                     "--notes-file": "--notes-file", "--notes": "--notes", "--title": "--title",
+                     "--target": "--target", "--tag": "--tag", "--discussion-category": "--discussion-category"},
     "pr merge": {"-F": "--body-file", "-b": "--body", "-t": "--subject", "-A": "--author-email",
                  "--body-file": "--body-file", "--body": "--body", "--subject": "--subject",
                  "--author-email": "--author-email", "--match-head-commit": "--match-head-commit"},
@@ -695,6 +815,7 @@ GH_BOOLEAN = {
                   "--enable-secret-scanning-push-protection"},
     "release create": {"--draft", "-d", "--prerelease", "-p", "--generate-notes",
                        "--verify-tag", "--fail-on-no-commits", "--latest"},
+    "release edit": {"--draft", "--latest", "--prerelease", "--verify-tag"},
     "pr merge": {"--merge", "-m", "--squash", "-s", "--rebase", "-r", "--delete-branch", "-d",
                  "--admin", "--auto", "--disable-auto"},
 }
@@ -748,7 +869,8 @@ def gh_kind(args):
         return ""
     if command[0] == "api":
         return "api"
-    return " ".join(command)
+    kind = " ".join(command)
+    return {"repo new": "repo create", "release new": "release create"}.get(kind, kind)
 
 
 def gh_parse(args, kind):
@@ -786,7 +908,8 @@ def gh_parse(args, kind):
                     files.append((index, prefix + field + "=@", filename, ""))
             else:
                 raise Denied("Opción gh no comprobable; ejecutalo a mano")
-        elif words and arg == words[0]:
+        elif words and (arg == words[0] or (words == ["create"] and arg == "new"
+                                             and kind in {"repo create", "release create"})):
             words.pop(0)
         else:
             positions.append((index, arg))
@@ -1024,7 +1147,7 @@ def main():
         elif args.accion in ("instalar", "desinstalar"):
             install(args.accion == "desinstalar")
         elif args.accion == "reference-transaction":
-            ref_transaction(args.fase)
+            return ref_transaction(args.fase)
         elif args.accion == "pre-push":
             pre_push(args.remote)
         else:
