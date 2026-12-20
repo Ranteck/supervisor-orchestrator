@@ -5,9 +5,9 @@ description: Usar SIEMPRE al arrancar o retomar como orquestador de un intent ("
 
 # Supervisar
 Tras un resumen automático, recargá `supervisar`. Al arrancar, retomar y antes de cada puerta,
-consultá `python3 <carpeta de esta skill>/scripts/nivel`. En segundo plano, leé
-[assets/segundo-plano.md](assets/segundo-plano.md): sus firmas, preguntas, lanzamientos y cierre
-sustituyen los de abajo. En foco/turno-noche sigue el flujo habitual; leé siempre sus frenos.
+consultá `python3 <carpeta de esta skill>/scripts/nivel`. Leé
+[assets/segundo-plano.md](assets/segundo-plano.md): nivel y frenos siempre; en segundo plano sus
+firmas, preguntas, lanzamientos y cierre sustituyen los de abajo; respetá turno-noche.
 
 Cada repo tiene a lo sumo un supervisor para todos sus worktrees. Estado:
 `$(git rev-parse --path-format=absolute --git-common-dir)/supervisar/`, `run` es su dirección permanente y `terminal` su pestaña.
