@@ -1,0 +1,1058 @@
+#!/usr/bin/env python3
+"""Puertas de integración, publicación y activación (REQ-6).
+
+CLI desde el worktree de la feature:
+- pedir --operacion integrar|publicar|activar --destino D [-- gh ARGS]:
+  imprime asunto y cuerpo de una pregunta, sin enviarla.
+- habilitar --pregunta ID: importa una respuesta vigente de Denis (a).
+- comprobar [--operacion OP] [--destino D]: comprueba sin gastar.
+  Integrar usa la rama principal por defecto; publicar por git usa remoto/rama
+  (rama sola significa origin/rama); activar usa la ruta absoluta del worktree.
+- instalar / desinstalar: administra los dos hooks compartidos.
+- reference-transaction FASE / pre-push REMOTO URL: entradas internas de Git.
+
+Estado en <git-common-dir>/supervisar:
+- frenos.jsonl: eventos habilitar (id, permiso), reservar (id, transaccion),
+  gastar (id), abortar (id). Permiso: operacion, destino, version (mapa de
+  rutas a [anterior, nuevo], cada uno [modo, blob] o null; para gh, sha256 del comando).
+- frenos.lock: lock exclusivo que abarca lectura, decisión y append.
+  El hook prepared reserva, committed gasta y aborted libera; la identidad
+  incluye el PID del proceso Git y las actualizaciones de refs. Un proceso
+  muerto sin callback deja una reserva cerrada, nunca otro uso del OK.
+- freno-hooks.json: directorio, valor anterior de core.hooksPath (null si no
+  se normalizó), contenido exacto de los hooks instalados. Desinstalar solo
+  elimina esos hooks y restaura la configuración local relativa anterior.
+  core.hooksPath relativo se normaliza únicamente desde config local, si
+  todos los worktrees conservan sus hooks ajenos.
+- Publicación GH: pedir --operacion publicar --destino D -- gh ARGS.
+  D es host/repositorio, host/endpoint para api, host/repositorio#número para
+  PR. La versión incluye destino, argumentos resueltos y SHA256 de archivos
+  y stdin consumido; gh usa una copia temporal de los mismos bytes. PR usa
+  la versión por blobs del resultado contra la base actual y fija PR y
+  HEAD al merge (incluso sin cambio protegido para evitar cambiar de PR
+  entre comprobación y ejecución). No se autoriza lo que no se resuelve. Sin callback de push, el permiso se gasta antes de publicar.
+- En aislamiento los wrappers buscan freno y control en /run/supervisar/scripts
+  cuando no están al lado del ejecutable, y el binario real en
+  /run/supervisar/reales antes de /usr/bin.
+
+Salida 0 permite, 4 rechaza, 1 error. Los reemplazos git/gh ejecutan los
+binarios reales con I/O heredado cuando la operación no requiere permiso.
+"""
+import argparse
+from datetime import datetime, timezone
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import stat
+import subprocess
+import sys
+import tempfile
+
+import control
+
+SEGMENTS = {"skills", "agents", "hooks", ".claude", ".codex", ".claude-plugin"}
+RULES = {"CLAUDE.md", "AGENTS.md"}
+OCTET = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
+OPERATIONS = {"integrar", "publicar", "activar"}
+HOOKS = ("reference-transaction", "pre-push")
+PROTECTED_CONFIG = {"core.hookspath", "supervisar.principal"}
+PREFIX = "FRENO "
+SCRIPT = Path(__file__).resolve()
+
+
+class Denied(Exception):
+    pass
+
+
+def real(name):
+    mounted = Path("/run/supervisar/reales") / name
+    return str(mounted if mounted.is_file() else Path("/usr/bin") / name)
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+
+
+def digest(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def git_result(*args, cwd=None, globals_=()):
+    return subprocess.run([real("git"), *globals_, *args], cwd=cwd,
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+
+
+def git(*args, cwd=None, globals_=()):
+    result = git_result(*args, cwd=cwd, globals_=globals_)
+    if result.returncode:
+        raise Denied("No se pudo comprobar Git: " + args[0])
+    return result.stdout.decode("utf-8", "surrogateescape").strip()
+
+
+def principal(globals_=()):
+    result = git_result("config", "--get", "supervisar.principal", globals_=globals_)
+    if result.returncode == 0:
+        name = result.stdout.decode().strip()
+    elif result.returncode == 1:
+        name = git("symbolic-ref", "--short", "refs/remotes/origin/HEAD", globals_=globals_).removeprefix("origin/")
+    else:
+        raise Denied("No se pudo leer la rama principal")
+    git("check-ref-format", "refs/heads/" + name, globals_=globals_)
+    return name
+
+
+def ancestor(old, new, globals_=()):
+    result = git_result("merge-base", "--is-ancestor", old, new, globals_=globals_)
+    if result.returncode not in (0, 1):
+        raise Denied("No se pudo comprobar la ascendencia")
+    return result.returncode == 0
+
+
+def exists(ref):
+    return git_result("rev-parse", "--verify", ref).returncode == 0
+
+
+def null_oid(oid):
+    return not oid.strip("0")
+
+
+def tree(ref, cwd=None):
+    if null_oid(ref):
+        return {}
+    output = git_result("ls-tree", "-r", "-z", ref, cwd=cwd)
+    if output.returncode:
+        raise Denied("No se pudo leer el árbol")
+    result = {}
+    for row in output.stdout.split(b"\0"):
+        if row:
+            meta, path = row.split(b"\t", 1)
+            mode, _, oid = meta.decode().split()
+            result[os.fsdecode(path)] = [mode, oid]
+    return result
+
+
+def accepted(entry):
+    if entry is None or entry[0] not in {"100644", "100755"}:
+        return False
+    blob = git_result("cat-file", "blob", entry[1])
+    if blob.returncode:
+        raise Denied("No se pudo leer el intent anterior")
+    return bool(re.search(rb"(?:^|\n|\xc2\xb7 )Estado: aceptado\b", blob.stdout))
+
+
+def archived(path, old, new):
+    parts = Path(path).parts
+    if not parts or parts[0] != "intent" or "archivo" in parts:
+        return False
+    destination = str(Path("intent", "archivo", *parts[1:]))
+    return path not in new and destination not in old and new.get(destination) == old[path]
+
+
+def changes(old, new, activation=False):
+    changed = {path: [old.get(path), new.get(path)] for path in sorted(old.keys() | new.keys())
+               if old.get(path) != new.get(path)}
+    protected = False
+    for path in changed:
+        parts = Path(path).parts
+        if activation:
+            protected |= parts[-1] in RULES or bool({".claude", ".codex"} & set(parts))
+        else:
+            protected |= (bool(SEGMENTS.intersection(parts)) or parts[-1] in RULES
+                          or path.startswith("supervisar-orca/scripts/")
+                          or (parts[-1] == "intent.md" and accepted(old.get(path))
+                              and not archived(path, old, new)))
+    if activation:
+        changed = {path: value for path, value in changed.items()
+                   if Path(path).name in RULES or {".claude", ".codex"} & set(Path(path).parts)}
+    return protected, changed
+
+
+def worktree_tree(path):
+    patterns = [":(glob)**/CLAUDE.md", ":(glob)**/AGENTS.md",
+                ":(glob)**/.claude", ":(glob)**/.codex",
+                ":(glob)**/.claude/**", ":(glob)**/.codex/**"]
+    tracked = git_result("ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                         "--", *patterns, cwd=path)
+    ignored = git_result("ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+                         "--", *patterns, cwd=path)
+    if tracked.returncode or ignored.returncode:
+        raise Denied("No se pudo comprobar las reglas del worktree")
+    result = {}
+    for raw in set(tracked.stdout.split(b"\0") + ignored.stdout.split(b"\0")) - {b""}:
+        name = os.fsdecode(raw)
+        file = path / name
+        try:
+            mode = file.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(mode):
+            content = os.fsencode(os.readlink(file))
+            git_mode = "120000"
+        elif stat.S_ISREG(mode):
+            content = file.read_bytes()
+            git_mode = "100755" if mode & stat.S_IXUSR else "100644"
+        else:
+            raise Denied("Regla del worktree no es un archivo regular")
+        output = subprocess.run([real("git"), "hash-object", "--no-filters", "--stdin"],
+                                cwd=path, input=content, capture_output=True, timeout=30)
+        if output.returncode:
+            raise Denied("No se pudo comprobar el blob de una regla")
+        result[name] = [git_mode, output.stdout.decode().strip()]
+    return result
+
+
+def merge_changes(base, head):
+    result = git("merge-tree", "--write-tree", base, head).splitlines()[0]
+    if not OCTET.fullmatch(result):
+        raise Denied("No se pudo comprobar el resultado del merge")
+    return changes(tree(base), tree(result))
+
+
+def permit(operation, dest, version):
+    return {"operacion": operation, "destino": dest, "version": version}
+
+
+def feature(operation, dest=None):
+    branch = principal()
+    if operation == "activar":
+        path = Path(dest or git("rev-parse", "--show-toplevel")).resolve()
+        if control.carpeta(path).resolve() != control.carpeta(Path.cwd()).resolve():
+            raise Denied("El worktree pertenece a otro repositorio")
+        base = git("merge-base", branch, "HEAD", cwd=path)
+        base_rules = {name: entry for name, entry in tree(base, cwd=path).items()
+                      if Path(name).name in RULES or {".claude", ".codex"} & set(Path(name).parts)}
+        protected, version = changes(base_rules, worktree_tree(path), True)
+        return protected, permit(operation, str(path), version)
+    if operation == "integrar":
+        dest = dest or branch
+        if dest != branch:
+            raise Denied("El destino debe ser la principal")
+        protected, version = merge_changes(branch, "HEAD")
+        return protected, permit(operation, dest, version)
+    else:
+        dest = dest or f"origin/{branch}"
+        if dest == branch:
+            dest = f"origin/{branch}"
+        if "/" not in dest or not dest.endswith("/" + branch):
+            raise Denied("El destino debe ser remoto/principal")
+        base = "refs/remotes/" + dest
+    protected, version = changes(tree(base), tree("HEAD"))
+    return protected, permit(operation, dest, version)
+
+
+@contextmanager
+def locked():
+    directory = control.carpeta(Path.cwd())
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "frenos.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        journal = directory / "frenos.jsonl"
+        grants = {}
+        if journal.exists():
+            for line in journal.read_text().splitlines():
+                row = json.loads(line)
+                id_ = row["id"]
+                action = row["accion"]
+                if action == "habilitar" and id_ not in grants:
+                    grants[id_] = {"permiso": row["permiso"], "estado": "libre"}
+                elif action == "reservar" and grants[id_]["estado"] == "libre":
+                    grants[id_].update(estado="reservado", transaccion=row["transaccion"])
+                elif action == "gastar" and grants[id_]["estado"] in {"libre", "reservado"}:
+                    grants[id_]["estado"] = "gastado"
+                elif action == "abortar" and grants[id_]["estado"] == "reservado":
+                    grants[id_]["estado"] = "libre"
+                else:
+                    raise ValueError("registro de permisos inválido")
+        yield directory, grants
+
+
+def record(directory, action, id_, **fields):
+    control.agregar(directory, "frenos.jsonl", {"accion": action, "id": id_, **fields})
+
+
+def authorize(permission, action="comprobar", transaction=None):
+    with locked() as (directory, grants):
+        for id_, grant in grants.items():
+            if grant["estado"] == "libre" and grant["permiso"] == permission:
+                if action == "reservar":
+                    record(directory, action, id_, transaccion=transaction)
+                elif action == "gastar" and permission["operacion"] != "activar":
+                    record(directory, action, id_)
+                return
+        raise Denied("Falta OK vigente: freno pedir; si quedó un merge pendiente, git reset --merge")
+
+
+def finalize(transaction, phase):
+    with locked() as (directory, grants):
+        for id_, grant in grants.items():
+            if grant["estado"] == "reservado" and grant.get("transaccion") == transaction:
+                record(directory, "gastar" if phase == "committed" else "abortar", id_)
+
+
+def request(permission, description=""):
+    print("pregunta: freno: " + permission["operacion"])
+    print("opciones: a) Autorizar, b) Rechazar · resumen: " + description
+          + "\n" + PREFIX + canonical(permission))
+
+
+def enable(id_):
+    with locked() as (directory, grants):
+        if id_ in grants:
+            raise Denied("La pregunta ya habilitó un permiso")
+        if control.respuesta_de_denis(Path.cwd(), id_) != "a":
+            raise Denied("No hay OK vigente de Denis")
+        state = control._cargar_estado()
+        supervisor = (directory / "run").read_text().strip()
+        questions = [row for row in state.inbox() if row["id"] == id_
+                     and row["to_handle"] == "run:" + supervisor
+                     and row["subject"].startswith("pregunta: freno: ")]
+        if len(questions) != 1:
+            raise Denied("No se encontró la pregunta del freno")
+        lines = questions[0]["body"].splitlines()
+        if not lines or not lines[-1].startswith(PREFIX):
+            raise Denied("Pregunta sin versión")
+        permission = json.loads(lines[-1][len(PREFIX):])
+        if (set(permission) != {"operacion", "destino", "version"}
+                or permission["operacion"] not in OPERATIONS
+                or not isinstance(permission["destino"], str)
+                or not isinstance(permission["version"], (dict, str))):
+            raise Denied("Permiso inválido")
+        record(directory, "habilitar", id_, permiso=permission)
+
+
+def ref_transaction(phase):
+    data = sys.stdin.read()
+    if phase == "preparing":
+        return
+    branch = principal()
+    rows = [line.split(" ", 2) for line in data.splitlines()]
+    relevant = [row for row in rows if len(row) == 3 and row[2] == "refs/heads/" + branch]
+    if phase == "prepared":
+        for row in rows:
+            if len(row) != 3 or not row[2].startswith("refs/heads/") or not null_oid(row[1]):
+                continue
+            if row[2] != "refs/heads/" + branch and exists(row[2]):
+                if not ancestor(row[2], "refs/heads/" + branch):
+                    raise Denied("No se permite borrar una rama sin integrar")
+    if not relevant:
+        return
+    transaction = digest(canonical([os.getppid(), relevant]).encode())
+    if phase != "prepared":
+        finalize(transaction, phase)
+        return
+    if len(relevant) != 1:
+        raise Denied("Actualización múltiple de la principal")
+    old, new, _ = relevant[0]
+    if not OCTET.fullmatch(old) or not OCTET.fullmatch(new) or null_oid(new):
+        raise Denied("No se permite borrar o cambiar la referencia principal")
+    remote = "refs/remotes/origin/" + branch
+    if exists(remote) and ancestor(new, remote):
+        return
+    # update-ref without an expected old OID reports zero even for an existing ref.
+    if null_oid(old) and exists("refs/heads/" + branch):
+        old = git("rev-parse", "refs/heads/" + branch)
+    protected, version = changes(tree(old), tree(new))
+    if protected:
+        authorize(permit("integrar", branch, version), "reservar", transaction)
+
+
+def pre_push(remote):
+    branch = principal()
+    permissions = []
+    for line in sys.stdin:
+        local_ref, new, remote_ref, old = line.split()
+        if remote_ref != "refs/heads/" + branch:
+            if remote_ref.startswith("refs/heads/") and null_oid(new):
+                if not ancestor(old, "refs/heads/" + branch):
+                    raise Denied("No se permite borrar una rama remota sin integrar")
+            continue
+        if null_oid(new):
+            raise Denied("No se permite borrar la principal remota")
+        if not OCTET.fullmatch(old) or not OCTET.fullmatch(new):
+            raise Denied("Referencia remota inválida")
+        if exists("refs/heads/" + branch) and ancestor(new, "refs/heads/" + branch):
+            continue
+        protected, version = changes(tree(old), tree(new))
+        if protected:
+            permissions.append(permit("publicar", remote + "/" + branch, version))
+    if len(permissions) > 1:
+        raise Denied("Más de una publicación protegida")
+    if permissions:
+        authorize(permissions[0], "gastar")
+
+
+def hook_text(name):
+    return ("#!/bin/sh\n# supervisar freno\n"
+            f"if [ ! -x {shlex.quote(str(SCRIPT))} ]; then\n"
+            "  echo 'freno no disponible: reinstalar los hooks de supervisar' >&2\n"
+            "  exit 1\nfi\n"
+            f"exec {shlex.quote(str(SCRIPT))} {name} \"$@\"\n")
+
+
+def install(remove=False):
+    if not remove:
+        principal()
+    with locked() as (directory, _):
+        install_hooks(directory, remove)
+
+
+def hook_locations(directory):
+    worktrees = []
+    for row in git_result("worktree", "list", "--porcelain", "-z").stdout.split(b"\0"):
+        if row.startswith(b"worktree "):
+            worktrees.append(Path(os.fsdecode(row[9:])))
+    if not worktrees:
+        raise Denied("No se pudieron comprobar los worktrees")
+    main = worktrees[0]
+    locations = set()
+    previous = None
+    for worktree in worktrees:
+        config = git_result("config", "--show-scope", "--get", "core.hooksPath", cwd=worktree)
+        if config.returncode == 1:
+            locations.add((directory.parent / "hooks").resolve())
+            continue
+        if config.returncode:
+            raise Denied("No se pudo consultar core.hooksPath")
+        scope, value = config.stdout.decode().rstrip("\n").split("\t", 1)
+        if scope != "local":
+            raise Denied("core.hooksPath no es local al repositorio")
+        expanded = Path(git("config", "--path", "--get", "core.hooksPath", cwd=worktree))
+        location = Path(git("rev-parse", "--path-format=absolute", "--git-path", "hooks",
+                            cwd=worktree)).resolve()
+        locations.add(location)
+        if not expanded.is_absolute():
+            if previous is not None and previous != value:
+                raise Denied("Los worktrees tienen distintos core.hooksPath")
+            previous = value
+    hooks = Path(git("rev-parse", "--path-format=absolute", "--git-path", "hooks", cwd=main)).resolve()
+    if previous is None and len(locations) != 1:
+        raise Denied("Los worktrees tienen distintos hooks")
+    return hooks, locations, previous
+
+
+def install_hooks(directory, remove):
+    manifest = directory / "freno-hooks.json"
+    hooks, locations, previous = hook_locations(directory)
+    if manifest.exists():
+        saved = json.loads(manifest.read_text())
+        if locations != {Path(saved["directorio"])} or set(saved["hooks"]) != set(HOOKS):
+            raise Denied("La ubicación de los hooks cambió")
+        for name, content in saved["hooks"].items():
+            if (not (hooks / name).is_file() or (hooks / name).read_text() != content
+                    or not os.access(hooks / name, os.X_OK)):
+                raise Denied("Un hook instalado cambió")
+        if remove:
+            if saved["anterior"] is not None:
+                if git("config", "--get", "core.hooksPath") != str(hooks):
+                    raise Denied("core.hooksPath cambió")
+                git("config", "--local", "core.hooksPath", saved["anterior"])
+            for name in HOOKS:
+                (hooks / name).unlink()
+            manifest.unlink()
+        elif any(saved["hooks"][name] != hook_text(name) for name in HOOKS):
+            for name in HOOKS:
+                (hooks / name).write_text(hook_text(name))
+                saved["hooks"][name] = hook_text(name)
+            manifest.write_text(canonical(saved) + "\n")
+        return
+    if remove:
+        raise Denied("No hay instalación de freno registrada")
+    for location in locations:
+        for name in HOOKS:
+            if (location / name).exists() or (location / name).is_symlink():
+                raise Denied("Ya existe un hook ajeno: " + name)
+        if len(locations) > 1 and location.exists():
+            if any(path.is_file() and os.access(path, os.X_OK) and not path.name.endswith(".sample")
+                   for path in location.iterdir()):
+                raise Denied("Normalizar core.hooksPath cambiaría los hooks existentes")
+    contents = {name: hook_text(name) for name in HOOKS}
+    hooks.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
+    created = []
+    normalized = False
+    try:
+        for name, content in contents.items():
+            target = hooks / name
+            with target.open("x") as output:
+                created.append(target)
+                output.write(content)
+            target.chmod(0o755)
+        if previous is not None:
+            git("config", "--local", "core.hooksPath", str(hooks))
+            normalized = True
+        with manifest.open("x") as output:
+            output.write(canonical({"directorio": str(hooks), "anterior": previous,
+                                    "hooks": contents}) + "\n")
+    except (OSError, Denied):
+        if normalized:
+            git("config", "--local", "core.hooksPath", previous)
+        for target in created:
+            target.unlink()
+        raise
+
+
+def report(name, operation, code, message, status):
+    if message:
+        print(message)
+    print(canonical({"event": name, "operation": operation, "outcome": "ok" if status == 0 else
+                     "denied" if status == 4 else "error", "code": code, "pid": os.getpid(),
+                     "ts": datetime.now(timezone.utc).isoformat(),
+                     "level": "ERROR" if status == 1 else "INFO"}),
+          file=sys.stderr)
+    return status
+
+
+def gate(name, operation, action):
+    try:
+        action()
+        return report(name, operation, "ok", "", 0)
+    except Denied as error:
+        return report(name, operation, "denied", str(error), 4)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError) as error:
+        return report(name, operation, type(error).__name__, "No se pudo comprobar el freno", 1)
+
+
+def git_global(args):
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        arg = args[index]
+        option, equals, value = arg.partition("=")
+        if option in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"):
+            if not equals:
+                index += 1
+                if index >= len(args):
+                    raise Denied("Opción global incompleta")
+                value = args[index]
+            if option in ("-c", "--config-env") and value.split("=", 1)[0].casefold() in PROTECTED_CONFIG:
+                raise Denied("No se permite cambiar la configuración del freno")
+        elif arg.startswith("-c") and not arg.startswith("--"):
+            if arg[2:].split("=", 1)[0].casefold() in PROTECTED_CONFIG:
+                raise Denied("No se permite cambiar la configuración del freno")
+        elif arg == "--":
+            return args[:index + 1], args[index + 1:]
+        index += 1
+    return args[:index], args[index:]
+
+
+def long_is(option, full):
+    key = option.split("=", 1)[0]
+    return key.startswith("--") and len(key) > 2 and full.startswith(key)
+
+
+def check_remote_delete(remote, branch, globals_):
+    main = principal(globals_)
+    branch = branch.removeprefix("refs/heads/")
+    if branch == main:
+        raise Denied("No se permite borrar la principal remota")
+    ref = "refs/heads/" + branch
+    result = git_result("ls-remote", "--heads", remote, ref, globals_=globals_)
+    if result.returncode:
+        raise Denied("No se pudo consultar la rama remota")
+    rows = result.stdout.decode().splitlines()
+    if rows:
+        oid, actual = rows[0].split()
+        if len(rows) != 1 or actual != ref or not ancestor(oid, "refs/heads/" + main, globals_):
+            raise Denied("No se permite borrar una rama sin integrar")
+
+
+def check_git(args, seen=()):
+    globals_, command = git_global(args)
+    for key, value in os.environ.items():
+        if key.startswith("GIT_CONFIG_KEY_") and value.casefold() in PROTECTED_CONFIG:
+            raise Denied("No se permite cambiar la configuración del freno")
+    if any(key in os.environ.get("GIT_CONFIG_PARAMETERS", "").casefold() for key in PROTECTED_CONFIG):
+        raise Denied("No se permite cambiar la configuración del freno")
+    if not command:
+        return
+    sub, *options = command
+    alias = git_result("config", "--get", "alias." + sub, globals_=globals_)
+    if alias.returncode == 0:
+        value = alias.stdout.decode().strip()
+        if sub in seen or value.startswith("!"):
+            raise Denied("Alias Git no comprobable")
+        check_git([*globals_, *shlex.split(value), *options], (*seen, sub))
+    if sub == "config":
+        if any(any(key in arg.casefold() for key in PROTECTED_CONFIG)
+               or arg.casefold() in {"core", "core.", "supervisar", "supervisar."} for arg in options):
+            # Explicit reads stay transparent.
+            reads = {"--get", "--get-all", "--get-regexp", "get", "list", "--list"}
+            keys = [arg for arg in options if not arg.startswith("-")]
+            plain_read = len(keys) == 1 and keys[0].casefold() in PROTECTED_CONFIG and all(
+                arg in ("--local", "--global", "--system", "--worktree", "--show-origin",
+                        "--show-scope", "-z", "--null") or not arg.startswith("-") for arg in options)
+            if not plain_read and not any(arg in reads for arg in options):
+                raise Denied("No se permite cambiar la configuración del freno")
+        if any(long_is(arg, "--edit") for arg in options) or "-e" in options or "edit" in options:
+            raise Denied("No se permite editar la configuración sin comprobarla")
+    if sub == "branch":
+        deletion = any(long_is(arg, "--delete") or (arg.startswith("-") and not arg.startswith("--")
+                       and any(flag in arg[1:] for flag in "dD")) for arg in options)
+        if deletion:
+            main = principal(globals_)
+            for branch in (arg for arg in options if not arg.startswith("-")):
+                if branch == main:
+                    raise Denied("No se permite borrar la principal")
+                ref = "refs/heads/" + branch
+                if git_result("rev-parse", "--verify", ref, globals_=globals_).returncode == 0:
+                    if not ancestor(ref, "refs/heads/" + main, globals_):
+                        raise Denied("No se permite borrar una rama sin integrar")
+    if sub == "push":
+        if any(long_is(arg, "--no-verify") for arg in options):
+            raise Denied("No se permite push sin hooks")
+        if any(long_is(arg, "--mirror") for arg in options):
+            raise Denied("No se puede comprobar un push espejo")
+        if any(long_is(arg, "--prune") for arg in options):
+            common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", globals_=globals_))
+            hook = Path(git("rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-push",
+                            globals_=globals_))
+            manifest = common / "supervisar" / "freno-hooks.json"
+            if not manifest.is_file() or not hook.is_file() or not os.access(hook, os.X_OK):
+                raise Denied("La limpieza implícita necesita el hook pre-push")
+            saved = json.loads(manifest.read_text())
+            if hook.read_text() != saved["hooks"]["pre-push"]:
+                raise Denied("La limpieza implícita necesita el hook pre-push")
+        delete = any(long_is(arg, "--delete") or arg == "-d" for arg in options)
+        positionals = []
+        remote = None
+        index = 0
+        while index < len(options):
+            arg = options[index]
+            key, equal, value = arg.partition("=")
+            if key in ("--repo", "--receive-pack", "--exec", "--push-option", "-o"):
+                if not equal:
+                    index += 1
+                    if index >= len(options):
+                        raise Denied("Opción push incompleta")
+                    value = options[index]
+                if key == "--repo":
+                    remote = value
+            elif not arg.startswith("-"):
+                positionals.append(arg)
+            index += 1
+        if remote is None and positionals:
+            remote = positionals.pop(0)
+        for spec in positionals:
+            if delete or spec.startswith(":") or spec.startswith("+:"):
+                check_remote_delete(remote or "origin", spec.lstrip("+:"), globals_)
+    if sub == "update-ref" and any(arg == "-d" or long_is(arg, "--delete") for arg in options):
+        refs = [arg for arg in options if arg.startswith("refs/heads/")]
+        for ref in refs:
+            if not ancestor(ref, "refs/heads/" + principal(globals_), globals_):
+                raise Denied("No se permite borrar una rama sin integrar")
+
+
+def git_main(args):
+    try:
+        check_git(args)
+        os.execv(real("git"), [real("git"), *args])
+    except Denied as error:
+        return report("git", "freno", "denied", str(error), 4)
+    except (OSError, ValueError, subprocess.SubprocessError, control.ControlError) as error:
+        return report("git", "freno", type(error).__name__, "No se pudo comprobar Git", 1)
+
+
+# GH only needs to parse commands that can perform a protected operation. Unknown
+# options of these commands fail closed, so new file-reading flags need review.
+GH_VALUES = {
+    "api": {"-X": "--method", "-f": "--raw-field", "-F": "--field", "-H": "--header",
+            "-q": "--jq", "-t": "--template", "--method": "--method", "--raw-field": "--raw-field",
+            "--field": "--field", "--header": "--header", "--jq": "--jq", "--template": "--template",
+            "--input": "--input", "--hostname": "--hostname", "--cache": "--cache"},
+    "repo create": {"-d": "--description", "-h": "--homepage", "-g": "--gitignore",
+                    "-l": "--license", "-t": "--team", "-p": "--template",
+                    "--description": "--description", "--homepage": "--homepage",
+                    "--gitignore": "--gitignore", "--license": "--license", "--team": "--team",
+                    "--template": "--template"},
+    "repo rename": {},
+    "repo delete": {},
+    "repo archive": {},
+    "repo edit": {key: key for key in ("--visibility", "--description", "--homepage",
+                                       "--default-branch", "--add-topic", "--remove-topic")},
+    "release create": {"-F": "--notes-file", "-n": "--notes", "-t": "--title",
+                       "--notes-file": "--notes-file", "--notes": "--notes", "--title": "--title",
+                       "--target": "--target", "--notes-start-tag": "--notes-start-tag",
+                       "--discussion-category": "--discussion-category", "--latest": "--latest"},
+    "pr merge": {"-F": "--body-file", "-b": "--body", "-t": "--subject", "-A": "--author-email",
+                 "--body-file": "--body-file", "--body": "--body", "--subject": "--subject",
+                 "--author-email": "--author-email", "--match-head-commit": "--match-head-commit"},
+}
+GH_BOOLEAN = {
+    "api": {"--paginate", "--slurp", "--silent", "--include", "-i", "--verbose"},
+    "repo create": {"--public", "--private", "--internal", "--disable-issues", "--disable-wiki",
+                    "--include-all-branches", "--add-readme"},
+    "repo rename": {"--yes", "-y"},
+    "repo delete": {"--yes"},
+    "repo archive": {"--yes", "-y"},
+    "repo edit": {"--accept-visibility-change-consequences", "--enable-issues", "--enable-wiki",
+                  "--enable-projects", "--enable-discussions", "--enable-merge-commit",
+                  "--enable-squash-merge", "--enable-rebase-merge", "--enable-auto-merge",
+                  "--delete-branch-on-merge", "--allow-forking", "--enable-secret-scanning",
+                  "--enable-secret-scanning-push-protection"},
+    "release create": {"--draft", "-d", "--prerelease", "-p", "--generate-notes",
+                       "--verify-tag", "--fail-on-no-commits", "--latest"},
+    "pr merge": {"--merge", "-m", "--squash", "-s", "--rebase", "-r", "--delete-branch", "-d",
+                 "--admin", "--auto", "--disable-auto"},
+}
+GH_BUILTINS = {"alias", "api", "auth", "browse", "cache", "codespace", "completion", "config",
+               "extension", "gist", "gpg-key", "help", "issue", "label", "org", "pr", "project",
+               "release", "repo", "ruleset", "run", "search", "secret", "ssh-key", "status",
+               "variable", "workflow", "attestation", "agent-task", "copilot"}
+
+
+def gh_read(*args):
+    result = subprocess.run([real("gh"), *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    if result.returncode:
+        raise Denied("No se pudo resolver gh; ejecutalo a mano")
+    return result.stdout.decode()
+
+
+def gh_expand(args):
+    if not args or args[0].startswith("-") or args[0] in GH_BUILTINS:
+        return args
+    aliases = {}
+    for line in gh_read("alias", "list").splitlines():
+        name, separator, command = line.partition(":")
+        if separator:
+            aliases[name.strip()] = command.strip()
+    value = aliases.get(args[0])
+    if not value or value.startswith("!"):
+        raise Denied("Alias o extensión gh sin resolver; ejecutalo a mano")
+    expanded = shlex.split(value)
+    if not expanded or expanded[0] not in GH_BUILTINS or any("$" in item for item in expanded):
+        raise Denied("Alias gh sin resolver; ejecutalo a mano")
+    return expanded + args[1:]
+
+
+def gh_kind(args):
+    # --repo is also accepted before the subcommand by some gh versions.
+    command = []
+    skip = False
+    for value in args:
+        if skip:
+            skip = False
+            continue
+        if value in ("-R", "--repo"):
+            skip = True
+        elif value.startswith(("--repo=", "-R")):
+            continue
+        elif not value.startswith("-"):
+            command.append(value)
+            if len(command) == 2:
+                break
+    if not command:
+        return ""
+    if command[0] == "api":
+        return "api"
+    return " ".join(command)
+
+
+def gh_parse(args, kind):
+    values = GH_VALUES[kind] | {"-R": "--repo", "--repo": "--repo"}
+    flags = GH_BOOLEAN[kind]
+    options = {}
+    positions = []
+    files = []
+    words = kind.split()
+    index = 0
+    ended = False
+    while index < len(args):
+        arg = args[index]
+        if arg == "--" and not ended:
+            ended = True
+        elif arg.startswith("-") and arg != "-" and not ended:
+            key, separator, value = arg.partition("=")
+            if not separator and len(key) > 2 and not key.startswith("--") and key[:2] in values:
+                key, value, separator = key[:2], key[2:], "attached"
+            if key in flags:
+                options.setdefault(key, []).append(value if separator else True)
+            elif key in values:
+                option = values[key]
+                prefix = key + ("" if separator == "attached" else "=") if separator else ""
+                if not separator:
+                    index += 1
+                    if index >= len(args):
+                        raise Denied("Opción gh incompleta")
+                    value = args[index]
+                options.setdefault(option, []).append(value)
+                if option in ("--input", "--body-file", "--notes-file"):
+                    files.append((index, prefix, value, ""))
+                elif option == "--field" and "=@" in value:
+                    field, filename = value.split("=@", 1)
+                    files.append((index, prefix + field + "=@", filename, ""))
+            else:
+                raise Denied("Opción gh no comprobable; ejecutalo a mano")
+        elif words and arg == words[0]:
+            words.pop(0)
+        else:
+            positions.append((index, arg))
+        index += 1
+    if words:
+        raise Denied("No se pudo identificar el comando gh")
+    return options, positions, files
+
+
+def last(options, key, default=None):
+    values = options.get(key, [])
+    if len(values) > 1:
+        raise Denied("Opción gh repetida; ejecutalo a mano")
+    return values[0] if values else default
+
+
+def gh_repo(options):
+    selected = last(options, "--repo")
+    query = ["repo", "view"]
+    if selected:
+        query.append(selected)
+    info = json.loads(gh_read(*query, "--json", "nameWithOwner,url"))
+    from urllib.parse import urlsplit
+    url = urlsplit(info["url"])
+    repo = info["nameWithOwner"]
+    if url.scheme != "https" or not url.hostname or url.username or url.path.strip("/") != repo:
+        raise Denied("Repositorio gh no comprobable")
+    return url.hostname + "/" + repo
+
+
+def no_credentials(args):
+    for arg in args:
+        if (re.search(r"(?i)((?:authorization|cookie)\s*:|bearer\s+|(?:token|password|secret|credential|api[_-]?key)\s*[=:]|gh[pousr]_[A-Za-z0-9]+|github_pat_|https?://[^/\s]+@)", arg)
+                or any(ord(char) < 32 for char in arg)):
+            raise Denied("Argumento no apto para una pregunta; ejecutalo a mano")
+
+
+def snapshot(args, files, temp):
+    executed = list(args)
+    fingerprints = []
+    stdin = None
+    for index, prefix, filename, suffix in files:
+        if filename == "-":
+            if stdin is None:
+                stdin = sys.stdin.buffer.read()
+            fingerprints.append({"nombre": "-", "sha256": digest(stdin)})
+            continue
+        path = Path(filename)
+        try:
+            with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    raise Denied("Archivo gh no comprobable; ejecutalo a mano")
+                content = source.read()
+        except OSError as error:
+            raise Denied("Archivo gh no comprobable; ejecutalo a mano") from error
+        fingerprints.append({"nombre": filename, "sha256": digest(content)})
+        directory = Path(temp) / str(index)
+        directory.mkdir(exist_ok=True)
+        target = directory / path.name
+        target.write_bytes(content)
+        executed[index] = prefix + str(target) + suffix
+    return executed, fingerprints, stdin
+
+
+def gh_flag(args, flag, value):
+    index = args.index("--") if "--" in args else len(args)
+    return [*args[:index], flag, value, *args[index:]]
+
+
+def gh_plan(original, temp):
+    try:
+        return resolve_gh(original, temp)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        raise Denied("No se pudo resolver gh; ejecutalo a mano") from error
+
+
+def resolve_gh(original, temp):
+    args = gh_expand(original)
+    kind = gh_kind(args)
+    if not kind or kind.split()[0] in {"help"} or "--help" in args:
+        return None, args, None, "", os.environ.copy()
+    if kind.split()[0] not in GH_BUILTINS or kind in {"extension exec", "repo fork", "repo unarchive"}:
+        raise Denied("Operación gh no comprobable; ejecutalo a mano")
+    if kind == "repo edit" and not any(arg == "--visibility" or arg.startswith("--visibility=") for arg in args):
+        return None, args, None, "", os.environ.copy()
+    if kind not in GH_VALUES:
+        return None, args, None, "", os.environ.copy()
+    options, positions, files = gh_parse(args, kind)
+    env = os.environ.copy()
+    if kind == "api":
+        method = last(options, "--method", "POST" if any(key in options for key in ("--field", "--raw-field", "--input")) else "GET")
+        if method == "GET":
+            return None, args, None, "", env
+        no_credentials(args)
+        if len(positions) != 1:
+            raise Denied("Endpoint gh ambiguo")
+        endpoint = positions[0][1].lstrip("/")
+        if not endpoint or any(char in endpoint for char in "{}") or "://" in endpoint:
+            raise Denied("Endpoint gh no comprobable; ejecutalo a mano")
+        host = last(options, "--hostname", env.get("GH_HOST"))
+        if host is None:
+            configured = env.get("GH_REPO", "")
+            if configured.count("/") == 2:
+                host = configured.split("/", 1)[0]
+            else:
+                host = "github.com"
+                if git_result("rev-parse", "--is-inside-work-tree").returncode == 0:
+                    host = gh_repo(options).split("/", 1)[0]
+        if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+            raise Denied("Host gh no comprobable")
+        destination = host + "/" + endpoint
+        env["GH_HOST"] = host
+    elif kind == "repo create":
+        no_credentials(args)
+        if len(positions) != 1:
+            raise Denied("Nombre de repositorio gh no comprobable")
+        host = env.get("GH_HOST", "github.com")
+        repo = positions[0][1]
+        if "/" not in repo:
+            owner = gh_read("api", "user", "--hostname", host, "--jq", ".login").strip()
+            repo = owner + "/" + repo
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+            raise Denied("Nombre de repositorio gh no comprobable")
+        destination = host + "/" + repo
+        args = list(args)
+        args[positions[0][0]] = repo
+        env["GH_HOST"] = host
+    else:
+        no_credentials(args)
+        selected = last(options, "--repo")
+        if kind in ("repo delete", "repo archive", "repo edit") and positions:
+            if len(positions) != 1 or selected:
+                raise Denied("Repositorio gh ambiguo")
+            options["--repo"] = [positions[0][1]]
+        destination = gh_repo(options)
+        env["GH_REPO"] = destination
+        if kind == "pr merge":
+            if len(positions) > 1 or "--auto" in options or "--disable-auto" in options:
+                raise Denied("Merge PR no comprobable; ejecutalo a mano")
+            query = ["pr", "view", *(value for _, value in positions), "--repo", destination,
+                     "--json", "number,baseRefOid,headRefOid"]
+            info = json.loads(gh_read(*query))
+            base, head = info["baseRefOid"], info["headRefOid"]
+            if not OCTET.fullmatch(base) or not OCTET.fullmatch(head) or type(info["number"]) is not int:
+                raise Denied("Versión del PR no comprobable")
+            protected, version = merge_changes(base, head)
+            no_credentials(original)
+            expected = last(options, "--match-head-commit")
+            if expected is not None and expected != head:
+                raise Denied("El HEAD del PR cambió")
+            destination += "#" + str(info["number"])
+            if not protected:
+                executed, hashes, stdin = list(args), [], None
+            else:
+                env["GH_PROMPT_DISABLED"] = "1"
+                executed, hashes, stdin = snapshot(args, files, temp)
+            if positions:
+                executed[positions[0][0]] = str(info["number"])
+            else:
+                executed.append(str(info["number"]))
+            if expected is None:
+                executed = gh_flag(executed, "--match-head-commit", head)
+            if not protected:
+                return None, executed, None, "", env
+            return permit("publicar", destination, version), executed, stdin, canonical({"comando": args, "archivos": hashes}), env
+        if kind == "release create":
+            if not positions:
+                raise Denied("Tag de release no comprobable")
+            for index, value in positions[1:]:
+                filename, marker, label = value.partition("#")
+                files.append((index, "", filename, marker + label))
+        if kind == "repo delete" and "--yes" not in options:
+            raise Denied("Usá --yes para identificar una eliminación sin diálogo")
+    no_credentials(original)
+    no_credentials(args)
+    env["GH_PROMPT_DISABLED"] = "1"
+    executed, hashes, stdin = snapshot(args, files, temp)
+    if kind == "api" and "--hostname" not in options:
+        executed = gh_flag(executed, "--hostname", host)
+    payload = {"destino": destination, "args": args, "archivos": hashes,
+               "stdin": None if stdin is None else digest(stdin)}
+    question = canonical({"destino": destination, "comando": args, "archivos": hashes})
+    return permit("publicar", destination, digest(canonical(payload).encode())), executed, stdin, question, env
+
+
+def gh_main(args):
+    try:
+        with tempfile.TemporaryDirectory() as temp:
+            permission, executed, stdin, _, env = gh_plan(args, temp)
+            if permission is not None:
+                authorize(permission, "gastar")
+                if stdin is None:
+                    result = subprocess.run([real("gh"), *executed], env=env)
+                else:
+                    result = subprocess.run([real("gh"), *executed], env=env, input=stdin)
+                report("gh", "publicar", "ok" if result.returncode == 0 else "command_failed", "",
+                       0 if result.returncode == 0 else 1)
+                return result.returncode
+        os.execve(real("gh"), [real("gh"), *executed], env)
+    except Denied as error:
+        return report("gh", "freno", "denied", str(error), 4)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError) as error:
+        return report("gh", "freno", type(error).__name__, "No se pudo comprobar gh", 1)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError("Argumentos inválidos")
+
+
+
+def main():
+    parser = Parser(description=__doc__)
+    commands = parser.add_subparsers(dest="accion", required=True)
+    for name in ("pedir", "comprobar"):
+        command = commands.add_parser(name)
+        command.add_argument("--operacion", choices=sorted(OPERATIONS), default="integrar")
+        command.add_argument("--destino")
+        command.add_argument("gh", nargs=argparse.REMAINDER)
+    commands.add_parser("habilitar").add_argument("--pregunta", required=True)
+    for name in ("instalar", "desinstalar"):
+        commands.add_parser(name)
+    commands.add_parser("reference-transaction").add_argument("fase", choices=["preparing", "prepared", "committed", "aborted"])
+    push = commands.add_parser("pre-push")
+    push.add_argument("remote")
+    push.add_argument("url")
+    try:
+        args = parser.parse_args()
+    except ValueError:
+        return report("freno", "validar argumentos", "invalid_args", "Argumentos inválidos", 1)
+
+    def action():
+        if args.accion == "habilitar":
+            enable(args.pregunta)
+        elif args.accion in ("instalar", "desinstalar"):
+            install(args.accion == "desinstalar")
+        elif args.accion == "reference-transaction":
+            ref_transaction(args.fase)
+        elif args.accion == "pre-push":
+            pre_push(args.remote)
+        else:
+            if args.gh:
+                command = args.gh[1:] if args.gh[0] == "--" else args.gh
+                if args.operacion != "publicar" or not command or command[0] != "gh":
+                    raise Denied("Comando gh no reconocido")
+                with tempfile.TemporaryDirectory() as temp:
+                    permission, _, _, description, _ = gh_plan(command[1:], temp)
+                if permission is None:
+                    raise Denied("El comando gh no requiere permiso")
+                if permission["destino"] != args.destino:
+                    raise Denied("El destino declarado no coincide con el resuelto")
+                if args.accion == "pedir":
+                    request(permission, description)
+                else:
+                    authorize(permission)
+                return
+            protected, permission = feature(args.operacion, args.destino)
+            if args.accion == "pedir":
+                request(permission)
+            elif protected:
+                authorize(permission)
+                print("Permiso vigente")
+            else:
+                print("No requiere permiso")
+    return gate("freno", args.accion, action)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
