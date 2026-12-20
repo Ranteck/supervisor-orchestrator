@@ -38,6 +38,95 @@ ENV = frozenset((
 ).split())
 
 
+# Lista permitida de rutas de perfil escribibles (solo datos de sesión/historial/logs, sin configuración ejecutable).
+PROFILE_WRITABLE = {
+    '.claude': (
+        'projects',        # transcripciones y estado por sesión; no define hooks, MCP ni comandos
+        'sessions',        # metadatos JSON de sesiones activas; no se ejecuta al iniciar el host
+        'todos',           # listas de tareas JSON de sesión; solo datos, sin código ejecutable
+        'tasks',           # estado JSON de tareas internas; solo datos de sesión
+        'plans',           # borradores markdown de planes; texto sin ejecución automática
+        'debug',           # logs de diagnóstico de sesión; solo texto de salida
+        'file-history',    # respaldos de archivos editados por sesión; no se ejecuta en el host
+        'paste-cache',     # caché de texto pegado; solo datos sin ejecución
+        'telemetry',       # eventos JSON de telemetría local; no configura herramientas
+        'context-window',  # datos numéricos/JSON para statusline; sin ejecución
+        'backups',         # respaldos locales de estado; no se carga como configuración ejecutable
+        'history.jsonl',   # historial JSONL de prompts; solo registro de texto
+    ),
+    '.claude-personal': (
+        'projects',        # transcripciones y estado por sesión; no define hooks, MCP ni comandos
+        'sessions',        # metadatos JSON de sesiones activas; no se ejecuta al iniciar el host
+        'todos',           # listas de tareas JSON de sesión; solo datos, sin código ejecutable
+        'tasks',           # estado JSON de tareas internas; solo datos de sesión
+        'plans',           # borradores markdown de planes; texto sin ejecución automática
+        'debug',           # logs de diagnóstico de sesión; solo texto de salida
+        'file-history',    # respaldos de archivos editados por sesión; no se ejecuta en el host
+        'paste-cache',     # caché de texto pegado; solo datos sin ejecución
+        'telemetry',       # eventos JSON de telemetría local; no configura herramientas
+        'context-window',  # datos numéricos/JSON para statusline; sin ejecución
+        'backups',         # respaldos locales de estado; no se carga como configuración ejecutable
+        'history.jsonl',   # historial JSONL de prompts; solo registro de texto
+    ),
+    '.codex': (
+        'sessions',                         # rollouts JSONL de sesiones; solo transcripciones
+        'history.jsonl',                    # historial JSONL de prompts; solo registro de texto
+        'session_index.jsonl',              # índice JSONL de sesiones; solo metadatos de búsqueda
+        'log',                              # logs de ejecución; solo texto de diagnóstico
+        'logs_2.sqlite',                    # base SQLite de logs de Codex; sin ejecución
+        'logs_2.sqlite-shm',                # memoria compartida WAL de logs SQLite
+        'logs_2.sqlite-wal',                # write-ahead log de logs SQLite
+        'state_5.sqlite',                   # base SQLite de estado de hilos; sin configuración
+        'state_5.sqlite-shm',               # memoria compartida WAL de estado SQLite
+        'state_5.sqlite-wal',               # write-ahead log de estado SQLite
+        'thread_history_1.sqlite',          # historial SQLite de hilos; solo transcripciones
+        'turn_metadata_1.sqlite',           # metadatos SQLite de turnos; solo estadísticas
+        'sqlite',                           # bases auxiliares de estado; no define hooks ni comandos
+        'thread-writer-locks',              # locks de escritura de hilos; solo coordinación
+        'tui-thread-reference-capabilities',  # caché JSON de capacidades de UI por hilo
+        'models_cache.json',                # caché de lista de modelos; solo catálogo
+        'installation_id',                  # UUID de instalación de Codex; identificador plano sin ejecución
+    ),
+    '.gemini': (
+        'antigravity-cli/conversations',              # conversaciones protobuf; solo historial
+        'antigravity-cli/brain',                      # artefactos y notas por conversación
+        'antigravity-cli/annotations',                # anotaciones JSON de sesión
+        'antigravity-cli/implicit',                   # contexto implícito; solo historial
+        'antigravity-cli/presence',                   # estado efímero de presencia de sesión
+        'antigravity-cli/log',                        # logs de CLI; solo texto de diagnóstico
+        'antigravity-cli/crashes',                    # volcados de fallos; solo diagnóstico
+        'antigravity-cli/media_cas',                  # caché de adjuntos multimedia por contenido
+        'antigravity-cli/history.jsonl',              # historial JSONL de prompts
+        'antigravity-cli/conversation_summaries.db',      # resúmenes SQLite de conversaciones
+        'antigravity-cli/conversation_summaries.db-shm',  # memoria compartida WAL de resúmenes
+        'antigravity-cli/conversation_summaries.db-wal',  # write-ahead log de resúmenes
+        'antigravity/conversations',                  # conversaciones de la variante IDE
+        'antigravity/brain',                          # artefactos por conversación
+        'antigravity/annotations',                    # anotaciones de sesión
+        'antigravity/log',                            # logs de sesión
+        'antigravity/crashes',                        # volcados de fallos
+        'antigravity/presence',                       # estado de presencia
+        'logs',                                       # logs generales; solo texto de salida
+    ),
+    '.config/antigravity': (),
+    '.claude-mem': (
+        'logs',               # logs del cliente/worker; solo texto de diagnóstico
+        'observer-sessions',  # estado JSON de sesiones observadas; sin ejecución
+        'state',              # estado interno de ejecución; no configura hooks ni comandos
+        'chroma',             # índice vectorial de memorias; solo base de búsqueda
+    ),
+}
+# Montados en tmpfs efímero: permiten snapshots, env de sesión y cachés propias sin persistir scripts ni cachés en el host.
+PROFILE_TMPFS = {
+    '.claude': ('session-env', 'shell-snapshots', 'cache'),
+    '.claude-personal': ('session-env', 'shell-snapshots', 'cache'),
+    '.codex': ('shell_snapshots', 'tmp', '.tmp', 'cache'),
+    '.gemini': ('cache', 'antigravity-cli/cache', 'antigravity/cache'),
+    '.config/antigravity': (),
+    '.claude-mem': ('run',),
+}
+
+
 class Denied(Exception):
     def __init__(self, message, code):
         super().__init__(message)
@@ -201,6 +290,9 @@ def run(args):
     git_dir = Path(os.fsdecode(git('rev-parse', '--absolute-git-dir').stdout.strip())).resolve()
     if git_dir.parent != common / 'worktrees' or worktree == worktrees[0]:
         raise Denied('Se requiere un worktree de feature', 'invalid_worktree')
+    wt_git_file = worktree / '.git'
+    if not wt_git_file.is_file() or wt_git_file.is_symlink():
+        raise Denied('Archivo .git del worktree inválido', 'invalid_worktree')
     refs = common / 'refs/heads' / prefix
     if not refs.resolve().is_relative_to(common / 'refs/heads'):
         raise Denied('Prefijo de referencias inválido', 'invalid_branch_prefix')
@@ -215,7 +307,7 @@ def run(args):
         if path.exists():
             secrets[path] = set()
     level = subprocess.check_output([SCRIPTS / 'nivel'], text=True).strip()
-    registry = home / '.local/state/supervisar-control'
+    registry = control.control_base()
     executor = EXECUTORS[name]
     binary = shutil.which(executor[0])
     if not binary:
@@ -252,30 +344,58 @@ def run(args):
     writable = [worktree, *extra]
     for directory in ('.local/state/supervisar', '.cache', '.npm'):
         (home / directory).mkdir(parents=True, exist_ok=True)
-    writable += [home / path for path in ('.claude', '.claude-personal', '.codex', '.gemini',
-                 '.config/antigravity', '.claude-mem', '.cache', '.npm', '.local/share/uv',
-                 '.local/state/supervisar', '.config/orca/agent-hooks')]
+    writable += [home / '.npm', home / '.local/state/supervisar']
+    # Solo hook-metadata y spool son escribibles por los hooks de Orca; endpoint.env y endpoint.curl quedan en solo lectura.
+    orca_hooks = home / '.config/orca/agent-hooks'
+    if orca_hooks.is_dir() and not orca_hooks.is_symlink():
+        for sub in ('hook-metadata', 'spool'):
+            target = orca_hooks / sub
+            if not target.is_symlink():
+                target.mkdir(mode=0o700, exist_ok=True)
+                writable.append(target)
+    for profile, entries in PROFILE_WRITABLE.items():
+        folder = home / profile
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        for rel in entries:
+            candidate = folder / rel
+            if candidate.exists() and not candidate.is_symlink():
+                writable.append(candidate)
     for path in writable:
         if path.exists():
             command += ['--bind', str(path.resolve()), str(path.resolve())]
+    # Caché propia y descartable por corrida para que ~/.cache y ~/.local/share/uv del host queden intactos.
+    sandbox_cache = home / '.cache'
+    command += ['--tmpfs', str(sandbox_cache.resolve()),
+                '--setenv', 'XDG_CACHE_HOME', str(sandbox_cache.resolve()),
+                '--setenv', 'UV_CACHE_DIR', str(sandbox_cache.resolve() / 'uv')]
+    for profile, entries in PROFILE_TMPFS.items():
+        folder = home / profile
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        for rel in entries:
+            candidate = folder / rel
+            if candidate.is_dir() and not candidate.is_symlink():
+                command += ['--tmpfs', str(candidate.resolve())]
     objects_dir = common / 'objects'
     info_dir = objects_dir / 'info'
     info_dir.mkdir(parents=True, exist_ok=True)
     # Re-bind entire directories after all writable mounts, including local test remotes.
     later_writable = (objects_dir, common / 'logs', git_dir, refs)
-    protected = [worktrees[0], common, hooks, control_dir, registry, home / '.config/supervisar']
+    protected = [worktrees[0], wt_git_file, common, hooks, control_dir, registry,
+                 home / '.local/state/supervisar-control', home / '.config/supervisar']
     protected.extend(_local_remotes(worktree, worktrees, [worktree, *extra, *later_writable]))
 
-    for profile in ('.claude', '.claude-personal', '.codex', '.gemini', '.config/antigravity', '.claude-mem'):
-        folder = home / profile
-        protected.extend(folder / name for name in ('settings.json', 'settings.local.json', 'config.toml',
-                         'CLAUDE.md', 'AGENTS.md', 'skills', 'agents', 'hooks', 'rules', 'plugins'))
     for path in protected:
         if path.exists():
             command += ['--ro-bind', str(path.resolve()), str(path.resolve())]
     for path in later_writable:
         if path.is_dir():
             command += ['--bind', str(path), str(path)]
+    for local_git_file in ('commondir', 'gitdir', 'config.worktree'):
+        target = git_dir / local_git_file
+        if target.exists():
+            command += ['--ro-bind', str(target.resolve()), str(target.resolve())]
     command += ['--ro-bind', str(info_dir), str(info_dir)]
     object_ro_args = []
     for root_dir, dirnames, filenames in os.walk(objects_dir):

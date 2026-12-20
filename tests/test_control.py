@@ -466,6 +466,22 @@ class ControlTests(unittest.TestCase):
             self.assertNotIn("control", imported)
             self.assertEqual(imported - stdlib, set(), f"{nombre} importa módulos fuera de stdlib: {imported - stdlib}")
 
+    def test_carpeta_control_usa_supervisar_control_dir_si_esta(self):
+        import hashlib
+        control = self._import_control()
+        common = (self.repo / ".git").resolve()
+        key = hashlib.sha256(os.fsencode(common)).hexdigest()
+        custom = self.base / "custom-control"
+        old = os.environ.get("SUPERVISAR_CONTROL_DIR")
+        os.environ["SUPERVISAR_CONTROL_DIR"] = str(custom)
+        try:
+            self.assertEqual(control.carpeta_control(common), custom / "repos" / key)
+        finally:
+            if old is None:
+                os.environ.pop("SUPERVISAR_CONTROL_DIR", None)
+            else:
+                os.environ["SUPERVISAR_CONTROL_DIR"] = old
+
 
 if __name__ == "__main__":
     unittest.main()

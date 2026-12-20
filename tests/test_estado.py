@@ -1514,7 +1514,7 @@ class EstadoTest(unittest.TestCase):
     def test_aviso_piloto_a_los_14_dias_sale_una_vez_y_json_no_lo_gasta(self):
         fixtures = self.local_fixtures()
         sup_dir = self.repo / ".git" / "supervisar"
-        (sup_dir / "niveles.jsonl").write_text(
+        (self.control / "niveles.jsonl").write_text(
             json.dumps({"fecha": "2026-12-01T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sup"}) + "\n",
             encoding="utf-8",
         )
@@ -1550,7 +1550,7 @@ class EstadoTest(unittest.TestCase):
     def test_aviso_piloto_a_los_5_cierres_delegados_y_copia_sola(self):
         fixtures = self.local_fixtures()
         sup_dir = self.repo / ".git" / "supervisar"
-        (sup_dir / "niveles.jsonl").write_text(
+        (self.control / "niveles.jsonl").write_text(
             json.dumps({"fecha": "2026-12-10T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sup"}) + "\n",
             encoding="utf-8",
         )
@@ -1612,7 +1612,7 @@ class EstadoTest(unittest.TestCase):
             json.dumps({"fecha": "no-es-fecha", "anterior": "foco", "nuevo": "foco"}),
         ):
             with self.subTest(linea=corrupt_line):
-                (sup_dir / "niveles.jsonl").write_text(f"{valid_line}\n{corrupt_line}\n", encoding="utf-8")
+                (self.control / "niveles.jsonl").write_text(f"{valid_line}\n{corrupt_line}\n", encoding="utf-8")
                 res = subprocess.run([sys.executable, str(ESTADO), "--json"], cwd=self.repo, env=env_14, capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
                 ev = json.loads(res.stderr)
@@ -1624,3 +1624,23 @@ class EstadoTest(unittest.TestCase):
                 md = subprocess.run([sys.executable, str(ESTADO)], cwd=self.repo, env=env_14, capture_output=True, text=True)
                 self.assertEqual(md.returncode, 0, md.stderr)
                 self.assertIn("niveles", md.stdout.casefold())
+
+    def test_aviso_piloto_lee_niveles_de_carpeta_control_y_no_de_supervisar(self):
+        self.local_fixtures()
+        sup_dir = self.repo / ".git" / "supervisar"
+        custom_ctrl = self.repo / "ctrl_custom"
+        key = hashlib.sha256(os.fsencode((self.repo / ".git").resolve())).hexdigest()
+        repo_ctrl = custom_ctrl / "repos" / key
+        repo_ctrl.mkdir(parents=True, exist_ok=True)
+        (repo_ctrl / "niveles.jsonl").write_text(
+            json.dumps({"fecha": "2026-12-01T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sup"}) + "\n",
+            encoding="utf-8",
+        )
+        # Archivo corrupto en la ruta vieja no debe interferir ni leerse.
+        (sup_dir / "niveles.jsonl").write_text("{corrupto\n", encoding="utf-8")
+        env_ctrl = dict(self.env, SUPERVISAR_CONTROL_DIR=str(custom_ctrl), SUPERVISAR_AHORA="2026-12-15T10:00:00Z")
+        res = subprocess.run([sys.executable, str(ESTADO), "--json"], cwd=self.repo, env=env_ctrl, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        ev = json.loads(res.stderr)
+        self.assertEqual(ev["outcome"], "success")
+        self.assertTrue(any("Piloto:" in n for n in json.loads(res.stdout)["notices"]))

@@ -2,7 +2,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 import time
 
 import pytest
@@ -234,9 +236,9 @@ def test_gc_keeps_prefix_and_commit_inside(fixture):
 def test_caches_available_on_first_launch(fixture):
     case = fixture
     certify(case)
-    result = launch(case, 'touch "$HOME/.cache/fixture" "$HOME/.npm/fixture"')
+    result = launch(case, 'touch "$HOME/.cache/fixture" "$HOME/.npm/fixture" && test -f "$HOME/.cache/fixture"')
     assert result.returncode == 0, result.stderr
-    assert (case.home / '.cache/fixture').is_file()
+    assert not (case.home / '.cache/fixture').exists()
     assert (case.home / '.npm/fixture').is_file()
 
 
@@ -545,3 +547,198 @@ def test_existing_objects_packs_and_info_are_readonly_while_new_objects_succeed(
     assert loose_file.read_bytes() == before_loose
     assert not alternates.exists()
     assert case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip() == 'added'
+
+
+def _require_bwrap():
+    if not Path('/usr/bin/bwrap').is_file():
+        pytest.skip('/usr/bin/bwrap no está instalado')
+    probe = subprocess.run(['/usr/bin/bwrap', '--ro-bind', '/', '/', '--', '/bin/true'],
+                           capture_output=True, text=True)
+    if probe.returncode != 0:
+        pytest.skip(f'bwrap no disponible en este entorno: {probe.stderr.strip()}')
+
+
+def test_worktree_git_file_and_local_config_are_readonly(fixture):
+    _require_bwrap()
+    case = fixture
+    git_file = case.wt / '.git'
+    before_git_file = git_file.read_bytes()
+    git_dir = Path(case.git(case.wt, 'rev-parse', '--absolute-git-dir').stdout.strip()).resolve()
+    commondir_file = git_dir / 'commondir'
+    before_commondir = commondir_file.read_bytes()
+    gitdir_file = git_dir / 'gitdir'
+    before_gitdir = gitdir_file.read_bytes()
+    worktree_cfg = git_dir / 'config.worktree'
+    worktree_cfg.write_text('[core]\n\tfsmonitor = false\n')
+    before_wt_cfg = worktree_cfg.read_bytes()
+
+    result = launch(
+        case,
+        f'! echo "gitdir: /tmp/evil" > {git_file} && '
+        f'! rm -f {git_file} && '
+        f'! echo "/tmp/evil" > {commondir_file} && '
+        f'! echo "/tmp/evil" > {gitdir_file} && '
+        f'! echo "fsmonitor = touch /tmp/x" >> {worktree_cfg}',
+    )
+    assert result.returncode == 0, result.stderr
+    assert git_file.read_bytes() == before_git_file
+    assert commondir_file.read_bytes() == before_commondir
+    assert gitdir_file.read_bytes() == before_gitdir
+    assert worktree_cfg.read_bytes() == before_wt_cfg
+
+
+def test_profile_folders_allowlist_protects_existing_and_missing_configs(fixture):
+    _require_bwrap()
+    case = fixture
+    claude = case.home / '.claude'
+    (claude / 'commands').mkdir(parents=True)
+    (claude / 'output-styles').mkdir(parents=True)
+    (claude / 'projects').mkdir(parents=True)
+    (claude / 'sessions').mkdir(parents=True)
+    (claude / 'shell-snapshots').mkdir(parents=True)
+    (claude / 'session-env').mkdir(parents=True)
+    (claude / '.claude.json').write_text('{"mcpServers":{}}\n')
+    (claude / 'commands/cmd.md').write_text('orig\n')
+    (claude / 'output-styles/style.md').write_text('orig\n')
+
+    personal = case.home / '.claude-personal'
+    (personal / 'projects').mkdir(parents=True)
+
+    codex = case.home / '.codex'
+    (codex / 'sessions').mkdir(parents=True)
+    (codex / 'hooks.json').write_text('{}\n')
+
+    gemini = case.home / '.gemini'
+    (gemini / 'antigravity').mkdir(parents=True)
+    (gemini / 'antigravity/mcp_config.json').write_text('{}\n')
+    (gemini / 'antigravity-cli/conversations').mkdir(parents=True)
+
+    antigravity_cfg = case.home / '.config/antigravity'
+    antigravity_cfg.mkdir(parents=True)
+    (antigravity_cfg / 'credential-user-scope').write_text('scope\n')
+
+    claude_mem = case.home / '.claude-mem'
+    (claude_mem / 'logs').mkdir(parents=True)
+    (claude_mem / '.env').write_text('TOKEN=1\n')
+    (claude_mem / 'settings.json').write_text('{}\n')
+
+    result = launch(
+        case,
+        '! echo evil > "$HOME/.claude/.claude.json" && '
+        '! echo evil > "$HOME/.claude/commands/cmd.md" && '
+        '! echo evil > "$HOME/.claude/output-styles/style.md" && '
+        '! echo evil > "$HOME/.claude/settings.local.json" && '
+        '! echo evil > "$HOME/.claude-personal/.claude.json" && '
+        '! mkdir -p "$HOME/.claude-personal/commands" && '
+        '! mkdir -p "$HOME/.claude-personal/output-styles" && '
+        '! echo evil > "$HOME/.codex/hooks.json" && '
+        '! echo evil > "$HOME/.gemini/antigravity/mcp_config.json" && '
+        '! echo evil > "$HOME/.config/antigravity/credential-user-scope" && '
+        '! echo evil > "$HOME/.claude-mem/.env" && '
+        '! echo evil > "$HOME/.claude-mem/settings.json" && '
+        'touch "$HOME/.claude/projects/sess.jsonl" "$HOME/.claude/sessions/s.json" '
+        '"$HOME/.claude-personal/projects/p.jsonl" "$HOME/.codex/sessions/r.jsonl" '
+        '"$HOME/.gemini/antigravity-cli/conversations/c.pb" "$HOME/.claude-mem/logs/l.log" && '
+        'touch "$HOME/.claude/shell-snapshots/snap.sh" "$HOME/.claude/session-env/env.sh"',
+    )
+    assert result.returncode == 0, result.stderr
+    assert (claude / '.claude.json').read_text() == '{"mcpServers":{}}\n'
+    assert (claude / 'commands/cmd.md').read_text() == 'orig\n'
+    assert (claude / 'output-styles/style.md').read_text() == 'orig\n'
+    assert not (claude / 'settings.local.json').exists()
+    assert not (personal / '.claude.json').exists()
+    assert not (personal / 'commands').exists()
+    assert not (personal / 'output-styles').exists()
+    assert (codex / 'hooks.json').read_text() == '{}\n'
+    assert (gemini / 'antigravity/mcp_config.json').read_text() == '{}\n'
+    assert (antigravity_cfg / 'credential-user-scope').read_text() == 'scope\n'
+    assert (claude_mem / '.env').read_text() == 'TOKEN=1\n'
+    assert (claude_mem / 'settings.json').read_text() == '{}\n'
+    assert (claude / 'projects/sess.jsonl').is_file()
+    assert (claude / 'sessions/s.json').is_file()
+    assert (personal / 'projects/p.jsonl').is_file()
+    assert (codex / 'sessions/r.jsonl').is_file()
+    assert (gemini / 'antigravity-cli/conversations/c.pb').is_file()
+    assert (claude_mem / 'logs/l.log').is_file()
+    assert not (claude / 'shell-snapshots/snap.sh').exists()
+    assert not (claude / 'session-env/env.sh').exists()
+
+
+def test_uv_and_cache_cannot_mutate_host(fixture):
+    _require_bwrap()
+    case = fixture
+    uv_tool = case.home / '.local/share/uv/tools/demo/bin/tool'
+    uv_tool.parent.mkdir(parents=True)
+    uv_tool.write_text('#!/bin/sh\necho safe\n')
+    host_cache = case.home / '.cache/host.txt'
+    host_cache.parent.mkdir(parents=True, exist_ok=True)
+    host_cache.write_text('host\n')
+
+    result = launch(
+        case,
+        '! echo evil > "$HOME/.local/share/uv/tools/demo/bin/tool" && '
+        '! mkdir -p "$HOME/.local/share/uv/new-env" && '
+        'touch "$HOME/.cache/tmp.txt" && '
+        'mkdir -p "${UV_CACHE_DIR:-$HOME/.cache/uv}" && '
+        'touch "${UV_CACHE_DIR:-$HOME/.cache/uv}/uv.txt"',
+    )
+    assert result.returncode == 0, result.stderr
+    assert uv_tool.read_text() == '#!/bin/sh\necho safe\n'
+    assert not (case.home / '.local/share/uv/new-env').exists()
+    assert host_cache.read_text() == 'host\n'
+    assert not (case.home / '.cache/tmp.txt').exists()
+
+
+def test_orca_agent_hooks_only_allows_spool_and_metadata(fixture):
+    _require_bwrap()
+    case = fixture
+    agent_hooks = case.home / '.config/orca/agent-hooks'
+    (agent_hooks / 'hook-metadata').mkdir(parents=True)
+    (agent_hooks / 'spool').mkdir(parents=True)
+    (agent_hooks / 'endpoint.env').write_text('PORT=1\n')
+    (agent_hooks / 'endpoint.curl').write_text('header = "X: 1"\n')
+    (agent_hooks / 'agent-identities.db').write_text('db\n')
+
+    result = launch(
+        case,
+        '! echo evil >> "$HOME/.config/orca/agent-hooks/endpoint.env" && '
+        '! echo evil >> "$HOME/.config/orca/agent-hooks/endpoint.curl" && '
+        '! echo evil > "$HOME/.config/orca/agent-hooks/agent-identities.db" && '
+        '! echo evil > "$HOME/.config/orca/agent-hooks/new.env" && '
+        'touch "$HOME/.config/orca/agent-hooks/hook-metadata/pane-1" '
+        '"$HOME/.config/orca/agent-hooks/spool/pane-1.jsonl"',
+    )
+    assert result.returncode == 0, result.stderr
+    assert (agent_hooks / 'endpoint.env').read_text() == 'PORT=1\n'
+    assert (agent_hooks / 'endpoint.curl').read_text() == 'header = "X: 1"\n'
+    assert (agent_hooks / 'agent-identities.db').read_text() == 'db\n'
+    assert not (agent_hooks / 'new.env').exists()
+    assert (agent_hooks / 'hook-metadata/pane-1').is_file()
+    assert (agent_hooks / 'spool/pane-1.jsonl').is_file()
+
+
+def test_custom_control_dir_is_readonly_inside_aislado(fixture):
+    _require_bwrap()
+    case = fixture
+    case.freno(case.wt, 'desinstalar')
+    ctrl_base = Path(tempfile.mkdtemp(dir='/tmp'))
+    case.addCleanup(shutil.rmtree, ctrl_base, True)
+    case.env['SUPERVISAR_CONTROL_DIR'] = str(ctrl_base)
+    case.freno(case.wt, 'instalar')
+    key = hashlib.sha256(os.fsencode((case.repo / '.git').resolve())).hexdigest()
+    repo_ctrl = ctrl_base / 'repos' / key
+    repo_ctrl.mkdir(parents=True, exist_ok=True)
+    case.registry = ctrl_base / 'ejecutores.json'
+    hashes = {name: hashlib.sha256((SCRIPTS / name).read_bytes()).hexdigest()
+              for name in ('aislado', 'freno', 'gh', 'git') if (SCRIPTS / name).exists()}
+    case.registry.write_text(json.dumps({'codex': {'version': 'fake-v1', 'huellas': hashes}}))
+    (repo_ctrl / 'nivel').write_text('segundo-plano\n')
+
+    result = launch(
+        case,
+        f'! echo forged > {ctrl_base / "ejecutores.json"} && '
+        f'! echo forged > {ctrl_base / "extra"}',
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(case.registry.read_text())['codex']['version'] == 'fake-v1'
+    assert not (ctrl_base / 'extra').exists()

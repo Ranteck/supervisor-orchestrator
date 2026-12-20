@@ -84,6 +84,10 @@ def carpeta(proyecto: str | os.PathLike) -> Path:
     return _git_common_dir(Path(proyecto)) / "supervisar"
 
 
+def control_base() -> Path:
+    return _cargar_estado().control_base()
+
+
 def carpeta_control(common: Path) -> Path:
     return _cargar_estado().control_dir(common)
 

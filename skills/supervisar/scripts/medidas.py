@@ -2618,7 +2618,9 @@ def medir_piloto(
 
     for proy in proyectos:
         sup_dir = Path(proy["common"]) / "supervisar"
-        piloto_inicio, niv_inv, niv_motivo = leer_inicio_segundo_plano(sup_dir / "niveles.jsonl")
+        piloto_inicio, niv_inv, niv_motivo = leer_inicio_segundo_plano(
+            estado.control_dir(proy["common"]) / "niveles.jsonl"
+        )
         lineas_niveles_inv += niv_inv
         rutas_firmadas, fir_inv, fir_motivo = leer_rutas_firmadas(sup_dir / "firmas.jsonl")
         lineas_firmas_inv += fir_inv

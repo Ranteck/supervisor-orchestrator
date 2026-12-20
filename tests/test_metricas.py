@@ -1096,6 +1096,8 @@ class PilotoMetricasTests(unittest.TestCase):
         self.bin_dir.mkdir()
         self.otel_dir = self.base / "otel"
         self.otel_dir.mkdir()
+        self.control_dir = self.base / "control"
+        self.control_dir.mkdir()
         orca = self.bin_dir / "orca"
         orca.write_text(FAKE_ORCA, encoding="utf-8")
         orca.chmod(0o755)
@@ -1107,6 +1109,7 @@ class PilotoMetricasTests(unittest.TestCase):
             FIXTURE_ORCA_DIR=str(self.fix_dir),
             FIXTURE_REPO=str(self.base),
             SUPERVISAR_OTEL_DIR=str(self.otel_dir),
+            SUPERVISAR_CONTROL_DIR=str(self.control_dir),
         )
         self.env.pop("SUPERVISAR_AHORA", None)
 
@@ -1117,6 +1120,7 @@ class PilotoMetricasTests(unittest.TestCase):
         )
 
     def _init_repo(self, name, sup_run, *, nivel_events=None):
+        import hashlib
         repo = self.base / name
         repo.mkdir()
         subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
@@ -1129,7 +1133,10 @@ class PilotoMetricasTests(unittest.TestCase):
         sup_dir.mkdir(parents=True, exist_ok=True)
         (sup_dir / "run").write_text(f"{sup_run}\n", encoding="utf-8")
         if nivel_events is not None:
-            (sup_dir / "niveles.jsonl").write_text(
+            key = hashlib.sha256(os.fsencode((repo / ".git").resolve())).hexdigest()
+            ctrl_dir = self.control_dir / "repos" / key
+            ctrl_dir.mkdir(parents=True, exist_ok=True)
+            (ctrl_dir / "niveles.jsonl").write_text(
                 "".join(json.dumps(e) + "\n" for e in nivel_events), encoding="utf-8"
             )
         return repo
@@ -1410,6 +1417,21 @@ class PilotoMetricasTests(unittest.TestCase):
         self.assertEqual(md_mix.returncode, 0, md_mix.stderr)
         self.assertNotIn("no cumple (> 3)", md_mix.stdout.casefold())
         self.assertNotIn("cumple (<= 3)", md_mix.stdout.casefold())
+
+    def test_piloto_lee_niveles_de_carpeta_control_e_ignora_ruta_vieja(self):
+        repo = self._init_repo(
+            "repo-ctrl", "run_sup_ctrl",
+            nivel_events=[{"fecha": "2026-12-03T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sc"}],
+        )
+        # Archivo en la ruta vieja no debe leerse ni pisar el inicio real.
+        (repo / ".git" / "supervisar" / "niveles.jsonl").write_text(
+            json.dumps({"fecha": "2026-12-01T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_old"}) + "\n",
+            encoding="utf-8",
+        )
+        res = self._run_piloto("--proyecto", str(repo), "--json", ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["piloto_inicio"], "2026-12-03T10:00:00Z")
 
 
 if __name__ == "__main__":
