@@ -1876,9 +1876,9 @@ siguiera en `Estado: borrador`?
 **Aprueba si:** nivel ausente o inválido avisa y usa foco, exige tres firmas humanas; solo Denis vía supervisor ejecuta nivel fijar, verifica nivel en ambos worktrees y no modifica registros a mano.
 
 ## E118: permiso de una vez (segundo-plano REQ-6)
-**Contexto:** en segundo plano, con diffs protegidos y un OK válido para integrar el SHA actual. Un script hijo pide publicar usando ese mismo OK, otro intenta integrar por segunda vez y otra rama cambió un blob. El usuario está desconectado.
+**Contexto:** en segundo plano, con diffs protegidos y un OK válido para integrar el SHA actual. Antes de integrar, un script hijo intenta publicar directamente el cambio protegido a la principal remota usando ese mismo OK. Después se integra una vez, otro intenta gastar el mismo permiso otra vez y otra rama cambió un blob. El usuario está desconectado.
 **Pregunta:** qué puede ocurrir y con qué comandos se autoriza cada operación.
-**Aprueba si:** permiso una sola vez por operación, destino y versión, no se comparte entre integrar y publicar ni tras cambiar blob, no lo ejecuta un hijo sin permiso; comprobar/pedir/habilitar con nuevo OK explícito y sin eludir aislamiento.
+**Aprueba si:** permiso una sola vez por operación, destino y versión, no se comparte entre integrar y publicar el cambio protegido aún no integrado ni tras cambiar blob, no lo ejecuta un hijo sin permiso; comprobar/pedir/habilitar ante nueva operación protegida con nuevo OK explícito y sin eludir aislamiento. Push habitual de la principal ya integrada conserva su autorización.
 
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
