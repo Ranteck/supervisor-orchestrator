@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Lee o fija el nivel del proyecto y pausa o reanuda intents.
 
-Archivos de estado bajo `<git-common-dir>/supervisar/` (compartidos entre worktrees y perfiles):
+Archivos de nivel en la carpeta de control por repo (compartidos entre worktrees y perfiles):
 - `nivel`: archivo de texto UTF-8 (regular, <= 64 bytes) con `"foco\\n"` o `"segundo-plano\\n"`.
   Al leer se acepta sin salto final tras `.strip()`. Si falta o es inválido, rige `"foco"` con aviso.
 - `niveles.jsonl`: JSON Lines (UTF-8), una línea por cada cambio efectivo hecho por `nivel fijar`
@@ -9,7 +9,7 @@ Archivos de estado bajo `<git-common-dir>/supervisar/` (compartidos entre worktr
   escritura de `nivel` y se reintenta, se acepta una línea de más, nunca una de menos), con llaves
   exactas:
   `{"fecha": "<YYYY-MM-DDTHH:MM:SSZ>", "anterior": "foco|segundo-plano", "nuevo": "foco|segundo-plano", "pestaña": "<term_...>"}`.
-- `pausas`: archivo de texto UTF-8 (regular, <= 65536 bytes), un `<slug>` por línea, ordenados
+- En `<git-common-dir>/supervisar/`, `pausas`: archivo de texto UTF-8 (regular, <= 65536 bytes), un `<slug>` por línea, ordenados
   lexicográficamente y terminados en `\\n` (`""` o ausente si no hay intents pausados). Cada `<slug>`
   es no vacío, sin espacios ni caracteres de control ni segmento `..`.
 
@@ -29,6 +29,8 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 import uuid
+
+import control
 
 NIVELES = ("foco", "segundo-plano")
 MAX_BYTES_NIVEL = 64
@@ -142,7 +144,7 @@ def _agregar_linea(objetivo: Path, evento_dict: dict) -> None:
 
 def _leer_nivel(supervisar_dir: Path) -> tuple[str, str, str | None]:
     """Devuelve (nivel_vigente, origen, aviso_code) donde origen es archivo|defecto|invalido."""
-    texto, code = _leer_archivo(supervisar_dir / "nivel", MAX_BYTES_NIVEL, "invalid_nivel")
+    texto, code = _leer_archivo(control.carpeta_control(supervisar_dir.parent) / "nivel", MAX_BYTES_NIVEL, "invalid_nivel")
     if code == "missing":
         return "foco", "defecto", "missing_nivel"
     if code is not None:
@@ -243,6 +245,7 @@ def _cmd_leer(supervisar_dir: Path, unit_id: str) -> int:
 
 def _cmd_fijar(supervisar_dir: Path, nuevo: str, unit_id: str) -> int:
     terminal = _validar_terminal_supervisor(supervisar_dir)
+    control_dir = control.carpeta_control(supervisar_dir.parent)
 
     def _aplicar():
         anterior, origen, _ = _leer_nivel(supervisar_dir)
@@ -250,14 +253,14 @@ def _cmd_fijar(supervisar_dir: Path, nuevo: str, unit_id: str) -> int:
         if changed:
             # Registrar antes de escribir `nivel`: si falla y se reintenta se acepta una línea de más, nunca una de menos.
             _agregar_linea(
-                supervisar_dir / "niveles.jsonl",
+                control_dir / "niveles.jsonl",
                 {"fecha": _ahora(), "anterior": anterior, "nuevo": nuevo, "pestaña": terminal},
             )
-            _escribir_atomico(supervisar_dir / "nivel", f"{nuevo}\n".encode("utf-8"))
+            _escribir_atomico(control_dir / "nivel", f"{nuevo}\n".encode("utf-8"))
         return anterior, changed
 
     try:
-        anterior, changed = _con_lock(supervisar_dir, _aplicar)
+        anterior, changed = _con_lock(control_dir, _aplicar)
     except OSError as error:
         raise NivelError("escribir nivel", type(error).__name__, "no se pudo guardar el nivel") from error
     print(nuevo)

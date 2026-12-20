@@ -1,0 +1,10 @@
+[Unit]
+Description=Socket del freno de Supervisar
+
+[Socket]
+ListenStream=%t/supervisar-freno.sock
+SocketMode=0600
+Accept=yes
+
+[Install]
+WantedBy=sockets.target

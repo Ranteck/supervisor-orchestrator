@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 import os
@@ -33,10 +34,14 @@ class EstadoTest(unittest.TestCase):
         self.run_file = self.repo / ".git/supervisar/run"
         self.run_file.parent.mkdir()
         self.run_file.write_text("run_sup\n")
+        self.home = self.repo / "fixture-home"
+        self.control = self.home / ".local/state/supervisar-control/repos" / hashlib.sha256(
+            os.fsencode((self.repo / ".git").resolve())).hexdigest()
+        self.control.mkdir(parents=True)
         self.log = self.repo / "calls"
         fake = self.repo / "orca"
         fake.symlink_to(TESTS / "orca/orca")
-        self.env = dict(os.environ, PATH=f"{self.repo}:{os.environ['PATH']}",
+        self.env = dict(os.environ, HOME=str(self.home), PATH=f"{self.repo}:{os.environ['PATH']}",
                         FIXTURE_REPO=str(self.repo), FIXTURE_LOG=str(self.log),
                         ORCA_TERMINAL_HANDLE="term_sup")
 
@@ -1160,7 +1165,7 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(json.loads(output.stderr)["outcome"], "success")
         self.assertIn("Nivel: foco", self.estado().stdout)
 
-        nivel_file = self.repo / ".git/supervisar/nivel"
+        nivel_file = self.control / "nivel"
         nivel_file.write_text("segundo-plano\n", encoding="utf-8")
         for cwd in (self.repo, self.repo / "export"):
             with self.subTest(cwd=cwd.name):
@@ -1171,7 +1176,7 @@ class EstadoTest(unittest.TestCase):
         self.assertIn("Nivel: segundo-plano", self.estado().stdout)
 
     def test_estado_con_nivel_invalido_rige_foco_y_degrada(self):
-        (self.repo / ".git/supervisar/nivel").write_text("basura\n", encoding="utf-8")
+        (self.control / "nivel").write_text("basura\n", encoding="utf-8")
         output = self.estado("--json")
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
@@ -1224,7 +1229,7 @@ class EstadoTest(unittest.TestCase):
             copia = Path(solo) / "estado"
             shutil.copy2(ESTADO, copia)
             shutil.copy2(ESTADO.with_name("avisos"), Path(solo) / "avisos")
-            (self.repo / ".git/supervisar/nivel").write_text("segundo-plano\n", encoding="utf-8")
+            (self.control / "nivel").write_text("segundo-plano\n", encoding="utf-8")
             (self.repo / ".git/supervisar/pausas").write_text("export\n", encoding="utf-8")
             res = subprocess.run([sys.executable, str(copia), "--json"], cwd=self.repo,
                                  env=self.env, capture_output=True, text=True)

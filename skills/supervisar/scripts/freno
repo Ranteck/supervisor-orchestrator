@@ -11,7 +11,7 @@ CLI desde el worktree de la feature:
 - instalar / desinstalar: administra los dos hooks compartidos.
 - reference-transaction FASE / pre-push REMOTO URL: entradas internas de Git.
 
-Estado en <git-common-dir>/supervisar:
+Estado en la carpeta de control por repositorio:
 - frenos.jsonl: eventos habilitar (id, permiso), reservar (id, transaccion),
   gastar (id), abortar (id). Permiso: operacion, destino, version (mapa de
   rutas a [anterior, nuevo], cada uno [modo, blob] o null; para gh, sha256 del comando).
@@ -49,6 +49,7 @@ from pathlib import Path
 import re
 import shlex
 import stat
+import socket
 import subprocess
 import sys
 import tempfile
@@ -287,11 +288,12 @@ def feature(operation, dest=None):
 
 
 @contextmanager
-def locked():
-    directory = control.carpeta(Path.cwd())
-    directory.mkdir(parents=True, exist_ok=True)
-    with (directory / "frenos.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+def locked(readonly=False):
+    directory = control.carpeta_control(control.carpeta(Path.cwd()).parent)
+    if not readonly:
+        directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "frenos.lock").open("r" if readonly else "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH if readonly else fcntl.LOCK_EX)
         journal = directory / "frenos.jsonl"
         grants = {}
         if journal.exists():
@@ -317,7 +319,7 @@ def record(directory, action, id_, **fields):
 
 
 def authorize(permission, action="comprobar", transaction=None):
-    with locked() as (directory, grants):
+    with locked(readonly=action == "comprobar" and Path("/run/supervisar/scripts").is_dir()) as (directory, grants):
         for id_, grant in grants.items():
             if grant["estado"] == "libre" and grant["permiso"] == permission:
                 if action == "reservar":
@@ -368,7 +370,7 @@ def enable(id_):
         if control.respuesta_de_denis(Path.cwd(), id_) != "a":
             raise Denied("No hay OK vigente de Denis")
         state = control._cargar_estado()
-        supervisor = (directory / "run").read_text().strip()
+        supervisor = (control.carpeta(Path.cwd()) / "run").read_text().strip()
         questions = [row for row in state.inbox() if row["id"] == id_
                      and row["to_handle"] == "run:" + supervisor
                      and row["subject"].startswith("pregunta: freno: ")]
@@ -500,7 +502,7 @@ def hook_locations(directory):
     for worktree in worktrees:
         config = git_result("config", "--show-scope", "--get", "core.hooksPath", cwd=worktree)
         if config.returncode == 1:
-            locations.add((directory.parent / "hooks").resolve())
+            locations.add((control.carpeta(worktree).parent / "hooks").resolve())
             continue
         if config.returncode:
             raise Denied("No se pudo consultar core.hooksPath")
@@ -521,6 +523,13 @@ def hook_locations(directory):
     return hooks, locations, previous
 
 
+def restore_pack_refs(previous):
+    if previous is None:
+        git("config", "--local", "--unset", "gc.packRefs")
+    else:
+        git("config", "--local", "gc.packRefs", previous)
+
+
 def install_hooks(directory, remove):
     manifest = directory / "freno-hooks.json"
     hooks, locations, previous = hook_locations(directory)
@@ -537,6 +546,8 @@ def install_hooks(directory, remove):
                 if git("config", "--get", "core.hooksPath") != str(hooks):
                     raise Denied("core.hooksPath cambió")
                 git("config", "--local", "core.hooksPath", saved["anterior"])
+            if git_result("config", "--local", "--get", "gc.packRefs").stdout.strip() == b"false":
+                restore_pack_refs(saved["gc_packrefs"])
             for name in HOOKS:
                 (hooks / name).unlink()
             manifest.unlink()
@@ -545,6 +556,8 @@ def install_hooks(directory, remove):
                 (hooks / name).write_text(hook_text(name))
                 saved["hooks"][name] = hook_text(name)
             manifest.write_text(canonical(saved) + "\n")
+        if not remove:
+            git("config", "--local", "gc.packRefs", "false")
         return
     if remove:
         raise Denied("No hay instalación de freno registrada")
@@ -556,11 +569,17 @@ def install_hooks(directory, remove):
             if any(path.is_file() and os.access(path, os.X_OK) and not path.name.endswith(".sample")
                    for path in location.iterdir()):
                 raise Denied("Normalizar core.hooksPath cambiaría los hooks existentes")
+    previous_gc = git_result("config", "--local", "--get-all", "gc.packRefs")
+    values = previous_gc.stdout.decode().splitlines()
+    if previous_gc.returncode not in (0, 1) or len(values) > 1:
+        raise Denied("Configuración gc.packRefs ambigua")
+    previous_gc = values[0] if values else None
     contents = {name: hook_text(name) for name in HOOKS}
     hooks.mkdir(parents=True, exist_ok=True)
     directory.mkdir(parents=True, exist_ok=True)
     created = []
     normalized = False
+    gc_changed = False
     try:
         for name, content in contents.items():
             target = hooks / name
@@ -571,10 +590,14 @@ def install_hooks(directory, remove):
         if previous is not None:
             git("config", "--local", "core.hooksPath", str(hooks))
             normalized = True
+        git("config", "--local", "gc.packRefs", "false")
+        gc_changed = True
         with manifest.open("x") as output:
             output.write(canonical({"directorio": str(hooks), "anterior": previous,
-                                    "hooks": contents}) + "\n")
+                                    "gc_packrefs": previous_gc, "hooks": contents}) + "\n")
     except (OSError, Denied):
+        if gc_changed:
+            restore_pack_refs(previous_gc)
         if normalized:
             git("config", "--local", "core.hooksPath", previous)
         for target in created:
@@ -726,7 +749,7 @@ def check_git(args, seen=()):
             common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", globals_=globals_))
             hook = Path(git("rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-push",
                             globals_=globals_))
-            manifest = common / "supervisar" / "freno-hooks.json"
+            manifest = control.carpeta_control(common) / "freno-hooks.json"
             if not manifest.is_file() or not hook.is_file() or not os.access(hook, os.X_OK):
                 raise Denied("La limpieza implícita necesita el hook pre-push")
             saved = json.loads(manifest.read_text())
@@ -1115,6 +1138,103 @@ def gh_main(args):
         return report("gh", "freno", type(error).__name__, "No se pudo comprobar gh", 1)
 
 
+SOCKET = Path("/run/supervisar/freno.sock")
+
+
+def service_request(request):
+    if (not isinstance(request, dict) or set(request) != {"repo", "verbo", "valor"}
+            or any(not isinstance(v, str) or not v or len(v) > 4096 or "\x00" in v
+                   for v in request.values())):
+        raise Denied("Pedido inválido")
+    repo = Path(request["repo"])
+    if not repo.is_absolute() or not repo.is_dir():
+        raise Denied("Repositorio inválido")
+    worktrees = git_result("worktree", "list", "--porcelain", "-z", cwd=repo)
+    first = worktrees.stdout.split(b"\0", 1)[0]
+    if worktrees.returncode or not first.startswith(b"worktree "):
+        raise Denied("Repositorio inválido")
+    main = Path(os.fsdecode(first[9:])).resolve()
+    if repo.resolve() != main:
+        raise Denied("El pedido debe identificar la carpeta principal")
+    os.chdir(main)
+    directory = control.carpeta_control(control.carpeta(main).parent)
+    manifest = json.loads((directory / "freno-hooks.json").read_text())
+    hooks = Path(git("rev-parse", "--path-format=absolute", "--git-path", "hooks")).resolve()
+    if hooks != Path(manifest["directorio"]) or set(manifest["hooks"]) != set(HOOKS):
+        raise Denied("Freno no instalado")
+    for name in HOOKS:
+        hook = hooks / name
+        if not os.access(hook, os.X_OK) or hook.read_text() != hook_text(name):
+            raise Denied("Freno no instalado")
+    verbo, valor = request["verbo"], request["valor"]
+    with (directory / "servir.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if verbo == "habilitar":
+            enable(valor)
+            return
+        if verbo not in {"integrar", "publicar", "limpiar"}:
+            raise Denied("Verbo inválido")
+        ref = "refs/heads/" + valor
+        git("check-ref-format", ref)
+        if valor.startswith("-") or not exists(ref):
+            raise Denied("Rama inválida")
+        branch = principal()
+        if verbo == "integrar":
+            if (git("symbolic-ref", "--short", "HEAD") != branch
+                    or not ancestor("refs/heads/" + branch, ref)
+                    or git("status", "--porcelain")):
+                raise Denied("La principal debe estar limpia y contenida en la rama")
+            protected, version = changes(tree("HEAD"), tree(ref))
+            if protected:
+                authorize(permit("integrar", branch, version))
+            git("merge", "--ff-only", "--", ref)
+        elif verbo == "publicar":
+            git("push", "--", "origin", ref + ":" + ref)
+        else:
+            if valor == branch or not integrated(git("rev-parse", ref), valor):
+                raise Denied("No se permite borrar una rama sin integrar")
+            git("branch", "-d", "--", valor)
+
+
+def serve():
+    try:
+        line = sys.stdin.buffer.readline(16385)
+        if len(line) > 16384 or not line.endswith(b"\n"):
+            raise Denied("Pedido inválido")
+        service_request(json.loads(line))
+        response = {"status": 0, "message": ""}
+    except Denied as error:
+        response = {"status": 4, "message": str(error)}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError):
+        response = {"status": 1, "message": "No se pudo comprobar el freno"}
+    print(canonical(response), flush=True)
+    status = response["status"]
+    return report("freno", "servir", "ok" if status == 0 else "denied" if status == 4 else "invalid_request",
+                  "", status)
+
+
+def socket_client(verbo, valor):
+    first = git_result("worktree", "list", "--porcelain", "-z").stdout.split(b"\0", 1)[0]
+    if not first.startswith(b"worktree "):
+        raise Denied("Repositorio inválido")
+    message = {"repo": os.fsdecode(first[9:]), "verbo": verbo, "valor": valor}
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(40)
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/run/user/" + str(os.getuid())))
+        client.connect(str(SOCKET if SOCKET.is_socket() else runtime / "supervisar-freno.sock"))
+        client.sendall((canonical(message) + "\n").encode())
+        with client.makefile("rb") as source:
+            response = json.loads(source.readline(16385))
+    if (not isinstance(response, dict) or set(response) != {"status", "message"}
+            or type(response["status"]) is not int or response["status"] not in (0, 1, 4)
+            or not isinstance(response["message"], str)):
+        raise ValueError("Respuesta del socket inválida")
+    if response["status"] == 4:
+        raise Denied(response["message"])
+    if response["status"] == 1:
+        raise OSError("Error del socket del freno")
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise ValueError("Argumentos inválidos")
@@ -1130,6 +1250,9 @@ def main():
         command.add_argument("--destino")
         command.add_argument("gh", nargs=argparse.REMAINDER)
     commands.add_parser("habilitar").add_argument("--pregunta", required=True)
+    commands.add_parser("servir")
+    for name in ("integrar", "publicar", "limpiar"):
+        commands.add_parser(name).add_argument("rama", nargs="?" if name != "limpiar" else None)
     for name in ("instalar", "desinstalar"):
         commands.add_parser(name)
     commands.add_parser("reference-transaction").add_argument("fase", choices=["preparing", "prepared", "committed", "aborted"])
@@ -1141,9 +1264,18 @@ def main():
     except ValueError:
         return report("freno", "validar argumentos", "invalid_args", "Argumentos inválidos", 1)
 
+    if args.accion == "servir":
+        return serve()
+
     def action():
         if args.accion == "habilitar":
-            enable(args.pregunta)
+            if Path("/run/supervisar/scripts").is_dir():
+                socket_client("habilitar", args.pregunta)
+            else:
+                enable(args.pregunta)
+        elif args.accion in ("integrar", "publicar", "limpiar"):
+            rama = args.rama or git("symbolic-ref", "--short", "HEAD")
+            socket_client(args.accion, rama)
         elif args.accion in ("instalar", "desinstalar"):
             install(args.accion == "desinstalar")
         elif args.accion == "reference-transaction":

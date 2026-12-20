@@ -1,5 +1,6 @@
 import ast
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -36,7 +37,11 @@ class FirmaTests(unittest.TestCase):
         self.sup_dir.mkdir(parents=True, exist_ok=True)
         (self.sup_dir / "run").write_text("run_sup\n", encoding="utf-8")
         (self.sup_dir / "terminal").write_text("term_sup\n", encoding="utf-8")
-        (self.sup_dir / "nivel").write_text("segundo-plano\n", encoding="utf-8")
+        self.home = self.base / "home"
+        self.control = self.home / ".local/state/supervisar-control/repos" / hashlib.sha256(
+            os.fsencode((self.repo / ".git").resolve())).hexdigest()
+        self.control.mkdir(parents=True)
+        (self.control / "nivel").write_text("segundo-plano\n", encoding="utf-8")
 
         self.orca_dir = self.base / "orca_bin"
         self.orca_dir.mkdir()
@@ -92,6 +97,7 @@ class FirmaTests(unittest.TestCase):
 
         self.env = dict(
             os.environ,
+            HOME=str(self.home),
             PATH=f"{self.orca_dir}:{os.environ['PATH']}",
             FIRMA_INBOX=str(self.inbox_file),
             FIRMA_WORKERS=str(self.workers_dir),

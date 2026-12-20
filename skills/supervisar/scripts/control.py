@@ -84,6 +84,10 @@ def carpeta(proyecto: str | os.PathLike) -> Path:
     return _git_common_dir(Path(proyecto)) / "supervisar"
 
 
+def carpeta_control(common: Path) -> Path:
+    return _cargar_estado().control_dir(common)
+
+
 def agregar(carpeta_dir: str | os.PathLike, archivo: str | os.PathLike, evento: dict) -> None:
     """Agrega `evento` como línea JSON en `<carpeta_dir>/<archivo>` bajo `fcntl.flock`."""
     if not isinstance(evento, dict):

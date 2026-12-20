@@ -1,5 +1,6 @@
 import ast
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,8 +27,12 @@ class NivelTests(unittest.TestCase):
         self.wt = base / "wt"
         self._git(self.repo, "worktree", "add", "-q", "-b", "feat/x", str(self.wt))
         self.supervisar_dir = self.repo / ".git" / "supervisar"
-        self.nivel_file = self.supervisar_dir / "nivel"
-        self.historial_file = self.supervisar_dir / "niveles.jsonl"
+        self.home = base / "home"
+        self.control = self.home / ".local/state/supervisar-control/repos" / hashlib.sha256(
+            os.fsencode((self.repo / ".git").resolve())).hexdigest()
+        self.control.mkdir(parents=True)
+        self.nivel_file = self.control / "nivel"
+        self.historial_file = self.control / "niveles.jsonl"
         self.pausas_file = self.supervisar_dir / "pausas"
         self.terminal_file = self.supervisar_dir / "terminal"
 
@@ -41,6 +46,7 @@ class NivelTests(unittest.TestCase):
 
     def _run(self, *args, cwd=None, handle=None):
         env = {k: v for k, v in os.environ.items() if k != "ORCA_TERMINAL_HANDLE"}
+        env["HOME"] = str(self.home)
         if handle is not None:
             env["ORCA_TERMINAL_HANDLE"] = handle
         return subprocess.run(

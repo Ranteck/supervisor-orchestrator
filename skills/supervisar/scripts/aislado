@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+from urllib.parse import unquote, urlparse
 
 import control
 from genai import PROVEEDOR_CODEX
@@ -27,7 +28,7 @@ EXECUTORS = {
 # Una lista permitida evita que nuevas variables de credenciales crucen el límite.
 ENV = frozenset((
     'HOME USER LOGNAME SHELL PATH TERM TERM_PROGRAM COLORTERM LANG LC_ALL LC_CTYPE TZ '
-    'DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_DATA_DIRS DBUS_SESSION_BUS_ADDRESS '
+    'DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_DATA_DIRS '
     'ORCA_TERMINAL_HANDLE ORCA_WORKSPACE_ID ORCA_WORKTREE_ID ORCA_TAB_ID ORCA_PANE_KEY '
     'ORCA_CLI_BIN_DIR ORCA_CLI_COMMAND ORCA_USER_DATA_PATH ORCA_AGENT_HOOK_ENDPOINT '
     'ORCA_AGENT_HOOK_PORT ORCA_AGENT_HOOK_TRANSPORT ORCA_AGENT_HOOK_VERSION ORCA_AGENT_LAUNCH '
@@ -126,7 +127,32 @@ def run(args):
     state = control.carpeta(worktree).resolve()
     worktrees = [Path(os.fsdecode(row[9:])).resolve() for row in
                  git('worktree', 'list', '--porcelain', '-z').stdout.split(b'\0') if row.startswith(b'worktree ')]
-    hooks, original = check_hooks(state)
+    common = state.parent
+    control_dir = control.carpeta_control(common)
+    hooks, original = check_hooks(control_dir)
+    branch = os.fsdecode(git('symbolic-ref', '--short', 'HEAD').stdout.strip())
+    main_branch = os.fsdecode(git('config', '--get', 'supervisar.principal', allow=(0, 1)).stdout.strip())
+    if not main_branch:
+        main_branch = os.fsdecode(git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD').stdout.strip()).removeprefix('origin/')
+    prefix, separator, _ = branch.rpartition('/')
+    if not separator or branch == main_branch or main_branch.startswith(prefix + '/') or main_branch == prefix:
+        raise Denied('La rama requiere un prefijo propio', 'invalid_branch_prefix')
+    git_dir = Path(os.fsdecode(git('rev-parse', '--absolute-git-dir').stdout.strip())).resolve()
+    if git_dir.parent != common / 'worktrees' or worktree == worktrees[0]:
+        raise Denied('Se requiere un worktree de feature', 'invalid_worktree')
+    refs = common / 'refs/heads' / prefix
+    if not refs.resolve().is_relative_to(common / 'refs/heads'):
+        raise Denied('Prefijo de referencias inválido', 'invalid_branch_prefix')
+    refs.mkdir(parents=True, exist_ok=True)
+    # No credentials usable by GitHub are exposed to an executor.
+    xdg_config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config')
+    gh_config = Path(os.environ.get('GH_CONFIG_DIR') or xdg_config / 'gh')
+    for path in (gh_config, xdg_config / 'git/credentials',
+                 home / '.config/gh', home / '.git-credentials'):
+        if not path.is_absolute():
+            raise Denied('Ruta de credenciales inválida', 'invalid_inventory')
+        if path.exists():
+            secrets[path] = set()
     level = subprocess.check_output([SCRIPTS / 'nivel'], text=True).strip()
     registry = home / '.local/state/supervisar-control'
     executor = EXECUTORS[name]
@@ -149,7 +175,7 @@ def run(args):
         raise Denied('Activación requiere permiso', 'activation_required')
     command = ['/usr/bin/bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
                '--unshare-pid', '--die-with-parent', '--clearenv', '--tmpfs', '/run',
-               '--ro-bind-try', '/run/user', '/run/user', '--bind', '/tmp', '/tmp',
+               '--bind', '/tmp', '/tmp',
                '--ro-bind', str(home), str(home)]
     for key in ENV:
         if key in os.environ:
@@ -159,9 +185,10 @@ def run(args):
         command += ['--setenv', 'CLAUDE_CONFIG_DIR', str(home / '.claude-personal'),
                     '--setenv', 'DISABLE_AUTOUPDATER', '1']
     extra = [Path(path).resolve(strict=True) for path in args.rw]
-    if any(home.is_relative_to(path) or not path.is_dir() or path.stat().st_uid != os.getuid() for path in extra):
+    if any(home.is_relative_to(path) or path.is_relative_to('/run')
+           or not path.is_dir() or path.stat().st_uid != os.getuid() for path in extra):
         raise Denied('Ruta escribible demasiado amplia o inválida', 'invalid_writable_path')
-    writable = [worktree, worktrees[0], state.parent, *extra]
+    writable = [worktree, *extra]
     for directory in ('.local/state/supervisar', '.cache', '.npm'):
         (home / directory).mkdir(parents=True, exist_ok=True)
     writable += [home / path for path in ('.claude', '.claude-personal', '.codex', '.gemini',
@@ -170,7 +197,16 @@ def run(args):
     for path in writable:
         if path.exists():
             command += ['--bind', str(path.resolve()), str(path.resolve())]
-    protected = [hooks, state / 'freno-hooks.json', state / 'nivel', registry, home / '.config/supervisar']
+    # Re-bind entire directories after all writable mounts, including local test remotes.
+    protected = [worktrees[0], common, hooks, control_dir, registry, home / '.config/supervisar']
+    for remote in git('remote').stdout.decode().splitlines():
+        for url in git('remote', 'get-url', '--all', remote).stdout.decode().splitlines():
+            parsed = urlparse(url)
+            if parsed.scheme == 'file' and parsed.netloc in ('', 'localhost'):
+                protected.append(Path(unquote(parsed.path)))
+            elif not parsed.scheme and ':' not in url:
+                protected.append((worktree / url).resolve())
+
     for profile in ('.claude', '.claude-personal', '.codex', '.gemini', '.config/antigravity', '.claude-mem'):
         folder = home / profile
         protected.extend(folder / name for name in ('settings.json', 'settings.local.json', 'config.toml',
@@ -178,6 +214,17 @@ def run(args):
     for path in protected:
         if path.exists():
             command += ['--ro-bind', str(path.resolve()), str(path.resolve())]
+    for path in (common / 'objects', common / 'logs', git_dir, refs):
+        if path.is_dir():
+            command += ['--bind', str(path), str(path)]
+    runtime = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid())))
+    socket = runtime / 'supervisar-freno.sock'
+    fnm = Path(os.environ.get('FNM_MULTISHELL_PATH', '/'))
+    fnm_root = Path('/run/user') / str(os.getuid()) / 'fnm_multishells'
+    if fnm.parent == fnm_root and fnm.is_dir():
+        command += ['--ro-bind', str(fnm.resolve()), str(fnm)]
+    if socket.is_socket():
+        command += ['--ro-bind', str(socket), '/run/supervisar/freno.sock']
     command += ['--ro-bind', str(SCRIPTS), '/run/supervisar/scripts',
                 '--ro-bind', str(SCRIPTS), str(original)]
     for tool in ('git', 'gh'):

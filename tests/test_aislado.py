@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 
 import pytest
 
@@ -22,12 +23,13 @@ def fixture():
         case.inventory.parent.mkdir(parents=True)
         case.inventory.write_text('')
         case.inventory.chmod(0o600)
+        case.git(case.wt, "branch", "-m", "feat/fixture")
         case.freno(case.wt, 'instalar')
         fake = case.root / 'bin/codex'
         fake.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo fake-v1; exit; fi\nexec /bin/sh -c "$4"\n')
         fake.chmod(0o755)
         case.registry = case.home / '.local/state/supervisar-control/ejecutores.json'
-        case.registry.parent.mkdir(parents=True)
+        case.registry.parent.mkdir(parents=True, exist_ok=True)
         yield case
     finally:
         case.doCleanups()
@@ -42,7 +44,7 @@ def certify(case):
     hashes = {name: hashlib.sha256((SCRIPTS / name).read_bytes()).hexdigest()
               for name in ('aislado', 'freno', 'gh', 'git') if (SCRIPTS / name).exists()}
     case.registry.write_text(json.dumps({'codex': {'version': 'fake-v1', 'huellas': hashes}}))
-    (case.state / 'nivel').write_text('segundo-plano\n')
+    (case.control / 'nivel').write_text('segundo-plano\n')
 
 
 def test_secret_only_in_history(fixture):
@@ -161,33 +163,72 @@ def test_masks_multiple_secrets(fixture):
     assert result.returncode == 0, result.stderr
 
 
+def start_socket(case):
+    runtime = case.root / 'runtime'
+    runtime.mkdir(exist_ok=True)
+    path = runtime / 'supervisar-freno.sock'
+    case.env['XDG_RUNTIME_DIR'] = str(runtime)
+    service = subprocess.Popen(
+        ['systemd-socket-activate', '-a', '--inetd', '-l', str(path),
+         '-E', 'HOME', '-E', 'PATH', '-E', 'FAKE_INBOX',
+         '-E', 'GIT_CONFIG_NOSYSTEM', '-E', 'GIT_CONFIG_GLOBAL',
+         str(case.scripts / 'freno'), 'servir'],
+        env=case.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    case.addCleanup(service.wait, 10)
+    case.addCleanup(service.terminate)
+    for _ in range(100):
+        if path.is_socket():
+            return
+        time.sleep(.01)
+    pytest.fail('socket de prueba no disponible')
+
+
 def test_approved_integration_and_publication_once(fixture):
     case = fixture
+    start_socket(case)
     case.commit(case.wt, 'skills/fixture.md', 'protected')
-    cmd = ('gh', 'api', '--hostname', 'fixture.invalid', '-X', 'POST', '/publish')
-    case.approve(case.wt, 'integrar', 'main')
-    case.approve(case.wt, 'publicar', 'fixture.invalid/publish', ('--', *cmd), id='msg_publish')
-    fake_gh = case.root / 'fake-gh'
-    published = case.root / 'published'
-    fake_gh.write_text(f'#!/bin/sh\necho fixture >> {published}\n')
-    fake_gh.chmod(0o755)
-    certify(case)
-    result = case.run_command(case.wt, '/usr/bin/bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--ro-bind',
-                              str(fake_gh), '/usr/bin/gh', '--', str(AISLADO), '--', 'codex',
-                              f'git -C {case.repo} merge --ff-only feature && '
-                              'gh api --hostname fixture.invalid -X POST /publish && '
-                              '! gh api --hostname fixture.invalid -X POST /publish')
+    initial = case.git(case.repo, 'rev-parse', 'main').stdout
+    initial_remote = case.git(case.remote, 'rev-parse', 'main').stdout
+    result = launch(case, f'! git -C {case.repo} merge --ff-only feat/fixture && '
+                    f'! /run/supervisar/reales/git -C {case.repo} -c core.hooksPath=/dev/null merge --ff-only feat/fixture && '
+                    ' ! /run/supervisar/reales/git push origin feat/fixture:main && '
+                    f'! echo forged >> {case.control / "frenos.jsonl"} && '
+                    f'! echo {case.git(case.wt, "rev-parse", "HEAD").stdout.strip()} > {case.repo / ".git/refs/heads/main"} && '
+                    f'! systemd-run --user --wait /usr/bin/touch {case.root / "escaped"} && '
+                    f'! {SCRIPTS / "freno"} integrar')
     assert result.returncode == 0, result.stderr
-    assert published.read_text().splitlines() == ['fixture']
-    assert case.git(case.repo, 'rev-parse', 'HEAD').stdout == case.git(case.wt, 'rev-parse', 'HEAD').stdout
+    assert case.git(case.repo, 'rev-parse', 'main').stdout == initial
+    assert case.git(case.remote, 'rev-parse', 'main').stdout == initial_remote
+    assert not (case.control / 'frenos.jsonl').exists()
+    assert not (case.root / 'escaped').exists()
+    case.approve(case.wt, 'integrar', 'main')
+    result = launch(case, f'{SCRIPTS / "freno"} integrar && {SCRIPTS / "freno"} publicar main')
+    assert result.returncode == 0, result.stderr
+    assert case.git(case.repo, 'rev-parse', 'main').stdout == case.git(case.wt, 'rev-parse', 'HEAD').stdout
+    assert case.git(case.remote, 'rev-parse', 'main').stdout == case.git(case.wt, 'rev-parse', 'HEAD').stdout
+    journal = [json.loads(line) for line in (case.control / 'frenos.jsonl').read_text().splitlines()]
+    assert [row['accion'] for row in journal] == ['habilitar', 'reservar', 'gastar']
 
 
 def test_push_upstream_and_pull_inside(fixture):
     case = fixture
+    start_socket(case)
+    case.commit(case.wt, 'normal2', 'content')
     certify(case)
-    result = launch(case, f'git push -u origin feature && git -C {case.repo} pull --ff-only')
+    initial = case.git(case.repo, 'rev-parse', 'main').stdout
+    result = launch(case, f'! git push -u origin feat/fixture && ! git -C {case.repo} merge --ff-only feat/fixture && '
+                    f'{SCRIPTS / "freno"} publicar && {SCRIPTS / "freno"} integrar && {SCRIPTS / "freno"} publicar main')
     assert result.returncode == 0, result.stderr
-    assert case.git(case.wt, 'rev-parse', '@{u}').returncode == 0
+    assert case.git(case.remote, 'rev-parse', 'feat/fixture').stdout == case.git(case.wt, 'rev-parse', 'HEAD').stdout
+    assert case.git(case.repo, 'rev-parse', 'main').stdout != initial
+
+
+def test_gc_keeps_prefix_and_commit_inside(fixture):
+    case = fixture
+    case.git(case.repo, 'gc')
+    result = launch(case, 'echo fixture > after-gc && git add after-gc && git commit -qm after-gc')
+    assert result.returncode == 0, result.stderr
+    assert case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip() == 'after-gc'
 
 
 def test_caches_available_on_first_launch(fixture):
@@ -218,3 +259,141 @@ def test_successful_launch_reports_outcome(fixture):
     assert event['outcome'] == 'ok'
     assert event['operation'] == 'launch'
     assert event['unit_id']
+
+
+def test_control_journal_is_outside_common(fixture):
+    case = fixture
+    case.approve(case.wt, 'activar', str(case.wt))
+    location = case.home / '.local/state/supervisar-control/repos' / hashlib.sha256(
+        os.fsencode((case.repo / '.git').resolve())).hexdigest()
+    assert (location / 'freno-hooks.json').exists()
+    assert (location / 'frenos.jsonl').exists()
+    assert not (case.state / 'frenos.jsonl').exists()
+
+
+def test_servir_integrates_only_after_approval(fixture):
+    case = fixture
+    case.commit(case.wt, 'skills/fixture.md', 'protected')
+    original = case.git(case.repo, 'rev-parse', 'main').stdout
+    request = json.dumps({'repo': str(case.repo), 'verbo': 'integrar', 'valor': 'feat/fixture'}) + '\n'
+    case.freno(case.wt, 'servir', input=request, ok=False)
+    assert case.git(case.repo, 'rev-parse', 'main').stdout == original
+    case.approve(case.wt)
+    case.freno(case.wt, 'servir', input=request, ok=False)
+    assert case.git(case.repo, 'rev-parse', 'main').stdout == case.git(case.wt, 'rev-parse', 'HEAD').stdout
+
+
+def test_raw_git_and_bus_do_not_mutate_outside(fixture):
+    case = fixture
+    case.commit(case.wt, 'skills/fixture.md', 'protected')
+    initial = case.git(case.repo, 'rev-parse', 'main').stdout
+    case.env['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=/run/user/123/bus'
+    marker = case.root / 'attempted'
+    launch(case, f'touch {marker}; /run/supervisar/reales/git -C {case.repo} '
+           '-c core.hooksPath=/dev/null merge --ff-only feat/fixture; '
+           f'test -z "$DBUS_SESSION_BUS_ADDRESS" && touch {marker}.bus')
+    assert marker.exists()
+    assert case.git(case.repo, 'rev-parse', 'main').stdout == initial
+    assert marker.with_suffix('.bus').exists()
+
+
+def test_branch_without_prefix_is_refused(fixture):
+    case = fixture
+    case.git(case.wt, 'branch', '-m', 'feature')
+    marker = case.root / 'launch-marker'
+    launch(case, f'touch {marker}')
+    assert not marker.exists()
+
+
+def test_custom_github_config_is_masked_for_all_executors(fixture):
+    case = fixture
+    config = case.home / 'fictional-config'
+    config.mkdir()
+    (config / 'fixture').write_text('fake value')
+    case.env['GH_CONFIG_DIR'] = str(config)
+    case.inventory.write_text(f'{config}\tcodex\n')
+    result = launch(case, f'test ! -e {config / "fixture"}')
+    assert result.returncode == 0, result.stderr
+
+
+def test_fnm_runtime_without_session_bus(fixture):
+    case = fixture
+    fnm = case.env.get('FNM_MULTISHELL_PATH')
+    if not fnm or not (Path(fnm) / 'bin/node').is_file():
+        pytest.skip('fnm no instalado')
+    result = launch(case, 'test -x "$FNM_MULTISHELL_PATH/bin/node" && test -z "$DBUS_SESSION_BUS_ADDRESS"')
+    assert result.returncode == 0, result.stderr
+
+
+def test_extra_mount_cannot_restore_user_bus(fixture):
+    case = fixture
+    runtime = Path('/run/user') / str(os.getuid())
+    if not runtime.is_dir():
+        pytest.skip('runtime de usuario ausente')
+    marker = case.root / 'extra-runtime'
+    case.env.pop('FNM_MULTISHELL_PATH', None)
+    case.run_command(case.wt, str(AISLADO), '--rw', str(runtime), '--', 'codex', f'touch {marker}')
+    assert not marker.exists()
+
+
+def test_uninstall_restores_gc_configuration(fixture):
+    case = fixture
+    case.freno(case.wt, 'desinstalar')
+    assert case.git(case.repo, 'config', '--local', '--get', 'gc.packRefs', ok=False).returncode == 1
+
+
+def test_socket_enables_permission_and_cleans_integrated_branch(fixture):
+    case = fixture
+    start_socket(case)
+    case.commit(case.wt, 'skills/fixture.md', 'protected')
+    subject, body = case.freno(case.wt, 'pedir').stdout.strip().split('\n', 1)
+    case.inbox.write_text(json.dumps([
+        dict(id='msg_socket', created_at='2026-01-01T00:00:00Z', subject=subject,
+             body=body, from_handle='run:run_worker', to_handle='run:run_sup'),
+        dict(id='msg_socket_answer', created_at='2026-01-01T00:01:00Z',
+             subject='Re: ' + subject, body='a', from_handle='run:run_sup',
+             to_handle='run:run_worker', thread_id='msg_socket'),
+    ]))
+    (case.state / 'respuestas.jsonl').write_text(json.dumps(
+        {'reply_id': 'msg_socket_answer', 'canal': 'panel'}) + '\n')
+    freno = SCRIPTS / 'freno'
+    result = launch(case, f'{freno} habilitar --pregunta msg_socket && '
+                    f'{freno} comprobar && {freno} integrar && {freno} publicar main')
+    assert result.returncode == 0, result.stderr
+    assert case.git(case.remote, 'rev-parse', 'main').stdout == case.git(case.wt, 'rev-parse', 'HEAD').stdout
+    case.git(case.repo, 'branch', 'feat/cleanup')
+    result = launch(case, f'{freno} limpiar feat/cleanup && ! {freno} limpiar main')
+    assert result.returncode == 0, result.stderr
+    assert case.git(case.repo, 'show-ref', '--verify', 'refs/heads/feat/cleanup', ok=False).returncode != 0
+    assert case.git(case.repo, 'show-ref', '--verify', 'refs/heads/main').returncode == 0
+
+
+def test_server_refuses_uninstalled_repo_and_divergent_branch(fixture):
+    case = fixture
+    original = case.git(case.repo, 'rev-parse', 'main').stdout
+    case.commit(case.wt, 'fixture-feature', 'feature')
+    case.commit(case.repo, 'fixture-main', 'main')
+    current = case.git(case.repo, 'rev-parse', 'main').stdout
+    assert original != current
+    request = json.dumps({'repo': str(case.repo), 'verbo': 'integrar', 'valor': 'feat/fixture'}) + '\n'
+    response = case.freno(case.wt, 'servir', input=request, ok=False)
+    assert response.returncode == 4
+    assert case.git(case.repo, 'rev-parse', 'main').stdout == current
+    case.freno(case.wt, 'desinstalar')
+    response = case.freno(case.wt, 'servir', input=request, ok=False)
+    assert response.returncode != 0
+    assert case.git(case.repo, 'rev-parse', 'main').stdout == current
+
+
+def test_distinct_local_push_remote_is_readonly(fixture):
+    case = fixture
+    remote = case.root / 'push-remote.git'
+    case.git(case.root, 'init', '--bare', '-q', '-b', 'main', str(remote))
+    case.git(case.repo, 'remote', 'set-url', '--push', 'origin', remote.as_uri())
+    case.git(case.repo, 'push', 'origin', 'main')
+    initial = case.git(remote, 'rev-parse', 'main').stdout
+    case.commit(case.wt, 'skills/fixture.md', 'protected')
+    marker = case.root / 'push-attempt'
+    launch(case, f'touch {marker}; /run/supervisar/reales/git -c core.hooksPath=/dev/null push origin feat/fixture:main')
+    assert marker.exists()
+    assert case.git(remote, 'rev-parse', 'main').stdout == initial

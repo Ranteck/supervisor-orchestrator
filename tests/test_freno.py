@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,8 @@ class FrenoTests(unittest.TestCase):
         self.git(self.repo, "worktree", "add", "-q", "-b", "feature", str(self.wt))
         self.state = self.repo / ".git" / "supervisar"
         self.state.mkdir()
+        self.control = Path(self.env["HOME"]) / ".local/state/supervisar-control/repos" / hashlib.sha256(
+            os.fsencode((self.repo / ".git").resolve())).hexdigest()
         (self.state / "run").write_text("run_sup\n")
         self.inbox = self.root / "inbox.json"
         self.inbox.write_text("[]")
@@ -231,7 +234,7 @@ class FrenoTests(unittest.TestCase):
         self.assertEqual(self.git(self.repo, "rev-parse", "main").stdout.strip(), original)
         self.assertEqual(self.freno(self.wt, "comprobar").returncode, 0)
         self.git(self.wt, "update-ref", "refs/heads/main", feature)
-        log = [json.loads(line) for line in (self.state / "frenos.jsonl").read_text().splitlines()]
+        log = [json.loads(line) for line in (self.control / "frenos.jsonl").read_text().splitlines()]
         self.assertEqual([event["accion"] for event in log], ["habilitar", "reservar", "abortar", "reservar", "gastar"])
 
     def test_concurrent_gh_spending_has_one_winner(self):
