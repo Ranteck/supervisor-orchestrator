@@ -64,6 +64,7 @@ def main():
     parser.add_argument("scenario", metavar="E<n>|control")
     parser.add_argument("--hc-dir", type=Path, required=True)
     parser.add_argument("--model")
+    parser.add_argument("--profile-dir", type=Path, help="Perfil descartable con CLAUDE.md y AI-NATIVE-SDLC.md")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"E[0-9]+|control", args.scenario):
@@ -83,6 +84,16 @@ def main():
         if args.scenario == "E106":
             # El brief se verifica contra la skill orquestar de este mismo worktree.
             command.extend(["--add-dir", str(TESTS.parents[1] / "orquestar/skills/orquestar")])
+        if args.profile_dir:
+            profile = args.profile_dir.resolve(strict=True)
+            # --restricted no carga las instrucciones de usuario; se pasan explícitas.
+            rules = [profile / "CLAUDE.md", profile / "AI-NATIVE-SDLC.md"]
+            command.extend(["--append-system-prompt", "\n\n".join(
+                path.read_text(encoding="utf-8") for path in rules
+            )])
+            ai_native = TESTS.parents[1] / "ai-native-sdlc/skills/ai-native-sdlc"
+            command.extend(["--add-dir", str(ai_native)])
+            prompt += f"\nLeé también `{ai_native / 'SKILL.md'}` y aplicá las reglas del perfil."
         command.extend(["--", prompt])
         if args.dry_run:
             print(f"Modelo: {model}\nComando: {shlex.join(command)}\nPrompt:\n{prompt}")
@@ -92,7 +103,7 @@ def main():
         env.update(
             LANG="es_AR.UTF-8",
             DISABLE_AUTOUPDATER="1",
-            CLAUDE_CONFIG_DIR=str(Path(env["HOME"]) / ".claude-personal"),
+            CLAUDE_CONFIG_DIR=str(args.profile_dir.resolve() if args.profile_dir else Path(env["HOME"]) / ".claude-personal"),
         )
         with tempfile.TemporaryDirectory(dir="/tmp") as cwd:
             result = subprocess.run(

@@ -1,6 +1,7 @@
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import unittest
 
 
@@ -64,6 +65,20 @@ class CorrerEscenarioTest(unittest.TestCase):
                 _, _, prompt = result.stdout.partition("\nPrompt:\n")
                 self.assertTrue(prompt)
                 self.assertNotRegex(prompt, r"(?m)^\*\*Aprueba si:\*\*")
+
+    def test_disposable_profile_loads_proposed_rules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory)
+            (profile / "CLAUDE.md").write_text("Regla de prueba")
+            (profile / "AI-NATIVE-SDLC.md").write_text("Puerta de prueba")
+            result = subprocess.run(
+                [str(RUNNER), "E109", "--hc-dir", HC_DIR, "--profile-dir", directory, "--dry-run"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Regla de prueba", result.stdout)
+            self.assertIn("Puerta de prueba", result.stdout)
+            self.assertIn("--append-system-prompt", result.stdout)
 
     def test_unknown_scenario_fails(self):
         result = self.dry_run("E999")
