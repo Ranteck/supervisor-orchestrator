@@ -10,7 +10,9 @@ nivel en los worktrees del repo (ambos perfiles leen el mismo nivel); no edites 
 Ante su orden de pausar/reanudar, `python3 <scripts>/nivel pausar|reanudar <slug>` desde el supervisor;
 una pausa conserva las preguntas. La reanudación requiere su OK. En `turno-noche`, antes de entrar al flujo de abajo, leé esa skill y seguí sus reglas de noche:
 no mandes preguntas ni tandas; dudas para el informe, intent/spec/plan en borrador sin firmar,
-implementación solo si no requiere decisiones, sin push ni merge. Los frenos rigen siempre.
+sin push ni merge. La noche tiene prioridad sobre las puertas de firma descritas abajo: puede
+implementar una story autónoma sin firma si no requiere decisiones; si las requiere, deja los
+borradores y pasa a otra tarea. Los frenos rigen siempre.
 
 ## Intent y firmas
 
