@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Lanza un ejecutor con montajes de solo lectura y frenos instalados."""
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import uuid
+
+import control
+from genai import PROVEEDOR_CODEX
+
+SCRIPTS = Path(__file__).resolve().parent
+EXECUTORS = {
+    'claude': ('claude', '--permission-mode', 'auto'),
+    'claude-personal': ('claude', '--permission-mode', 'auto'),
+    PROVEEDOR_CODEX: (PROVEEDOR_CODEX, '--approve-for-me', '-c', 'check_for_update_on_startup=false'),
+    'antigravity': ('agy', '--mode', 'auto'),
+}
+# Una lista permitida evita que nuevas variables de credenciales crucen el límite.
+ENV = frozenset((
+    'HOME USER LOGNAME SHELL PATH TERM TERM_PROGRAM COLORTERM LANG LC_ALL LC_CTYPE TZ '
+    'DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_DATA_DIRS DBUS_SESSION_BUS_ADDRESS '
+    'ORCA_TERMINAL_HANDLE ORCA_WORKSPACE_ID ORCA_WORKTREE_ID ORCA_TAB_ID ORCA_PANE_KEY '
+    'ORCA_CLI_BIN_DIR ORCA_CLI_COMMAND ORCA_USER_DATA_PATH ORCA_AGENT_HOOK_ENDPOINT '
+    'ORCA_AGENT_HOOK_PORT ORCA_AGENT_HOOK_TRANSPORT ORCA_AGENT_HOOK_VERSION ORCA_AGENT_LAUNCH '
+    'ORCA_RUNTIME_SOURCE_ID ORCA_RUNTIME_SOURCE_INCARNATION ORCA_RUNTIME_SOURCE_PROFILE_PATH '
+    'FNM_MULTISHELL_PATH'
+).split())
+
+
+class Denied(Exception):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def git(*args, cwd=None, allow=(0,)):
+    result = subprocess.run(['/usr/bin/git', *args], cwd=cwd, capture_output=True, timeout=60)
+    if result.returncode not in allow:
+        raise Denied('No se pudo comprobar Git', 'git_validation')
+    return result
+
+
+def inventory(home):
+    try:
+        lines = (home / '.config/supervisar/secretos').read_text().splitlines()
+        secrets = {}
+        for line in lines:
+            fields = line.split('\t')
+            path = Path(fields[0])
+            owners = set(fields[1].split(',')) if len(fields) == 2 else set()
+            if (len(fields) > 2 or not path.is_absolute() or '..' in path.parts
+                    or path == Path('/') or not owners <= EXECUTORS.keys()
+                    or any(ord(c) < 32 for c in fields[0]) or path in secrets):
+                raise ValueError
+            secrets[path] = owners
+        return secrets
+    except (OSError, ValueError):
+        raise Denied('Inventario de secretos ausente o inválido', 'invalid_inventory') from None
+
+
+def versioned(secrets, worktrees):
+    count = 0
+    for path in secrets:
+        tracked = False
+        for root in worktrees:
+            for candidate in {path, path.resolve()}:
+                if candidate.is_relative_to(root):
+                    relative = str(candidate.relative_to(root))
+                    tracked |= bool(git('--literal-pathspecs', 'ls-files', '--', relative, cwd=root).stdout)
+                    tracked |= bool(git('--literal-pathspecs', 'log', '--all', '--reflog', '--full-history',
+                                        '--format=%H', '--', relative, cwd=root).stdout)
+        if path.is_file() and not tracked:
+            oid = git('hash-object', '--no-filters', '--', str(path)).stdout.decode().strip()
+            tracked = git('cat-file', '-e', oid + '^{blob}', allow=(0, 1, 128)).returncode == 0
+        count += tracked
+    return count
+
+
+def fingerprints():
+    return {name: hashlib.sha256((SCRIPTS / name).read_bytes()).hexdigest()
+            for name in ('aislado', 'freno', 'gh', 'git')}
+
+
+def check_hooks(state):
+    manifest = json.loads((state / 'freno-hooks.json').read_text())
+    hooks = Path(manifest['directorio'])
+    installed = manifest['hooks']
+    current = Path(os.fsdecode(git('rev-parse', '--path-format=absolute', '--git-path', 'hooks').stdout.strip())).resolve()
+    if hooks != current or set(installed) != {'reference-transaction', 'pre-push'}:
+        raise Denied('Instalación de hooks inválida', 'invalid_hooks')
+    loader = importlib.machinery.SourceFileLoader('freno', str(SCRIPTS / 'freno'))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    freno = importlib.util.module_from_spec(spec)
+    loader.exec_module(freno)
+    for name, content in installed.items():
+        hook = hooks / name
+        if not os.access(hook, os.X_OK) or hook.read_text() != content:
+            raise Denied('Un hook instalado cambió', 'changed_hook')
+    tokens = shlex.split(installed['pre-push'].splitlines()[-1])
+    if len(tokens) != 4 or tokens[0] != 'exec' or tokens[2] != 'pre-push':
+        raise Denied('Instalación de hooks inválida', 'invalid_hooks')
+    original = Path(tokens[1])
+    freno.SCRIPT = original
+    if not original.is_absolute() or original.name != 'freno' or any(
+            content != freno.hook_text(name) for name, content in installed.items()):
+        raise Denied('Instalación de hooks inválida', 'invalid_hooks')
+    return hooks, original.parent
+
+
+def run(args):
+    name = args.command[0]
+    if name not in EXECUTORS:
+        raise Denied('Ejecutor desconocido', 'unknown_executor')
+    home = Path.home().resolve()
+    secrets = inventory(home)
+    worktree = Path(os.fsdecode(git('rev-parse', '--show-toplevel').stdout.strip())).resolve()
+    state = control.carpeta(worktree).resolve()
+    worktrees = [Path(os.fsdecode(row[9:])).resolve() for row in
+                 git('worktree', 'list', '--porcelain', '-z').stdout.split(b'\0') if row.startswith(b'worktree ')]
+    hooks, original = check_hooks(state)
+    level = subprocess.check_output([SCRIPTS / 'nivel'], text=True).strip()
+    registry = home / '.local/state/supervisar-control'
+    executor = EXECUTORS[name]
+    binary = shutil.which(executor[0])
+    if not binary:
+        raise Denied('Ejecutor no instalado', 'missing_executor')
+    if level == 'segundo-plano':
+        count = versioned(secrets, worktrees)
+        if count:
+            raise Denied(f'{count} secreto(s) versionado(s)', 'versioned_secret')
+        version = subprocess.check_output([binary, '--version'], text=True, timeout=30).strip()
+        entries = json.loads((registry / 'ejecutores.json').read_text())
+        entry = entries.get(name) if isinstance(entries, dict) else None
+        if entry != {'version': version, 'huellas': fingerprints()}:
+            raise Denied('Ejecutor sin prueba vigente', 'stale_executor')
+    activation = [SCRIPTS / 'freno', 'comprobar', '--operacion', 'activar', '--destino', worktree]
+    if subprocess.run(activation).returncode:
+        activation[1] = 'pedir'
+        subprocess.run(activation, check=True)
+        raise Denied('Activación requiere permiso', 'activation_required')
+    command = ['/usr/bin/bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
+               '--unshare-pid', '--die-with-parent', '--clearenv', '--tmpfs', '/run',
+               '--ro-bind-try', '/run/user', '/run/user', '--bind', '/tmp', '/tmp',
+               '--ro-bind', str(home), str(home)]
+    for key in ENV:
+        if key in os.environ:
+            command += ['--setenv', key, os.environ[key]]
+    command += ['--setenv', 'PYTHONDONTWRITEBYTECODE', '1']
+    if name == 'claude-personal':
+        command += ['--setenv', 'CLAUDE_CONFIG_DIR', str(home / '.claude-personal'),
+                    '--setenv', 'DISABLE_AUTOUPDATER', '1']
+    extra = [Path(path).resolve(strict=True) for path in args.rw]
+    if any(home.is_relative_to(path) or not path.is_dir() or path.stat().st_uid != os.getuid() for path in extra):
+        raise Denied('Ruta escribible demasiado amplia o inválida', 'invalid_writable_path')
+    writable = [worktree, worktrees[0], state.parent, *extra]
+    for directory in ('.local/state/supervisar', '.cache', '.npm'):
+        (home / directory).mkdir(parents=True, exist_ok=True)
+    writable += [home / path for path in ('.claude', '.claude-personal', '.codex', '.gemini',
+                 '.config/antigravity', '.claude-mem', '.cache', '.npm', '.local/share/uv',
+                 '.local/state/supervisar', '.config/orca/agent-hooks')]
+    for path in writable:
+        if path.exists():
+            command += ['--bind', str(path.resolve()), str(path.resolve())]
+    protected = [hooks, state / 'freno-hooks.json', state / 'nivel', registry, home / '.config/supervisar']
+    for profile in ('.claude', '.claude-personal', '.codex', '.gemini', '.config/antigravity', '.claude-mem'):
+        folder = home / profile
+        protected.extend(folder / name for name in ('settings.json', 'settings.local.json', 'config.toml',
+                         'CLAUDE.md', 'AGENTS.md', 'skills', 'agents', 'hooks', 'rules', 'plugins'))
+    for path in protected:
+        if path.exists():
+            command += ['--ro-bind', str(path.resolve()), str(path.resolve())]
+    command += ['--ro-bind', str(SCRIPTS), '/run/supervisar/scripts',
+                '--ro-bind', str(SCRIPTS), str(original)]
+    for tool in ('git', 'gh'):
+        command += ['--ro-bind', '/usr/bin/' + tool, '/run/supervisar/reales/' + tool,
+                    '--ro-bind', str(SCRIPTS / tool), '/usr/bin/' + tool]
+    # Git invoca los transportes locales por nombre; los enlaces del sistema apuntan al reemplazo.
+    exec_path = Path(os.fsdecode(git('--exec-path').stdout.strip()))
+    git_binary = Path('/usr/bin/git').resolve()
+    transport = {'git-upload-pack', 'git-receive-pack', 'git-upload-archive'}
+    for helper in exec_path.iterdir():
+        if helper.is_file() and (helper.resolve() != git_binary or helper.name in transport):
+            command += ['--ro-bind', str(helper.resolve()), '/run/supervisar/git-core/' + helper.name]
+    command += ['--setenv', 'GIT_EXEC_PATH', '/run/supervisar/git-core']
+    descriptors = []
+    try:
+        for path, owners in secrets.items():
+            if name not in owners and path.exists():
+                if path.is_dir():
+                    command += ['--tmpfs', str(path.resolve()), '--remount-ro', str(path.resolve())]
+                else:
+                    fd = os.open('/dev/null', os.O_RDONLY)
+                    descriptors.append(fd)
+                    command += ['--ro-bind-data', str(fd), str(path.resolve())]
+        command += ['--', binary, *executor[1:], *args.command[1:]]
+        return subprocess.run(command, pass_fds=descriptors).returncode
+    finally:
+        for fd in descriptors:
+            os.close(fd)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--rw', action='append', default=[])
+    parser.add_argument('command', nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.command[:1] == ['--']:
+        args.command.pop(0)
+    if not args.command:
+        parser.error('Falta el ejecutor')
+    event = {'event': 'aislado', 'operation': 'launch', 'unit_id': uuid.uuid4().hex,
+             'pid': os.getpid()}
+    try:
+        status = run(args)
+        event.update(outcome='ok' if status == 0 else 'error',
+                     code='ok' if status == 0 else 'executor_exit', level='INFO' if status == 0 else 'ERROR')
+    except Denied as error:
+        status = 4
+        event.update(outcome='denied', code=error.code, level='INFO', detail=str(error))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError) as error:
+        status = 1
+        event.update(outcome='error', code=type(error).__name__, level='ERROR')
+    event.update(ts=datetime.now(timezone.utc).isoformat(), exit_code=status)
+    print(json.dumps(event), file=sys.stderr)
+    return status if status >= 0 else 128 - status
+
+
+if __name__ == '__main__':
+    sys.exit(main())
