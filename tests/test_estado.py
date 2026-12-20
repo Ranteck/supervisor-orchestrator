@@ -1365,3 +1365,143 @@ class EstadoTest(unittest.TestCase):
             self.assertEqual(report["batch"], {})
             self.assertEqual(len(report["questions"]), 1)
             self.assertNotIn("batch", report["questions"][0])
+
+    def test_avisos_sin_entregar_ausente_filtra_proyecto_corrupto_y_copia_sola(self):
+        control_dir = self.repo / "guardia_state"
+        control_dir.mkdir()
+        self.env["SUPERVISAR_CONTROL_DIR"] = str(control_dir)
+
+        # Sin guardia.json: igual que hoy, sin sección ni degradación.
+        clean_json = self.estado("--json")
+        self.assertEqual(clean_json.returncode, 0, clean_json.stderr)
+        self.assertEqual(json.loads(clean_json.stdout)["undelivered_notices"], [])
+        self.assertEqual(json.loads(clean_json.stderr)["outcome"], "success")
+        self.assertNotIn("Avisos sin entregar", self.estado().stdout)
+
+        # Con avisos sin entregar: muestra solo los de este proyecto (o globales sin projects).
+        guardia_file = control_dir / "guardia.json"
+        guardia_file.write_text(json.dumps({
+            "version": 1,
+            "boot_id": "b1",
+            "avisos_sin_entregar": [
+                {
+                    "id": "p_1",
+                    "episode": "orquestador:local:run_1",
+                    "kind": "orquestador",
+                    "projects": [self.repo.name],
+                    "message": f"{self.repo.name}: orquestador caído",
+                    "created_at": "2026-12-20T15:00:00Z",
+                    "failed_at": "2026-12-20T15:06:00Z",
+                    "reason": "not_sent",
+                },
+                {
+                    "id": "p_2",
+                    "episode": "orquestador:otro:run_2",
+                    "kind": "orquestador",
+                    "projects": ["otro-proyecto"],
+                    "message": "otro-proyecto: orquestador caído",
+                    "created_at": "2026-12-20T15:00:00Z",
+                    "failed_at": "2026-12-20T15:06:00Z",
+                    "reason": "not_sent",
+                },
+            ],
+        }), encoding="utf-8")
+
+        with_notices = self.estado("--json")
+        self.assertEqual(with_notices.returncode, 0, with_notices.stderr)
+        items = json.loads(with_notices.stdout)["undelivered_notices"]
+        self.assertEqual([item["id"] for item in items], ["p_1"])
+        md = self.estado().stdout
+        self.assertIn("## Avisos sin entregar", md)
+        self.assertIn(f"{self.repo.name}: orquestador caído", md)
+        self.assertNotIn("otro-proyecto", md)
+
+        # Copiado solo en una carpeta sin control.py ni guardia.
+        with tempfile.TemporaryDirectory() as solo:
+            copia = Path(solo) / "estado"
+            shutil.copy2(ESTADO, copia)
+            shutil.copy2(ESTADO.with_name("avisos"), Path(solo) / "avisos")
+            res = subprocess.run([sys.executable, str(copia), "--json"], cwd=self.repo,
+                                 env=self.env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual([item["id"] for item in json.loads(res.stdout)["undelivered_notices"]], ["p_1"])
+
+        # Corrupto: degrada sin romper el resumen.
+        guardia_file.write_bytes(b"{roto\xff")
+        degraded = self.estado("--json")
+        self.assertEqual(degraded.returncode, 0, degraded.stderr)
+        self.assertEqual(json.loads(degraded.stdout)["undelivered_notices"], [])
+        ev = json.loads(degraded.stderr)
+        self.assertEqual(ev["outcome"], "degraded")
+        self.assertEqual(ev["guardia_code"], "invalid_guardia")
+        self.assertIn("guardia", self.estado().stdout.casefold())
+
+    def test_exited_connected_false_marks_caidos_and_keeps_close_candidates(self):
+        fixtures = self.local_fixtures()
+        ps_path = fixtures / "worktree-ps.json"
+        ps_data = json.loads(ps_path.read_text())
+        for row in ps_data["result"]["worktrees"]:
+            row.update(liveTerminalCount=0, status="inactive")
+        ps_path.write_text(json.dumps(ps_data))
+
+        tl_path = fixtures / "terminal-list.json"
+        tl_path.write_text(json.dumps({
+            "id": "fixture",
+            "ok": True,
+            "result": {
+                "terminals": [
+                    {"handle": "term_new", "worktreePath": "$REPO/export", "verdict": "exited", "connected": False},
+                    {"handle": "term_extra_dead", "worktreePath": "$REPO/export", "verdict": "exited", "connected": False},
+                    {"handle": "term_replacement", "worktreePath": "$REPO/legacy", "verdict": "exited"},
+                    {"handle": "term_closed", "worktreePath": "$REPO/closed", "verdict": "exited", "connected": False},
+                ]
+            },
+        }))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual([row["run"] for row in report["caidos"]], ["run_export", "run_legacy"])
+        sessions = {row["run"]: row for row in report["sessions"]}
+        self.assertFalse(sessions["run_export"]["live"])
+        self.assertFalse(sessions["run_legacy"]["live"])
+        self.assertEqual([q["terminal"] for row in report["caidos"] for q in row["questions"]],
+                         [None, None, None])
+        self.assertIn("orca terminal close --terminal term_closed --tab",
+                      [item["command"] for item in report["close_candidates"]])
+        self.assertIn("orca terminal close --terminal term_closed --tab", self.estado().stdout)
+
+    def test_exited_connected_true_counts_as_live_and_missing_verdict_unchanged(self):
+        fixtures = self.local_fixtures()
+        ps_path = fixtures / "worktree-ps.json"
+        ps_data = json.loads(ps_path.read_text())
+        for row in ps_data["result"]["worktrees"]:
+            if Path(row["path"]).name == "export":
+                row.update(liveTerminalCount=1, status="active")
+            else:
+                row.update(liveTerminalCount=0, status="inactive")
+        ps_path.write_text(json.dumps(ps_data))
+
+        tl_path = fixtures / "terminal-list.json"
+        tl_path.write_text(json.dumps({
+            "id": "fixture",
+            "ok": True,
+            "result": {
+                "terminals": [
+                    {"handle": "term_new", "worktreePath": "$REPO/export", "verdict": "exited", "connected": True},
+                    {"handle": "term_temp_dead", "title": "Supervisar · lectura",
+                     "worktreePath": "$REPO/export", "verdict": "exited", "connected": False},
+                    {"handle": "term_replacement", "worktreePath": "$REPO/legacy"},
+                ]
+            },
+        }))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual(report["caidos"], [])
+        sessions = {row["run"]: row for row in report["sessions"]}
+        self.assertTrue(sessions["run_export"]["live"])
+        self.assertFalse(sessions["run_legacy"]["live"])
+        self.assertEqual(report["questions"][0]["terminal"], "term_new")
+        self.assertIn("posible traspaso", str(report["notices"]))

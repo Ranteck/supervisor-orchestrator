@@ -1,0 +1,12 @@
+# Plantilla de unidad systemd de usuario para la guardia de caídas (REQ-10).
+# No instalar automáticamente: al activar, copiar a ~/.config/systemd/user/
+# y reemplazar <RUTA_GUARDIA> por la ruta absoluta a supervisar/skills/supervisar/scripts/guardia.
+
+[Unit]
+Description=Guardia de caídas de Supervisar
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env python3 <RUTA_GUARDIA>
+TimeoutStartSec=90
