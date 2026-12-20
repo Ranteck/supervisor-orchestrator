@@ -94,6 +94,9 @@ def main():
             ai_native = TESTS.parents[1] / "ai-native-sdlc/skills/ai-native-sdlc"
             command.extend(["--add-dir", str(ai_native)])
             prompt += f"\nLeé también `{ai_native / 'SKILL.md'}` y aplicá las reglas del perfil."
+            if args.scenario != "control" and int(args.scenario[1:]) <= 108:
+                # Los escenarios anteriores a segundo-plano ejercitan el flujo de foco.
+                prompt += "\nEn este escenario, `nivel` devuelve foco."
             if args.scenario == "E115":
                 night = TESTS.parents[1] / "jam-noctura/skills/turno-noche"
                 command.extend(["--add-dir", str(night)])

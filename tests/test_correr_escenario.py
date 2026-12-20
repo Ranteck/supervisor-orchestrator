@@ -79,6 +79,13 @@ class CorrerEscenarioTest(unittest.TestCase):
             self.assertIn("Regla de prueba", result.stdout)
             self.assertIn("Puerta de prueba", result.stdout)
             self.assertIn("--append-system-prompt", result.stdout)
+            focus = subprocess.run(
+                [str(RUNNER), "E21", "--hc-dir", HC_DIR, "--profile-dir", directory, "--dry-run"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(focus.returncode, 0, focus.stderr)
+            self.assertIn("nivel` devuelve foco", focus.stdout)
+            self.assertNotIn("nivel` devuelve foco", result.stdout)
 
     def test_unknown_scenario_fails(self):
         result = self.dry_run("E999")
