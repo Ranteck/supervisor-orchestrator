@@ -374,3 +374,134 @@ class ResponderTests(unittest.TestCase):
         self.assertEqual(events[0]["level"], "ERROR")
         self.assertEqual(events[0]["outcome"], "error")
         self.assertEqual(events[0]["operation"], "orca orchestration reply")
+
+    def _preparar_tanda_env(self, messages):
+        fixtures = self.base / "fixtures_orca"
+        if fixtures.exists():
+            shutil.rmtree(fixtures)
+        shutil.copytree(TESTS / "orca", fixtures)
+        (self.repo / ".git/supervisar").mkdir(parents=True, exist_ok=True)
+        (self.repo / ".git/supervisar/run").write_text("run_sup\n", encoding="utf-8")
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text(encoding="utf-8"))
+        payload["result"]["messages"] = [
+            dict(
+                id="msg_alta_t",
+                created_at="2026-01-02T12:00:00Z",
+                subject="alta: intent/export/intent.md",
+                body=f"proyecto: {self.worktree} · rama: feat/demo · run: run_export",
+                from_handle="term_new",
+            ),
+            *messages,
+        ]
+        inbox.write_text(json.dumps(payload), encoding="utf-8")
+        reply_counter = self.base / "reply_counter.txt"
+        reply_counter.write_text("0", encoding="utf-8")
+
+        orca_tanda = self.orca_dir / "orca"
+        base_orca = (TESTS / "orca/orca").read_text(encoding="utf-8")
+        extra = (
+            'if command == "orchestration reply":\n'
+            '    cnt_p = Path(os.environ["FIXTURE_REPO"]) / "reply_counter.txt"\n'
+            '    n = int(cnt_p.read_text(encoding="utf-8")) + 1\n'
+            '    cnt_p.write_text(str(n), encoding="utf-8")\n'
+            '    print(json.dumps({"id": f"req_{n}", "ok": True, "result": {"messageId": f"msg_rep_{n}"}}))\n'
+            '    sys.exit(0)\n'
+            "base = Path("
+        )
+        # Replace fixture base lookup with our copied fixtures directory and reply handler.
+        patched = base_orca.replace(
+            "base = Path(__file__).resolve().parent",
+            f"base = Path({str(fixtures)!r})",
+            1,
+        ).replace("base = Path(", extra, 1)
+        orca_tanda.write_text(patched, encoding="utf-8")
+        orca_tanda.chmod(0o755)
+        return dict(self.env, FIXTURE_REPO=str(self.base), ORCA_TERMINAL_HANDLE="term_sup")
+
+    def test_tanda_recomendadas_solo_contesta_abiertas_elegibles_de_esa_tanda(self):
+        tanda = "export@0123456789ab"
+        otra = "export@fedcba987654"
+        env = self._preparar_tanda_env([
+            # 1: abierta, sin conflicto, con recomendada -> DEBE contestarse
+            dict(id="msg_ok_1", created_at="2026-01-02T12:01:00Z", subject="pregunta: ¿Formato?",
+                 body=f"tanda: {tanda} 1/6 · opciones: a) CSV · b) JSON (recomendada)", from_handle="term_new"),
+            # 2: abierta, sin conflicto, con recomendada -> DEBE contestarse
+            dict(id="msg_ok_2", created_at="2026-01-02T12:02:00Z", subject="pregunta: ¿Salida?",
+                 body=f"tanda: {tanda} 2/6 · opciones: a) archivo (recomendado) · b) stdout", from_handle="term_new"),
+            # 3: conflicto en esa tanda -> NO tocar
+            dict(id="msg_conf", created_at="2026-01-02T12:03:00Z", subject="pregunta: ¿Conflicto?",
+                 body=f"tanda: {tanda} 3/6 · opciones: a) uno (recomendada) · b) dos", from_handle="term_new"),
+            dict(id="msg_c_r", created_at="2026-01-02T12:03:10Z", subject="Re: ¿Conflicto?",
+                 body="a", from_handle="term_sup", thread_id="msg_conf"),
+            dict(id="msg_c_d", created_at="2026-01-02T12:03:20Z", subject="decisión: msg_conf",
+                 body="b", from_handle="term_new"),
+            # 4: freno en esa tanda -> NO tocar
+            dict(id="msg_freno", created_at="2026-01-02T12:04:00Z", subject="pregunta: freno: integrar a main",
+                 body=f"tanda: {tanda} 4/6 · opciones: a) habilitar (recomendada) · b) cancelar", from_handle="term_new"),
+            # 5: aprobación en esa tanda -> NO tocar
+            dict(id="msg_aprob", created_at="2026-01-02T12:05:00Z", subject="pregunta: ¿Aprobás intent/export/intent.md?",
+                 body=f"tanda: {tanda} 5/6 · versión: 0123456789ab · opciones: a) sí (recomendada) · b) no",
+                 from_handle="term_new"),
+            # 6: sin recomendada -> NO tocar
+            dict(id="msg_sin_rec", created_at="2026-01-02T12:06:00Z", subject="pregunta: ¿Sin recomendada?",
+                 body=f"tanda: {tanda} 6/6 · opciones: a) uno · b) dos", from_handle="term_new"),
+            # Otra tanda -> NO tocar
+            dict(id="msg_otra", created_at="2026-01-02T12:07:00Z", subject="pregunta: ¿Otra tanda?",
+                 body=f"tanda: {otra} 1/1 · opciones: a) sí (recomendada) · b) no", from_handle="term_new"),
+            # Sin tanda -> NO tocar
+            dict(id="msg_suelta", created_at="2026-01-02T12:08:00Z", subject="pregunta: ¿Suelta?",
+                 body="opciones: a) sí (recomendada) · b) no", from_handle="term_new"),
+        ])
+
+        res = self._run(
+            "--tanda", tanda, "--recomendadas", "--canal", "supervisor", "--proyecto", str(self.repo),
+            env=env,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        replies = [c for c in self._orca_calls() if c[:2] == ["orchestration", "reply"]]
+        self.assertEqual(
+            replies,
+            [
+                ["orchestration", "reply", "--id", "msg_ok_1", "--body", "b) JSON", "--json"],
+                ["orchestration", "reply", "--id", "msg_ok_2", "--body", "a) archivo", "--json"],
+            ],
+        )
+        reg_path = self.repo / ".git/supervisar/respuestas.jsonl"
+        canales, invalidas = medidas.leer_registro_respuestas(reg_path)
+        self.assertEqual(invalidas, 0)
+        self.assertEqual(canales, {"msg_rep_1": "supervisor", "msg_rep_2": "supervisor"})
+
+    def test_tanda_sin_control_py_corre_copiado_solo(self):
+        tanda = "export@0123456789ab"
+        env = self._preparar_tanda_env([
+            dict(id="msg_ok_1", created_at="2026-01-02T12:01:00Z", subject="pregunta: ¿Solo?",
+                 body=f"tanda: {tanda} 1/1 · opciones: a) sí (recomendada) · b) no", from_handle="term_new"),
+        ])
+        with tempfile.TemporaryDirectory() as solo:
+            for name in ("responder", "estado", "avisos"):
+                shutil.copy2(SCRIPTS_DIR / name, Path(solo) / name)
+            res = subprocess.run(
+                [sys.executable, str(Path(solo) / "responder"),
+                 "--tanda", tanda, "--recomendadas", "--canal", "supervisor"],
+                cwd=self.repo,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            replies = [c for c in self._orca_calls() if c[:2] == ["orchestration", "reply"]]
+            self.assertEqual(replies, [["orchestration", "reply", "--id", "msg_ok_1", "--body", "a) sí", "--json"]])
+
+    def test_tanda_argumentos_invalidos_no_llama_orca(self):
+        for args in (
+            ("--tanda", "export@0123456789ab", "--canal", "supervisor", "--proyecto", str(self.repo)),
+            ("--recomendadas", "--canal", "supervisor", "--proyecto", str(self.repo)),
+            ("--tanda", "invalida", "--recomendadas", "--canal", "supervisor", "--proyecto", str(self.repo)),
+            ("--tanda", "export@0123456789ab", "--recomendadas", "--id", "msg_1", "--canal", "supervisor", "--proyecto", str(self.repo)),
+        ):
+            with self.subTest(args=args):
+                res = self._run(*args)
+                self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(self._orca_calls(), [])

@@ -1232,3 +1232,136 @@ class EstadoTest(unittest.TestCase):
             report = json.loads(res.stdout)
             self.assertEqual(report["nivel"], "segundo-plano")
             self.assertEqual(report["pausados"], ["export"])
+
+    def _inbox_solo_tanda(self, messages):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        payload["result"]["messages"] = [
+            dict(
+                id="msg_alta_tanda",
+                created_at="2026-01-02T12:00:00Z",
+                subject="alta: intent/export/intent.md",
+                body=f"proyecto: {self.repo / 'export'} · rama: feat/export · run: run_export",
+                from_handle="term_new",
+            ),
+            *messages,
+        ]
+        inbox.write_text(json.dumps(payload))
+
+    def test_tanda_parcial_completa_faltante_repetida_reemplazo_y_sin_tanda(self):
+        huella = "0123456789ab"
+        tanda_id = f"export@{huella}"
+
+        with self.subTest("tres_de_cinco_contestadas_dejan_dos_abiertas"):
+            msgs = []
+            for k in range(1, 6):
+                qid = f"msg_t_{k}"
+                msgs.append(dict(
+                    id=qid,
+                    created_at=f"2026-01-02T12:0{k}:00Z",
+                    subject=f"pregunta: ¿Duda {k}?",
+                    body=f"tanda: {tanda_id} {k}/5 · opciones: a) sí (recomendada) · b) no · contexto: intent/export/intent.md",
+                    from_handle="term_new",
+                ))
+                if k <= 3:
+                    msgs.append(dict(
+                        id=f"msg_r_{k}",
+                        created_at=f"2026-01-02T12:1{k}:00Z",
+                        subject=f"Re: ¿Duda {k}?",
+                        body="a",
+                        from_handle="term_sup",
+                        thread_id=qid,
+                    ))
+            self._inbox_solo_tanda(msgs)
+            res = self.estado("--json")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            report = json.loads(res.stdout)
+            self.assertEqual([q["msg_id"] for q in report["questions"]], ["msg_t_4", "msg_t_5"])
+            self.assertEqual(report["questions"][0]["batch"], {"id": tanda_id, "slug": "export", "huella": huella, "k": 4, "n": 5})
+            b = report["batch"][tanda_id]
+            self.assertFalse(b["complete"])
+            self.assertTrue(b["valid"])
+            self.assertEqual((b["total"], b["answered"], b["open"]), (5, 3, 2))
+            self.assertEqual((b["missing"], b["duplicates"]), ([], []))
+
+        with self.subTest("falta_un_k"):
+            self.setUp()
+            self._inbox_solo_tanda([
+                dict(id="msg_1", created_at="2026-01-02T12:01:00Z", subject="pregunta: ¿1?",
+                     body=f"tanda: {tanda_id} 1/3 · opciones: a) sí · b) no", from_handle="term_new"),
+                dict(id="msg_r1", created_at="2026-01-02T12:02:00Z", subject="Re: ¿1?",
+                     body="a", from_handle="term_sup", thread_id="msg_1"),
+                dict(id="msg_3", created_at="2026-01-02T12:03:00Z", subject="pregunta: ¿3?",
+                     body=f"tanda: {tanda_id} 3/3 · opciones: a) sí · b) no", from_handle="term_new"),
+                dict(id="msg_r3", created_at="2026-01-02T12:04:00Z", subject="Re: ¿3?",
+                     body="a", from_handle="term_sup", thread_id="msg_3"),
+            ])
+            report = json.loads(self.estado("--json").stdout)
+            b = report["batch"][tanda_id]
+            self.assertFalse(b["complete"])
+            self.assertFalse(b["valid"])
+            self.assertEqual(b["missing"], [2])
+
+        with self.subTest("hay_un_k_repetido"):
+            self.setUp()
+            self._inbox_solo_tanda([
+                dict(id="msg_1a", created_at="2026-01-02T12:01:00Z", subject="pregunta: ¿1a?",
+                     body=f"tanda: {tanda_id} 1/2 · opciones: a) sí · b) no", from_handle="term_new"),
+                dict(id="msg_1b", created_at="2026-01-02T12:02:00Z", subject="pregunta: ¿1b?",
+                     body=f"tanda: {tanda_id} 1/2 · opciones: a) sí · b) no", from_handle="term_new"),
+                dict(id="msg_2", created_at="2026-01-02T12:03:00Z", subject="pregunta: ¿2?",
+                     body=f"tanda: {tanda_id} 2/2 · opciones: a) sí · b) no", from_handle="term_new"),
+            ])
+            report = json.loads(self.estado("--json").stdout)
+            b = report["batch"][tanda_id]
+            self.assertFalse(b["complete"])
+            self.assertFalse(b["valid"])
+            self.assertEqual(b["duplicates"], [1])
+
+        with self.subTest("repregunta_conserva_k_y_cambio_de_intent_no_cambia_huella"):
+            self.setUp()
+            intent_dir = self.repo / "intent" / "export"
+            intent_dir.mkdir(parents=True, exist_ok=True)
+            intent_file = intent_dir / "intent.md"
+            intent_file.write_text("# Export\nEstado: borrador\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(self.repo), "add", "intent"], check=True)
+            subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                            "commit", "-qm", "intent inicial"], check=True)
+
+            self._inbox_solo_tanda([
+                dict(id="msg_1", created_at="2026-01-02T12:01:00Z", subject="pregunta: ¿1?",
+                     body=f"tanda: {tanda_id} 1/2 · opciones: a) sí · b) no", from_handle="term_new"),
+                dict(id="msg_1_rep", created_at="2026-01-02T12:02:00Z",
+                     subject="pregunta: ¿1 aclarada? (reemplaza a msg_1)",
+                     body=f"tanda: {tanda_id} 1/2 · opciones: a) sí · b) no", from_handle="term_new"),
+                dict(id="msg_r1", created_at="2026-01-02T12:03:00Z", subject="Re: ¿1 aclarada?",
+                     body="b", from_handle="term_sup", thread_id="msg_1_rep"),
+                dict(id="msg_2", created_at="2026-01-02T12:04:00Z", subject="pregunta: ¿2?",
+                     body=f"tanda: {tanda_id} 2/2 · opciones: a) sí · b) no", from_handle="term_new"),
+                dict(id="msg_r2", created_at="2026-01-02T12:05:00Z", subject="Re: ¿2?",
+                     body="a", from_handle="term_sup", thread_id="msg_2"),
+            ])
+            # El intent cambia después de abrir la tanda: la huella de la tanda no cambia.
+            intent_file.write_text("# Export\nEstado: borrador\nCambio posterior\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                            "commit", "-qam", "cambia intent"], check=True)
+
+            report = json.loads(self.estado("--json").stdout)
+            b = report["batch"][tanda_id]
+            self.assertTrue(b["complete"])
+            self.assertTrue(b["valid"])
+            self.assertEqual(b["huella"], huella)
+            self.assertEqual([q["msg_id"] for q in b["questions"]], ["msg_1_rep", "msg_2"])
+
+        with self.subTest("pregunta_sin_tanda_se_lee_igual"):
+            self.setUp()
+            self._inbox_solo_tanda([
+                dict(id="msg_plain", created_at="2026-01-02T12:01:00Z", subject="pregunta: ¿Sin tanda?",
+                     body="opciones: a) sí (recomendada) · b) no · contexto: intent/export/intent.md",
+                     from_handle="term_new"),
+            ])
+            report = json.loads(self.estado("--json").stdout)
+            self.assertEqual(report["batch"], {})
+            self.assertEqual(len(report["questions"]), 1)
+            self.assertNotIn("batch", report["questions"][0])
