@@ -1,0 +1,13 @@
+# Plantilla de timer systemd de usuario para la guardia de caídas (REQ-10).
+# Se dispara cada 3 minutos para que aviso + reintento entren en los 10 minutos de REQ-10.
+
+[Unit]
+Description=Ejecuta la guardia de Supervisar cada 3 minutos
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=3min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
