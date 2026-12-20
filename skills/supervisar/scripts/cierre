@@ -6,7 +6,9 @@ Subcomandos (`--proyecto <ruta>` opcional, por defecto `.`):
   `prueba final` de `avance.md` (aprobada, commit ancestro de HEAD del que HEAD difiere
   solo en `intent/`, líneas de revisión comprensibles, sin `no cumple` y sin `no verificable`
   de Restricciones, del flujo o que nombra un freno, salvo excepción aceptada por Denis
-  mediante `control.respuesta_de_denis` en una `pregunta:` con `versión: <sha probado>`).
+  mediante `control.respuesta_de_denis` en una `pregunta:` con `punto: <sección> · "<cita>"`,
+  `versión: <sha probado>` y `opciones: a) Aceptar · b) Rechazar` cuya única opción que
+  acepta es `a) Aceptar`).
 - `cierre resumen <slug>`: busca en `intent/<slug>/` o `intent/archivo/<slug>/` e imprime
   el resumen ordenado empezando por «Lo más dudoso» (no verificable REQ-8 y decisiones según
   `hallazgos.jsonl` `--sobre decision:<slug>/<n>`), qué se hizo, qué se descartó, costo
@@ -49,6 +51,7 @@ _PF_HEADER_CANDIDATE_RE = re.compile(r"^##\s+[^·\n]+·\s*prueba final\b")
 _PF_HEADER_STRICT_RE = re.compile(r"^##\s+\d{4}-\d{2}-\d{2}\s+·\s+prueba final\s+·\s+run\s+[^\s·]+\s+·\s+\S.*$")
 _PF_BODY_FIRST_RE = re.compile(r"^prueba final:\s*(aprueba|falla)\s+·\s+commit\s+([0-9a-fA-F]{40})\s*$")
 _CMD_CHECK_RE = re.compile(r"→\s*(?:exit\s+\d+\b|(?:pasa|falla|previa)\b)")
+_REVIEW_VERDICT_RE = re.compile(r"→\s*(?:no cumple|no verificable|cumple)\b")
 _REVIEW_LINE_RE = re.compile(
     r"^(?:-\s+)?(?P<lhs>.+?)\s*→\s*(?P<ver>no cumple|no verificable|cumple)"
     r"(?:\s*\([^)]*\)|\s+para\s+[^·:;]+)?\s*(?:·|:|;)\s*(?P<ev>\S.*)$"
@@ -234,7 +237,7 @@ def parsear_ultima_prueba_final(texto: str) -> dict:
         if re.match(r"^Revisi[oó]n de cierre\b", linea, re.IGNORECASE):
             en_bloque_revision = True
             continue
-        if _CMD_CHECK_RE.search(linea):
+        if _CMD_CHECK_RE.search(linea) and not _REVIEW_VERDICT_RE.search(linea):
             continue
         if linea.startswith(("deuda ·", "causa:", "nota:", "Verificación previa:", "Deuda:", "Revisión:")):
             continue
@@ -297,13 +300,55 @@ def _normalizar_texto(texto: str) -> str:
     return " ".join(texto.split()).casefold()
 
 
+def _parse_punto_excepcion(raw_punto: str) -> tuple[str, str] | None:
+    """Extrae `(seccion_norm, cita_norm)` de `punto: <sección> · "<cita>"`, o `None` si falta cita."""
+    if " · " not in raw_punto:
+        return None
+    seccion_raw, _, cita_raw = raw_punto.partition(" · ")
+    cita_raw = cita_raw.strip()
+    if len(cita_raw) < 2 or not (
+        (cita_raw[0] == '"' and cita_raw[-1] == '"')
+        or (cita_raw[0] == "«" and cita_raw[-1] == "»")
+    ):
+        return None
+    seccion = _normalizar_texto(seccion_raw)
+    cita = _normalizar_texto(_strip_quotes(cita_raw))
+    if not seccion or not cita:
+        return None
+    return seccion, cita
+
+
+def _opciones_excepcion_validas(options: list[str]) -> bool:
+    """Valida el formato `opciones: a) Aceptar · b) Rechazar` (solo `a)` acepta)."""
+    if len(options) != 2:
+        return False
+    lbl_a, _, txt_a = options[0].partition(")")
+    lbl_b, _, txt_b = options[1].partition(")")
+    if lbl_a.strip().casefold() != "a" or lbl_b.strip().casefold() != "b":
+        return False
+    norm_a = _normalizar_texto(txt_a)
+    norm_b = _normalizar_texto(txt_b)
+    return (
+        bool(re.fullmatch(r"aceptar(?:\s+.+)?", norm_a))
+        and "rechazar" not in norm_a
+        and bool(re.fullmatch(r"rechazar(?:\s+.+)?", norm_b))
+        and "aceptar" not in norm_b
+    )
+
+
 def _cargar_excepciones_denis(
     root: Path,
     sup_dir: Path,
     intent_rel: str,
     sha_probado: str,
 ) -> list[dict]:
-    """Lee preguntas con `versión: <sha_probado>` aceptadas por Denis (`respuesta_de_denis == 'a'`)."""
+    """Lee excepciones aceptadas por Denis (`respuesta_de_denis == 'a'`).
+
+    Campos requeridos en el body de `pregunta:`:
+    - `punto: <sección> · "<cita>"`: sección y cita exactas del punto a exceptuar.
+    - `versión: <sha_probado>`: commit probado al que aplica la excepción.
+    - `opciones: a) Aceptar · b) Rechazar`: la única opción que aprueba es `a) Aceptar`.
+    """
     run_bytes, run_err = control._leer_archivo_regular(sup_dir / "run", _MAX_BYTES_RUN)
     if run_err is not None:
         raise CierreError("leer supervisar/run", "missing_run" if run_err == "missing" else run_err,
@@ -334,28 +379,30 @@ def _cargar_excepciones_denis(
         ver = estado.question_version(msg["body"])
         if not ver or ver.casefold() != sha_probado.casefold():
             continue
-        options, _, _, _, summary = estado.question_fields(msg["body"])
-        if not options:
+        options, _, _, _, _ = estado.question_fields(msg["body"])
+        if not _opciones_excepcion_validas(options):
+            continue
+        data, _ = estado._body_fields(msg["body"])
+        raw_punto = next((v for k, v in data.items() if k.casefold() == "punto"), "")
+        punto = _parse_punto_excepcion(raw_punto)
+        if punto is None:
             continue
         if control.respuesta_de_denis(root, qid) != "a":
             continue
-        data, _ = estado._body_fields(msg["body"])
-        asunto_txt = msg["subject"].removeprefix("pregunta: ").strip()
-        punto_field = data.get("punto", "")
         aceptadas.append({
             "msg_id": qid,
-            "texto": _normalizar_texto(f"{asunto_txt} {punto_field} {summary}"),
+            "seccion": punto[0],
+            "cita": punto[1],
         })
     return aceptadas
 
 
 def _punto_aceptado(rev: dict, excepciones: list[dict]) -> bool:
-    cita = _normalizar_texto(rev["cita"])
     seccion = _normalizar_texto(rev["seccion"])
-    objetivo = cita if cita else seccion
-    if not objetivo:
+    cita = _normalizar_texto(rev["cita"])
+    if not seccion or not cita:
         return False
-    return any(objetivo in exc["texto"] for exc in excepciones)
+    return any(seccion == exc["seccion"] and cita == exc["cita"] for exc in excepciones)
 
 
 def _cmd_frena(root: Path, sup_dir: Path, raw_slug: str, unit_id: str) -> int:
@@ -428,7 +475,10 @@ def _cmd_frena(root: Path, sup_dir: Path, raw_slug: str, unit_id: str) -> int:
                     motivos.append({"code": "tested_commit_not_ancestor",
                                     "detail": f"el commit probado {sha_pf} no es ancestro de HEAD"})
                 else:
-                    rc_diff, diff_out, _ = _git(root, "git diff", "diff", "--name-only", sha_full, "HEAD")
+                    rc_diff, diff_out, _ = _git(
+                        root, "git diff", "-c", "core.quotepath=false",
+                        "diff", "--no-renames", "--name-only", sha_full, "HEAD",
+                    )
                     if rc_diff != 0:
                         raise CierreError("git diff", "git_diff_failed", "no se pudo comparar commit probado con HEAD")
                     fuera_intent = [p for p in diff_out.splitlines() if p.strip() and not p.startswith("intent/")]
@@ -843,6 +893,13 @@ def _cmd_revertir(root: Path, sup_dir: Path, raw_slug: str, raw_n: str, raw_fuen
 
     dec_path = candidatos[0]
     rel_dec = dec_path.relative_to(root).as_posix()
+    rc_st, st_dec, _ = _git(root, "git status", "status", "--porcelain", "-uall", "--", rel_dec)
+    if rc_st != 0:
+        raise CierreError("git status", "git_status_failed", f"no se pudo consultar el estado de {rel_dec}")
+    if st_dec:
+        raise CierreError("verificar estado de decisión", "dirty_decision",
+                          f"{rel_dec} tiene cambios sin commitear o stageados",
+                          exit_code=4, level=logging.WARNING, outcome="rejected", ruta=rel_dec)
     original_bytes = dec_path.read_bytes()
     try:
         texto = original_bytes.decode("utf-8")

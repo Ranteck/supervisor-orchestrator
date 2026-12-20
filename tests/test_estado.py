@@ -1593,3 +1593,29 @@ class EstadoTest(unittest.TestCase):
             self.assertIn("5 cierres", res.stdout)
             res2 = subprocess.run([sys.executable, str(copia)], cwd=self.repo, env=env_5, capture_output=True, text=True)
             self.assertNotIn("Piloto:", res2.stdout)
+
+    def test_aviso_piloto_con_linea_corrupta_en_niveles_devuelve_invalid_niveles(self):
+        self.local_fixtures()
+        sup_dir = self.repo / ".git" / "supervisar"
+        valid_line = json.dumps({
+            "fecha": "2026-12-01T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sup",
+        })
+        env_14 = dict(self.env, SUPERVISAR_AHORA="2026-12-16T10:00:00Z")
+        for corrupt_line in (
+            "{roto",
+            json.dumps({"fecha": "2026-12-02T10:00:00Z", "anterior": "foco", "nuevo": "otro"}),
+            json.dumps({"fecha": "no-es-fecha", "anterior": "foco", "nuevo": "foco"}),
+        ):
+            with self.subTest(linea=corrupt_line):
+                (sup_dir / "niveles.jsonl").write_text(f"{valid_line}\n{corrupt_line}\n", encoding="utf-8")
+                res = subprocess.run([sys.executable, str(ESTADO), "--json"], cwd=self.repo, env=env_14, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                ev = json.loads(res.stderr)
+                self.assertEqual(ev["outcome"], "degraded")
+                self.assertEqual(ev.get("pilot_code"), "invalid_niveles")
+                self.assertEqual(ev.get("code"), "invalid_niveles")
+                self.assertFalse(any("Piloto:" in n for n in json.loads(res.stdout)["notices"]))
+                self.assertFalse((sup_dir / "piloto-aviso").exists())
+                md = subprocess.run([sys.executable, str(ESTADO)], cwd=self.repo, env=env_14, capture_output=True, text=True)
+                self.assertEqual(md.returncode, 0, md.stderr)
+                self.assertIn("niveles", md.stdout.casefold())

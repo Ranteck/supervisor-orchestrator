@@ -827,9 +827,13 @@ def _render_piloto_markdown(res):
     if pft["sin_datos_motivo"]:
         lines.append(f"- **Preguntas fuera de la tanda (freno aparte):** sin datos ({pft['sin_datos_motivo']})")
     else:
-        meta_pft = "cumple (<= 3)" if pft["cumple_meta"] else "no cumple (> 3)"
+        parcial_pft = " (parcial)" if pft.get("parcial") else ""
+        if pft["cumple_meta"] is None:
+            meta_pft = "sin datos (parcial)"
+        else:
+            meta_pft = "cumple (<= 3)" if pft["cumple_meta"] else "no cumple (> 3)"
         lines.append(
-            f"- **Preguntas fuera de la tanda (freno aparte):** promedio {pft['promedio']:.2f} por feature"
+            f"- **Preguntas fuera de la tanda (freno aparte){parcial_pft}:** promedio {pft['promedio']:.2f} por feature"
             f" · máximo {pft['maximo']} · total {pft['total']} · meta: {meta_pft}"
         )
 
@@ -860,7 +864,14 @@ def _render_piloto_markdown(res):
     if not res["features"]:
         lines.append("- Sin features delegadas cerradas en el piloto.")
     for f in res["features"]:
-        freno_txt = _formatear_duracion(f["frenos_espera_mayor_s"]) if f["frenos_espera_mayor_s"] is not None else "sin frenos"
+        if f.get("preguntas_sin_datos_motivo"):
+            preg_txt = f"preguntas: sin datos ({f['preguntas_sin_datos_motivo']})"
+        else:
+            freno_txt = _formatear_duracion(f["frenos_espera_mayor_s"]) if f["frenos_espera_mayor_s"] is not None else "sin frenos"
+            preg_txt = (
+                f"fuera de tanda: {f['fuera_de_tanda']} · en tanda: {f['en_tanda']}"
+                f" · frenos: {f['frenos_cantidad']} (espera mayor: {freno_txt})"
+            )
         dec_txt = (
             f"{f['decisiones_revertidas']}/{f['decisiones_orquestador']} revertidas"
             if f["decisiones_sin_datos_motivo"] is None
@@ -868,8 +879,7 @@ def _render_piloto_markdown(res):
         )
         lines.append(
             f"- `{f['proyecto']}` · `{f['intent']}` · cierre: {_iso_utc(f['cierre_at'])}"
-            f" · fuera de tanda: {f['fuera_de_tanda']} · en tanda: {f['en_tanda']}"
-            f" · frenos: {f['frenos_cantidad']} (espera mayor: {freno_txt})"
+            f" · {preg_txt}"
             f" · decisiones orquestador: {dec_txt}"
         )
     return "\n".join(lines)
@@ -978,7 +988,10 @@ def main(argv=None):
                 or res_piloto["lineas_registro_invalidas"]
                 or any(p.get("motivo") for p in res_piloto["proyectos"])
                 or res_piloto["preguntas_fuera_tanda"]["sin_datos_motivo"] is not None
+                or res_piloto["preguntas_fuera_tanda"].get("parcial")
                 or res_piloto["decisiones_revertidas"]["sin_datos_motivo"] is not None
+                or res_piloto["decisiones_revertidas"].get("parcial")
+                or any(f.get("preguntas_sin_datos_motivo") for f in res_piloto["features"])
                 or res_piloto["espera_mayor_freno_s"] is None
             )
             print(salida)

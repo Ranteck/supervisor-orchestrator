@@ -2679,43 +2679,57 @@ def medir_piloto(
                 if any(a[2] == intent_rel for a in altas)
             ]
 
-            msgs_vistos = {}
-            preguntas_ids = set()
-            for rid in run_ids:
-                alta_handles = {a[0].get("from_handle") for a in runs_info["altas_por_run"][rid] if a[0].get("from_handle")}
-                r_msgs, r_qids = _mensajes_de_run(
-                    rid, mensajes_globales, runs_info["senders"], alta_handles, w_por_run.get(rid)
-                )
-                for m in r_msgs:
-                    if m.get("id"):
-                        msgs_vistos[m["id"]] = m
-                preguntas_ids |= r_qids
+            if not run_ids:
+                fuera_de_tanda = None
+                en_tanda = None
+                frenos_cantidad = None
+                frenos_esperas = []
+                frenos_ilegibles = 0
+                preguntas_motivo = "sin alta del run en el inbox"
+            else:
+                msgs_vistos = {}
+                preguntas_ids = set()
+                for rid in run_ids:
+                    alta_handles = {
+                        a[0].get("from_handle")
+                        for a in runs_info["altas_por_run"][rid]
+                        if a[0].get("from_handle")
+                    }
+                    r_msgs, r_qids = _mensajes_de_run(
+                        rid, mensajes_globales, runs_info["senders"], alta_handles, w_por_run.get(rid)
+                    )
+                    for m in r_msgs:
+                        if m.get("id"):
+                            msgs_vistos[m["id"]] = m
+                    preguntas_ids |= r_qids
 
-            fuera_de_tanda = 0
-            en_tanda = 0
-            frenos_esperas = []
-            frenos_ilegibles = 0
-            if preguntas_ids:
-                preg_res = analizar_preguntas(
-                    list(msgs_vistos.values()),
-                    ahora=ahora_dt,
-                    cierre=cierre_dt,
-                    registro_canales=reg_canales,
-                    lineas_registro_invalidas=reg_inv,
-                    preguntas_ids=preguntas_ids,
-                    orchestrator_handles=orq_handles,
-                )
-                for q in preg_res["preguntas"]:
-                    raw_m = msgs_vistos.get(q["id"])
-                    if q["asunto"].startswith("freno:"):
-                        if q["espera_s"] is not None:
-                            frenos_esperas.append(q["espera_s"])
+                fuera_de_tanda = 0
+                en_tanda = 0
+                frenos_esperas = []
+                frenos_ilegibles = 0
+                preguntas_motivo = None
+                if preguntas_ids:
+                    preg_res = analizar_preguntas(
+                        list(msgs_vistos.values()),
+                        ahora=ahora_dt,
+                        cierre=cierre_dt,
+                        registro_canales=reg_canales,
+                        lineas_registro_invalidas=reg_inv,
+                        preguntas_ids=preguntas_ids,
+                        orchestrator_handles=orq_handles,
+                    )
+                    for q in preg_res["preguntas"]:
+                        raw_m = msgs_vistos.get(q["id"])
+                        if q["asunto"].startswith("freno:"):
+                            if q["espera_s"] is not None:
+                                frenos_esperas.append(q["espera_s"])
+                            else:
+                                frenos_ilegibles += 1
+                        elif raw_m is not None and estado.question_batch(raw_m.get("body") or "") is not None:
+                            en_tanda += 1
                         else:
-                            frenos_ilegibles += 1
-                    elif raw_m is not None and estado.question_batch(raw_m.get("body") or "") is not None:
-                        en_tanda += 1
-                    else:
-                        fuera_de_tanda += 1
+                            fuera_de_tanda += 1
+                frenos_cantidad = len(frenos_esperas) + frenos_ilegibles
 
             f_dir, _, _ = buscar_feature_dir(proy["root"], slug, proy["nombre"], permitir_archivo=True)
             if f_dir is None:
@@ -2738,9 +2752,10 @@ def medir_piloto(
                 "runs": run_ids,
                 "en_tanda": en_tanda,
                 "fuera_de_tanda": fuera_de_tanda,
-                "frenos_cantidad": len(frenos_esperas) + frenos_ilegibles,
+                "frenos_cantidad": frenos_cantidad,
                 "frenos_espera_mayor_s": max(frenos_esperas) if frenos_esperas else None,
                 "frenos_ilegibles": frenos_ilegibles,
+                "preguntas_sin_datos_motivo": preguntas_motivo,
                 "decisiones_orquestador": dec_orq,
                 "decisiones_revertidas": dec_rev,
                 "decisiones_sin_datos_motivo": dec_motivo,
@@ -2766,6 +2781,7 @@ def medir_piloto(
             "promedio": None,
             "maximo": None,
             "cumple_meta": None,
+            "parcial": False,
             "sin_datos_motivo": sin_inicio_motivo,
         }
         dr = {
@@ -2777,15 +2793,28 @@ def medir_piloto(
             "sin_datos_motivo": sin_inicio_motivo,
         }
     else:
-        total_pft = sum(f["fuera_de_tanda"] for f in features)
-        max_pft = max(f["fuera_de_tanda"] for f in features)
-        pft = {
-            "total": total_pft,
-            "promedio": total_pft / cierres_total,
-            "maximo": max_pft,
-            "cumple_meta": max_pft <= 3,
-            "sin_datos_motivo": None,
-        }
+        con_preg = [f for f in features if f["preguntas_sin_datos_motivo"] is None]
+        parcial_preg = len(con_preg) < cierres_total
+        if not con_preg:
+            pft = {
+                "total": None,
+                "promedio": None,
+                "maximo": None,
+                "cumple_meta": None,
+                "parcial": False,
+                "sin_datos_motivo": "sin alta del run en el inbox",
+            }
+        else:
+            total_pft = sum(f["fuera_de_tanda"] for f in con_preg)
+            max_pft = max(f["fuera_de_tanda"] for f in con_preg)
+            pft = {
+                "total": total_pft,
+                "promedio": total_pft / len(con_preg),
+                "maximo": max_pft,
+                "cumple_meta": False if max_pft > 3 else (None if parcial_preg else True),
+                "parcial": parcial_preg,
+                "sin_datos_motivo": None,
+            }
         con_dec = [f for f in features if f["decisiones_sin_datos_motivo"] is None]
         parcial_dec = len(con_dec) < cierres_total
         total_orq = sum(f["decisiones_orquestador"] for f in con_dec)
@@ -2811,15 +2840,26 @@ def medir_piloto(
 
     todas_esperas_freno = [f["frenos_espera_mayor_s"] for f in features if f["frenos_espera_mayor_s"] is not None]
     hay_frenos_ilegibles = any(f["frenos_ilegibles"] for f in features)
+    hay_sin_alta = any(f["preguntas_sin_datos_motivo"] is not None for f in features)
     if todas_esperas_freno:
         espera_mayor_freno_s = max(todas_esperas_freno)
-        espera_mayor_freno_motivo = "parcial: hay frenos con fecha ilegible" if hay_frenos_ilegibles else None
+        if hay_frenos_ilegibles and hay_sin_alta:
+            espera_mayor_freno_motivo = "parcial: hay cierres sin alta y frenos con fecha ilegible"
+        elif hay_frenos_ilegibles:
+            espera_mayor_freno_motivo = "parcial: hay frenos con fecha ilegible"
+        elif hay_sin_alta:
+            espera_mayor_freno_motivo = "parcial: hay cierres sin alta del run en el inbox"
+        else:
+            espera_mayor_freno_motivo = None
     elif hay_frenos_ilegibles:
         espera_mayor_freno_s = None
         espera_mayor_freno_motivo = "fecha ilegible"
     elif cierres_total == 0:
         espera_mayor_freno_s = None
         espera_mayor_freno_motivo = sin_inicio_motivo
+    elif hay_sin_alta:
+        espera_mayor_freno_s = None
+        espera_mayor_freno_motivo = "sin alta del run en el inbox"
     else:
         espera_mayor_freno_s = None
         espera_mayor_freno_motivo = "sin preguntas de freno"

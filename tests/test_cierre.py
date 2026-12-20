@@ -437,7 +437,7 @@ class CierreTests(unittest.TestCase):
                 "id": "msg_exc_1",
                 "created_at": "2026-12-20T11:00:00Z",
                 "subject": 'pregunta: ¿Aceptás Restricciones · "Sin secretos en disco"?',
-                "body": f"opciones: a) Aceptar · b) Rechazar · versión: {sha} · contexto: intent/demo/avance.md",
+                "body": f'opciones: a) Aceptar · b) Rechazar · punto: Restricciones · "Sin secretos en disco" · versión: {sha} · contexto: intent/demo/avance.md',
                 "from_handle": "term_orq_run_1",
                 "to_handle": "run:run_sup",
             },
@@ -486,6 +486,195 @@ class CierreTests(unittest.TestCase):
             f'Restricciones · "Sin secretos en disco" → no verificable · falta probar\n',
         )
         self.assertEqual(self._run("frena", "demo").returncode, 4)
+
+    def test_frena_revision_con_flecha_en_evidencia_no_se_descarta(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n'
+            f'Restricciones · "no publicar" → no cumple · bash t.sh → exit 1\n',
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        self.assertIn("no publicar", res.stdout)
+
+        # Una revisión válida cuya evidencia incluye una flecha de comando sí pasa
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · pytest → exit 0\n',
+        )
+        ok = self._run("frena", "demo")
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+    def test_frena_detecta_rename_fuera_de_intent_tras_prueba_final(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._git(self.wt, "mv", "app.py", "intent/app.py")
+        self._git(self.wt, "commit", "-q", "-m", "refactor: move app under intent")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        self.assertIn("app.py", res.stdout)
+        ev = self._evento(res.stderr)
+        self.assertTrue(any(m.get("code") == "commit_after_prueba_final" for m in ev.get("motivos", [])))
+
+    def test_frena_excepcion_requiere_punto_exacto_y_cita_no_vacia(self):
+        # 1. Excepción para "no publicar documentos" no cubre "publicar" por subcadena ni otra sección
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Restricciones · "publicar" → no verificable · sin probar\n',
+        )
+        self._set_inbox([
+            self._alta_msg("demo", "run_1"),
+            {
+                "id": "msg_exc_sub",
+                "created_at": "2026-12-20T11:00:00Z",
+                "subject": 'pregunta: ¿Aceptás Restricciones · "no publicar documentos"?',
+                "body": f'opciones: a) Aceptar · b) Rechazar · punto: Restricciones · "no publicar documentos" · versión: {sha}',
+                "from_handle": "term_orq_run_1",
+                "to_handle": "run:run_sup",
+            },
+            {
+                "id": "msg_rep_sub",
+                "created_at": "2026-12-20T11:01:00Z",
+                "subject": "Re: pregunta",
+                "body": "a",
+                "thread_id": "msg_exc_sub",
+                "from_handle": "term_sup",
+                "to_handle": "term_orq_run_1",
+            },
+        ])
+        self._write_respuestas([{"reply_id": "msg_rep_sub", "canal": "supervisor"}])
+        res_sub = self._run("frena", "demo")
+        self.assertEqual(res_sub.returncode, 4, res_sub.stdout + res_sub.stderr)
+
+        # 2. Misma cita pero distinta sección no exceptúa
+        self._set_inbox([
+            self._alta_msg("demo", "run_1"),
+            {
+                "id": "msg_exc_sec",
+                "created_at": "2026-12-20T11:00:00Z",
+                "subject": 'pregunta: ¿Aceptás Flujo · "publicar"?',
+                "body": f'opciones: a) Aceptar · b) Rechazar · punto: Flujo · "publicar" · versión: {sha}',
+                "from_handle": "term_orq_run_1",
+                "to_handle": "run:run_sup",
+            },
+            {
+                "id": "msg_rep_sec",
+                "created_at": "2026-12-20T11:01:00Z",
+                "subject": "Re: pregunta",
+                "body": "a",
+                "thread_id": "msg_exc_sec",
+                "from_handle": "term_sup",
+                "to_handle": "term_orq_run_1",
+            },
+        ])
+        self._write_respuestas([{"reply_id": "msg_rep_sec", "canal": "supervisor"}])
+        self.assertEqual(self._run("frena", "demo").returncode, 4)
+
+        # 3. Pregunta sin campo punto: (solo en subject) no exceptúa
+        self._set_inbox([
+            self._alta_msg("demo", "run_1"),
+            {
+                "id": "msg_exc_nopunto",
+                "created_at": "2026-12-20T11:00:00Z",
+                "subject": 'pregunta: ¿Aceptás Restricciones · "publicar"?',
+                "body": f"opciones: a) Aceptar · b) Rechazar · versión: {sha}",
+                "from_handle": "term_orq_run_1",
+                "to_handle": "run:run_sup",
+            },
+            {
+                "id": "msg_rep_nopunto",
+                "created_at": "2026-12-20T11:01:00Z",
+                "subject": "Re: pregunta",
+                "body": "a",
+                "thread_id": "msg_exc_nopunto",
+                "from_handle": "term_sup",
+                "to_handle": "term_orq_run_1",
+            },
+        ])
+        self._write_respuestas([{"reply_id": "msg_rep_nopunto", "canal": "supervisor"}])
+        self.assertEqual(self._run("frena", "demo").returncode, 4)
+
+        # 4. Línea de revisión sin cita no se acepta por mención aunque exista pregunta con esa sección
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f"Restricciones → no verificable · sin probar\n",
+        )
+        self._set_inbox([
+            self._alta_msg("demo", "run_1"),
+            {
+                "id": "msg_exc_nocita",
+                "created_at": "2026-12-20T11:00:00Z",
+                "subject": "pregunta: ¿Aceptás Restricciones?",
+                "body": f'opciones: a) Aceptar · b) Rechazar · punto: Restricciones · "" · versión: {sha}',
+                "from_handle": "term_orq_run_1",
+                "to_handle": "run:run_sup",
+            },
+            {
+                "id": "msg_rep_nocita",
+                "created_at": "2026-12-20T11:01:00Z",
+                "subject": "Re: pregunta",
+                "body": "a",
+                "thread_id": "msg_exc_nocita",
+                "from_handle": "term_sup",
+                "to_handle": "term_orq_run_1",
+            },
+        ])
+        self._write_respuestas([{"reply_id": "msg_rep_nocita", "canal": "supervisor"}])
+        self.assertEqual(self._run("frena", "demo").returncode, 4)
+
+    def test_frena_excepcion_rechaza_formato_opciones_invertido_o_invalido(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Restricciones · "Sin secretos en disco" → no verificable · falta probar\n',
+        )
+        for bad_opts in (
+            "a) Rechazar · b) Aceptar",
+            "a) Sí · b) No",
+            "a) Aceptar",
+            "1) Aceptar · 2) Rechazar",
+        ):
+            with self.subTest(opciones=bad_opts):
+                self._set_inbox([
+                    self._alta_msg("demo", "run_1"),
+                    {
+                        "id": "msg_exc_bad",
+                        "created_at": "2026-12-20T11:00:00Z",
+                        "subject": 'pregunta: ¿Aceptás Restricciones · "Sin secretos en disco"?',
+                        "body": f'opciones: {bad_opts} · punto: Restricciones · "Sin secretos en disco" · versión: {sha}',
+                        "from_handle": "term_orq_run_1",
+                        "to_handle": "run:run_sup",
+                    },
+                    {
+                        "id": "msg_rep_bad",
+                        "created_at": "2026-12-20T11:01:00Z",
+                        "subject": "Re: pregunta",
+                        "body": "a",
+                        "thread_id": "msg_exc_bad",
+                        "from_handle": "term_sup",
+                        "to_handle": "term_orq_run_1",
+                    },
+                ])
+                self._write_respuestas([{"reply_id": "msg_rep_bad", "canal": "supervisor"}])
+                res = self._run("frena", "demo")
+                self.assertEqual(res.returncode, 4, f"no debía aceptar con {bad_opts!r}: {res.stdout}")
 
     def test_parser_avance_real_en_intent_archivo(self):
         cierre = _load_cierre()
@@ -712,6 +901,42 @@ class CierreTests(unittest.TestCase):
         res = self._run("revertir", "demo", "1", "--fuente", "term_sup")
         self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
         self.assertEqual(dec_file.read_text(encoding="utf-8"), original)
+
+    def test_revertir_sale_4_sin_tocar_si_decision_tiene_cambios_stageados_o_sin_commitear(self):
+        base, _ = self._crear_feature_firmada("demo", archivar=True)
+        dec_dir = base / "decisiones"
+        dec_dir.mkdir()
+        dec_file = dec_dir / "1-elegir.md"
+        committed_txt = (
+            "# 1. Elegir\nEstado: aceptada · Fecha: 2026-12-19 · Firmó: orquestador\n\n"
+            "## Cómo revertirla\nDeshacer.\n"
+        )
+        dec_file.write_text(committed_txt, encoding="utf-8")
+        rel_dec = str(dec_file.relative_to(self.wt))
+        self._git(self.wt, "add", rel_dec)
+        self._git(self.wt, "commit", "-q", "-m", "docs: add decision 1")
+
+        # Caso 1: cambio ajeno ya stageado en el mismo archivo de la decisión
+        staged_txt = committed_txt + "\nNota ajena stageada.\n"
+        dec_file.write_text(staged_txt, encoding="utf-8")
+        self._git(self.wt, "add", rel_dec)
+        head_antes = self._git(self.wt, "rev-parse", "HEAD")
+
+        res_staged = self._run("revertir", "demo", "1", "--fuente", "msg_rev_1")
+        self.assertEqual(res_staged.returncode, 4, res_staged.stdout + res_staged.stderr)
+        self.assertEqual(self._git(self.wt, "rev-parse", "HEAD"), head_antes)
+        self.assertEqual(dec_file.read_text(encoding="utf-8"), staged_txt)
+        self.assertEqual(self._git(self.wt, "diff", "--cached", "--name-only").splitlines(), [rel_dec])
+
+        # Caso 2: cambio sin commitear en el worktree sobre el archivo de la decisión
+        self._git(self.wt, "reset", "-q", "HEAD", "--", rel_dec)
+        dirty_txt = committed_txt + "\nCambio local sin stage.\n"
+        dec_file.write_text(dirty_txt, encoding="utf-8")
+
+        res_dirty = self._run("revertir", "demo", "1", "--fuente", "msg_rev_1")
+        self.assertEqual(res_dirty.returncode, 4, res_dirty.stdout + res_dirty.stderr)
+        self.assertEqual(self._git(self.wt, "rev-parse", "HEAD"), head_antes)
+        self.assertEqual(dec_file.read_text(encoding="utf-8"), dirty_txt)
 
     def test_resumen_descarta_opciones_no_elegidas_y_lee_como_deshacer_multilinea(self):
         base, sha = self._crear_feature_firmada("demo")

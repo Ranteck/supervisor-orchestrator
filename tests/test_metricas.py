@@ -1335,6 +1335,82 @@ class PilotoMetricasTests(unittest.TestCase):
         )
         self.assertEqual(bad.returncode, 1)
 
+    def test_piloto_cierre_firmado_sin_alta_en_inbox_informa_faltante_nunca_cero_ni_meta_cumplida(self):
+        repo = self._init_repo(
+            "repo-sin-alta", "run_sup_sa",
+            nivel_events=[{"fecha": "2026-12-10T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sa"}],
+        )
+        feat = repo / "intent" / "feat-sa"
+        feat.mkdir(parents=True)
+        (feat / "intent.md").write_text("# SA\nEstado: aceptado\n", encoding="utf-8")
+        (repo / ".git" / "supervisar" / "firmas.jsonl").write_text(
+            json.dumps({"tipo": "firma", "slug": "feat-sa", "artefacto": "intent", "ruta": "intent/feat-sa/intent.md", "firmante": "Denis"}) + "\n",
+            encoding="utf-8",
+        )
+        self.inbox = [
+            _msg("m_sa_c", "cierre: intent/feat-sa/intent.md", "resultado: terminado · " + "e" * 40,
+                 from_handle="term_sa_o", to_handle="run:run_sup_sa", created_at="2026-12-11T11:00:00Z", run_id="run_sa"),
+        ]
+        self._save_inbox()
+
+        res = self._run_piloto("--proyecto", str(repo), "--json", ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["cierres"], 1)
+        f = data["features"][0]
+        self.assertEqual(f["runs"], [])
+        self.assertIsNone(f["fuera_de_tanda"])
+        self.assertIsNone(f["en_tanda"])
+        self.assertIsNone(f["frenos_cantidad"])
+        self.assertTrue(f.get("preguntas_sin_datos_motivo"))
+
+        pft = data["preguntas_fuera_tanda"]
+        self.assertIsNone(pft["total"])
+        self.assertIsNone(pft["promedio"])
+        self.assertIsNone(pft["maximo"])
+        self.assertIsNone(pft["cumple_meta"])
+        self.assertTrue(pft["sin_datos_motivo"])
+
+        self.assertIsNone(data["espera_mayor_freno_s"])
+        self.assertIn("alta", data["espera_mayor_freno_motivo"])
+
+        md = self._run_piloto("--proyecto", str(repo), ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(md.returncode, 0, md.stderr)
+        self.assertIn("sin datos", md.stdout.casefold())
+        self.assertNotIn("cumple (<=", md.stdout.casefold())
+
+        # Mixto: otra feature sí tiene alta y 1 pregunta fuera de tanda, pero la de sin alta sigue faltante -> parcial y sin meta cumplida
+        feat2 = repo / "intent" / "feat-con-alta"
+        feat2.mkdir(parents=True)
+        (feat2 / "intent.md").write_text("# CA\nEstado: aceptado\n", encoding="utf-8")
+        (repo / ".git" / "supervisar" / "firmas.jsonl").write_text(
+            json.dumps({"tipo": "firma", "slug": "feat-sa", "artefacto": "intent", "ruta": "intent/feat-sa/intent.md", "firmante": "Denis"}) + "\n"
+            + json.dumps({"tipo": "firma", "slug": "feat-con-alta", "artefacto": "intent", "ruta": "intent/feat-con-alta/intent.md", "firmante": "Denis"}) + "\n",
+            encoding="utf-8",
+        )
+        self.inbox.extend([
+            _msg("m_ca_a", "alta: intent/feat-con-alta/intent.md", f"proyecto: {repo} · rama: feat/ca · run: run_ca",
+                 from_handle="term_ca", to_handle="run:run_sup_sa", created_at="2026-12-11T12:00:00Z", run_id="run_ca"),
+            _msg("m_ca_q", "pregunta: ¿Duda?", "opciones: a) x · b) y · contexto: app.py",
+                 from_handle="term_ca", to_handle="run:run_sup_sa", created_at="2026-12-11T12:05:00Z", run_id="run_ca"),
+            _msg("m_ca_c", "cierre: intent/feat-con-alta/intent.md", "resultado: terminado · " + "f" * 40,
+                 from_handle="term_ca", to_handle="run:run_sup_sa", created_at="2026-12-11T13:00:00Z", run_id="run_ca"),
+        ])
+        self._save_inbox()
+        (self.fix_dir / "worker-list-run_ca.json").write_text(
+            json.dumps({"id": "w", "ok": True, "result": {"workers": [], "page": {"limit": 100, "total": 0, "hasMore": False, "nextCursor": None}}}),
+            encoding="utf-8",
+        )
+        res_mix = self._run_piloto("--proyecto", str(repo), "--json", ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(res_mix.returncode, 0, res_mix.stderr)
+        mix = json.loads(res_mix.stdout)
+        self.assertTrue(mix["preguntas_fuera_tanda"].get("parcial"))
+        self.assertIsNone(mix["preguntas_fuera_tanda"]["cumple_meta"])
+        md_mix = self._run_piloto("--proyecto", str(repo), ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(md_mix.returncode, 0, md_mix.stderr)
+        self.assertNotIn("no cumple (> 3)", md_mix.stdout.casefold())
+        self.assertNotIn("cumple (<= 3)", md_mix.stdout.casefold())
+
 
 if __name__ == "__main__":
     unittest.main()
