@@ -778,6 +778,210 @@ class GuardiaTest(unittest.TestCase):
         # 6 * 0.4s secuencial serían >=2.4s; en paralelo debe ser claramente menor.
         self.assertLess(elapsed, 1.8)
 
+    def test_supervisor_exited_connected_true_no_avisa(self):
+        self._write_orca_state(
+            ok=True,
+            repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"}],
+            terminals=[
+                {"handle": "term_sup_alpha", "worktreePath": str(self.alpha),
+                 "verdict": "exited", "connected": True},
+            ],
+        )
+        for _ in range(2):
+            self._advance(3)
+            self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(self._notify_calls(), [])
+        self.assertEqual(self._systemd_calls(), [])
+
+    def test_supervisor_exited_connected_false_avisa_y_sin_verdict_sigue_vivo(self):
+        self._write_orca_state(
+            ok=True,
+            repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"}],
+            terminals=[{"handle": "term_sup_alpha", "worktreePath": str(self.alpha)}],
+        )
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(self._notify_calls(), [])
+
+        self._write_orca_state(
+            ok=True,
+            repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"}],
+            terminals=[
+                {"handle": "term_sup_alpha", "worktreePath": str(self.alpha),
+                 "verdict": "exited", "connected": False},
+                {"handle": "term_otra_muerta", "worktreePath": str(self.alpha),
+                 "verdict": "exited", "connected": False},
+            ],
+        )
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(len(self._notify_calls()), 1)
+        self.assertEqual(len(self._systemd_calls()), 1)
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(len(self._notify_calls()), 1)
+
+    def test_orquestador_caido_a_posible_traspaso_a_caido_da_un_solo_aviso(self):
+        self._write_estado_state({
+            str(self.alpha): {
+                "ok": True,
+                "report": self._estado_report(
+                    "alpha",
+                    orchestrators=[
+                        {"run": "run_a1", "intent": "intent/feat-a/intent.md", "branch": "feat/a",
+                         "progress": "1/2", "status": "sin sesiones y sin cierre", "paused": False, "open": True},
+                    ],
+                    caidos=[{
+                        "run": "run_a1", "msg_id": "msg_1", "created_at": "2026-12-20T14:55:00Z",
+                        "session": "sess1", "profile": "claude",
+                        "worktree": str(self.alpha), "status": "inactive",
+                        "intent": "intent/feat-a/intent.md", "questions": [],
+                    }],
+                ),
+            }
+        })
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(len(self._notify_calls()), 1)
+
+        # Pasa a posible traspaso: no está vivo ni pausado ni cerrado, el episodio sigue activo.
+        self._write_estado_state({
+            str(self.alpha): {
+                "ok": True,
+                "report": self._estado_report(
+                    "alpha",
+                    orchestrators=[
+                        {"run": "run_a1", "intent": "intent/feat-a/intent.md", "branch": "feat/a",
+                         "progress": "1/2", "status": "posible traspaso", "paused": False, "open": True},
+                    ],
+                    caidos=[],
+                ),
+            }
+        })
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(len(self._notify_calls()), 1)
+
+        # Vuelve a caído: mismo episodio, no repite aviso.
+        self._write_estado_state({
+            str(self.alpha): {
+                "ok": True,
+                "report": self._estado_report(
+                    "alpha",
+                    orchestrators=[
+                        {"run": "run_a1", "intent": "intent/feat-a/intent.md", "branch": "feat/a",
+                         "progress": "1/2", "status": "sin sesiones y sin cierre", "paused": False, "open": True},
+                    ],
+                    caidos=[{
+                        "run": "run_a1", "msg_id": "msg_1", "created_at": "2026-12-20T14:55:00Z",
+                        "session": "sess1", "profile": "claude",
+                        "worktree": str(self.alpha), "status": "inactive",
+                        "intent": "intent/feat-a/intent.md", "questions": [],
+                    }],
+                ),
+            }
+        })
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(len(self._notify_calls()), 1)
+        self.assertEqual(len(self._systemd_calls()), 1)
+
+    def test_reinicio_orquestador_posible_traspaso_a_caido_no_duplica(self):
+        self.assertEqual(self._run().returncode, 0)
+        self.boot_id_file.write_text("boot-2\n", encoding="utf-8")
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(len(self._notify_calls()), 1)
+
+        # Tras reinicio pasa por posible traspaso antes de volver a caído: sigue suprimido.
+        self._write_orca_state(
+            ok=True,
+            repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"}],
+            terminals=[{"handle": "term_sup_alpha", "worktreePath": str(self.alpha), "verdict": "live"}],
+        )
+        self._write_estado_state({
+            str(self.alpha): {
+                "ok": True,
+                "report": self._estado_report(
+                    "alpha",
+                    orchestrators=[
+                        {"run": "run_a1", "intent": "intent/feat-a/intent.md", "branch": "feat/a",
+                         "progress": "1/2", "status": "posible traspaso", "paused": False, "open": True},
+                    ],
+                    caidos=[],
+                ),
+            }
+        })
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(len(self._notify_calls()), 1)
+
+        self._write_estado_state({
+            str(self.alpha): {
+                "ok": True,
+                "report": self._estado_report(
+                    "alpha",
+                    orchestrators=[
+                        {"run": "run_a1", "intent": "intent/feat-a/intent.md", "branch": "feat/a",
+                         "progress": "1/2", "status": "sin sesiones y sin cierre", "paused": False, "open": True},
+                    ],
+                    caidos=[{
+                        "run": "run_a1", "msg_id": "msg_1", "created_at": "2026-12-20T14:55:00Z",
+                        "session": "sess1", "profile": "claude",
+                        "worktree": str(self.alpha), "status": "inactive",
+                        "intent": "intent/feat-a/intent.md", "questions": [],
+                    }],
+                ),
+            }
+        })
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(len(self._notify_calls()), 1)
+        self.assertEqual(len(self._systemd_calls()), 1)
+
+    def test_orquestador_caido_a_vivo_a_caido_da_dos_avisos(self):
+        caido_report = self._estado_report(
+            "alpha",
+            orchestrators=[
+                {"run": "run_a1", "intent": "intent/feat-a/intent.md", "branch": "feat/a",
+                 "progress": "1/2", "status": "sin sesiones y sin cierre", "paused": False, "open": True},
+            ],
+            caidos=[{
+                "run": "run_a1", "msg_id": "msg_1", "created_at": "2026-12-20T14:55:00Z",
+                "session": "sess1", "profile": "claude",
+                "worktree": str(self.alpha), "status": "inactive",
+                "intent": "intent/feat-a/intent.md", "questions": [],
+            }],
+        )
+        self._write_estado_state({str(self.alpha): {"ok": True, "report": caido_report}})
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(len(self._notify_calls()), 1)
+
+        self._write_estado_state({
+            str(self.alpha): {
+                "ok": True,
+                "report": self._estado_report("alpha", orchestrators=[
+                    {"run": "run_a1", "intent": "intent/feat-a/intent.md", "branch": "feat/a",
+                     "progress": "1/2", "status": "vivo", "paused": False, "open": True},
+                ]),
+            }
+        })
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+
+        self._write_estado_state({str(self.alpha): {"ok": True, "report": caido_report}})
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(len(self._notify_calls()), 2)
+        self.assertEqual(len(self._systemd_calls()), 2)
+
+    def test_enviar_push_pasa_strict_mcp_config(self):
+        salida = self.base / "push_strict.json"
+        res = self._run("enviar-push", "--id", "p_strict", "--salida", str(salida), "--mensaje", "alpha: caída")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        claude_args = self._claude_calls()[0]
+        self.assertIn("--strict-mcp-config", claude_args)
+
 
 if __name__ == "__main__":
     unittest.main()

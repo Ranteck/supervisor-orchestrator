@@ -1435,3 +1435,73 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(ev["outcome"], "degraded")
         self.assertEqual(ev["guardia_code"], "invalid_guardia")
         self.assertIn("guardia", self.estado().stdout.casefold())
+
+    def test_exited_connected_false_marks_caidos_and_keeps_close_candidates(self):
+        fixtures = self.local_fixtures()
+        ps_path = fixtures / "worktree-ps.json"
+        ps_data = json.loads(ps_path.read_text())
+        for row in ps_data["result"]["worktrees"]:
+            row.update(liveTerminalCount=0, status="inactive")
+        ps_path.write_text(json.dumps(ps_data))
+
+        tl_path = fixtures / "terminal-list.json"
+        tl_path.write_text(json.dumps({
+            "id": "fixture",
+            "ok": True,
+            "result": {
+                "terminals": [
+                    {"handle": "term_new", "worktreePath": "$REPO/export", "verdict": "exited", "connected": False},
+                    {"handle": "term_extra_dead", "worktreePath": "$REPO/export", "verdict": "exited", "connected": False},
+                    {"handle": "term_replacement", "worktreePath": "$REPO/legacy", "verdict": "exited"},
+                    {"handle": "term_closed", "worktreePath": "$REPO/closed", "verdict": "exited", "connected": False},
+                ]
+            },
+        }))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual([row["run"] for row in report["caidos"]], ["run_export", "run_legacy"])
+        sessions = {row["run"]: row for row in report["sessions"]}
+        self.assertFalse(sessions["run_export"]["live"])
+        self.assertFalse(sessions["run_legacy"]["live"])
+        self.assertEqual([q["terminal"] for row in report["caidos"] for q in row["questions"]],
+                         [None, None, None])
+        self.assertIn("orca terminal close --terminal term_closed --tab",
+                      [item["command"] for item in report["close_candidates"]])
+        self.assertIn("orca terminal close --terminal term_closed --tab", self.estado().stdout)
+
+    def test_exited_connected_true_counts_as_live_and_missing_verdict_unchanged(self):
+        fixtures = self.local_fixtures()
+        ps_path = fixtures / "worktree-ps.json"
+        ps_data = json.loads(ps_path.read_text())
+        for row in ps_data["result"]["worktrees"]:
+            if Path(row["path"]).name == "export":
+                row.update(liveTerminalCount=1, status="active")
+            else:
+                row.update(liveTerminalCount=0, status="inactive")
+        ps_path.write_text(json.dumps(ps_data))
+
+        tl_path = fixtures / "terminal-list.json"
+        tl_path.write_text(json.dumps({
+            "id": "fixture",
+            "ok": True,
+            "result": {
+                "terminals": [
+                    {"handle": "term_new", "worktreePath": "$REPO/export", "verdict": "exited", "connected": True},
+                    {"handle": "term_temp_dead", "title": "Supervisar · lectura",
+                     "worktreePath": "$REPO/export", "verdict": "exited", "connected": False},
+                    {"handle": "term_replacement", "worktreePath": "$REPO/legacy"},
+                ]
+            },
+        }))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual(report["caidos"], [])
+        sessions = {row["run"]: row for row in report["sessions"]}
+        self.assertTrue(sessions["run_export"]["live"])
+        self.assertFalse(sessions["run_legacy"]["live"])
+        self.assertEqual(report["questions"][0]["terminal"], "term_new")
+        self.assertIn("posible traspaso", str(report["notices"]))

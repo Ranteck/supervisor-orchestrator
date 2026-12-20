@@ -336,13 +336,36 @@ def _proyectos_supervisados(repos: list[dict]) -> list[dict]:
     return sorted(encontrados, key=lambda item: item["key"])
 
 
+def _terminal_vivo(row: dict) -> bool:
+    # Una pestaña dormida automáticamente tras terminar su turno puede reportar verdict="exited" conservando connected=True.
+    return row.get("verdict") != "exited" or row.get("connected") is True
+
+
 def _supervisor_vivo(sup_terminal: str, live_terminals: dict[str, dict]) -> bool:
     if not sup_terminal:
         return False
     row = live_terminals.get(sup_terminal)
     if row is None:
         return False
-    return row.get("verdict") != "exited"
+    return _terminal_vivo(row)
+
+
+def _runs_sin_recuperar(report: dict, project_name: str, caidos: list[dict]) -> set[str]:
+    paused_slugs = {s for s in (report.get("pausados") or []) if isinstance(s, str)}
+    sin_recuperar = {c["run"] for c in caidos}
+    for row in report.get("orchestrators") or []:
+        if not isinstance(row, dict):
+            continue
+        run_id = row.get("run")
+        intent = row.get("intent") or ""
+        if not isinstance(run_id, str) or not run_id:
+            continue
+        is_paused = bool(row.get("paused")) or estado_mod.is_intent_paused(intent, project_name, paused_slugs)
+        is_closed = row.get("open", True) is False or row.get("status") == "terminado"
+        if is_paused or is_closed or row.get("status") == "vivo":
+            continue
+        sin_recuperar.add(run_id)
+    return sin_recuperar
 
 
 def _extraer_trabajo_abierto(report: dict, project_name: str) -> tuple[list[dict], list[dict]]:
@@ -773,10 +796,10 @@ def _vigilar(args, unit_id: str) -> int:
                         "project_paths": [pkey],
                     }
 
-                caidos_ids = {c["run"] for c in caidos}
-                # Un run suprimido tras reinicio deja de estar suprimido al volver vivo o desaparecer.
+                sin_recuperar = _runs_sin_recuperar(report, pname, caidos)
+                # Un run suprimido tras reinicio sigue suprimido hasta estar vivo, pausado, cerrado o desaparecer.
                 prev_sup_runs = set(proj_suppressed.get("runs", []))
-                remaining_sup_runs = [r for r in prev_sup_runs if r in caidos_ids]
+                remaining_sup_runs = [r for r in prev_sup_runs if r in sin_recuperar]
                 proj_suppressed["runs"] = remaining_sup_runs
                 if not proj_suppressed.get("supervisor") and not remaining_sup_runs:
                     sup_projects.pop(pkey, None)
@@ -794,6 +817,10 @@ def _vigilar(args, unit_id: str) -> int:
                         "projects": [pname],
                         "project_paths": [pkey],
                     }
+
+                # Un episodio de orquestador solo cierra cuando el run está vivo, pausado, cerrado o desaparece.
+                for rid in sin_recuperar:
+                    detected.setdefault(f"orquestador:{pkey}:{rid}", None)
 
             # Retirar episodios ya recuperados (excepto reinicio si sigue dentro del mismo boot con supresión?
             # Una vez visto reinicio, el propio boot_id no vuelve a disparar reinicio; mantenemos su episodio si tiene push pendiente).
@@ -866,6 +893,7 @@ def _enviar_push(args, unit_id: str) -> int:
         "--permission-mode", "auto",
         "--tools", "PushNotification",
         "--allowedTools", "PushNotification",
+        "--strict-mcp-config",
         "--settings", settings,
         "--", prompt,
     ]
