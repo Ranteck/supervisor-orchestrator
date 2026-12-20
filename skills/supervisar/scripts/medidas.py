@@ -1518,6 +1518,8 @@ _EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 _SUFIJO_NIVEL_RE = re.compile(r"(?:-(?:" + "|".join(_EFFORTS) + r"|tiered))+$")
 _MOTIVOS_AGY_QUE_SE_MUESTRAN = (agy_uso.MOTIVO_FORMATO, agy_uso.MOTIVO_ILEGIBLE, agy_uso.MOTIVO_SIN_PEDIDOS)
 NOTA_COSTO_POR_PASO = "el orquestador no se reparte por paso: su costo está en el total del run"
+_HEADER_DECISION_FIELD_RE = re.compile(r"^(Estado|Fecha|Firmó|Revisión)\s*:(.*)$")
+_SIN_VERIFICAR_VACIO = frozenset({"", "ninguno", "ninguna", "nada", "-", "—", "no", "no aplica"})
 
 
 def _lista_de(valor, tipo):
@@ -2419,4 +2421,422 @@ def medir_rango(
         "lineas_telemetria_invalidas": tel_inv,
         "lineas_registro_invalidas": reg_inv,
         "lineas_hallazgos_invalidas": registro["invalidas"],
+    }
+
+
+def parsear_cabecera_decision(texto):
+    """Extrae `(indice_linea, campos)` de la línea `Estado:`, conservando ` · ` dentro de Estado."""
+    for idx, linea in enumerate(texto.splitlines()):
+        if linea.lstrip().startswith("## "):
+            break
+        if "Estado:" not in linea:
+            continue
+        campos = {}
+        clave_actual = None
+        for parte in linea.split(" · "):
+            m = _HEADER_DECISION_FIELD_RE.match(parte.strip())
+            if m:
+                clave_actual = m.group(1)
+                campos[clave_actual] = m.group(2).strip()
+            elif clave_actual is not None:
+                campos[clave_actual] = f"{campos[clave_actual]} · {parte.strip()}".strip()
+        return idx, campos
+    return None, {}
+
+
+def extraer_secciones_md(texto):
+    """Devuelve `(titulo_h1, {titulo_h2_lower: cuerpo})` de un markdown."""
+    titulo = ""
+    for linea in texto.splitlines():
+        if linea.startswith("# "):
+            titulo = linea[2:].strip()
+            break
+    secciones = {}
+    actual = None
+    buf = []
+    for linea in texto.splitlines():
+        if linea.startswith("## "):
+            if actual is not None:
+                secciones[actual] = "\n".join(buf).strip()
+            actual = linea[3:].strip().casefold()
+            buf = []
+        elif actual is not None:
+            buf.append(linea)
+    if actual is not None:
+        secciones[actual] = "\n".join(buf).strip()
+    return titulo, secciones
+
+
+def buscar_feature_dir(root, slug, project_name, *, permitir_archivo=True):
+    """Devuelve `(feature_dir, feature_rel, intent_rel)` o `(None, None, None)`."""
+    activa = Path(root) / "intent" / slug
+    if activa.is_dir():
+        return activa, f"intent/{slug}", f"intent/{slug}/intent.md"
+    if permitir_archivo:
+        archivada = Path(root) / "intent" / "archivo" / slug
+        if archivada.is_dir():
+            return archivada, f"intent/archivo/{slug}", f"intent/{slug}/intent.md"
+    if slug == project_name and (Path(root) / "intent" / "intent.md").is_file():
+        return Path(root) / "intent", "intent", "intent/intent.md"
+    return None, None, None
+
+
+def leer_decisiones_feature(feature_dir, slug):
+    """Lee las decisiones `<n>-*.md` dentro de `<feature_dir>/decisiones/`."""
+    dec_dir = Path(feature_dir) / "decisiones"
+    if not dec_dir.is_dir():
+        return []
+    items = []
+    for path in sorted(dec_dir.iterdir()):
+        if not path.is_file() or path.suffix != ".md":
+            continue
+        m_num = re.match(r"^(\d+)(?:-|\.)", path.name)
+        if not m_num:
+            continue
+        n_str = m_num.group(1)
+        try:
+            texto = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise MedidasError("leer decisión", type(error).__name__, f"no se pudo leer {path}") from error
+        _, campos = parsear_cabecera_decision(texto)
+        titulo_h1, secciones = extraer_secciones_md(texto)
+        sin_ver = None
+        for linea in texto.splitlines():
+            m_sv = re.match(r"^Sin verificar:\s*(.*)$", linea.strip(), re.IGNORECASE)
+            if m_sv:
+                val = m_sv.group(1).strip()
+                if val.casefold() not in _SIN_VERIFICAR_VACIO and not (val.startswith("<") and val.endswith(">")):
+                    sin_ver = val
+                break
+        opciones = []
+        for linea in secciones.get("opciones", "").splitlines():
+            m_opt = re.match(r"^[-*]\s+\*\*(.+?)\*\*(.*)$", linea.strip())
+            if m_opt:
+                extra = m_opt.group(2).strip()
+                opciones.append(m_opt.group(1).rstrip(".: ") + (f" {extra}" if extra else ""))
+        elegida_raw = secciones.get("elegida y por qué", "")
+        elegida_lines = [
+            l.strip() for l in elegida_raw.splitlines()
+            if l.strip() and not l.strip().casefold().startswith("sin verificar:")
+        ]
+        items.append({
+            "n": n_str,
+            "n_int": int(n_str),
+            "path": path,
+            "titulo": titulo_h1 or path.stem,
+            "estado": campos.get("Estado", ""),
+            "firmo": campos.get("Firmó", ""),
+            "sin_verificar": sin_ver,
+            "como_revertir": secciones.get("cómo revertirla", "").strip(),
+            "elegida": " ".join(elegida_lines),
+            "opciones": opciones,
+            "sobre": f"decision:{slug}/{n_str}",
+        })
+    return sorted(items, key=lambda d: (d["n_int"], d["path"].name))
+
+
+def leer_inicio_segundo_plano(niveles_path):
+    """Lee `niveles.jsonl` y devuelve `(primer_segundo_plano_dt, lineas_invalidas, motivo)`."""
+    if niveles_path is None:
+        return None, 0, "sin archivo de niveles"
+    path = Path(niveles_path)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None, 0, "sin cambios a segundo-plano"
+    except (OSError, UnicodeDecodeError) as error:
+        return None, 0, f"no se pudo leer niveles.jsonl ({type(error).__name__})"
+    primer_dt = None
+    invalidas = 0
+    for linea in raw.splitlines():
+        if not linea.strip():
+            continue
+        try:
+            dato = json.loads(linea)
+        except ValueError:
+            invalidas += 1
+            continue
+        if not isinstance(dato, dict) or dato.get("nuevo") not in ("foco", "segundo-plano"):
+            invalidas += 1
+            continue
+        dt, _ = parsear_fecha(dato.get("fecha"))
+        if dt is None:
+            invalidas += 1
+            continue
+        if dato.get("nuevo") == "segundo-plano" and (primer_dt is None or dt < primer_dt):
+            primer_dt = dt
+    if primer_dt is None:
+        return None, invalidas, "el proyecto nunca pasó a segundo-plano"
+    return primer_dt, invalidas, None
+
+
+def leer_rutas_firmadas(firmas_path):
+    """Lee `firmas.jsonl` y devuelve `(set_rutas, lineas_invalidas, motivo)`."""
+    if firmas_path is None:
+        return set(), 0, None
+    path = Path(firmas_path)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set(), 0, None
+    except (OSError, UnicodeDecodeError) as error:
+        return set(), 0, f"no se pudo leer firmas.jsonl ({type(error).__name__})"
+    rutas = set()
+    invalidas = 0
+    for linea in raw.splitlines():
+        if not linea.strip():
+            continue
+        try:
+            dato = json.loads(linea)
+        except ValueError:
+            invalidas += 1
+            continue
+        if not isinstance(dato, dict):
+            invalidas += 1
+            continue
+        if dato.get("tipo") == "firma" and isinstance(dato.get("ruta"), str) and dato["ruta"]:
+            rutas.add(dato["ruta"])
+    return rutas, invalidas, None
+
+
+def medir_piloto(
+    proyectos,
+    *,
+    mensajes_globales,
+    workers_por_run=None,
+    ahora=None,
+):
+    """Calcula las tres medidas del piloto (REQ-11) por feature delegada cerrada (una vez por intent)."""
+    ahora_dt = _normalizar_ahora(ahora)
+    w_por_run = workers_por_run or {}
+    features = []
+    proyectos_res = []
+    lineas_niveles_inv = 0
+    lineas_firmas_inv = 0
+    lineas_registro_inv = 0
+    inicios_validos = []
+
+    for proy in proyectos:
+        sup_dir = Path(proy["common"]) / "supervisar"
+        piloto_inicio, niv_inv, niv_motivo = leer_inicio_segundo_plano(sup_dir / "niveles.jsonl")
+        lineas_niveles_inv += niv_inv
+        rutas_firmadas, fir_inv, fir_motivo = leer_rutas_firmadas(sup_dir / "firmas.jsonl")
+        lineas_firmas_inv += fir_inv
+        reg_canales, reg_inv = leer_registro_respuestas(sup_dir / "respuestas.jsonl")
+        lineas_registro_inv += reg_inv
+
+        sup_run = proy.get("supervisor_run")
+        if piloto_inicio is not None:
+            inicios_validos.append(piloto_inicio)
+
+        if piloto_inicio is None or not sup_run or fir_motivo:
+            proyectos_res.append({
+                "nombre": proy["nombre"],
+                "root": str(proy["root"]),
+                "piloto_inicio": piloto_inicio,
+                "cierres": 0,
+                "motivo": niv_motivo or proy.get("run_motivo") or fir_motivo,
+            })
+            continue
+
+        sup_messages = [m for m in mensajes_globales if m.get("to_handle") == f"run:{sup_run}"]
+        runs_info = identificar_runs(sup_messages)
+        orq_handles = {
+            a[0].get("from_handle")
+            for altas in runs_info["altas_por_run"].values()
+            for a in altas
+            if a[0].get("from_handle")
+        }
+
+        cierres_por_intent = {}
+        for msg in sorted(sup_messages, key=_orden_mensaje):
+            subj = str(msg.get("subject") or "")
+            if not subj.startswith("cierre: "):
+                continue
+            intent_rel = subj.removeprefix("cierre: ").strip()
+            body = str(msg.get("body") or "").strip()
+            if not body.startswith("resultado: terminado · "):
+                continue
+            if intent_rel not in rutas_firmadas:
+                continue
+            cierre_dt, _ = parsear_fecha(msg.get("created_at"))
+            if cierre_dt is None or cierre_dt < piloto_inicio:
+                continue
+            prev_dt = cierres_por_intent.get(intent_rel)
+            if prev_dt is None or cierre_dt > prev_dt:
+                cierres_por_intent[intent_rel] = cierre_dt
+
+        cierres_proy = 0
+        for intent_rel in sorted(cierres_por_intent):
+            cierre_dt = cierres_por_intent[intent_rel]
+            slug = (
+                proy["nombre"]
+                if intent_rel == "intent/intent.md"
+                else str(PurePosixPath(intent_rel).parent.relative_to("intent"))
+            )
+            run_ids = [
+                rid for rid, altas in runs_info["altas_por_run"].items()
+                if any(a[2] == intent_rel for a in altas)
+            ]
+
+            msgs_vistos = {}
+            preguntas_ids = set()
+            for rid in run_ids:
+                alta_handles = {a[0].get("from_handle") for a in runs_info["altas_por_run"][rid] if a[0].get("from_handle")}
+                r_msgs, r_qids = _mensajes_de_run(
+                    rid, mensajes_globales, runs_info["senders"], alta_handles, w_por_run.get(rid)
+                )
+                for m in r_msgs:
+                    if m.get("id"):
+                        msgs_vistos[m["id"]] = m
+                preguntas_ids |= r_qids
+
+            fuera_de_tanda = 0
+            en_tanda = 0
+            frenos_esperas = []
+            frenos_ilegibles = 0
+            if preguntas_ids:
+                preg_res = analizar_preguntas(
+                    list(msgs_vistos.values()),
+                    ahora=ahora_dt,
+                    cierre=cierre_dt,
+                    registro_canales=reg_canales,
+                    lineas_registro_invalidas=reg_inv,
+                    preguntas_ids=preguntas_ids,
+                    orchestrator_handles=orq_handles,
+                )
+                for q in preg_res["preguntas"]:
+                    raw_m = msgs_vistos.get(q["id"])
+                    if q["asunto"].startswith("freno:"):
+                        if q["espera_s"] is not None:
+                            frenos_esperas.append(q["espera_s"])
+                        else:
+                            frenos_ilegibles += 1
+                    elif raw_m is not None and estado.question_batch(raw_m.get("body") or "") is not None:
+                        en_tanda += 1
+                    else:
+                        fuera_de_tanda += 1
+
+            f_dir, _, _ = buscar_feature_dir(proy["root"], slug, proy["nombre"], permitir_archivo=True)
+            if f_dir is None:
+                dec_orq = None
+                dec_rev = None
+                dec_motivo = "carpeta del intent no encontrada"
+            else:
+                decs = leer_decisiones_feature(f_dir, slug)
+                orq_decs = [d for d in decs if d["firmo"] == "orquestador"]
+                dec_orq = len(orq_decs)
+                dec_rev = sum(1 for d in orq_decs if d["estado"].casefold().startswith("revertida por denis"))
+                dec_motivo = None
+
+            cierres_proy += 1
+            features.append({
+                "proyecto": proy["nombre"],
+                "slug": slug,
+                "intent": intent_rel,
+                "cierre_at": cierre_dt,
+                "runs": run_ids,
+                "en_tanda": en_tanda,
+                "fuera_de_tanda": fuera_de_tanda,
+                "frenos_cantidad": len(frenos_esperas) + frenos_ilegibles,
+                "frenos_espera_mayor_s": max(frenos_esperas) if frenos_esperas else None,
+                "frenos_ilegibles": frenos_ilegibles,
+                "decisiones_orquestador": dec_orq,
+                "decisiones_revertidas": dec_rev,
+                "decisiones_sin_datos_motivo": dec_motivo,
+            })
+
+        proyectos_res.append({
+            "nombre": proy["nombre"],
+            "root": str(proy["root"]),
+            "piloto_inicio": piloto_inicio,
+            "cierres": cierres_proy,
+            "motivo": None,
+        })
+
+    piloto_inicio_global = min(inicios_validos) if inicios_validos else None
+    dias = (ahora_dt - piloto_inicio_global).total_seconds() / 86400.0 if piloto_inicio_global is not None else None
+    cierres_total = len(features)
+    cumple_umbral = bool(piloto_inicio_global is not None and (dias >= 14.0 or cierres_total >= 5))
+
+    sin_inicio_motivo = "ningún proyecto entró en segundo-plano" if piloto_inicio_global is None else "sin features delegadas cerradas"
+    if cierres_total == 0:
+        pft = {
+            "total": None,
+            "promedio": None,
+            "maximo": None,
+            "cumple_meta": None,
+            "sin_datos_motivo": sin_inicio_motivo,
+        }
+        dr = {
+            "revertidas": None,
+            "total_orquestador": None,
+            "proporcion": None,
+            "cumple_meta": None,
+            "parcial": False,
+            "sin_datos_motivo": sin_inicio_motivo,
+        }
+    else:
+        total_pft = sum(f["fuera_de_tanda"] for f in features)
+        max_pft = max(f["fuera_de_tanda"] for f in features)
+        pft = {
+            "total": total_pft,
+            "promedio": total_pft / cierres_total,
+            "maximo": max_pft,
+            "cumple_meta": max_pft <= 3,
+            "sin_datos_motivo": None,
+        }
+        con_dec = [f for f in features if f["decisiones_sin_datos_motivo"] is None]
+        parcial_dec = len(con_dec) < cierres_total
+        total_orq = sum(f["decisiones_orquestador"] for f in con_dec)
+        total_rev = sum(f["decisiones_revertidas"] for f in con_dec)
+        if total_orq == 0:
+            dr = {
+                "revertidas": None,
+                "total_orquestador": 0,
+                "proporcion": None,
+                "cumple_meta": None,
+                "parcial": parcial_dec,
+                "sin_datos_motivo": "sin decisiones firmadas por orquestador",
+            }
+        else:
+            dr = {
+                "revertidas": total_rev,
+                "total_orquestador": total_orq,
+                "proporcion": total_rev / total_orq,
+                "cumple_meta": (total_rev * 5) < total_orq,
+                "parcial": parcial_dec,
+                "sin_datos_motivo": None,
+            }
+
+    todas_esperas_freno = [f["frenos_espera_mayor_s"] for f in features if f["frenos_espera_mayor_s"] is not None]
+    hay_frenos_ilegibles = any(f["frenos_ilegibles"] for f in features)
+    if todas_esperas_freno:
+        espera_mayor_freno_s = max(todas_esperas_freno)
+        espera_mayor_freno_motivo = "parcial: hay frenos con fecha ilegible" if hay_frenos_ilegibles else None
+    elif hay_frenos_ilegibles:
+        espera_mayor_freno_s = None
+        espera_mayor_freno_motivo = "fecha ilegible"
+    elif cierres_total == 0:
+        espera_mayor_freno_s = None
+        espera_mayor_freno_motivo = sin_inicio_motivo
+    else:
+        espera_mayor_freno_s = None
+        espera_mayor_freno_motivo = "sin preguntas de freno"
+
+    return {
+        "piloto_inicio": piloto_inicio_global,
+        "ahora": ahora_dt,
+        "dias": dias,
+        "cierres": cierres_total,
+        "cumple_umbral": cumple_umbral,
+        "proyectos": proyectos_res,
+        "features": features,
+        "preguntas_fuera_tanda": pft,
+        "decisiones_revertidas": dr,
+        "espera_mayor_freno_s": espera_mayor_freno_s,
+        "espera_mayor_freno_motivo": espera_mayor_freno_motivo,
+        "lineas_niveles_invalidas": lineas_niveles_inv,
+        "lineas_firmas_invalidas": lineas_firmas_inv,
+        "lineas_registro_invalidas": lineas_registro_inv,
     }
