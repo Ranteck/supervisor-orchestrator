@@ -397,3 +397,151 @@ def test_distinct_local_push_remote_is_readonly(fixture):
     launch(case, f'touch {marker}; /run/supervisar/reales/git -c core.hooksPath=/dev/null push origin feat/fixture:main')
     assert marker.exists()
     assert case.git(remote, 'rev-parse', 'main').stdout == initial
+
+
+def test_systemd_socket_and_service_units():
+    assets = SCRIPTS.parent / 'assets'
+    socket_unit = (assets / 'supervisar-freno.socket').read_text(encoding='utf-8')
+    service_unit = (assets / 'supervisar-freno@.service').read_text(encoding='utf-8')
+    assert 'ListenStream=%t/supervisar-freno.sock' in socket_unit
+    assert 'SocketMode=0600' in socket_unit
+    assert 'Accept=yes' in socket_unit
+    assert 'StandardInput=socket' in service_unit
+    assert 'StandardOutput=socket' in service_unit
+    assert '<RUTA_FRENO> servir' in service_unit
+    assert 'Environment=PATH=' in service_unit
+
+
+def test_distinct_local_push_remote_cannot_be_written_directly(fixture):
+    case = fixture
+    remote = case.root / 'push-remote-direct.git'
+    case.git(case.root, 'init', '--bare', '-q', '-b', 'main', str(remote))
+    case.git(case.repo, 'remote', 'set-url', '--push', 'origin', remote.as_uri())
+    case.git(case.repo, 'push', 'origin', 'main')
+    initial = case.git(remote, 'rev-parse', 'main').stdout.strip()
+    head = case.commit(case.wt, 'skills/fixture.md', 'protected')
+    result = launch(case, f'! echo {head} > {remote / "refs/heads/main"}')
+    assert result.returncode == 0, result.stderr
+    assert case.git(remote, 'rev-parse', 'main').stdout.strip() == initial
+
+
+def test_default_github_and_git_credentials_masked_without_inventory(fixture):
+    case = fixture
+    xdg = case.home / 'custom-xdg'
+    files = [
+        case.home / '.config/gh/hosts.yml',
+        case.home / '.git-credentials',
+        case.home / '.config/git/credentials',
+        xdg / 'gh/hosts.yml',
+        xdg / 'git/credentials',
+    ]
+    for path in files:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('fixture-token\n')
+    case.env['XDG_CONFIG_HOME'] = str(xdg)
+    checks = ' && '.join(f'! test -s {path}' for path in files)
+    result = launch(case, checks)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize('main_branch,feature_branch', [
+    ('team/main', 'team/feat'),
+    ('team/sub/main', 'team/feat'),
+])
+def test_branch_sharing_prefix_with_main_is_refused(fixture, main_branch, feature_branch):
+    case = fixture
+    case.freno(case.wt, 'desinstalar')
+    case.git(case.repo, 'checkout', '-q', '-B', main_branch)
+    case.git(case.repo, 'config', 'supervisar.principal', main_branch)
+    case.git(case.wt, 'branch', '-m', feature_branch)
+    case.freno(case.wt, 'instalar')
+    marker = case.root / 'shared-prefix-marker'
+    result = launch(case, f'touch {marker}')
+    assert result.returncode == 4
+    assert not marker.exists()
+
+
+def test_servir_without_install_returns_denied(fixture):
+    case = fixture
+    case.freno(case.wt, 'desinstalar')
+    request = json.dumps({'repo': str(case.repo), 'verbo': 'integrar', 'valor': 'feat/fixture'}) + '\n'
+    response = case.freno(case.wt, 'servir', input=request, ok=False)
+    assert response.returncode == 4
+
+
+def test_commit_inside_with_packed_refs_succeeds(fixture):
+    case = fixture
+    case.freno(case.wt, 'desinstalar')
+    case.git(case.repo, 'pack-refs', '--all')
+    case.freno(case.wt, 'instalar')
+    result = launch(case, 'echo packed > packed.txt && git add packed.txt && git commit -qm packed')
+    assert result.returncode == 0, result.stderr
+    assert case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip() == 'packed'
+
+
+def test_push_insteadof_local_remote_is_readonly(fixture):
+    case = fixture
+    remote = case.root / 'insteadof-remote.git'
+    case.git(case.root, 'init', '--bare', '-q', '-b', 'main', str(remote))
+    case.git(case.repo, 'remote', 'add', 'mirror', 'https://example.invalid/repo.git')
+    case.git(case.repo, 'config', f'url.{remote.as_uri()}.pushInsteadOf', 'https://example.invalid/repo.git')
+    head = case.commit(case.wt, 'ordinary', 'change')
+    result = launch(case, f'! echo {head} > {remote / "refs/heads/main"}')
+    assert result.returncode == 0, result.stderr
+    assert case.git(remote, 'rev-parse', 'main', ok=False).returncode != 0
+
+
+def test_unprotectable_local_remote_is_refused(fixture):
+    case = fixture
+    # Missing local remote directory
+    missing = case.root / 'missing-remote.git'
+    case.git(case.repo, 'remote', 'add', 'missing', missing.as_uri())
+    marker = case.root / 'unprotectable-marker'
+    assert launch(case, f'touch {marker}').returncode == 4
+    assert not marker.exists()
+    case.git(case.repo, 'remote', 'remove', 'missing')
+
+    # Symlink local remote
+    target = case.root / 'real-remote.git'
+    case.git(case.root, 'init', '--bare', '-q', '-b', 'main', str(target))
+    link = case.root / 'link-remote.git'
+    link.symlink_to(target)
+    case.git(case.repo, 'remote', 'add', 'linked', link.as_uri())
+    assert launch(case, f'touch {marker}').returncode == 4
+    assert not marker.exists()
+    case.git(case.repo, 'remote', 'remove', 'linked')
+
+    # Local remote inside common/objects (which is re-bound writable)
+    nested = case.repo / '.git/objects/remote.git'
+    case.git(case.root, 'init', '--bare', '-q', '-b', 'main', str(nested))
+    case.git(case.repo, 'remote', 'add', 'nested', nested.as_uri())
+    assert launch(case, f'touch {marker}').returncode == 4
+    assert not marker.exists()
+
+
+def test_existing_objects_packs_and_info_are_readonly_while_new_objects_succeed(fixture):
+    case = fixture
+    case.git(case.repo, 'repack', '-a', '-d', '-q')
+    loose_oid = case.commit(case.wt, 'loose.txt', 'loose content')
+    objs = case.repo / '.git/objects'
+    pack_file = next((objs / 'pack').glob('pack-*.pack'))
+    loose_file = objs / loose_oid[:2] / loose_oid[2:]
+    # Wait: commit OID is in objects/ too
+    assert loose_file.is_file()
+    alternates = objs / 'info/alternates'
+    before_pack = pack_file.read_bytes()
+    before_loose = loose_file.read_bytes()
+    result = launch(
+        case,
+        f'! echo forged >> {pack_file} && '
+        f'! rm -f {pack_file} && '
+        f'! echo forged > {loose_file} && '
+        f'! rm -f {loose_file} && '
+        f'! echo /tmp > {alternates} && '
+        'echo added > added.txt && git add added.txt && git commit -qm added',
+    )
+    assert result.returncode == 0, result.stderr
+    assert pack_file.read_bytes() == before_pack
+    assert loose_file.read_bytes() == before_loose
+    assert not alternates.exists()
+    assert case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip() == 'added'

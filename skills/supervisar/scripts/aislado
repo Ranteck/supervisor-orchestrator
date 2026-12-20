@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from urllib.parse import unquote, urlparse
 
@@ -117,6 +118,66 @@ def check_hooks(state):
     return hooks, original.parent
 
 
+def _apply_insteadof(url, rewrites):
+    best = ''
+    target = ''
+    for base, prefix in rewrites:
+        if url.startswith(prefix) and len(prefix) > len(best):
+            best = prefix
+            target = base
+    return (target + url[len(best):]) if best else url
+
+
+def _local_remotes(worktree, worktrees, writable_dirs):
+    remotes = git('remote').stdout.decode().splitlines()
+    urls = []
+    for remote in remotes:
+        for flag in ((), ('--push',)):
+            urls.extend(git('remote', 'get-url', '--all', *flag, remote).stdout.decode().splitlines())
+    push_rewrites = []
+    for pattern in (r'^url\..*\.insteadOf$', r'^url\..*\.pushInsteadOf$'):
+        out = git('config', '--get-regexp', pattern, allow=(0, 1)).stdout.decode().splitlines()
+        for line in out:
+            key, _, prefix = line.partition(' ')
+            base = key.split('.', 1)[1].rsplit('.', 1)[0]
+            if prefix:
+                push_rewrites.append((base, prefix))
+    literal_targets = []
+    default_push = git('config', '--get-all', 'remote.pushDefault', allow=(0, 1)).stdout.decode().splitlines()
+    literal_targets.extend(v for v in default_push if v not in remotes)
+    for line in git('config', '--get-regexp', r'^branch\..*\.pushRemote$', allow=(0, 1)).stdout.decode().splitlines():
+        _, _, val = line.partition(' ')
+        if val and val not in remotes:
+            literal_targets.append(val)
+    for target in literal_targets:
+        urls.append(_apply_insteadof(target, push_rewrites))
+    protected = []
+    for url in urls:
+        parsed = urlparse(url)
+        if parsed.scheme == 'file':
+            if parsed.netloc not in ('', 'localhost'):
+                raise Denied('Remoto local no protegible', 'unprotectable_remote')
+            candidates = [Path(unquote(parsed.path))]
+        elif not parsed.scheme and ':' not in url:
+            if Path(url).is_absolute():
+                candidates = [Path(url)]
+            else:
+                candidates = [p for p in (worktree / url, worktrees[0] / url) if p.exists()]
+                if not candidates:
+                    raise Denied('Remoto local no protegible', 'unprotectable_remote')
+        else:
+            continue
+        for candidate in candidates:
+            norm = Path(os.path.normpath(candidate))
+            if (not norm.is_absolute() or not norm.exists() or not norm.is_dir()
+                    or norm.is_symlink() or norm.resolve() != norm):
+                raise Denied('Remoto local no protegible', 'unprotectable_remote')
+            if any(norm == w or norm.is_relative_to(w) or w.is_relative_to(norm) for w in writable_dirs):
+                raise Denied('Remoto local no protegible', 'unprotectable_remote')
+            protected.append(norm)
+    return protected
+
+
 def run(args):
     name = args.command[0]
     if name not in EXECUTORS:
@@ -148,7 +209,7 @@ def run(args):
     xdg_config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config')
     gh_config = Path(os.environ.get('GH_CONFIG_DIR') or xdg_config / 'gh')
     for path in (gh_config, xdg_config / 'git/credentials',
-                 home / '.config/gh', home / '.git-credentials'):
+                 home / '.config/gh', home / '.config/git/credentials', home / '.git-credentials'):
         if not path.is_absolute():
             raise Denied('Ruta de credenciales inválida', 'invalid_inventory')
         if path.exists():
@@ -197,15 +258,13 @@ def run(args):
     for path in writable:
         if path.exists():
             command += ['--bind', str(path.resolve()), str(path.resolve())]
+    objects_dir = common / 'objects'
+    info_dir = objects_dir / 'info'
+    info_dir.mkdir(parents=True, exist_ok=True)
     # Re-bind entire directories after all writable mounts, including local test remotes.
+    later_writable = (objects_dir, common / 'logs', git_dir, refs)
     protected = [worktrees[0], common, hooks, control_dir, registry, home / '.config/supervisar']
-    for remote in git('remote').stdout.decode().splitlines():
-        for url in git('remote', 'get-url', '--all', remote).stdout.decode().splitlines():
-            parsed = urlparse(url)
-            if parsed.scheme == 'file' and parsed.netloc in ('', 'localhost'):
-                protected.append(Path(unquote(parsed.path)))
-            elif not parsed.scheme and ':' not in url:
-                protected.append((worktree / url).resolve())
+    protected.extend(_local_remotes(worktree, worktrees, [worktree, *extra, *later_writable]))
 
     for profile in ('.claude', '.claude-personal', '.codex', '.gemini', '.config/antigravity', '.claude-mem'):
         folder = home / profile
@@ -214,9 +273,19 @@ def run(args):
     for path in protected:
         if path.exists():
             command += ['--ro-bind', str(path.resolve()), str(path.resolve())]
-    for path in (common / 'objects', common / 'logs', git_dir, refs):
+    for path in later_writable:
         if path.is_dir():
             command += ['--bind', str(path), str(path)]
+    command += ['--ro-bind', str(info_dir), str(info_dir)]
+    object_ro_args = []
+    for root_dir, dirnames, filenames in os.walk(objects_dir):
+        root_path = Path(root_dir)
+        if root_path == objects_dir and 'info' in dirnames:
+            dirnames.remove('info')
+        for filename in filenames:
+            entry = root_path / filename
+            if entry.is_file() and not entry.is_symlink():
+                object_ro_args.extend(['--ro-bind', str(entry), str(entry)])
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid())))
     socket = runtime / 'supervisar-freno.sock'
     fnm = Path(os.environ.get('FNM_MULTISHELL_PATH', '/'))
@@ -239,7 +308,16 @@ def run(args):
             command += ['--ro-bind', str(helper.resolve()), '/run/supervisar/git-core/' + helper.name]
     command += ['--setenv', 'GIT_EXEC_PATH', '/run/supervisar/git-core']
     descriptors = []
+    open_files = []
     try:
+        if object_ro_args:
+            args_file = tempfile.TemporaryFile()
+            open_files.append(args_file)
+            args_file.write(b'\0'.join(arg.encode() for arg in object_ro_args) + b'\0')
+            args_file.flush()
+            args_file.seek(0)
+            descriptors.append(args_file.fileno())
+            command += ['--args', str(args_file.fileno())]
         for path, owners in secrets.items():
             if name not in owners and path.exists():
                 if path.is_dir():
@@ -251,6 +329,9 @@ def run(args):
         command += ['--', binary, *executor[1:], *args.command[1:]]
         return subprocess.run(command, pass_fds=descriptors).returncode
     finally:
+        for handle in open_files:
+            descriptors.remove(handle.fileno())
+            handle.close()
         for fd in descriptors:
             os.close(fd)
 

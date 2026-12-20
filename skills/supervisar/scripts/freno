@@ -547,7 +547,7 @@ def install_hooks(directory, remove):
                     raise Denied("core.hooksPath cambió")
                 git("config", "--local", "core.hooksPath", saved["anterior"])
             if git_result("config", "--local", "--get", "gc.packRefs").stdout.strip() == b"false":
-                restore_pack_refs(saved["gc_packrefs"])
+                restore_pack_refs(saved.get("gc_packrefs"))
             for name in HOOKS:
                 (hooks / name).unlink()
             manifest.unlink()
@@ -1158,7 +1158,10 @@ def service_request(request):
         raise Denied("El pedido debe identificar la carpeta principal")
     os.chdir(main)
     directory = control.carpeta_control(control.carpeta(main).parent)
-    manifest = json.loads((directory / "freno-hooks.json").read_text())
+    manifest_file = directory / "freno-hooks.json"
+    if not manifest_file.is_file():
+        raise Denied("Freno no instalado")
+    manifest = json.loads(manifest_file.read_text())
     hooks = Path(git("rev-parse", "--path-format=absolute", "--git-path", "hooks")).resolve()
     if hooks != Path(manifest["directorio"]) or set(manifest["hooks"]) != set(HOOKS):
         raise Denied("Freno no instalado")
