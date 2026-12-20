@@ -1,0 +1,1053 @@
+#!/usr/bin/env python3
+"""Guardia de caídas fuera de Orca (REQ-10).
+
+Archivos de estado bajo `~/.local/state/supervisar-control/` (o `--estado-dir` /
+`SUPERVISAR_CONTROL_DIR`):
+- `guardia.lock`: lock exclusivo (`fcntl.flock`) que serializa pasadas concurrentes.
+- `guardia.json`: JSON (UTF-8, escritura atómica con `os.replace`), contrato `version: 1`:
+  - `boot_id` (str): último `boot_id` de `/proc/sys/kernel/random/boot_id`.
+  - `updated_at` (str ISO-8601 UTC): marca de la última pasada completada.
+  - `orca_failures` (int): fallos consecutivos al consultar Orca.
+  - `estado_failures` (dict[str, int]): fallos consecutivos de `estado --json` por ruta de repo.
+  - `reboot_suppressed` (dict): elementos cubiertos por el último `reinicio` hasta que recuperen
+    (`{"orca": bool, "projects": {<repo>: {"supervisor": bool, "runs": [run_id, ...]}}}`).
+  - `inventario` (dict): último inventario válido `{"proyectos": {<repo>: {"name": str,
+    "common_dir": str, "supervisor_terminal": str, "open_runs": [{"run": str, "intent": str}]}}}`.
+  - `episodios` (dict[str, dict]): episodios activos keyed por identidad de episodio; cada uno guarda
+    `kind`, `projects`, `message`, `opened_at` y `push` (`status` en `pending|sent|retry_needed|undelivered`,
+    `attempts` 1..2, `push_id`, `spawned_at`, `reason`).
+  - `avisos_sin_entregar` (list[dict]): avisos cuyo push falló tras el reintento (`id`, `episode`,
+    `kind`, `projects`, `message`, `created_at`, `failed_at`, `reason`). Lo lee `estado` directamente.
+- `guardia-envios/<push_id>.json`: resultado atómico escrito por `guardia enviar-push`
+  (`{"id": str, "sent": bool, "reason": str, "finished_at": str}`).
+
+Contrato del CLI:
+- `guardia [vigilar] [--estado-dir DIR] [--ahora TS] [--boot-id-file PATH] [--estado-bin PATH] [--json]`:
+  ejecuta una pasada completa (< 60 s). Código 0 si completa (`outcome` `success` o `degraded`),
+  1 ante error (por ejemplo, `guardia.json` corrupto: nunca se pisa ni repite avisos).
+- `guardia enviar-push --id ID --salida PATH --mensaje TXT [--workdir DIR] [--hook-sleep S]`:
+  lanza sesión temporal de `claude` en una PTY con `--tools PushNotification` y hook `SessionStart`
+  de `sleep 65`, y guarda el resultado. Código 0 si `Mobile push requested`, 4 si no se pidió, 1 error.
+- `guardia limpiar [--id ID] [--estado-dir DIR]`:
+  limpia `avisos_sin_entregar` (todos o uno por `--id`). Código 0 ok, 4 si `--id` no existe, 1 error.
+
+Todas las operaciones imprimen resultado por stdout y un único evento JSON por stderr.
+"""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import fcntl
+import json
+import logging
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+import time
+import uuid
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import control  # noqa: E402
+
+estado_mod = control._cargar_estado()
+
+CONTRACT_VERSION = 1
+MAX_BYTES_GUARDIA = 4 * 1024 * 1024
+MAX_BYTES_BOOT_ID = 128
+MAX_BYTES_TERMINAL = 256
+MAX_BYTES_RUN = 256
+MAX_AVISOS_SIN_ENTREGAR = 50
+ORCA_TIMEOUT_S = 12
+ESTADO_TIMEOUT_S = 25
+PUSH_RESULT_TIMEOUT_S = 150
+DEFAULT_HOOK_SLEEP_S = 65
+PTY_TIMEOUT_S = 120
+_TERMINAL_RE = re.compile(r"term_[A-Za-z0-9_-]+")
+_RUN_RE = re.compile(r"run_[\w-]+")
+_ANSI_CSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
+_ANSI_OSC_RE = re.compile(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_OPEN_STATUSES = frozenset({"vivo", "posible traspaso", "sin sesiones y sin cierre"})
+LOGGER = logging.getLogger("supervisar.guardia")
+
+
+class GuardiaError(Exception):
+    """Error controlado con operación, código y salida para el evento JSON."""
+
+    def __init__(self, operation, code, message, *, exit_code=1, level=logging.ERROR, outcome="error", **extra):
+        super().__init__(message)
+        self.operation = operation
+        self.code = code
+        self.exit_code = exit_code
+        self.level = level
+        self.outcome = outcome
+        self.extra = extra
+
+
+class _GuardiaParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise GuardiaError("validar argumentos", "invalid_args", message)
+
+
+def _log(level, unit_id, operation, outcome, code, **extra):
+    payload = {
+        "event": "guardia",
+        "pid": os.getpid(),
+        "level": logging.getLevelName(level),
+        "unit_id": unit_id,
+        "operation": operation,
+        "outcome": outcome,
+        "code": code,
+        **extra,
+    }
+    LOGGER.log(level, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+
+def _ahora_dt(raw_ahora: str | None = None) -> datetime:
+    valor = raw_ahora if raw_ahora is not None else os.environ.get("SUPERVISAR_AHORA")
+    if not valor:
+        return datetime.now(timezone.utc)
+    texto = valor.strip()
+    try:
+        epoch = float(texto)
+        return datetime.fromtimestamp(epoch, tz=timezone.utc)
+    except ValueError:
+        pass
+    iso = texto[:-1] + "+00:00" if texto.endswith("Z") else texto
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError as error:
+        raise GuardiaError("validar reloj", "invalid_ahora", "formato de fecha inválido en --ahora") from error
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _iso_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _control_dir(raw_dir: str | None = None) -> Path:
+    valor = raw_dir or os.environ.get("SUPERVISAR_CONTROL_DIR")
+    if valor:
+        return Path(valor).expanduser()
+    return Path.home() / ".local" / "state" / "supervisar-control"
+
+
+def _escribir_atomico(objetivo: Path, contenido: bytes) -> None:
+    objetivo.parent.mkdir(parents=True, exist_ok=True)
+    tmp = NamedTemporaryFile(mode="wb", dir=objetivo.parent, prefix=f".{objetivo.name}.", delete=False)
+    ruta_tmp = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(contenido)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(ruta_tmp, objetivo)
+    finally:
+        ruta_tmp.unlink(missing_ok=True)
+
+
+def _con_lock(control_dir: Path, accion):
+    control_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(control_dir / "guardia.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return accion()
+
+
+def _leer_boot_id(raw_path: str | None = None) -> str:
+    ruta = Path(raw_path or os.environ.get("SUPERVISAR_BOOT_ID_FILE") or "/proc/sys/kernel/random/boot_id")
+    crudo, err = control._leer_archivo_regular(ruta, MAX_BYTES_BOOT_ID)
+    if err is not None:
+        raise GuardiaError("leer boot_id", err, "no se pudo leer el boot_id del sistema")
+    try:
+        valor = crudo.decode("utf-8").strip()
+    except UnicodeDecodeError as error:
+        raise GuardiaError("leer boot_id", "invalid_boot_id", "boot_id no es UTF-8 válido") from error
+    if not valor:
+        raise GuardiaError("leer boot_id", "invalid_boot_id", "boot_id está vacío")
+    return valor
+
+
+def _estado_inicial(boot_id: str, now_iso: str) -> dict:
+    return {
+        "version": CONTRACT_VERSION,
+        "boot_id": boot_id,
+        "updated_at": now_iso,
+        "orca_failures": 0,
+        "estado_failures": {},
+        "reboot_suppressed": {"orca": False, "projects": {}},
+        "inventario": {"proyectos": {}},
+        "episodios": {},
+        "avisos_sin_entregar": [],
+    }
+
+
+def _validar_estado(data: object) -> dict:
+    if not isinstance(data, dict) or data.get("version") != CONTRACT_VERSION:
+        raise GuardiaError("leer guardia.json", "invalid_guardia_state", "formato o versión inválida en guardia.json")
+    if not isinstance(data.get("boot_id"), str) or not data["boot_id"]:
+        raise GuardiaError("leer guardia.json", "invalid_guardia_state", "falta boot_id en guardia.json")
+    if not isinstance(data.get("orca_failures"), int) or isinstance(data.get("orca_failures"), bool):
+        raise GuardiaError("leer guardia.json", "invalid_guardia_state", "orca_failures inválido en guardia.json")
+    if not isinstance(data.get("estado_failures"), dict):
+        raise GuardiaError("leer guardia.json", "invalid_guardia_state", "estado_failures inválido en guardia.json")
+    inv = data.get("inventario")
+    if not isinstance(inv, dict) or not isinstance(inv.get("proyectos"), dict):
+        raise GuardiaError("leer guardia.json", "invalid_guardia_state", "inventario inválido en guardia.json")
+    if not isinstance(data.get("episodios"), dict):
+        raise GuardiaError("leer guardia.json", "invalid_guardia_state", "episodios inválidos en guardia.json")
+    if not isinstance(data.get("avisos_sin_entregar"), list):
+        raise GuardiaError("leer guardia.json", "invalid_guardia_state", "avisos_sin_entregar inválidos en guardia.json")
+    rs = data.get("reboot_suppressed")
+    if rs is None:
+        data["reboot_suppressed"] = {"orca": False, "projects": {}}
+    elif not isinstance(rs, dict) or not isinstance(rs.get("projects", {}), dict):
+        raise GuardiaError("leer guardia.json", "invalid_guardia_state", "reboot_suppressed inválido en guardia.json")
+    return data
+
+
+def _leer_guardia_state(guardia_path: Path, boot_id: str, now_iso: str) -> tuple[dict, bool]:
+    crudo, err = control._leer_archivo_regular(guardia_path, MAX_BYTES_GUARDIA)
+    if err == "missing":
+        return _estado_inicial(boot_id, now_iso), True
+    if err is not None:
+        raise GuardiaError("leer guardia.json", err, "no se pudo leer guardia.json")
+    try:
+        parsed = json.loads(crudo.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise GuardiaError("leer guardia.json", "invalid_guardia_state", "guardia.json contiene JSON inválido") from error
+    return _validar_estado(parsed), False
+
+
+def _orca_json(args: tuple[str, ...], key: str) -> list[dict] | None:
+    try:
+        proc = subprocess.run(
+            ["orca", *args, "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=ORCA_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        return None
+    result = payload.get("result")
+    rows = result.get(key) if isinstance(result, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        return None
+    if result.get("truncated"):
+        return None
+    return rows
+
+
+def _estado_json(project_path: Path, estado_bin: Path) -> tuple[dict | None, str | None]:
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(estado_bin), "--json"],
+            cwd=project_path,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=ESTADO_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, type(error).__name__
+    if proc.returncode != 0:
+        return None, "estado_failed"
+    try:
+        report = json.loads(proc.stdout)
+    except ValueError:
+        return None, "invalid_json"
+    if not isinstance(report, dict) or not isinstance(report.get("orchestrators"), list):
+        return None, "invalid_report"
+    return report, None
+
+
+def _nombre_limpio(raw_name: str, fallback_path: Path) -> str:
+    base = (raw_name or fallback_path.name or "proyecto").strip()
+    base = base.replace("/", "-").replace("\n", " ").replace("\r", " ")
+    return base or "proyecto"
+
+
+def _proyectos_supervisados(repos: list[dict]) -> list[dict]:
+    encontrados = []
+    vistos = set()
+    for row in repos:
+        kind = row.get("kind")
+        if kind is not None and kind != "git":
+            continue
+        raw_path = row.get("path")
+        if not isinstance(raw_path, str) or not raw_path:
+            continue
+        path = Path(raw_path)
+        if not path.is_dir():
+            continue
+        resolved = str(path.resolve())
+        if resolved in vistos:
+            continue
+        try:
+            sup_dir = control.carpeta(path)
+        except control.ControlError:
+            continue
+        run_bytes, run_err = control._leer_archivo_regular(sup_dir / "run", MAX_BYTES_RUN)
+        if run_err is not None:
+            continue
+        try:
+            run_val = run_bytes.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            continue
+        if not _RUN_RE.fullmatch(run_val):
+            continue
+        term_bytes, term_err = control._leer_archivo_regular(sup_dir / "terminal", MAX_BYTES_TERMINAL)
+        sup_terminal = ""
+        if term_err is None:
+            try:
+                cand = term_bytes.decode("utf-8").strip()
+                if _TERMINAL_RE.fullmatch(cand):
+                    sup_terminal = cand
+            except UnicodeDecodeError:
+                sup_terminal = ""
+        vistos.add(resolved)
+        encontrados.append({
+            "key": resolved,
+            "path": path.resolve(),
+            "name": _nombre_limpio(str(row.get("displayName") or ""), path),
+            "common_dir": str(sup_dir.parent.resolve()),
+            "supervisor_terminal": sup_terminal,
+        })
+    return sorted(encontrados, key=lambda item: item["key"])
+
+
+def _supervisor_vivo(sup_terminal: str, live_terminals: dict[str, dict]) -> bool:
+    if not sup_terminal:
+        return False
+    row = live_terminals.get(sup_terminal)
+    if row is None:
+        return False
+    return row.get("verdict") != "exited"
+
+
+def _extraer_trabajo_abierto(report: dict, project_name: str) -> tuple[list[dict], list[dict]]:
+    paused_slugs = {s for s in (report.get("pausados") or []) if isinstance(s, str)}
+    paused_runs = set()
+    open_runs = []
+    seen_runs = set()
+    for row in report.get("orchestrators") or []:
+        if not isinstance(row, dict):
+            continue
+        run_id = row.get("run")
+        intent = row.get("intent") or ""
+        if not isinstance(run_id, str) or not run_id:
+            continue
+        is_paused = bool(row.get("paused")) or estado_mod.is_intent_paused(intent, project_name, paused_slugs)
+        if is_paused:
+            paused_runs.add(run_id)
+            continue
+        if row.get("open", True) is False:
+            continue
+        if row.get("status") in _OPEN_STATUSES:
+            seen_runs.add(run_id)
+            open_runs.append({"run": run_id, "intent": intent})
+
+    caidos = []
+    for row in report.get("caidos") or []:
+        if not isinstance(row, dict):
+            continue
+        run_id = row.get("run")
+        intent = row.get("intent") or ""
+        if not isinstance(run_id, str) or not run_id:
+            continue
+        if run_id in paused_runs or estado_mod.is_intent_paused(intent, project_name, paused_slugs):
+            continue
+        caidos.append({"run": run_id, "intent": intent})
+        if run_id not in seen_runs:
+            seen_runs.add(run_id)
+            open_runs.append({"run": run_id, "intent": intent})
+    return open_runs, caidos
+
+
+def _enviar_notify_send(title: str, body: str) -> bool:
+    try:
+        proc = subprocess.run(
+            ["notify-send", "-u", "critical", title, body],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _workdir_confiable(project_paths: list[str], inventario_proyectos: dict) -> Path:
+    env_wd = os.environ.get("SUPERVISAR_GUARDIA_WORKDIR")
+    if env_wd and Path(env_wd).is_dir():
+        return Path(env_wd)
+    for raw in project_paths:
+        if Path(raw).is_dir():
+            return Path(raw)
+    for raw in sorted(inventario_proyectos):
+        if Path(raw).is_dir():
+            return Path(raw)
+    repo_root = SCRIPTS_DIR.parents[3]
+    if repo_root.is_dir():
+        return repo_root
+    return Path.home()
+
+
+def _lanzar_push_separado(
+    control_dir: Path,
+    push_id: str,
+    mensaje: str,
+    workdir: Path,
+) -> tuple[bool, str | None]:
+    envios_dir = control_dir / "guardia-envios"
+    envios_dir.mkdir(parents=True, exist_ok=True)
+    salida = envios_dir / f"{push_id}.json"
+    cmd = [
+        "systemd-run",
+        "--user",
+        "--collect",
+        f"--working-directory={workdir}",
+        "--",
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "enviar-push",
+        "--id",
+        push_id,
+        "--salida",
+        str(salida),
+        "--mensaje",
+        mensaje,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return False, type(error).__name__
+    if proc.returncode != 0:
+        return False, "systemd_run_failed"
+    return True, None
+
+
+def _reconciliar_envios(state: dict, control_dir: Path, now_ts: float, now_iso: str) -> list[str]:
+    avisos_fallidos = []
+    envios_dir = control_dir / "guardia-envios"
+    for ep_key, ep in state["episodios"].items():
+        push = ep.get("push")
+        if not isinstance(push, dict):
+            continue
+        status = push.get("status")
+        if status == "failed" and push.get("attempts", 1) == 1:
+            push["status"] = "retry_needed"
+            continue
+        if status != "pending":
+            continue
+        push_id = push.get("push_id")
+        if not isinstance(push_id, str) or not push_id:
+            continue
+        res_file = envios_dir / f"{push_id}.json"
+        crudo, err = control._leer_archivo_regular(res_file, 65536)
+        outcome_known = False
+        sent = False
+        reason = None
+        if err is None:
+            res_file.unlink(missing_ok=True)
+            try:
+                parsed = json.loads(crudo.decode("utf-8"))
+                if isinstance(parsed, dict) and isinstance(parsed.get("sent"), bool):
+                    sent = parsed["sent"]
+                    reason = str(parsed.get("reason") or ("mobile_push_requested" if sent else "not_sent"))
+                    outcome_known = True
+                else:
+                    reason = "invalid_push_result"
+                    outcome_known = True
+            except (UnicodeDecodeError, ValueError):
+                reason = "invalid_push_result"
+                outcome_known = True
+        elif err != "missing":
+            res_file.unlink(missing_ok=True)
+            reason = err
+            outcome_known = True
+        elif now_ts - float(push.get("spawned_at") or 0) > PUSH_RESULT_TIMEOUT_S:
+            reason = "push_timeout"
+            outcome_known = True
+
+        if not outcome_known:
+            continue
+        push["reason"] = reason
+        if sent:
+            push["status"] = "sent"
+            state["avisos_sin_entregar"] = [
+                row for row in state["avisos_sin_entregar"] if row.get("episode") != ep_key
+            ]
+        elif int(push.get("attempts") or 1) < 2:
+            push["status"] = "retry_needed"
+        else:
+            push["status"] = "undelivered"
+            _registrar_no_entregado(state, ep_key, ep, reason or "not_sent", now_iso, avisos_fallidos)
+    return avisos_fallidos
+
+
+def _registrar_no_entregado(
+    state: dict,
+    ep_key: str,
+    ep: dict,
+    reason: str,
+    now_iso: str,
+    avisos_fallidos: list[str],
+) -> None:
+    ya_esta = any(row.get("episode") == ep_key and row.get("id") == ep["push"].get("push_id")
+                  for row in state["avisos_sin_entregar"])
+    if not ya_esta:
+        state["avisos_sin_entregar"].append({
+            "id": ep["push"].get("push_id") or f"p_{uuid.uuid4().hex[:12]}",
+            "episode": ep_key,
+            "kind": ep["kind"],
+            "projects": ep["projects"],
+            "message": ep["message"],
+            "created_at": ep["opened_at"],
+            "failed_at": now_iso,
+            "reason": reason,
+        })
+        if len(state["avisos_sin_entregar"]) > MAX_AVISOS_SIN_ENTREGAR:
+            state["avisos_sin_entregar"] = state["avisos_sin_entregar"][-MAX_AVISOS_SIN_ENTREGAR:]
+    ok_notify = _enviar_notify_send("Supervisar: aviso al celular sin entregar", f"No se pudo enviar al celular: {ep['message']}")
+    if not ok_notify:
+        avisos_fallidos.append(f"notify_undelivered:{ep_key}")
+
+
+def _proyectos_con_trabajo_guardado(inventario: dict) -> list[tuple[str, str, list[str]]]:
+    resultado = []
+    for proj_key, info in sorted(inventario.get("proyectos", {}).items()):
+        open_runs = [r["run"] for r in info.get("open_runs", []) if isinstance(r, dict) and r.get("run")]
+        if open_runs:
+            resultado.append((proj_key, info.get("name") or Path(proj_key).name, open_runs))
+    return resultado
+
+
+def _nombres_unicos(nombres: list[str]) -> list[str]:
+    vistos = set()
+    salida = []
+    for nombre in nombres:
+        if nombre not in vistos:
+            vistos.add(nombre)
+            salida.append(nombre)
+    return salida
+
+
+def _emitir_episodio(
+    ep_key: str,
+    spec: dict,
+    state: dict,
+    control_dir: Path,
+    now_ts: float,
+    now_iso: str,
+    notify_failures: list[str],
+) -> None:
+    if not _enviar_notify_send(spec["title"], spec["message"]):
+        notify_failures.append(f"notify:{ep_key}")
+    push_id = f"p_{uuid.uuid4().hex[:12]}"
+    workdir = _workdir_confiable(spec.get("project_paths", []), state["inventario"]["proyectos"])
+    ok_spawn, spawn_err = _lanzar_push_separado(control_dir, push_id, spec["message"], workdir)
+    state["episodios"][ep_key] = {
+        "kind": spec["kind"],
+        "projects": spec["projects"],
+        "message": spec["message"],
+        "opened_at": now_iso,
+        "push": {
+            "status": "pending" if ok_spawn else "failed",
+            "attempts": 1,
+            "push_id": push_id,
+            "spawned_at": now_ts,
+            "reason": spawn_err,
+        },
+    }
+
+
+def _reintentar_pendientes(
+    state: dict,
+    control_dir: Path,
+    now_ts: float,
+    now_iso: str,
+    notify_failures: list[str],
+) -> int:
+    reintentos = 0
+    for ep_key, ep in state["episodios"].items():
+        push = ep.get("push")
+        if not isinstance(push, dict) or push.get("status") != "retry_needed":
+            continue
+        push_id = f"p_{uuid.uuid4().hex[:12]}"
+        workdir = _workdir_confiable([], state["inventario"]["proyectos"])
+        ok_spawn, spawn_err = _lanzar_push_separado(control_dir, push_id, ep["message"], workdir)
+        push["attempts"] = 2
+        push["push_id"] = push_id
+        push["spawned_at"] = now_ts
+        if ok_spawn:
+            push["status"] = "pending"
+            push["reason"] = None
+            reintentos += 1
+        else:
+            push["status"] = "undelivered"
+            push["reason"] = spawn_err or "systemd_run_failed"
+            _registrar_no_entregado(state, ep_key, ep, push["reason"], now_iso, notify_failures)
+            reintentos += 1
+    return reintentos
+
+
+def _vigilar(args, unit_id: str) -> int:
+    control_dir = _control_dir(args.estado_dir)
+    guardia_path = control_dir / "guardia.json"
+    estado_bin = Path(args.estado_bin or os.environ.get("SUPERVISAR_ESTADO_BIN") or (SCRIPTS_DIR / "estado"))
+    now_dt = _ahora_dt(args.ahora)
+    now_ts = now_dt.timestamp()
+    now_iso = _iso_utc(now_dt)
+    boot_id = _leer_boot_id(args.boot_id_file)
+
+    def _pasada():
+        state, is_new = _leer_guardia_state(guardia_path, boot_id, now_iso)
+        notify_failures = _reconciliar_envios(state, control_dir, now_ts, now_iso)
+        nuevos_episodios = 0
+
+        # 1. Cambio de boot_id con trabajo abierto en el inventario guardado -> reinicio (agrupa los demás).
+        if not is_new and state["boot_id"] != boot_id:
+            prev_boot = state["boot_id"]
+            state["boot_id"] = boot_id
+            state["orca_failures"] = 0
+            state["estado_failures"] = {}
+            con_trabajo = _proyectos_con_trabajo_guardado(state["inventario"])
+            if con_trabajo:
+                nombres = _nombres_unicos([nombre for _, nombre, _ in con_trabajo])
+                rutas = [key for key, _, _ in con_trabajo]
+                # Agrupa episodios pre-reinicio hasta que recuperen.
+                suppressed_projects = {}
+                for proj_key, _, runs in con_trabajo:
+                    suppressed_projects[proj_key] = {"supervisor": True, "runs": list(runs)}
+                state["reboot_suppressed"] = {"orca": True, "projects": suppressed_projects}
+                # Limpia episodios viejos del boot anterior; el reinicio los resume.
+                state["episodios"] = {}
+                ep_key = f"reinicio:{boot_id}"
+                spec = {
+                    "kind": "reinicio",
+                    "title": "Supervisar: reinicio de PC",
+                    "message": f"Reinicio de la PC con trabajo abierto en: {', '.join(nombres)}",
+                    "projects": nombres,
+                    "project_paths": rutas,
+                }
+                _emitir_episodio(ep_key, spec, state, control_dir, now_ts, now_iso, notify_failures)
+                nuevos_episodios += 1
+                state["updated_at"] = now_iso
+                _escribir_atomico(guardia_path, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+                return {
+                    "boot_id": boot_id,
+                    "previous_boot_id": prev_boot,
+                    "proyectos": len(state["inventario"]["proyectos"]),
+                    "nuevos_episodios": nuevos_episodios,
+                    "reintentos": 0,
+                    "episodios_activos": len(state["episodios"]),
+                    "avisos_sin_entregar": len(state["avisos_sin_entregar"]),
+                    "notify_failures": notify_failures,
+                }
+
+        # 2. Consultar Orca (repo list y terminal list).
+        repos = _orca_json(("repo", "list"), "repos")
+        terminals = _orca_json(("terminal", "list"), "terminals") if repos is not None else None
+        detected = {}
+
+        if repos is None or terminals is None:
+            state["orca_failures"] += 1
+            con_trabajo = _proyectos_con_trabajo_guardado(state["inventario"])
+            if state["orca_failures"] >= 2 and con_trabajo and not state["reboot_suppressed"].get("orca"):
+                nombres = _nombres_unicos([nombre for _, nombre, _ in con_trabajo])
+                rutas = [key for key, _, _ in con_trabajo]
+                detected["orca"] = {
+                    "kind": "orca",
+                    "title": "Supervisar: Orca sin responder",
+                    "message": f"Orca sin responder con trabajo abierto en: {', '.join(nombres)}",
+                    "projects": nombres,
+                    "project_paths": rutas,
+                }
+            # No conocemos el estado actual de proyectos si Orca no responde: mantenemos otros episodios vivos.
+            activos = {k: v for k, v in state["episodios"].items() if k != "orca" or "orca" in detected}
+            if "orca" in detected and "orca" in state["episodios"]:
+                activos["orca"] = state["episodios"]["orca"]
+            state["episodios"] = activos
+            reintentos = _reintentar_pendientes(state, control_dir, now_ts, now_iso, notify_failures)
+            for ep_key, spec in detected.items():
+                if ep_key not in state["episodios"]:
+                    _emitir_episodio(ep_key, spec, state, control_dir, now_ts, now_iso, notify_failures)
+                    nuevos_episodios += 1
+        else:
+            state["orca_failures"] = 0
+            state["reboot_suppressed"]["orca"] = False
+            live_terminals = {
+                row["handle"]: row
+                for row in terminals
+                if isinstance(row.get("handle"), str)
+            }
+            proyectos = _proyectos_supervisados(repos)
+            claves_actuales = {p["key"] for p in proyectos}
+
+            # Limpiar proyectos que ya no existen en Orca con supervisar/run.
+            for viejo in list(state["inventario"]["proyectos"]):
+                if viejo not in claves_actuales:
+                    state["inventario"]["proyectos"].pop(viejo, None)
+                    state["estado_failures"].pop(viejo, None)
+                    state["reboot_suppressed"].get("projects", {}).pop(viejo, None)
+
+            # Ejecutar estado --json en paralelo por proyecto para cumplir < 60 s.
+            reports = {}
+            if proyectos:
+                with ThreadPoolExecutor(max_workers=min(8, len(proyectos))) as pool:
+                    futuros = {
+                        p["key"]: pool.submit(_estado_json, p["path"], estado_bin)
+                        for p in proyectos
+                    }
+                    for key, fut in futuros.items():
+                        reports[key] = fut.result()
+
+            sup_projects = state["reboot_suppressed"].setdefault("projects", {})
+            for p in proyectos:
+                pkey = p["key"]
+                pname = p["name"]
+                report, err_code = reports[pkey]
+                if report is None:
+                    state["estado_failures"][pkey] = int(state["estado_failures"].get(pkey, 0)) + 1
+                    if state["estado_failures"][pkey] >= 2:
+                        detected[f"estado:{pkey}"] = {
+                            "kind": "estado",
+                            "title": f"Supervisar: {pname}",
+                            "message": f"{pname}: no se pudo leer el estado",
+                            "projects": [pname],
+                            "project_paths": [pkey],
+                        }
+                    # Preservar episodios previos de este proyecto mientras estado no sea legible.
+                    for ek, ev in state["episodios"].items():
+                        if ek.startswith(f"supervisor:{pkey}") or ek.startswith(f"orquestador:{pkey}:"):
+                            detected.setdefault(ek, None)
+                    continue
+
+                state["estado_failures"][pkey] = 0
+                open_runs, caidos = _extraer_trabajo_abierto(report, pname)
+                state["inventario"]["proyectos"][pkey] = {
+                    "name": pname,
+                    "common_dir": p["common_dir"],
+                    "supervisor_terminal": p["supervisor_terminal"],
+                    "open_runs": open_runs,
+                }
+
+                proj_suppressed = sup_projects.get(pkey, {"supervisor": False, "runs": []})
+                sup_vivo = _supervisor_vivo(p["supervisor_terminal"], live_terminals)
+                if sup_vivo or not open_runs:
+                    proj_suppressed["supervisor"] = False
+                elif not proj_suppressed.get("supervisor"):
+                    detected[f"supervisor:{pkey}"] = {
+                        "kind": "supervisor",
+                        "title": f"Supervisar: {pname}",
+                        "message": f"{pname}: supervisor caído",
+                        "projects": [pname],
+                        "project_paths": [pkey],
+                    }
+
+                caidos_ids = {c["run"] for c in caidos}
+                # Un run suprimido tras reinicio deja de estar suprimido al volver vivo o desaparecer.
+                prev_sup_runs = set(proj_suppressed.get("runs", []))
+                remaining_sup_runs = [r for r in prev_sup_runs if r in caidos_ids]
+                proj_suppressed["runs"] = remaining_sup_runs
+                if not proj_suppressed.get("supervisor") and not remaining_sup_runs:
+                    sup_projects.pop(pkey, None)
+                else:
+                    sup_projects[pkey] = proj_suppressed
+
+                for c in caidos:
+                    rid = c["run"]
+                    if rid in remaining_sup_runs:
+                        continue
+                    detected[f"orquestador:{pkey}:{rid}"] = {
+                        "kind": "orquestador",
+                        "title": f"Supervisar: {pname}",
+                        "message": f"{pname}: orquestador caído",
+                        "projects": [pname],
+                        "project_paths": [pkey],
+                    }
+
+            # Retirar episodios ya recuperados (excepto reinicio si sigue dentro del mismo boot con supresión?
+            # Una vez visto reinicio, el propio boot_id no vuelve a disparar reinicio; mantenemos su episodio si tiene push pendiente).
+            for ep_key in list(state["episodios"]):
+                if ep_key.startswith("reinicio:"):
+                    if state["episodios"][ep_key]["push"]["status"] in ("sent", "undelivered"):
+                        # Si no hay nada suprimido ni push en curso, ya puede retirarse.
+                        if not state["reboot_suppressed"].get("orca") and not state["reboot_suppressed"].get("projects"):
+                            state["episodios"].pop(ep_key, None)
+                    continue
+                if ep_key not in detected:
+                    state["episodios"].pop(ep_key, None)
+
+            reintentos = _reintentar_pendientes(state, control_dir, now_ts, now_iso, notify_failures)
+            for ep_key, spec in detected.items():
+                if spec is not None and ep_key not in state["episodios"]:
+                    _emitir_episodio(ep_key, spec, state, control_dir, now_ts, now_iso, notify_failures)
+                    nuevos_episodios += 1
+
+        state["updated_at"] = now_iso
+        _escribir_atomico(guardia_path, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        return {
+            "boot_id": boot_id,
+            "proyectos": len(state["inventario"]["proyectos"]),
+            "nuevos_episodios": nuevos_episodios,
+            "reintentos": reintentos,
+            "episodios_activos": len(state["episodios"]),
+            "avisos_sin_entregar": len(state["avisos_sin_entregar"]),
+            "notify_failures": notify_failures,
+        }
+
+    resumen = _con_lock(control_dir, _pasada)
+    degraded = bool(resumen.get("notify_failures"))
+    if args.json:
+        print(json.dumps(resumen, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"guardia: {resumen['proyectos']} proyectos · "
+            f"{resumen['nuevos_episodios']} avisos nuevos · "
+            f"{resumen['avisos_sin_entregar']} sin entregar"
+        )
+    _log(
+        logging.WARNING if degraded else logging.INFO,
+        unit_id,
+        "vigilar",
+        "degraded" if degraded else "success",
+        "notify_failed" if degraded else "ok",
+        **resumen,
+    )
+    return 0
+
+
+def _enviar_push(args, unit_id: str) -> int:
+    hook_sleep = args.hook_sleep
+    if hook_sleep is None:
+        env_sleep = os.environ.get("SUPERVISAR_GUARDIA_PUSH_SLEEP")
+        hook_sleep = int(env_sleep) if env_sleep else DEFAULT_HOOK_SLEEP_S
+    settings = json.dumps({
+        "hooks": {
+            "SessionStart": [
+                {"hooks": [{"type": "command", "command": f"sleep {hook_sleep}", "timeout": hook_sleep + 30}]}
+            ]
+        }
+    }, separators=(",", ":"))
+    claude_bin = os.environ.get("SUPERVISAR_CLAUDE_BIN") or shutil.which("claude") or "claude"
+    prompt = f"Llamá a PushNotification exactamente con el mensaje `{args.mensaje}`. Mostrá la respuesta textual exacta y terminá."
+    argv = [
+        claude_bin,
+        "--model", "haiku",
+        "--permission-mode", "auto",
+        "--tools", "PushNotification",
+        "--allowedTools", "PushNotification",
+        "--settings", settings,
+        "--", prompt,
+    ]
+    env = os.environ.copy()
+    env.setdefault("TERM", "xterm-256color")
+
+    t0 = time.monotonic()
+    buf = b""
+    try:
+        pid, fd = pty.fork()
+    except OSError as error:
+        raise GuardiaError("pty fork", type(error).__name__, "no se pudo abrir PTY para el aviso") from error
+
+    if pid == 0:
+        try:
+            os.execvpe(claude_bin, argv, env)
+        except OSError:
+            os._exit(127)
+
+    exit_sent = False
+    try:
+        while time.monotonic() - t0 < max(PTY_TIMEOUT_S, hook_sleep + 55):
+            ready, _, _ = select.select([fd], [], [], 0.5)
+            if ready:
+                try:
+                    chunk = os.read(fd, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                if b"\x1b[6n" in chunk:
+                    try:
+                        os.write(fd, b"\x1b[24;1R")
+                    except OSError:
+                        pass
+                if not exit_sent and (b"Mobile push requested" in buf or b"Not sent" in buf):
+                    exit_sent = True
+                    time.sleep(0.2)
+                    try:
+                        os.write(fd, b"/exit\r")
+                    except OSError:
+                        pass
+                    # Dar margen corto a que cierre solo antes de salir del loop.
+                    deadline = time.monotonic() + 2.0
+                    while time.monotonic() < deadline:
+                        r2, _, _ = select.select([fd], [], [], 0.2)
+                        if not r2:
+                            continue
+                        try:
+                            extra = os.read(fd, 4096)
+                        except OSError:
+                            break
+                        if not extra:
+                            break
+                        buf += extra
+                    break
+            else:
+                done_pid, _ = os.waitpid(pid, os.WNOHANG)
+                if done_pid == pid:
+                    pid = 0
+                    break
+    finally:
+        if pid:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+            try:
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    limpio = _ANSI_OSC_RE.sub(b" ", buf)
+    limpio = _ANSI_CSI_RE.sub(b" ", limpio)
+    texto = limpio.decode("utf-8", errors="replace")
+
+    if "Mobile push requested" in texto:
+        sent = True
+        reason = "mobile_push_requested"
+    elif "Not sent" in texto:
+        sent = False
+        reason = "not_sent"
+    else:
+        sent = False
+        reason = "no_response"
+
+    resultado = {
+        "id": args.id,
+        "sent": sent,
+        "reason": reason,
+        "finished_at": _iso_utc(_ahora_dt()),
+    }
+    _escribir_atomico(Path(args.salida), (json.dumps(resultado, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    print(reason)
+    if sent:
+        _log(logging.INFO, unit_id, "enviar-push", "success", reason, id=args.id, sent=True)
+        return 0
+    _log(logging.WARNING, unit_id, "enviar-push", "rejected", reason, id=args.id, sent=False)
+    return 4
+
+
+def _limpiar(args, unit_id: str) -> int:
+    control_dir = _control_dir(args.estado_dir)
+    guardia_path = control_dir / "guardia.json"
+    boot_id = _leer_boot_id(args.boot_id_file)
+    now_iso = _iso_utc(_ahora_dt(args.ahora))
+
+    def _aplicar():
+        state, is_new = _leer_guardia_state(guardia_path, boot_id, now_iso)
+        if is_new:
+            if args.id:
+                raise GuardiaError("limpiar", "unknown_notice", "no existe ese aviso sin entregar", exit_code=4, level=logging.WARNING, outcome="rejected")
+            return 0
+        antes = len(state["avisos_sin_entregar"])
+        if args.id:
+            restantes = [row for row in state["avisos_sin_entregar"] if row.get("id") != args.id]
+            if len(restantes) == antes:
+                raise GuardiaError("limpiar", "unknown_notice", "no existe ese aviso sin entregar", exit_code=4, level=logging.WARNING, outcome="rejected")
+            state["avisos_sin_entregar"] = restantes
+        else:
+            state["avisos_sin_entregar"] = []
+        state["updated_at"] = now_iso
+        _escribir_atomico(guardia_path, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        return antes - len(state["avisos_sin_entregar"])
+
+    quitados = _con_lock(control_dir, _aplicar)
+    print(f"limpiados: {quitados}")
+    _log(logging.INFO, unit_id, "limpiar", "success", "ok", cleared=quitados)
+    return 0
+
+
+def _parser():
+    parser = _GuardiaParser(description="Guardia de caídas fuera de Orca (REQ-10).")
+    parser.add_argument("--estado-dir", default=None, help="carpeta de estado (por defecto ~/.local/state/supervisar-control)")
+    parser.add_argument("--ahora", default=None, help="reloj fijo ISO-8601 o epoch para pruebas")
+    parser.add_argument("--boot-id-file", default=None, help="ruta alternativa a /proc/sys/kernel/random/boot_id")
+    parser.add_argument("--estado-bin", default=None, help="ruta alternativa al ejecutable estado")
+    parser.add_argument("--json", action="store_true", help="imprime resumen en JSON por stdout")
+    sub = parser.add_subparsers(dest="comando")
+
+    vig = sub.add_parser("vigilar", help="ejecuta una pasada de vigilancia (por defecto)")
+    vig.add_argument("--estado-dir", default=argparse.SUPPRESS)
+    vig.add_argument("--ahora", default=argparse.SUPPRESS)
+    vig.add_argument("--boot-id-file", default=argparse.SUPPRESS)
+    vig.add_argument("--estado-bin", default=argparse.SUPPRESS)
+    vig.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+
+    push = sub.add_parser("enviar-push", help="lanza sesión temporal de PushNotification en PTY")
+    push.add_argument("--id", required=True)
+    push.add_argument("--salida", required=True)
+    push.add_argument("--mensaje", required=True)
+    push.add_argument("--hook-sleep", type=int, default=None)
+
+    limp = sub.add_parser("limpiar", help="limpia avisos sin entregar reconocidos")
+    limp.add_argument("--id", default=None)
+    limp.add_argument("--estado-dir", default=argparse.SUPPRESS)
+    limp.add_argument("--ahora", default=argparse.SUPPRESS)
+    limp.add_argument("--boot-id-file", default=argparse.SUPPRESS)
+    return parser
+
+
+def main(argv=None) -> int:
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    unit_id = uuid.uuid4().hex
+    try:
+        args = _parser().parse_args(argv)
+        if args.comando in (None, "vigilar"):
+            return _vigilar(args, unit_id)
+        if args.comando == "enviar-push":
+            return _enviar_push(args, unit_id)
+        if args.comando == "limpiar":
+            return _limpiar(args, unit_id)
+        raise GuardiaError("validar argumentos", "unknown_command", "subcomando desconocido")
+    except GuardiaError as error:
+        _log(error.level, unit_id, error.operation, error.outcome, error.code, detail=str(error), **error.extra)
+        return error.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
