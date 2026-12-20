@@ -1150,3 +1150,85 @@ class EstadoTest(unittest.TestCase):
 
         with self.subTest("sin_resumen_da_cadena_vacia"):
             self.assertEqual(conflict["summary"], "")
+
+    def test_estado_muestra_nivel_por_defecto_y_fijado(self):
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual(report["nivel"], "foco")
+        self.assertEqual(report["pausados"], [])
+        self.assertEqual(json.loads(output.stderr)["outcome"], "success")
+        self.assertIn("Nivel: foco", self.estado().stdout)
+
+        nivel_file = self.repo / ".git/supervisar/nivel"
+        nivel_file.write_text("segundo-plano\n", encoding="utf-8")
+        for cwd in (self.repo, self.repo / "export"):
+            with self.subTest(cwd=cwd.name):
+                res = self.estado("--json", cwd=cwd)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(json.loads(res.stdout)["nivel"], "segundo-plano")
+                self.assertEqual(json.loads(res.stderr)["outcome"], "success")
+        self.assertIn("Nivel: segundo-plano", self.estado().stdout)
+
+    def test_estado_con_nivel_invalido_rige_foco_y_degrada(self):
+        (self.repo / ".git/supervisar/nivel").write_text("basura\n", encoding="utf-8")
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual(report["nivel"], "foco")
+        event = json.loads(output.stderr)
+        self.assertEqual(event["outcome"], "degraded")
+        self.assertEqual(event["nivel_code"], "invalid_nivel")
+        text = self.estado().stdout
+        self.assertIn("Nivel: foco", text)
+        self.assertIn("aviso", text.casefold())
+
+    def test_intent_pausado_no_sale_en_caidos_y_conserva_sus_preguntas(self):
+        self.env["FIXTURE_INBOX"] = "caidos"
+        (self.repo / ".git/supervisar/pausas").write_text("export\n", encoding="utf-8")
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual(report["pausados"], ["export"])
+        self.assertEqual([row["run"] for row in report["caidos"]], ["run_legacy"])
+        self.assertEqual([q["msg_id"] for q in report["questions"]], ["msg_oldest"])
+        self.assertEqual([c["msg_id"] for c in report["conflicts"]], ["msg_conflict"])
+        orqs = {row["run"]: row for row in report["orchestrators"]}
+        self.assertTrue(orqs["run_export"]["paused"])
+        self.assertFalse(orqs["run_legacy"]["paused"])
+        event = json.loads(output.stderr)
+        self.assertEqual((event["questions"], event["conflicts"], event["caidos"]), (1, 1, 1))
+
+        text = self.estado().stdout
+        self.assertIn("Pausados: export", text)
+        self.assertIn("1. `msg_oldest`", text)
+        self.assertIn("## Conflictos\n- `msg_conflict`", text)
+        fallen = text.split("## Orquestadores caídos")[1]
+        self.assertIn("run_legacy", fallen)
+        self.assertNotIn("run_export", fallen)
+
+    def test_estado_pausas_ilegible_degrada_sin_fallar(self):
+        (self.repo / ".git/supervisar/pausas").write_bytes(b"\xff\xfe\n")
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        report = json.loads(output.stdout)
+        self.assertEqual(report["pausados"], [])
+        event = json.loads(output.stderr)
+        self.assertEqual(event["outcome"], "degraded")
+        self.assertEqual(event["pausas_code"], "invalid_pausas")
+        self.assertIn("pausas", self.estado().stdout.casefold())
+
+    def test_estado_corre_copiado_solo_con_nivel_y_pausas(self):
+        with tempfile.TemporaryDirectory() as solo:
+            copia = Path(solo) / "estado"
+            shutil.copy2(ESTADO, copia)
+            shutil.copy2(ESTADO.with_name("avisos"), Path(solo) / "avisos")
+            (self.repo / ".git/supervisar/nivel").write_text("segundo-plano\n", encoding="utf-8")
+            (self.repo / ".git/supervisar/pausas").write_text("export\n", encoding="utf-8")
+            res = subprocess.run([sys.executable, str(copia), "--json"], cwd=self.repo,
+                                 env=self.env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            report = json.loads(res.stdout)
+            self.assertEqual(report["nivel"], "segundo-plano")
+            self.assertEqual(report["pausados"], ["export"])

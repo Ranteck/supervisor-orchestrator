@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Lee o fija el nivel del proyecto y pausa o reanuda intents.
+
+Archivos de estado bajo `<git-common-dir>/supervisar/` (compartidos entre worktrees y perfiles):
+- `nivel`: archivo de texto UTF-8 (regular, <= 64 bytes) con `"foco\\n"` o `"segundo-plano\\n"`.
+  Al leer se acepta sin salto final tras `.strip()`. Si falta o es inválido, rige `"foco"` con aviso.
+- `niveles.jsonl`: JSON Lines (UTF-8), una línea por cada cambio efectivo hecho por `nivel fijar`,
+  con llaves exactas:
+  `{"fecha": "<YYYY-MM-DDTHH:MM:SSZ>", "anterior": "foco|segundo-plano", "nuevo": "foco|segundo-plano", "pestaña": "<term_...>"}`.
+- `pausas`: archivo de texto UTF-8 (regular, <= 65536 bytes), un `<slug>` por línea, ordenados
+  lexicográficamente y terminados en `\\n` (`""` o ausente si no hay intents pausados). Cada `<slug>`
+  es no vacío, sin espacios ni caracteres de control ni segmento `..`.
+
+Códigos de salida: 0 ok (incluye lectura degradada con fallback `foco`), 4 rechazado con motivo, 1 error.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import json
+import logging
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+import uuid
+
+NIVELES = ("foco", "segundo-plano")
+MAX_BYTES_NIVEL = 64
+MAX_BYTES_TERMINAL = 256
+MAX_BYTES_PAUSAS = 65536
+_TERMINAL_RE = re.compile(r"term_[A-Za-z0-9_-]+")
+_SLUG_INVALIDO_RE = re.compile(r"[\x00-\x1f\x7f\s]")
+LOGGER = logging.getLogger("supervisar.nivel")
+
+
+class NivelError(Exception):
+    """Error controlado con operación, código y salida para el evento JSON."""
+
+    def __init__(self, operation, code, message, *, exit_code=1, level=logging.ERROR, outcome="error", **extra):
+        super().__init__(message)
+        self.operation = operation
+        self.code = code
+        self.exit_code = exit_code
+        self.level = level
+        self.outcome = outcome
+        self.extra = extra
+
+
+class _NivelParser(argparse.ArgumentParser):
+    """Delega errores de sintaxis al formato de evento JSON del CLI."""
+
+    def error(self, message):
+        raise NivelError("validar argumentos", "invalid_args", message)
+
+
+def _log(level, unit_id, operation, outcome, code, **extra):
+    payload = {
+        "event": "nivel",
+        "level": logging.getLevelName(level),
+        "unit_id": unit_id,
+        "operation": operation,
+        "outcome": outcome,
+        "code": code,
+        **extra,
+    }
+    LOGGER.log(level, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+
+def _ahora():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _git(proyecto: Path, operation, *args):
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(proyecto), *args],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise NivelError(operation, type(error).__name__, "no se pudo consultar git") from error
+    return proc.returncode, proc.stdout.strip()
+
+
+def _common_dir(proyecto: Path) -> Path:
+    if not proyecto.is_dir():
+        raise NivelError("validar proyecto", "invalid_project", "la carpeta del proyecto no existe")
+    rc, out = _git(proyecto, "git rev-parse", "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if rc != 0 or not out:
+        raise NivelError("git rev-parse", "not_a_git_repo", "la carpeta no pertenece a un repositorio git")
+    return Path(out)
+
+
+def _leer_archivo(objetivo: Path, max_bytes: int, invalid_code: str) -> tuple[str | None, str | None]:
+    """Lee un archivo regular acotado sin bloquear en FIFOs; devuelve (texto, code_error)."""
+    try:
+        with open(objetivo, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as fuente:
+            if not stat.S_ISREG(os.fstat(fuente.fileno()).st_mode):
+                return None, "not_regular_file"
+            crudo = fuente.read(max_bytes + 1)
+    except FileNotFoundError:
+        return None, "missing"
+    except OSError as error:
+        return None, type(error).__name__
+    if len(crudo) > max_bytes:
+        return None, invalid_code
+    try:
+        return crudo.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, invalid_code
+
+
+def _escribir_atomico(objetivo: Path, contenido: bytes) -> None:
+    objetivo.parent.mkdir(parents=True, exist_ok=True)
+    tmp = NamedTemporaryFile(mode="wb", dir=objetivo.parent, prefix=f".{objetivo.name}.", delete=False)
+    ruta_tmp = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(contenido)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(ruta_tmp, objetivo)
+    finally:
+        ruta_tmp.unlink(missing_ok=True)
+
+
+def _agregar_linea(objetivo: Path, evento_dict: dict) -> None:
+    objetivo.parent.mkdir(parents=True, exist_ok=True)
+    datos = (json.dumps(evento_dict, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    fd = os.open(objetivo, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        if os.write(fd, datos) != len(datos):
+            raise OSError(f"escritura parcial en {objetivo.name}")
+    finally:
+        os.close(fd)
+
+
+def _leer_nivel(supervisar_dir: Path) -> tuple[str, str, str | None]:
+    """Devuelve (nivel_vigente, origen, aviso_code) donde origen es archivo|defecto|invalido."""
+    texto, code = _leer_archivo(supervisar_dir / "nivel", MAX_BYTES_NIVEL, "invalid_nivel")
+    if code == "missing":
+        return "foco", "defecto", "missing_nivel"
+    if code is not None:
+        return "foco", "invalido", code
+    valor = texto.strip()
+    if valor in NIVELES:
+        return valor, "archivo", None
+    return "foco", "invalido", "invalid_nivel"
+
+
+def _validar_terminal_supervisor(supervisar_dir: Path) -> str:
+    texto, code = _leer_archivo(supervisar_dir / "terminal", MAX_BYTES_TERMINAL, "invalid_supervisor_terminal")
+    if code == "missing":
+        raise NivelError(
+            "fijar", "missing_supervisor_terminal",
+            "falta supervisar/terminal; solo se puede fijar desde la pestaña del supervisor",
+            exit_code=4, level=logging.WARNING, outcome="rejected",
+        )
+    if code in ("not_regular_file", "invalid_supervisor_terminal"):
+        raise NivelError(
+            "fijar", "invalid_supervisor_terminal",
+            "supervisar/terminal inválido; no se pudo verificar la pestaña del supervisor",
+            exit_code=4, level=logging.WARNING, outcome="rejected",
+        )
+    if code is not None:
+        raise NivelError("leer supervisar/terminal", code, "no se pudo leer supervisar/terminal")
+
+    supervisor_handle = texto.strip()
+    if not _TERMINAL_RE.fullmatch(supervisor_handle):
+        raise NivelError(
+            "fijar", "invalid_supervisor_terminal",
+            "supervisar/terminal no contiene una pestaña válida",
+            exit_code=4, level=logging.WARNING, outcome="rejected",
+        )
+
+    actual = os.environ.get("ORCA_TERMINAL_HANDLE", "").strip()
+    if not actual:
+        raise NivelError(
+            "fijar", "missing_terminal_handle",
+            "falta ORCA_TERMINAL_HANDLE; solo se puede fijar desde la pestaña del supervisor",
+            exit_code=4, level=logging.WARNING, outcome="rejected",
+        )
+    if not _TERMINAL_RE.fullmatch(actual) or actual != supervisor_handle:
+        raise NivelError(
+            "fijar", "not_supervisor_tab",
+            "solo se puede fijar el nivel desde la pestaña del supervisor",
+            exit_code=4, level=logging.WARNING, outcome="rejected",
+        )
+    return actual
+
+
+def _validar_slug(raw_slug: str) -> str:
+    if not isinstance(raw_slug, str):
+        raise NivelError("validar slug", "invalid_slug", "el slug debe ser texto")
+    slug = raw_slug.strip()
+    if (not slug or _SLUG_INVALIDO_RE.search(slug) or slug.startswith("/") or slug.endswith("/")
+            or ".." in PurePosixPath(slug).parts):
+        raise NivelError("validar slug", "invalid_slug", "slug inválido")
+    return slug
+
+
+def _leer_pausas(supervisar_dir: Path) -> set[str]:
+    texto, code = _leer_archivo(supervisar_dir / "pausas", MAX_BYTES_PAUSAS, "invalid_pausas")
+    if code == "missing":
+        return set()
+    if code is not None:
+        raise NivelError("leer pausas", code, "no se pudo leer pausas")
+    slugs = set()
+    for linea in texto.splitlines():
+        candidato = linea.strip()
+        if not candidato:
+            continue
+        if (_SLUG_INVALIDO_RE.search(candidato) or candidato.startswith("/") or candidato.endswith("/")
+                or ".." in PurePosixPath(candidato).parts):
+            raise NivelError("leer pausas", "invalid_pausas", "pausas contiene un slug inválido")
+        slugs.add(candidato)
+    return slugs
+
+
+def _con_lock(supervisar_dir: Path, accion):
+    supervisar_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(supervisar_dir / "nivel.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return accion()
+
+
+def _cmd_leer(supervisar_dir: Path, unit_id: str) -> int:
+    valor, origen, aviso_code = _leer_nivel(supervisar_dir)
+    print(valor)
+    if aviso_code is not None:
+        detail = "sin archivo de nivel; rige foco" if aviso_code == "missing_nivel" else "nivel inválido o ilegible; rige foco"
+        _log(logging.WARNING, unit_id, "leer", "degraded", aviso_code, nivel=valor, origen=origen, detail=detail)
+    else:
+        _log(logging.INFO, unit_id, "leer", "success", "ok", nivel=valor, origen=origen)
+    return 0
+
+
+def _cmd_fijar(supervisar_dir: Path, nuevo: str, unit_id: str) -> int:
+    terminal = _validar_terminal_supervisor(supervisar_dir)
+
+    def _aplicar():
+        anterior, origen, _ = _leer_nivel(supervisar_dir)
+        changed = origen != "archivo" or anterior != nuevo
+        if changed:
+            _escribir_atomico(supervisar_dir / "nivel", f"{nuevo}\n".encode("utf-8"))
+            _agregar_linea(
+                supervisar_dir / "niveles.jsonl",
+                {"fecha": _ahora(), "anterior": anterior, "nuevo": nuevo, "pestaña": terminal},
+            )
+        return anterior, changed
+
+    try:
+        anterior, changed = _con_lock(supervisar_dir, _aplicar)
+    except OSError as error:
+        raise NivelError("escribir nivel", type(error).__name__, "no se pudo guardar el nivel") from error
+    print(nuevo)
+    _log(logging.INFO, unit_id, "fijar", "success", "ok", anterior=anterior, nuevo=nuevo, changed=changed)
+    return 0
+
+
+def _cmd_pausa(supervisar_dir: Path, operacion: str, raw_slug: str, unit_id: str) -> int:
+    slug = _validar_slug(raw_slug)
+
+    def _aplicar():
+        pausados = _leer_pausas(supervisar_dir)
+        if operacion == "pausar":
+            pausados.add(slug)
+        else:
+            pausados.discard(slug)
+        contenido = ("\n".join(sorted(pausados)) + "\n") if pausados else ""
+        _escribir_atomico(supervisar_dir / "pausas", contenido.encode("utf-8"))
+        return len(pausados)
+
+    try:
+        total = _con_lock(supervisar_dir, _aplicar)
+    except OSError as error:
+        raise NivelError("escribir pausas", type(error).__name__, "no se pudo guardar pausas") from error
+    etiqueta = "pausado" if operacion == "pausar" else "reanudado"
+    print(f"{etiqueta}: {slug}")
+    _log(logging.INFO, unit_id, operacion, "success", "ok", slug=slug, pausados=total)
+    return 0
+
+
+def _parser():
+    parser = _NivelParser(
+        description="Lee o fija el nivel del proyecto (foco|segundo-plano) y pausa o reanuda intents."
+    )
+    parser.add_argument("--proyecto", default=".", help="carpeta del repositorio git (por defecto, la actual)")
+    sub = parser.add_subparsers(dest="comando")
+
+    fijar = sub.add_parser("fijar", help="fija el nivel del proyecto (solo desde supervisar/terminal)")
+    fijar.add_argument("--proyecto", default=argparse.SUPPRESS)
+    fijar.add_argument("nivel", choices=NIVELES)
+
+    pausar = sub.add_parser("pausar", help="pausa un intent en supervisar/pausas")
+    pausar.add_argument("--proyecto", default=argparse.SUPPRESS)
+    pausar.add_argument("slug")
+
+    reanudar = sub.add_parser("reanudar", help="quita un intent de supervisar/pausas")
+    reanudar.add_argument("--proyecto", default=argparse.SUPPRESS)
+    reanudar.add_argument("slug")
+    return parser
+
+
+def main(argv=None):
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    unit_id = uuid.uuid4().hex
+    try:
+        args = _parser().parse_args(argv)
+        supervisar_dir = _common_dir(Path(args.proyecto)) / "supervisar"
+        if args.comando is None:
+            return _cmd_leer(supervisar_dir, unit_id)
+        if args.comando == "fijar":
+            return _cmd_fijar(supervisar_dir, args.nivel, unit_id)
+        return _cmd_pausa(supervisar_dir, args.comando, args.slug, unit_id)
+    except NivelError as error:
+        _log(error.level, unit_id, error.operation, error.outcome, error.code, detail=str(error), **error.extra)
+        return error.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
