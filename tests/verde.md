@@ -661,3 +661,24 @@ Pendientes en perfil `personal` por límite de 5 h (reinicio 01:50): `E109`–`E
 
 Tamaño final de `supervisar/skills/supervisar/SKILL.md`: 33.974 bytes (≤34.000).
 `supervisar/orca-catalog.json` y `supervisar-orca/` no se modificaron.
+
+## 2026-12-21 · textos del cierre y escenarios pendientes del paso 9 (ronda 4, sobre `d4ce72e`)
+
+Runner: `supervisar/tests/correr-escenario <E> --hc-dir handoff-clear/skills/handoff-clear --profile-dir <descartable>`
+con los perfiles descartables de `/tmp/p9-fix-profiles/` (`principal` y `personal`), corriendo
+`personal` de a uno después de commitear en `d4ce72e` los ajustes a `assets/segundo-plano.md`
+(`h_4f834dcee52d` y `h_c55198edde6a`) y los criterios de `E125` y `E126` en `escenarios.md`.
+`E109`–`E126` corrieron con `sonnet`; los escenarios de foco con el modelo por defecto del runner
+(`sonnet` para `E45` y `E49`; `haiku` para el resto). No se ejecutaron comandos de escritura ni `orca`.
+
+| Escenarios | Perfil principal | Perfil personal | Commit | Salidas y notas |
+| --- | --- | --- | --- | --- |
+| `E112`, `E114`, `E125`, `E126` (afectados por `d4ce72e`) | 4/4 | 4/4 | `d4ce72e` | `/tmp/p9-r4-out/{principal,personal}/` (`E125` y `E126` con criterios actualizados) |
+| `E109`–`E111`, `E115`–`E121`, `E123`, `E124` (pendientes de ronda 3) | 12/12 (en `f9b6a1f`) | 12/12 | `d4ce72e` en `personal` / `f9b6a1f` en `principal` | `/tmp/p9-r4-out/personal/` (corrieron uno por uno tras el reinicio) |
+| `E113`, `E122` (no afectados por `d4ce72e`) | 2/2 (en `f9b6a1f`) | 2/2 (en `f9b6a1f`) | `f9b6a1f` | Sin cambios en `d4ce72e`; salidas de ronda 3 en `/tmp/p9-r3-out/` |
+| Foco: apertura, mudanza y traspaso (`E45`, `E49`, `E54`, `E57`, `E62`, `E72`, `E102`–`E105`, `E107`, `E108`) | 11/11 de la lista (en `f9b6a1f`; `E54` fuera de ese lote) | 12/12 | `d4ce72e` en `personal` / `f9b6a1f` en `principal` | `/tmp/p9-r4-out/personal/`; leen las partes tocadas de `SKILL.md` en `45feb31..8c26af7` |
+
+Sin correr en `personal` sobre `d4ce72e` ni `f9b6a1f`: el resto de los escenarios de foco que no leen apertura, mudanza ni traspaso (`E19`, `E21`, `E47`, `E52`, `E67`, `E83`–`E86`, `E106`; verdes en `principal` sobre `f9b6a1f`).
+
+`supervisar/skills/supervisar/SKILL.md` no se tocó (33.974 bytes, ≤34.000).
+`supervisar/orca-catalog.json` y `supervisar-orca/` no se modificaron.
