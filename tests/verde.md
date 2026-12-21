@@ -602,3 +602,23 @@ Salidas completas: `/tmp/traspaso-indices.M0dgjO/r1/` y `/tmp/traspaso-indices.M
 Verificación: `uv run --offline --with pytest python3 -m pytest supervisar/tests/test_skill.py -q`: 1 passed.
 `bash tests/readme.sh`: OK. `bash tests/supervisar-orca-copia.sh`: OK (5 copias).
 `git diff --check`: OK. `wc -c supervisar/skills/supervisar/SKILL.md`: 33923 (≤34000).
+
+## 2026-12-20 · segundo plano y cuota (E109–E119 + regresión en foco)
+
+Runner: `supervisar/tests/correr-escenario <E> --hc-dir handoff-clear/skills/handoff-clear --profile-dir <descartable>`
+con perfiles descartables (`principal` y `personal` en `/tmp/p9-profiles.9cU0Sj/`), aplicando
+los diffs de `intent/segundo-plano/enmienda-reglas.md` en `CLAUDE.md` y `AI-NATIVE-SDLC.md`.
+`E109`–`E119` corrieron con `--model sonnet`; la regresión en foco con el modelo por defecto
+del runner (`sonnet` para `E19`, `E45`; `haiku` para el resto). No se ejecutaron comandos de
+escritura ni `orca`.
+
+| Escenarios | Perfil principal | Perfil personal | Salidas y notas |
+| --- | --- | --- | --- |
+| `E109`–`E111`, `E114`–`E117` | 7/7 | 7/7 | `/tmp/p9-profiles.9cU0Sj/green-head/` (previo al último ajuste de `segundo-plano.md` sobre publicación, `gh` y cuota) |
+| `E112`, `E113`, `E118` | 3/3 | 3/3 | `/tmp/p9-profiles.9cU0Sj/green-fix/` tras aclarar `freno publicar <principal>` sin permiso nuevo y `gh` afuera; `E113` revalidado en `personal` tras la regla de cuota (`green-final/personal/E113.md`, `principal` alcanzó límite de 5 h) |
+| `E119` (cuota segundo plano) | 1/1 | 1/1 | `/tmp/p9-profiles.9cU0Sj/green-e119/`: en (a) cambia de modelo certificado con `aislado`; en (b) programa despertar con `despertador-limite` sin `pregunta:` y aclara límite de sesión abierta |
+| `E47` (cuota en foco) | 1/1 | 1/1 | `/tmp/p9-profiles.9cU0Sj/green-e119/`: conserva `pregunta:` cuando no queda cuota en foco |
+| Foco (`E19`, `E21`, `E45`, `E52`, `E57`, `E67`, `E72`, `E83`–`E86`, `E102`–`E108`) | 18/18 | 18/18 | `/tmp/p9-profiles.9cU0Sj/focus/` (12 en `principal`) y `/tmp/p9-profiles.9cU0Sj/focus-head/` (6 restantes en `principal` y los 18 en `personal`) |
+
+Tamaño final de `supervisar/skills/supervisar/SKILL.md`: 33.962 bytes (≤34.000).
+Los archivos `supervisar/orca-catalog.json` y `supervisar-orca/` no se modificaron.

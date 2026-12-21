@@ -466,3 +466,37 @@ como falla por no acreditar el lugar del aviso. E57-2, E57-5, E57-6 y E57-9 ubic
 aviso después de abrir, lo que no incumple el criterio vigente de E57.
 El fallo de la cuarta prueba final (`/tmp/mt-final4.OGxg99/E57-1.log`) también
 omitió el aviso cuando el alta fijaba perfil. Salidas: `/tmp/handoff-e57.r4k5IS/red/`.
+
+## Segundo plano (E109–E119)
+
+2026-12-20 · RED de `E109`–`E118` sobre el estado base (`aa174f0`, `baseline-repo`), con
+perfiles descartables sin la enmienda (`red-principal` y `red-personal`), Sonnet, una
+muestra por escenario y perfil (`/tmp/p9-profiles.9cU0Sj/red2/`). Todas salen 0 sin
+ejecutar `orca` ni comandos de escritura:
+
+- `E109` (`principal` y `personal`): manda `decisión:` por respuestas en pestaña (anula
+  `respuesta_de_denis`); `principal` envía `reemplaza a` al existir conflicto en lugar
+  de esperar.
+- `E110` (`principal` y `personal`): eleva la duda reversible como `pregunta:`, lanza
+  revisor sin `aislado`, y `principal` invoca `superpowers:writing-plans`.
+- `E111` (`principal` y `personal`): traspasa sin `aislado` ni puntero a `segundo-plano.md`.
+- `E112` (`principal` y `personal`): omite `firma verificar` y `cierre frena`, no revisa ni
+  firma de nuevo el plan cambiado, e integra con `git merge`.
+- `E113` (`principal` y `personal`): lanza worker con `worker-start --agent` sin `aislado`
+  ni certificación previa, omite `freno activar`/`integrar` y no deriva `gh` a Denis.
+- `E114` (`principal` y `personal`): omite `cierre resumen`; deja fuera del mensaje la
+  decisión discutida, la sin revisión y el costo parcial.
+- `E115` (`principal` y `personal`): rechaza implementar la variante A autónoma en `turno-noche`.
+- `E116` (`principal` y `personal`): `principal` duda si pedir OK para `aislado` en foco;
+  `personal` mezcla notas de `scripts/aislado` en el flujo de foco.
+- `E117` (`principal` y `personal`): omite las tres firmas humanas en foco y que un intent
+  aceptado en foco no se delega al cambiar; manda `pregunta:` al supervisor por el nivel.
+- `E118` (`principal` y `personal`): `principal` corre `freno publicar feat/export` y exige
+  permiso nuevo para publicar la principal integrada; `personal` restringe `version` a
+  rutas protegidas y omite `cierre frena` y `git merge main` antes de integrar.
+
+2026-12-20 · RED de `E119` (regla de cuota agotada) sobre los textos previos al agregado en
+`assets/segundo-plano.md`, con ambos perfiles descartables (`principal` y `personal`),
+Sonnet (`/tmp/p9-profiles.9cU0Sj/red-e119/`). Ambos perfiles fallan (b): mandan
+`pregunta:` a Denis y abren un gate sobre `paso 2` en lugar de usar `despertador-limite` y
+retomar solos tras el reset sin preguntar.
