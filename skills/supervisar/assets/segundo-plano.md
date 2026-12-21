@@ -54,7 +54,8 @@ y su respuesta registrada) contra el historial en
    ausente o sección de preguntas abiertas ambigua) frena, no se reemplaza por aceptación manual para delegar.
    Si falta el socket de `freno` (o cayó con la sesión viva, código `missing_freno_socket`), `firma`
    sale 1 sin registrar ni tocar la cabecera: frená y avisá a Denis, sin eludir el aislamiento.
-4. Antes del spec, `python3 <scripts>/firma verificar <slug> --hasta intent`; antes del plan,
+4. Salvo la excepción de foco de arriba, antes del spec,
+   `python3 <scripts>/firma verificar <slug> --hasta intent`; antes del plan,
    `python3 <scripts>/firma verificar <slug> --hasta spec`. Para este flujo, usá las plantillas
    de ai-native-sdlc, sin las puertas de brainstorming, writing-plans ni plan mode de superpowers;
    conservá requisitos, revisiones, arquitectura, pruebas y entrega. Spec y plan son borradores
@@ -67,7 +68,8 @@ y su respuesta registrada) contra el historial en
    revisiones (adentro de `aislado`, la firma pasa por el socket de `freno servir`, y ante
    `missing_freno_socket` frená y avisá a Denis). Solo si acepta, commiteá la cabecera resultante. Dos rondas seguidas sin aprobado
    (motivo `preguntar`) → pregunta a Denis y esperá. No firmes a mano.
-5. Antes de crear pasos, lanzar cada worker de implementación/arreglo y prueba final,
+5. Salvo la excepción de foco de arriba, antes de crear pasos, lanzar cada worker de
+   implementación/arreglo y prueba final,
    `python3 <scripts>/firma verificar <slug> --hasta plan`. Los revisores de intent/spec/plan previos al
    plan verifican la puerta que les corresponde, como en el paso 4. Antes de retomar revisá las puertas
    pendientes; una firma vencida por cambio propio o de antecedente necesita revisión y firma
@@ -157,6 +159,11 @@ Mantené las verificaciones de toma y cierre de handoff-clear. No lances si aisl
 
 ## Cierre en segundo plano
 
+Para un intent ya aceptado en foco antes de pasar a segundo plano, no corren `firma verificar`
+ni `cierre frena`, y en su lugar rigen las puertas de foco (spec y plan firmados por Denis,
+última prueba final aprobada, y su OK a lo que no cumpla o no sea verificable); todo lo demás
+del cierre, incluidos los `freno`, va igual.
+
 Antes de la prueba final verificá firmas hasta plan. Antes de integrar, verificá el nivel y
 `python3 <scripts>/cierre frena <slug>`. Si plan cambió, nueva revisión/firma; repetí la prueba
 final ante cualquier cambio fuera de `intent/` (como exige `cierre frena`) y también si cambian
@@ -191,6 +198,8 @@ hace Denis), registro de SHAs y vuelta atrás. Orden del cierre tras integrar y 
 
 Supervisor: por cada `cierre:`, además del aviso habitual, mostrá
 `python3 <scripts>/cierre resumen <slug> --proyecto <worktree>` (también para archivado).
+Después de borrar el worktree del orquestador con `orca worktree rm` y con la rama ya
+integrada, corré `python3 <scripts>/freno limpiar <rama>`: `rm` conserva la rama.
 Abre con lo no verificable y las decisiones dudosas (disenso/riesgo, sin revisión o sin verificar),
 con cómo revertir cada una; luego hechos, descartes y costo, marcado parcial cuando corresponda.
 No reordenes a mano. La guardia de usuario avisa PC y celular aun sin Orca, una vez por episodio;
