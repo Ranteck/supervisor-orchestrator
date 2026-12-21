@@ -16,11 +16,19 @@ borradores y pasa a otra tarea. Los frenos rigen siempre.
 
 ## Intent y firmas
 
-Solo se delega una feature cuyo intent aceptó Denis en segundo plano. Un intent aceptado en foco
-antes de pasar a segundo plano sigue entero por el flujo de foco: firma Denis y no pasa por
-`cierre frena`. La prueba final lo reconoce porque su aceptación es anterior al cambio de nivel en
-`niveles.jsonl`, nunca por la cabecera sola. Antes de seguir, verificá sus firmas; si falta algún
-antecedente válido, frená. No uses la cabecera como prueba.
+Solo se delega una feature cuyo intent aceptó Denis en segundo plano. Si un intent ya fue
+aceptado por Denis en foco antes de pasar a segundo plano, separá dos cosas: su **régimen de
+firmas** sigue entero por el flujo de foco (Denis firma spec y plan, con las puertas habituales,
+sin `firma intent|spec|plan`, `firma verificar` ni `cierre frena`), mientras que su **nivel de
+seguridad** sigue siendo el del proyecto (lanzamientos con `aislado`, ramas `<slug>/orq` y
+`<slug>-p<n>/…` con prefijo exclusivo, y cierre con `freno comprobar`, `freno pedir`,
+`freno integrar` y `freno publicar`). Para comprobar que la aceptación es anterior al cambio de
+nivel en `niveles.jsonl` (nunca juzgado por la cabecera sola), corré
+`python3 <scripts>/traza <slug>` y comprobá la respuesta de Denis (fecha de aceptación en `traza`
+y su respuesta registrada) contra el historial en
+`~/.local/state/supervisar-control/repos/<sha256 de git-common-dir>/niveles.jsonl` (o
+`${SUPERVISAR_CONTROL_DIR}/repos/...`). Si no hay evidencia de Denis o la fecha queda en duda
+(p. ej. por varios cambios de nivel), frená y preguntá a Denis con `pregunta:`.
 
 1. Completá el relevamiento y redactá/commiteá el intent en borrador. Obtené su huella con
    `python3 <scripts>/firma huella intent/<slug>/intent.md`. Enviá todas las preguntas abiertas
@@ -77,19 +85,35 @@ corre `python3 <scripts>/cierre revertir <slug> <n> --fuente <msg_id|pestaña>`.
 
 Dinero real, publicar, borrar, secretos, cambiar el intent aceptado o reglas/permisos de agentes
 piden OK explícito de Denis, incluso en foco y desde scripts hijos. No pases credenciales a
-agentes. Lo irreversible que no cubre el freno de integración/publicación/activación lo ejecuta
-Denis a mano; no le pidas a otro agente que lo haga. Los push/limpiezas ya autorizados siguen igual.
+agentes. Lo irreversible que no cubre el freno de integración/publicación/activación —incluido
+**dinero real**— lo ejecuta **Denis a mano**; aunque Denis dé su OK, **ningún agente** (ni el
+orquestador ni un worker) lo ejecuta después ni accede a credenciales o rutas secretas. Los
+push/limpiezas ya autorizados siguen igual.
 Antes de aplicar reglas cambiadas al lanzar o integrar/publicar diffs protegidos, corré
 `python3 <scripts>/freno comprobar --operacion <operación> --destino <destino>`. Si requiere OK,
 `python3 <scripts>/freno pedir --operacion <operación> --destino <destino>` con el diff hecho.
 Enviá asunto y cuerpo exactos de su salida como pregunta al supervisor, con gate; esperá a Denis.
 Con su respuesta válida: `python3 <scripts>/freno habilitar --pregunta <msg_id>`, y volvé a
 comprobar antes de operar. OK de una vez por operación/destino/versión; activar solo ese worktree
-hasta que cambien sus blobs. Un error o permiso vencido frena. Para una acción `gh` que exige permiso,
-`freno pedir --operacion publicar --destino <objeto> -- gh <args>` arma la pregunta, pero adentro
-`gh` no funciona (incluidos PR/CI): las operaciones de `gh` las ejecuta Denis afuera.
+hasta que cambien sus blobs. Un error o permiso vencido frena. Adentro del aislamiento `gh` no
+funciona (incluidos PR/CI) y `freno pedir --operacion publicar --destino <objeto> -- gh <args>`
+también consulta GitHub y falla adentro: tanto `freno pedir` para una acción `gh` como la
+operación de `gh` las corre Denis afuera (frená y elevá `pregunta:` sin correr `gh` ni
+`freno pedir -- gh` adentro).
 
 ## Lanzamientos en segundo plano
+
+Dos features en `feat/…` compartirían prefijo escribible (`refs/heads/feat/`). En segundo plano la
+rama del orquestador es `<slug>/orq` (`<slug>` cambia `/` por `-`, p. ej. `export/orq`) y la de
+cada worker en worktree propio (incluidos revisores, arreglos y prueba final) es `<slug>-p<n>/…`
+(p. ej. `export-p1/paso-1`, `export-p2/prueba-final`); en foco sigue `feat/<slug>`. En alta,
+mudanza y apertura de orquestador en segundo plano, usá `<slug>/orq` (y declará `rama: <slug>/orq`
+en el `alta:`). Si la feature ya venía en `feat/<slug>`, pasala a `<slug>/orq` antes de seguir:
+afuera de `aislado`, creá `<slug>/orq` desde `feat/<slug>` (o renombrá `feat/<slug>` a `<slug>/orq`),
+mové si hay borradores sin commitear de `intent/<slug>/`, mandá un `alta:` nuevo con
+`rama: <slug>/orq` y limpiá `feat/<slug>` cuando ya esté integrada o contenida sin worktree ni
+sesión viva; si ya estás adentro de `aislado` en `feat/<slug>`, frená y pedí al supervisor afuera
+que prepare `<slug>/orq` desde `feat/<slug>` y te relance/traspase ahí.
 
 Todo ejecutor del flujo, también supervisor que abre orquestador, consulta de arquitectura, concilio,
 revisor, prueba final y traspaso, usa `aislado` en el worktree destino. No hay fallback a lanzamiento
@@ -97,11 +121,13 @@ normal. Antes de lanzar verificá nivel y la puerta aplicable arriba, y que el e
 vigente; `aislado` rechaza si no, si falta el socket de `freno` en segundo plano (`missing_freno_socket`),
 si detecta secretos versionados o si frena la activación. Si ningún ejecutor apto está certificado o
 falta el socket, avisá a Denis y frená. Nunca modifiques la configuración de agentes
-para sortearlo. El supervisor que trabaja fuera del aislamiento prepara el worktree cuando haga
-falta y autoriza solo con la respuesta de Denis. Para worktree nuevo, prepará primero con
-`orca worktree create --name <nombre> --branch <prefijo-exclusivo>/<rama> --base-branch <sha-o-rama>`
-sin agente; usá el selector que devuelva. La prueba final parte del SHA probado, en un destino
-nuevo limpio. Cada rama aislada requiere prefijo propio, no compartido con la principal.
+para sortearlo. El supervisor que trabaja fuera del aislamiento prepara el worktree `<slug>/orq`
+cuando haga falta y autoriza solo con la respuesta de Denis. Para worktree nuevo de worker o
+prueba final, prepará primero con
+`orca worktree create --name <nombre> --branch <slug>-p<n>/<rama> --base-branch <sha-o-rama>`
+sin agente (no uses `--worktree new-child` sobre `feat/…`); usá el selector que devuelva. La
+prueba final parte del SHA probado, en un destino nuevo limpio `<slug>-p<n>/…`. Cada rama aislada
+requiere prefijo propio, no compartido con la principal ni con otra feature.
 
 ```sh
 orca terminal create --worktree <selector> --command "sh -c '<scripts>/aislado -- codex --model <modelo> -c model_reasoning_effort=<esfuerzo>'" --json
@@ -132,14 +158,18 @@ Mantené las verificaciones de toma y cierre de handoff-clear. No lances si aisl
 ## Cierre en segundo plano
 
 Antes de la prueba final verificá firmas hasta plan. Antes de integrar, verificá el nivel y
-`python3 <scripts>/cierre frena <slug>`. Si plan cambió, nueva revisión/firma; revalidá la prueba
-final ante cualquier cambio fuera de `intent/`, como exige `cierre frena`. Si un punto no cumple, o no verificable afecta restricción, freno o
+`python3 <scripts>/cierre frena <slug>`. Si plan cambió, nueva revisión/firma; repetí la prueba
+final ante cualquier cambio fuera de `intent/` (como exige `cierre frena`) y también si cambian
+criterios, comandos o restricciones del plan o del intent, aunque solo cambie `intent/`. Si un
+punto no cumple, o no verificable afecta restricción, freno o
 flujo final, elevá a Denis la pregunta con `punto: <sección> · "<cita>"`,
 `opciones: a) Aceptar · b) Rechazar · versión: <sha probado>`; no integres hasta que cierre frena
 salga 0. Lo demás no verificable se muestra al principio del resumen.
 
-Traé la principal a tu rama (git merge de la ref local desde el worktree de feature), resolvé
-conflictos, corré los checks y repetí prueba final ante cualquier cambio fuera de `intent/` respecto del commit probado, como exige `cierre frena`.
+Traé la principal a tu rama (git merge de la ref local desde el worktree de feature `<slug>/orq`), resolvé
+conflictos, corré los checks y repetí prueba final ante cualquier cambio fuera de `intent/` respecto
+del commit probado (como exige `cierre frena`) o si cambiaron criterios, comandos o restricciones
+del plan o del intent, aunque solo cambie `intent/`.
 Con la principal contenida en la rama, cierre frena 0, diff definitivo y permiso según freno:
 `python3 <scripts>/freno comprobar --operacion integrar --destino <principal>`, pedir si requiere,
 y `python3 <scripts>/freno integrar <rama feature>`. Nunca hagas git merge en la carpeta principal.

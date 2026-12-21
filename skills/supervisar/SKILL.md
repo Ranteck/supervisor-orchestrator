@@ -7,7 +7,7 @@ description: Usar SIEMPRE al arrancar o retomar como orquestador de un intent ("
 Tras un resumen automático, recargá `supervisar`. Al arrancar, retomar y antes de cada puerta,
 consultá `python3 <carpeta de esta skill>/scripts/nivel`. Leé
 [assets/segundo-plano.md](assets/segundo-plano.md): nivel y frenos siempre; en segundo plano sus
-firmas, preguntas, lanzamientos y cierre sustituyen los de abajo; respetá turno-noche.
+ramas, firmas, preguntas, lanzamientos y cierre sustituyen los de abajo; respetá turno-noche.
 
 Cada repo tiene a lo sumo un supervisor para todos sus worktrees. Estado:
 `$(git rev-parse --path-format=absolute --git-common-dir)/supervisar/`, `run` es su dirección permanente y `terminal` su pestaña.
@@ -123,14 +123,14 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
      quedó y seguí con los demás ítems de «Para cerrar».
 5. **Ideas nuevas:** decí a qué intent de tu proyecto van (si hay uno abierto sobre el mismo tema,
    proponé sumarla ahí) o si piden uno nuevo, y proponé el paso siguiente; si son de otro proyecto,
-   decilo y proponé llevarlas al supervisor de ese proyecto. Para abrir un orquestador aprobado:
-   prepará el destino en `feat/<slug>` (corré `orca worktree ps` y
-   `git branch --list feat/<slug>`; si ya hay worktree en `feat/<slug>` sin sesión viva en `ps`,
-   reusalo; si tiene sesión viva o la rama existe sin worktree, avisá y frená; si no existe,
-   `orca worktree create --name <slug> --branch feat/<slug> --base-branch <rama principal>`; y
-   verificá que la rama del destino sea exactamente `feat/<slug>`). Después usá `handoff-clear` con
-   carpeta `branch:feat/<slug>`, nombre `orq-<slug>`, perfil aprobado, esfuerzo y tope de Contexto,
-   pestaña actual abierta y "Supervisor: run `<id>`; cargá `supervisar`" (sin tu run).
+   decilo y proponé llevarlas al supervisor de ese proyecto. Para abrir un orquestador aprobado
+   (foco `feat/<slug>`; segundo plano `<slug>/orq`, ver `segundo-plano.md`): prepará `<rama>`
+   (`orca worktree ps` y `git branch --list <rama>`; si ya hay worktree ahí sin sesión viva en `ps`,
+   reusalo; con sesión viva o rama sin worktree, avisá y frená; si no existe,
+   `orca worktree create --name <slug> --branch <rama> --base-branch <rama principal>`, y
+   verificá rama exacta `<rama>`). Después `handoff-clear` con carpeta `branch:<rama>`, nombre
+   `orq-<slug>`, perfil aprobado, esfuerzo, tope de Contexto, pestaña actual abierta y
+   "Supervisor: run `<id>`; cargá `supervisar`" (sin tu run).
 6. **Canal:** si Denis dice «usá X» (p. ej. «volvé al panel», «estoy usando Telegram»), corré
    `python3 <carpeta de esta skill>/scripts/canal <canal>` para dejar solo ese canal
    (`panel`, `bot` —el bot Supervisor de Orca— o `telegram`). Para «prendé/apagá X»,
@@ -178,16 +178,16 @@ sin crear un supervisor.
    para el intent raíz). Si seguís con supervisor y tu prompt no trae `run-use --id` ni
    "Supervisor: run", incluí `/rename orq-<slug>` en tu primera respuesta para el Remote Control.
 
-   **Mudanza:** si seguís con supervisor y arrancás en la carpeta principal fuera de `feat/<slug>`
-   (si ya está en `feat/<slug>`, no hay mudanza ni se saca nada de ahí), después del alta:
-   - Prepará el destino en `feat/<slug>` con el chequeo del paso 5 del supervisor; si frena,
-     seguí en la principal sin traspasar.
-   - Solo si el destino es otro worktree, mové ahí lo sin commitear de `intent/<slug>/` y sacalo
-     de la principal tras confirmar copia sin conflicto (ante conflicto, conservá el borrador,
-     avisá y frená); dejá el resto sin commitear en la principal y nombralo en tu pestaña.
-   - Hacé el traspaso del paso 5 con `orca terminal create --worktree branch:feat/<slug>` y
-     «mandá un alta nuevo» en el prompt: la nueva retoma ese run y manda el alta desde la carpeta
-     y rama nuevas.
+   **Mudanza:** destino `feat/<slug>` en foco o `<slug>/orq` en segundo plano (si venía en
+   `feat/<slug>` en segundo plano, ver `segundo-plano.md`). Si arrancás fuera del destino
+   (si ya estás ahí, no hay mudanza ni se saca nada), tras el alta:
+   - Prepará el destino con el chequeo del paso 5 del supervisor; si frena, seguí en la principal
+     sin traspasar.
+   - Solo si es otro worktree, mové ahí lo sin commitear de `intent/<slug>/` y sacalo de la
+     principal tras confirmar copia sin conflicto (ante conflicto, conservá el borrador, avisá y
+     frená); dejá el resto sin commitear en la principal y nombralo en tu pestaña.
+   - Hacé el traspaso del paso 5 con `orca terminal create --worktree branch:<destino>` y
+     «mandá un alta nuevo» en el prompt: la nueva retoma ese run y manda el alta desde ahí.
 4. Si retiraste una pregunta con `decisión:` `anulada: <motivo>`, ignorá cualquier respuesta
    posterior a ella (incluso `definitiva:`), sin aplicarla. Si llega un `reply` con prefijo
    `definitiva:` (sin distinguir mayúsculas y con texto no vacío detrás; una `definitiva:` vacía se ignora, como hace `estado`) sobre una pregunta no
@@ -218,7 +218,7 @@ sin crear un supervisor.
 5. **Traspaso:**
    - Por contexto o pedido, avisá traspaso y perfil en tu pestaña antes de abrir; seguí `handoff-clear` (registro previo y prompt):
      `orca terminal create --command '<perfil del alta> -n orq-<slug> --effort <nivel> --autocompact 500k -- "$(cat <archivo>)"'`.
-     Nivel: Contexto. Sin preguntar ni escalar. En una mudanza, agregá `--worktree branch:feat/<slug>` a `orca terminal create`.
+     Nivel: Contexto. Sin preguntar ni escalar. En mudanza, agregá `--worktree branch:<destino>` (foco `feat/<slug>`, segundo plano `<slug>/orq`) a `orca terminal create`.
    - En la vieja, repetí `orca terminal wait --terminal <nueva> --for tui-idle` y
      `orca orchestration run-current` hasta `none` o el plazo de `handoff-clear`. Solo con `none`,
      cerrá sin OK como última acción: `orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab`;
