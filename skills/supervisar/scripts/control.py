@@ -174,7 +174,7 @@ def _leer_registro_canales(registro_path: Path) -> tuple[dict[str, str | None], 
     return canales, True
 
 
-def respuesta_de_denis(proyecto: str | os.PathLike, msg_id: str) -> str | None:
+def respuesta_de_denis(proyecto: str | os.PathLike, msg_id: str, *, mail: list[dict] | None = None) -> str | None:
     """Devuelve la respuesta normalizada y vigente de Denis a `msg_id`, o `None` ante cualquier duda."""
     if not isinstance(msg_id, str) or not msg_id.strip() or msg_id.strip() != msg_id:
         return None
@@ -200,10 +200,11 @@ def respuesta_de_denis(proyecto: str | os.PathLike, msg_id: str) -> str | None:
         return None
 
     estado = _cargar_estado()
-    try:
-        mail = estado.inbox()
-    except (estado.ReadError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        return None
+    if mail is None:
+        try:
+            mail = estado.inbox()
+        except (estado.ReadError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            return None
 
     messages = [msg for msg in mail if msg["to_handle"] == f"run:{supervisor}"]
     q_msg = next(

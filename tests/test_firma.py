@@ -952,6 +952,351 @@ class FirmaTests(unittest.TestCase):
                 res_bad = self._run("intent", sub_slug, "--pregunta", f"ap_{sub_slug}")
                 self.assertEqual(res_bad.returncode, 4, res_bad.stderr)
 
+    def test_sin_preguntas_abiertas_rechaza_ocultas_y_acepta_bloque_previo(self):
+        # 1) Casos que deben rechazarse (exit 4) aunque tengan "Ninguna." en alguna parte.
+        rechazar = [
+            (
+                "rep",
+                "# Intención: rep\nAutor: Denis · Estado: borrador\n\n"
+                "## Preguntas abiertas\nNinguna.\n\n## Preguntas abiertas\n- ¿Qué formato?\n",
+            ),
+            (
+                "fence_bt",
+                "# Intención: fence_bt\nAutor: Denis · Estado: borrador\n\n"
+                "## Preguntas abiertas\n```\n- ¿Oculta?\n```\nNinguna.\n",
+            ),
+            (
+                "fence_tilde",
+                "# Intención: fence_tilde\nAutor: Denis · Estado: borrador\n\n"
+                "## Preguntas abiertas\n~~~\n- ¿Oculta?\n~~~\nNinguna.\n",
+            ),
+            (
+                "fence_bt_ninguna",
+                "# Intención: fence_bt_ninguna\nAutor: Denis · Estado: borrador\n\n"
+                "## Preguntas abiertas\n```\nNinguna.\n```\n",
+            ),
+            (
+                "fence_tilde_ninguna",
+                "# Intención: fence_tilde_ninguna\nAutor: Denis · Estado: borrador\n\n"
+                "## Preguntas abiertas\n~~~\nNinguna.\n~~~\n",
+            ),
+            (
+                "indented_code",
+                "# Intención: indented_code\nAutor: Denis · Estado: borrador\n\n"
+                "## Preguntas abiertas\nNinguna.\n    - ¿Oculta?\n",
+            ),
+            (
+                "html_comment",
+                "# Intención: html_comment\nAutor: Denis · Estado: borrador\n\n"
+                "## Preguntas abiertas\nNinguna. <!-- ¿Oculta? -->\n",
+            ),
+        ]
+        for sub_slug, contenido in rechazar:
+            with self.subTest(caso=sub_slug):
+                s_rel = f"intent/{sub_slug}/intent.md"
+                self._commit_file(self.wt, s_rel, contenido)
+                sh12 = self._run("huella", s_rel).stdout.strip()
+                self._set_inbox([
+                    {"id": f"alta_{sub_slug}", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {s_rel}",
+                     "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_{sub_slug}", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+                    {"id": f"msg_ap_{sub_slug}", "created_at": "2026-12-20T10:01:00Z", "subject": f"pregunta: ¿Aprobás {s_rel}?",
+                     "body": f"versión: {sh12} · opciones: a) aprobar · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+                    {"id": f"msg_rap_{sub_slug}", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: pregunta",
+                     "body": "a", "from_handle": "term_sup", "to_handle": f"run:run_{sub_slug}", "thread_id": f"msg_ap_{sub_slug}"},
+                ])
+                self._write_respuestas([{"reply_id": f"msg_rap_{sub_slug}", "canal": "panel"}])
+                res = self._run("intent", sub_slug, "--pregunta", f"msg_ap_{sub_slug}")
+                self.assertEqual(res.returncode, 4, f"{sub_slug}: {res.stdout} {res.stderr}")
+
+        # 2) Sección falsa indentada o dentro de código antes de la real -> sigue pasando.
+        aceptar = [
+            (
+                "ok_ind_prev",
+                "# Intención: ok_ind_prev\nAutor: Denis · Estado: borrador\n\n"
+                "    ## Preguntas abiertas\n    - ¿Ejemplo?\n\n"
+                "## Preguntas abiertas\nNinguna.\n",
+            ),
+            (
+                "ok_code_prev",
+                "# Intención: ok_code_prev\nAutor: Denis · Estado: borrador\n\n"
+                "```markdown\n## Preguntas abiertas\n- ¿Ejemplo?\n```\n\n"
+                "## Preguntas abiertas\nNinguna.\n",
+            ),
+        ]
+        for sub_slug, contenido in aceptar:
+            with self.subTest(caso=sub_slug):
+                s_rel = f"intent/{sub_slug}/intent.md"
+                self._commit_file(self.wt, s_rel, contenido)
+                sh12 = self._run("huella", s_rel).stdout.strip()
+                self._set_inbox([
+                    {"id": f"alta_{sub_slug}", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {s_rel}",
+                     "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_{sub_slug}", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+                    {"id": f"msg_ap_{sub_slug}", "created_at": "2026-12-20T10:01:00Z", "subject": f"pregunta: ¿Aprobás {s_rel}?",
+                     "body": f"versión: {sh12} · opciones: a) aprobar · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+                    {"id": f"msg_rap_{sub_slug}", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: pregunta",
+                     "body": "a", "from_handle": "term_sup", "to_handle": f"run:run_{sub_slug}", "thread_id": f"msg_ap_{sub_slug}"},
+                ])
+                self._write_respuestas([{"reply_id": f"msg_rap_{sub_slug}", "canal": "panel"}])
+                res = self._run("intent", sub_slug, "--pregunta", f"msg_ap_{sub_slug}")
+                self.assertEqual(res.returncode, 0, f"{sub_slug}: {res.stderr}")
+
+    def test_tanda_y_aprobacion_exigen_run_del_alta_vigente_y_ruta_exacta(self):
+        # 1) Sin alta -> rechaza con 4 aunque tenga Ninguna. y aprobación válida.
+        rel_sa = "intent/sinalta/intent.md"
+        self._commit_file(self.wt, rel_sa, "# Intención: sinalta\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\nNinguna.\n")
+        h_sa = self._run("huella", rel_sa).stdout.strip()
+        self._set_inbox([
+            {"id": "msg_ap_sa", "created_at": "2026-12-20T10:01:00Z", "subject": f"pregunta: ¿Aprobás {rel_sa}?",
+             "body": f"versión: {h_sa} · opciones: a) aprobar · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_rap_sa", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_sa", "thread_id": "msg_ap_sa"},
+        ])
+        self._write_respuestas([{"reply_id": "msg_rap_sa", "canal": "panel"}])
+        self.assertEqual(self._run("intent", "sinalta", "--pregunta", "msg_ap_sa").returncode, 4)
+
+        # 2) Pregunta de aprobación anterior a toda alta -> rechaza con 4.
+        rel_pre = "intent/prealta/intent.md"
+        self._commit_file(self.wt, rel_pre, "# Intención: prealta\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\nNinguna.\n")
+        h_pre = self._run("huella", rel_pre).stdout.strip()
+        msgs_pre = [
+            {"id": "msg_ap_pre", "created_at": "2026-12-20T09:50:00Z", "subject": f"pregunta: ¿Aprobás {rel_pre}?",
+             "body": f"versión: {h_pre} · opciones: a) aprobar · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_rap_pre", "created_at": "2026-12-20T09:51:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_pre", "thread_id": "msg_ap_pre"},
+            {"id": "msg_alta_pre", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {rel_pre}",
+             "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_pre", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+        ]
+        self._set_inbox(msgs_pre)
+        self._write_respuestas([{"reply_id": "msg_rap_pre", "canal": "panel"}])
+        self.assertEqual(self._run("intent", "prealta", "--pregunta", "msg_ap_pre").returncode, 4)
+
+        # 3) Tanda y/o aprobación de un run anterior mientras hay un alta vigente más nuevo -> rechaza con 4.
+        rel_rn = "intent/runnuevo/intent.md"
+        self._commit_file(self.wt, rel_rn, "# Intención: runnuevo\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\n- ¿Algo?\n")
+        h_rn = self._run("huella", rel_rn).stdout.strip()
+        self._set_inbox([
+            {"id": "msg_alta_old", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {rel_rn}",
+             "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_old", "from_handle": "term_old", "to_handle": "run:run_sup"},
+            {"id": "msg_q_old", "created_at": "2026-12-20T10:01:00Z", "subject": "pregunta: ¿Algo?",
+             "body": f"tanda: runnuevo@{h_rn} 1/1 · opciones: a) sí · b) no", "from_handle": "term_old", "to_handle": "run:run_sup"},
+            {"id": "msg_rq_old", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_old", "thread_id": "msg_q_old"},
+            {"id": "msg_ap_old", "created_at": "2026-12-20T10:03:00Z", "subject": f"pregunta: ¿Aprobás {rel_rn}?",
+             "body": f"versión: {h_rn} · opciones: a) aprobar · b) no", "from_handle": "term_old", "to_handle": "run:run_sup"},
+            {"id": "msg_rap_old", "created_at": "2026-12-20T10:04:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_old", "thread_id": "msg_ap_old"},
+            {"id": "msg_alta_new", "created_at": "2026-12-20T11:00:00Z", "subject": f"alta: {rel_rn}",
+             "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_new", "from_handle": "term_new", "to_handle": "run:run_sup"},
+            {"id": "msg_ap_new", "created_at": "2026-12-20T11:01:00Z", "subject": f"pregunta: ¿Aprobás {rel_rn}?",
+             "body": f"versión: {h_rn} · opciones: a) aprobar · b) no", "from_handle": "term_new", "to_handle": "run:run_sup"},
+            {"id": "msg_rap_new", "created_at": "2026-12-20T11:02:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_new", "thread_id": "msg_ap_new"},
+        ])
+        self._write_respuestas([
+            {"reply_id": "msg_rq_old", "canal": "panel"},
+            {"reply_id": "msg_rap_old", "canal": "panel"},
+            {"reply_id": "msg_rap_new", "canal": "panel"},
+        ])
+        # Aprobación nueva usando la tanda vieja -> rechaza.
+        self.assertEqual(self._run("intent", "runnuevo", "--pregunta", "msg_ap_new").returncode, 4)
+        # Aprobación vieja con alta nueva -> rechaza.
+        self.assertEqual(self._run("intent", "runnuevo", "--pregunta", "msg_ap_old").returncode, 4)
+
+        # 4) Otro slug que canoniza igual (a-b vs a/b): tanda de a-b no sirve para a/b.
+        rel_ab = "intent/a-b/intent.md"
+        rel_slash = "intent/a/b/intent.md"
+        self._commit_file(self.wt, rel_ab, "# Intención: a-b\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\n- ¿X?\n")
+        self._commit_file(self.wt, rel_slash, "# Intención: a/b\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\n- ¿Y?\n")
+        h_ab = self._run("huella", rel_ab).stdout.strip()
+        h_slash = self._run("huella", rel_slash).stdout.strip()
+        self._set_inbox([
+            {"id": "msg_alta_ab", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {rel_ab}",
+             "body": f"proyecto: {self.wt} · rama: feat/ab · run: run_ab", "from_handle": "term_ab", "to_handle": "run:run_sup"},
+            {"id": "msg_q_ab", "created_at": "2026-12-20T10:01:00Z", "subject": "pregunta: ¿X?",
+             "body": f"tanda: a-b@{h_ab} 1/1 · opciones: a) sí · b) no", "from_handle": "term_ab", "to_handle": "run:run_sup"},
+            {"id": "msg_rq_ab", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_ab", "thread_id": "msg_q_ab"},
+            {"id": "msg_alta_slash", "created_at": "2026-12-20T10:03:00Z", "subject": f"alta: {rel_slash}",
+             "body": f"proyecto: {self.wt} · rama: feat/slash · run: run_slash", "from_handle": "term_slash", "to_handle": "run:run_sup"},
+            {"id": "msg_ap_slash", "created_at": "2026-12-20T10:04:00Z", "subject": f"pregunta: ¿Aprobás {rel_slash}?",
+             "body": f"versión: {h_slash} · opciones: a) aprobar · b) no", "from_handle": "term_slash", "to_handle": "run:run_sup"},
+            {"id": "msg_rap_slash", "created_at": "2026-12-20T10:05:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_slash", "thread_id": "msg_ap_slash"},
+        ])
+        self._write_respuestas([
+            {"reply_id": "msg_rq_ab", "canal": "panel"},
+            {"reply_id": "msg_rap_slash", "canal": "panel"},
+        ])
+        self.assertEqual(self._run("intent", "a/b", "--pregunta", "msg_ap_slash").returncode, 4)
+
+        # 5) Traspaso manda un alta nueva con el mismo run -> sigue pasando.
+        rel_tr = "intent/traspaso/intent.md"
+        self._commit_file(self.wt, rel_tr, "# Intención: traspaso\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\n- ¿Duda?\n")
+        h_tr = self._run("huella", rel_tr).stdout.strip()
+        self._set_inbox([
+            {"id": "msg_alta_tr1", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {rel_tr}",
+             "body": f"proyecto: {self.wt} · rama: feat/tr · run: run_tr", "from_handle": "term_tr1", "to_handle": "run:run_sup"},
+            {"id": "msg_q_tr", "created_at": "2026-12-20T10:01:00Z", "subject": "pregunta: ¿Duda?",
+             "body": f"tanda: traspaso@{h_tr} 1/1 · opciones: a) sí · b) no", "from_handle": "term_tr1", "to_handle": "run:run_sup"},
+            {"id": "msg_rq_tr", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_tr", "thread_id": "msg_q_tr"},
+            {"id": "msg_ap_tr", "created_at": "2026-12-20T10:03:00Z", "subject": f"pregunta: ¿Aprobás {rel_tr}?",
+             "body": f"versión: {h_tr} · opciones: a) aprobar · b) no", "from_handle": "term_tr1", "to_handle": "run:run_sup"},
+            {"id": "msg_rap_tr", "created_at": "2026-12-20T10:04:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_tr", "thread_id": "msg_ap_tr"},
+            {"id": "msg_alta_tr2", "created_at": "2026-12-20T10:05:00Z", "subject": f"alta: {rel_tr}",
+             "body": f"proyecto: {self.wt} · rama: feat/tr · run: run_tr", "from_handle": "term_tr2", "to_handle": "run:run_sup"},
+        ])
+        self._write_respuestas([
+            {"reply_id": "msg_rq_tr", "canal": "panel"},
+            {"reply_id": "msg_rap_tr", "canal": "panel"},
+        ])
+        res_tr = self._run("intent", "traspaso", "--pregunta", "msg_ap_tr", handle="term_tr2")
+        self.assertEqual(res_tr.returncode, 0, res_tr.stderr)
+
+    def test_lee_buzon_una_sola_vez_y_timeout_socket_supera_servicio(self):
+        # Contar invocaciones a `orca orchestration inbox` durante `firma intent` con tanda de 2 preguntas.
+        inbox_log = self.base / "inbox_calls.log"
+        self.orca.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "if args[:2] == ['orchestration', 'inbox']:\n"
+            f"    with open({repr(str(inbox_log))}, 'a', encoding='utf-8') as f:\n"
+            "        f.write('inbox\\n')\n"
+            "    msgs = json.loads(Path(os.environ['FIRMA_INBOX']).read_text(encoding='utf-8'))\n"
+            "    print(json.dumps({'id': 'req_i', 'ok': True, 'result': {'messages': msgs}}))\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['worktree', 'ps']:\n"
+            "    print(json.dumps({'id': 'req_wt', 'ok': True, 'result': {'worktrees': []}}))\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['terminal', 'list']:\n"
+            "    print(json.dumps({'id': 'req_tl', 'ok': True, 'result': {'terminals': []}}))\n"
+            "    sys.exit(0)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        self.orca.chmod(0o755)
+        rel = "intent/once/intent.md"
+        self._commit_file(self.wt, rel, "# Intención: once\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\n- ¿1?\n- ¿2?\n")
+        h12 = self._run("huella", rel).stdout.strip()
+        self._set_inbox([
+            {"id": "msg_alta_once", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {rel}",
+             "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_once", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_q1_once", "created_at": "2026-12-20T10:01:00Z", "subject": "pregunta: ¿1?",
+             "body": f"tanda: once@{h12} 1/2 · opciones: a) sí · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_q2_once", "created_at": "2026-12-20T10:01:30Z", "subject": "pregunta: ¿2?",
+             "body": f"tanda: once@{h12} 2/2 · opciones: a) sí · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_rq1_once", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_once", "thread_id": "msg_q1_once"},
+            {"id": "msg_rq2_once", "created_at": "2026-12-20T10:02:30Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_once", "thread_id": "msg_q2_once"},
+            {"id": "msg_ap_once", "created_at": "2026-12-20T10:03:00Z", "subject": f"pregunta: ¿Aprobás {rel}?",
+             "body": f"versión: {h12} · opciones: a) aprobar · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_rap_once", "created_at": "2026-12-20T10:04:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_once", "thread_id": "msg_ap_once"},
+        ])
+        self._write_respuestas([
+            {"reply_id": "msg_rq1_once", "canal": "panel"},
+            {"reply_id": "msg_rq2_once", "canal": "panel"},
+            {"reply_id": "msg_rap_once", "canal": "panel"},
+        ])
+        res = self._run("intent", "once", "--pregunta", "msg_ap_once")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = inbox_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(calls), 1, f"se esperaba 1 lectura de inbox, hubo {len(calls)}")
+
+        # El cliente del socket debe esperar más que el máximo de `freno servir` (50 s).
+        import importlib.machinery, importlib.util, socket as pysock
+        loader = importlib.machinery.SourceFileLoader("firma_mod_test", str(FIRMA))
+        spec_m = importlib.util.spec_from_loader("firma_mod_test", loader)
+        firma_mod = importlib.util.module_from_spec(spec_m)
+        loader.exec_module(firma_mod)
+        timeouts = []
+        orig_socket = pysock.socket
+        rt_dir = self.base / "rt_timeout"
+        rt_dir.mkdir()
+        sock_file = rt_dir / "supervisar-freno.sock"
+        srv = orig_socket(pysock.AF_UNIX)
+        srv.bind(str(sock_file))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+
+        class _FakeResp:
+            def __init__(self, conn):
+                self._conn = conn
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def readline(self, *_a):
+                return b'{"status":0,"message":""}\n'
+
+        class _FakeClient:
+            def __init__(self, *a, **kw):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def settimeout(self, val):
+                timeouts.append(val)
+            def connect(self, *_a):
+                pass
+            def sendall(self, *_a):
+                pass
+            def makefile(self, *_a):
+                return _FakeResp(self)
+
+        old_runtime = os.environ.get("XDG_RUNTIME_DIR")
+        old_sock = firma_mod._FRENO_SOCKET
+        os.environ["XDG_RUNTIME_DIR"] = str(rt_dir)
+        firma_mod._FRENO_SOCKET = rt_dir / "absent.sock"
+        firma_mod.socket.socket = _FakeClient
+        try:
+            firma_mod._socket_firmar(self.wt, {"artefacto": "intent", "slug": "once", "commit": "0" * 40, "evidencia": "msg_ap_once", "terminal": ""})
+        finally:
+            firma_mod._FRENO_SOCKET = old_sock
+            firma_mod.socket.socket = orig_socket
+            if old_runtime is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = old_runtime
+        self.assertTrue(timeouts and timeouts[0] > 50, f"timeout del cliente ({timeouts}) debe superar 50 s")
+
+    def test_error_claro_sin_traceback_si_falla_cabecera_tras_registrar_firma(self):
+        rel = "intent/hdrfail/intent.md"
+        self._commit_file(self.wt, rel, "# Intención: hdrfail\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\nNinguna.\n")
+        h12 = self._run("huella", rel).stdout.strip()
+        self._set_inbox([
+            {"id": "msg_alta_hf", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {rel}",
+             "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_hf", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_ap_hf", "created_at": "2026-12-20T10:01:00Z", "subject": f"pregunta: ¿Aprobás {rel}?",
+             "body": f"versión: {h12} · opciones: a) aprobar · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_rap_hf", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_hf", "thread_id": "msg_ap_hf"},
+        ])
+        self._write_respuestas([{"reply_id": "msg_rap_hf", "canal": "panel"}])
+
+        carpeta_intent = self.wt / "intent" / "hdrfail"
+        carpeta_intent.chmod(0o555)
+        self.addCleanup(carpeta_intent.chmod, 0o755)
+
+        res = self._run("intent", "hdrfail", "--pregunta", "msg_ap_hf")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertNotIn("Traceback", res.stdout)
+        ev = self._evento(res.stderr)
+        self.assertEqual(ev["outcome"], "error")
+        self.assertTrue(ev.get("firma_registrada"))
+        self.assertIn("registrada", ev["detail"].casefold())
+        self.assertIn("Estado: aceptado", ev["detail"])
+        self.assertIn("Firmó: Denis", ev["detail"])
+        firmas_txt = (self.sup_dir / "firmas.jsonl").read_text(encoding="utf-8")
+        self.assertIn('"slug":"hdrfail"', firmas_txt)
+
+
 
 if __name__ == "__main__":
     unittest.main()

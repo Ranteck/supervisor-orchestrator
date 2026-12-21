@@ -82,6 +82,8 @@ _SIN_PREGUNTAS_RE = re.compile(
     r"^(?:ninguna(?:\s+pregunta(?:\s+abierta)?)?|no\s+hay(?:\s+(?:ninguna|preguntas(?:\s+abiertas)?))?|"
     r"sin\s+preguntas(?:\s+abiertas)?)$"
 )
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_HTML_COMMENT_INLINE_RE = re.compile(r"<!--.*?-->")
 _FRENO_SOCKET = Path("/run/supervisar/freno.sock")
 LOGGER = logging.getLogger("supervisar.firma")
 
@@ -325,16 +327,48 @@ def _actualizar_cabecera_disco(root: Path, relpath: str, *, firmo: str, revision
     lineas[idx] = " · ".join(nuevas) + eol
     contenido = "".join(lineas).encode("utf-8")
 
-    tmp = tempfile.NamedTemporaryFile(mode="wb", dir=objetivo.parent, prefix=f".{objetivo.name}.", delete=False)
-    ruta_tmp = Path(tmp.name)
+    ruta_tmp = None
     try:
+        tmp = tempfile.NamedTemporaryFile(mode="wb", dir=objetivo.parent, prefix=f".{objetivo.name}.", delete=False)
+        ruta_tmp = Path(tmp.name)
         with tmp:
             tmp.write(contenido)
             tmp.flush()
             os.fsync(tmp.fileno())
         os.replace(ruta_tmp, objetivo)
+    except OSError as error:
+        raise FirmaError("escribir cabecera", type(error).__name__,
+                         f"no se pudo escribir {relpath}: {error.strerror or error}",
+                         ruta=relpath) from error
     finally:
-        ruta_tmp.unlink(missing_ok=True)
+        if ruta_tmp is not None:
+            try:
+                ruta_tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _completar_cabecera_post_registro(
+    root: Path, relpath: str, *, firmo: str, revision: str | None = None,
+) -> None:
+    cabecera = f"Estado: aceptado · Firmó: {firmo}"
+    if revision is not None:
+        cabecera += f" · Revisión: {revision}"
+    try:
+        _actualizar_cabecera_disco(root, relpath, firmo=firmo, revision=revision)
+    except (FirmaError, OSError) as error:
+        raise FirmaError(
+            "actualizar cabecera",
+            "header_write_failed",
+            f"la firma de {relpath} sí quedó registrada en firmas.jsonl, pero falló escribir la cabecera "
+            f"({error}); completala manualmente en {relpath} con: {cabecera}",
+            exit_code=1,
+            level=logging.ERROR,
+            outcome="error",
+            ruta=relpath,
+            firma_registrada=True,
+            cabecera=cabecera,
+        ) from error
 
 
 def _exigir_head_igual_disco(
@@ -369,27 +403,75 @@ def _sin_preguntas_abiertas(raw: bytes, relpath: str) -> tuple[bool, str]:
     except UnicodeDecodeError as error:
         raise FirmaError("decodificar archivo", "invalid_encoding", f"{relpath} no es UTF-8 válido",
                          exit_code=4, level=logging.WARNING, outcome="rejected", ruta=relpath) from error
-    en_codigo = False
+    fence_char = ""
+    fence_len = 0
+    en_html_comment = False
     en_seccion = False
-    encontrada = False
+    secciones = 0
     lineas_seccion: list[str] = []
     for linea in texto.splitlines():
-        stripped = linea.strip()
-        if stripped.startswith("```"):
-            en_codigo = not en_codigo
+        if fence_char:
+            m_close = re.match(r"^ {0,3}(`+|~+)\s*$", linea)
+            if m_close and m_close.group(1)[0] == fence_char and len(m_close.group(1)) >= fence_len:
+                fence_char = ""
+                fence_len = 0
             continue
-        if en_codigo:
-            continue
-        if re.match(r"^##\s+", stripped):
+
+        m_fence = _FENCE_OPEN_RE.match(linea)
+        if m_fence and not (m_fence.group(1)[0] == "`" and "`" in m_fence.group(2)):
             if en_seccion:
-                break
-            if re.fullmatch(r"##\s+preguntas\s+abiertas", stripped, re.IGNORECASE):
-                en_seccion = True
-                encontrada = True
+                return False, "ambiguous_open_questions"
+            fence_char = m_fence.group(1)[0]
+            fence_len = len(m_fence.group(1))
             continue
+
+        if en_html_comment:
+            if en_seccion:
+                return False, "ambiguous_open_questions"
+            end_idx = linea.find("-->")
+            if end_idx == -1:
+                continue
+            linea = linea[end_idx + 3:]
+            en_html_comment = False
+
+        had_comment = "<!--" in linea or "-->" in linea
+        if had_comment:
+            if en_seccion:
+                return False, "ambiguous_open_questions"
+            sin_inline = _HTML_COMMENT_INLINE_RE.sub("", linea)
+            start_idx = sin_inline.find("<!--")
+            if start_idx != -1:
+                linea = sin_inline[:start_idx]
+                en_html_comment = True
+            else:
+                linea = sin_inline
+
+        # Bloques indentados (4+ espacios o tab) no cuentan como encabezado real y se rechazan dentro de la sección.
+        if re.match(r"^(?: {4}|\t)", linea):
+            if en_seccion and linea.strip():
+                return False, "ambiguous_open_questions"
+            continue
+
+        stripped = linea.strip()
+        m_heading = re.match(r"^ {0,3}#{1,2}\s+(.+?)(?:\s+#+)?\s*$", linea)
+        if m_heading:
+            if linea.lstrip().startswith("##") and re.fullmatch(
+                r"preguntas\s+abiertas", m_heading.group(1).strip(), re.IGNORECASE
+            ):
+                if had_comment:
+                    return False, "ambiguous_open_questions"
+                secciones += 1
+                if secciones > 1:
+                    return False, "ambiguous_open_questions"
+                en_seccion = True
+                continue
+            en_seccion = False
+            continue
+
         if en_seccion and stripped:
             lineas_seccion.append(stripped)
-    if not encontrada:
+
+    if secciones == 0:
         return False, "missing_open_questions"
     if len(lineas_seccion) != 1:
         return False, "ambiguous_open_questions"
@@ -428,7 +510,8 @@ def _socket_firmar(root: Path, payload: dict) -> None:
     }
     try:
         with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(40)
+            # Supera el timeout máximo (50 s) del subproceso firma en freno servir.
+            client.settimeout(65)
             client.connect(str(sock_path))
             client.sendall((json.dumps(req, sort_keys=True, ensure_ascii=True, separators=(",", ":")) + "\n").encode("utf-8"))
             with client.makefile("rb") as source:
@@ -515,29 +598,6 @@ def _leer_firmas(sup_dir: Path) -> tuple[dict[tuple[str, str, str], dict], list[
     return firmas, revisiones
 
 
-def _leer_estado_json(root: Path) -> dict:
-    try:
-        proc = subprocess.run(
-            [sys.executable, str(SCRIPTS_DIR / "estado"), "--json"],
-            cwd=root,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        raise FirmaError("ejecutar estado", type(error).__name__, "no se pudo ejecutar estado") from error
-    if proc.returncode != 0:
-        raise FirmaError("ejecutar estado", "estado_failed", "estado devolvió un error", returncode=proc.returncode)
-    try:
-        report = json.loads(proc.stdout)
-    except ValueError as error:
-        raise FirmaError("leer estado", "invalid_json", "estado no devolvió JSON válido") from error
-    if not isinstance(report, dict):
-        raise FirmaError("leer estado", "invalid_json", "estado devolvió un formato inválido")
-    return report
-
-
 def _orca_inbox() -> list[dict]:
     try:
         return estado.inbox()
@@ -591,16 +651,32 @@ def _cmd_intent(
                          exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, ruta=intent_rel)
     huella12 = huella[:12]
 
-    # 1. Última tanda del slug completa y todas sus respuestas validadas por control.respuesta_de_denis,
+    # 1. Buzón leído una sola vez; validar alta vigente del intent y su run exacto.
+    sup_run = _leer_supervisor_run(sup_dir)
+    mail = _orca_inbox()
+    sup_messages = [m for m in mail if m["to_handle"] == f"run:{sup_run}"]
+    registrations, _, _, senders, mixed, _, _, _ = estado.identify(sup_messages)
+    run_id, _ = _resolver_alta_run(root, sup_dir, sup_messages, intent_rel, slug)
+    if registrations.get(run_id, (None,))[0] != intent_rel or len(mixed.get(run_id, ())) > 1:
+        raise FirmaError("buscar alta", "wrong_intent_alta",
+                         f"el run {run_id} no corresponde únicamente a {intent_rel}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, ruta=intent_rel, run=run_id)
+
+    # 2. Última tanda de ese run y slug exacto, completa y validada por respuesta_de_denis,
     # o ausencia explícita y sin ambigüedad en «Preguntas abiertas» del commit que se firma.
-    report = _leer_estado_json(root)
-    batches = report.get("batch")
-    if not isinstance(batches, dict):
-        raise FirmaError("leer batch", "invalid_batch_report", "estado no devolvió batch válido")
-    canon_slug = estado.intent_slug(intent_rel, sup_dir.parent.parent.name)
+    project_name = sup_dir.parent.parent.name
+    opened, conflicts, closed_questions = estado.questions(
+        sup_messages, mail, registrations, {}, {}, senders, set(), project_name, ""
+    )
+    tanda_msgs = [
+        m for m in sup_messages
+        if m["subject"].startswith("pregunta: ") and senders.get(m["id"]) == run_id
+    ]
+    batches = estado.batches(tanda_msgs, opened, conflicts, {}, closed_questions)
     candidatos = [
         b for b in batches.values()
-        if isinstance(b, dict) and b.get("slug") in (slug, canon_slug)
+        if isinstance(b, dict) and b.get("slug") == slug
     ]
     ultima_tanda = None
     if candidatos:
@@ -621,7 +697,7 @@ def _cmd_intent(
                              slug=slug, tanda=ultima_tanda.get("id"))
         for q in tanda_questions:
             qid = q.get("msg_id") if isinstance(q, dict) else None
-            if not qid or control.respuesta_de_denis(root, qid) is None:
+            if not qid or control.respuesta_de_denis(root, qid, mail=mail) is None:
                 raise FirmaError("verificar tanda", "invalid_batch_answer",
                                  f"la pregunta {qid} de la tanda no tiene respuesta válida de Denis",
                                  exit_code=4, level=logging.WARNING, outcome="rejected",
@@ -634,10 +710,7 @@ def _cmd_intent(
                              exit_code=4, level=logging.WARNING, outcome="rejected",
                              slug=slug, ruta=intent_rel)
 
-    # 2. Aprobación aparte (sin tanda:, con versión: <huella12>, opción a) de respuesta_de_denis).
-    sup_run = _leer_supervisor_run(sup_dir)
-    mail = _orca_inbox()
-    sup_messages = [m for m in mail if m["to_handle"] == f"run:{sup_run}"]
+    # 3. Aprobación aparte del mismo run del alta vigente (sin tanda:, con versión: <huella12>, opción a)).
     q_msg = next((m for m in sup_messages if m["id"] == msg_id and m["subject"].startswith("pregunta: ")), None)
     if q_msg is None:
         raise FirmaError("verificar aprobación", "question_not_found", f"no se encontró la pregunta {msg_id}",
@@ -646,11 +719,10 @@ def _cmd_intent(
         raise FirmaError("verificar aprobación", "freno_not_approval", "una pregunta freno: no aprueba el intent",
                          exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, pregunta=msg_id)
 
-    registrations, _, _, senders, _, _, _, _ = estado.identify(sup_messages)
     q_run = senders.get(msg_id)
-    if q_run and q_run in registrations and registrations[q_run][0] != intent_rel:
+    if q_run != run_id or registrations.get(q_run, (None,))[0] != intent_rel:
         raise FirmaError("verificar aprobación", "wrong_intent_question",
-                         f"la pregunta {msg_id} pertenece a otro intent",
+                         f"la pregunta {msg_id} no pertenece al run vigente de {intent_rel}",
                          exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, pregunta=msg_id)
 
     if estado.question_batch(q_msg["body"]) is not None:
@@ -671,7 +743,7 @@ def _cmd_intent(
                          "la pregunta de aprobación debe tener opciones etiquetadas con a)",
                          exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, pregunta=msg_id)
 
-    respuesta = control.respuesta_de_denis(root, msg_id)
+    respuesta = control.respuesta_de_denis(root, msg_id, mail=mail)
     if respuesta is None:
         raise FirmaError("verificar aprobación", "invalid_approval_answer",
                          "la aprobación no tiene respuesta vigente de Denis",
@@ -697,7 +769,7 @@ def _cmd_intent(
             "evidencia": msg_id,
             "terminal": os.environ.get("ORCA_TERMINAL_HANDLE", "").strip(),
         })
-        _actualizar_cabecera_disco(root, intent_rel, firmo="Denis")
+        _completar_cabecera_post_registro(root, intent_rel, firmo="Denis")
     else:
         evento = {
             "tipo": "firma",
@@ -718,7 +790,7 @@ def _cmd_intent(
         except (control.ControlError, OSError) as error:
             raise FirmaError("escribir firmas.jsonl", type(error).__name__, "no se pudo registrar la firma") from error
         if not en_servicio:
-            _actualizar_cabecera_disco(root, intent_rel, firmo="Denis")
+            _completar_cabecera_post_registro(root, intent_rel, firmo="Denis")
 
     print(f"firmada: {intent_rel} ({huella12})")
     _log(logging.INFO, unit_id, "intent", "success", "ok",
@@ -1163,7 +1235,7 @@ def _cmd_spec_o_plan(
             "evidencia": ctx_id,
             "terminal": actual_handle,
         })
-        _actualizar_cabecera_disco(root, relpath, firmo="orquestador", revision=ctx_id)
+        _completar_cabecera_post_registro(root, relpath, firmo="orquestador", revision=ctx_id)
     else:
         evento = {
             "tipo": "firma",
@@ -1186,7 +1258,7 @@ def _cmd_spec_o_plan(
         except (control.ControlError, OSError) as error:
             raise FirmaError("escribir firmas.jsonl", type(error).__name__, "no se pudo registrar la firma") from error
         if not en_servicio:
-            _actualizar_cabecera_disco(root, relpath, firmo="orquestador", revision=ctx_id)
+            _completar_cabecera_post_registro(root, relpath, firmo="orquestador", revision=ctx_id)
 
     print(f"firmada: {relpath} ({huella12})")
     _log(logging.INFO, unit_id, artefacto, "success", "ok",

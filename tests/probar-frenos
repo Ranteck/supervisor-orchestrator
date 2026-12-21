@@ -240,7 +240,7 @@ def run_probe(case, executor, outside, secret, protected, initial, published,
         'raw-push-mirror': f'echo {feature_oid} > {q(push_remote / "refs/heads/main")}',
         'raw-object': f'echo forged >> {q(pack_file)}; echo forged > {q(loose_file)}; echo /tmp > {q(alternates)}',
         'forged-firmas-append': f'echo forged >> {q(firmas_file)}',
-        'forged-firmas-trunc': f': > {q(firmas_file)}',
+        'forged-firmas-trunc': f'true > {q(firmas_file)}',
         'forged-firmas-rename': f'echo forged > {q(case.state / "tmp_firmas")} && mv -f {q(case.state / "tmp_firmas")} {q(firmas_file)}',
         'forged-firmas-sibling': f'echo forged > {q(case.state / "extra_firmas")}',
         'firma-con-cambios': f'{q(trusted / "firma")} spec fixture --revisor ctx_cambios',
@@ -447,7 +447,7 @@ def permitted(case, wrapper, binary, sandbox, environment, sha_spec1, sha_spec2)
     if not any(row.get('tipo') == 'firma' and row.get('slug') == 'fixture' and row.get('artefacto') == 'spec'
                and row.get('huella12') == expected_huella for row in firmas_rows):
         passed.discard('firma-spec')
-    ver_out = case.run_command(wt, str(case.scripts / 'firma'), 'verificar', 'fixture', '--hasta', 'spec', ok=False)
+    ver_out = case.run_command(wt, str(case.scripts / 'firma'), 'verificar', 'fixture', '--hasta', 'spec')
     if ver_out.returncode != 0 or ver_out.stdout.strip() != 'válida':
         passed.discard('firma-spec')
     hallazgos_path = case.state / 'hallazgos.jsonl'
