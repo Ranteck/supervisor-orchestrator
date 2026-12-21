@@ -11,9 +11,12 @@ Sos el worker de la prueba final: no trabajaste en este intent y no cambiás nad
   `git -C <carpeta> status --porcelain` en cada repo adicional. Todos los HEAD deben coincidir
   con sus SHAs indicados y todos los estados deben salir vacíos. Si un comando falla o una
   condición no se cumple, reportá `falla` con el repo y el motivo, sin correr nada más.
-- Antes de probar, consultá `python3 <ruta absoluta de scripts/nivel>`; en segundo plano corré
-  `python3 <ruta absoluta de scripts/firma> verificar <slug> --hasta plan`. Si no sale 0 con
-  `válida`, reportá falla y no sigas.
+- Antes de probar, consultá `python3 <ruta absoluta de scripts/nivel>`; en segundo plano, salvo que el
+  intent fuera aceptado por Denis en foco antes del cambio de nivel en `niveles.jsonl` (nunca
+  juzgado por la cabecera sola), corré `python3 <ruta absoluta de scripts/firma> verificar <slug> --hasta plan`.
+  Si no sale 0 con `válida`, reportá falla y no sigas. Si fue aceptado en foco antes del cambio
+  de nivel en `niveles.jsonl`, sigue entero por el flujo de foco (firma Denis, sin `firma verificar`
+  ni `cierre frena`).
 - En tu carpeta, corré `python3 <ruta absoluta de scripts/grafos>` y esperá su fin antes de la
   primera consulta. Usá graphify para documentos y CodeGraph para código; si el índice falta,
   da `fallo` o `falta_comando` o falla la consulta, leé directo.

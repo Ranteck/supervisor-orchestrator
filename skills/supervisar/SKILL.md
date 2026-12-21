@@ -83,16 +83,15 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    elija cuál vale, verificá en `estado` que siga abierto y mandá
    `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal supervisor --proyecto <carpeta del proyecto> --body 'definitiva: <elección>'`
    (con su rótulo si eligió una opción; escapá las comillas simples como en `send`); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
-   Si `estado` lista un caído (releelo ante `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<comando de estado>"` sin rearmar el comando.
-   Si dice «sin sesión», proponé nueva con perfil del alta, `run-use --id <run>`, esfuerzo y tope de Contexto. En ambos casos, esperá OK explícito para retomar.
+   Si `estado` lista un caído (releelo ante `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<comando de estado>"` (en foco, tal cual; en segundo plano, envuelto en `aislado`).
+   Si dice «sin sesión», proponé nueva con perfil del alta, `run-use --id <run>` en el prompt, esfuerzo y tope de Contexto. En ambos, esperá OK explícito para retomar.
    Si llega `vigía: orquestador quieto`, mostrale al usuario el run y el resultado del despertar
    (leído, `retenido: <motivo>` o sin efecto); con `retenido: borrador`, decile que esa pestaña tiene
    texto sin enviar.
    Para la línea de tiempo de un intent, a pedido, corré
    `python3 <carpeta de esta skill>/scripts/traza <slug>` y mostrá su salida.
    Para las métricas de un intent o de un rango de fechas, a pedido, corré
-   `python3 <carpeta de esta skill>/scripts/metricas <slug>` o
-   `python3 <carpeta de esta skill>/scripts/metricas --desde <fecha> [--hasta <fecha>]`
+   `python3 <carpeta de esta skill>/scripts/metricas <slug>` o `--desde <fecha> [--hasta <fecha>]`
    (fechas en UTC; sin `--hasta`, llega hasta ahora) y mostrá su salida.
 4. **Resumen, a pedido:** corré `python3 <carpeta de esta skill>/scripts/estado` y mostrá su
    salida, aplicando a sus preguntas abiertas la búsqueda y conflictos del paso 3. Si `estado`
