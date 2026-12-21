@@ -78,9 +78,9 @@ Antes de aplicar reglas cambiadas al lanzar o integrar/publicar diffs protegidos
 Enviá asunto y cuerpo exactos de su salida como pregunta al supervisor, con gate; esperá a Denis.
 Con su respuesta válida: `python3 <scripts>/freno habilitar --pregunta <msg_id>`, y volvé a
 comprobar antes de operar. OK de una vez por operación/destino/versión; activar solo ese worktree
-hasta que cambien sus blobs. Un error o permiso vencido frena. Para una acción gh resoluble fuera
-del aislamiento existe `freno pedir --operacion publicar --destino <objeto> -- gh <args>`;
-adentro gh no funciona (incluidos PR/CI); pedile a Denis que efectúe las operaciones que lo requieran.
+hasta que cambien sus blobs. Un error o permiso vencido frena. Para una acción `gh` que exige permiso,
+`freno pedir --operacion publicar --destino <objeto> -- gh <args>` arma la pregunta, pero adentro
+`gh` no funciona (incluidos PR/CI): las operaciones de `gh` las ejecuta Denis afuera.
 
 ## Lanzamientos en segundo plano
 
@@ -108,6 +108,13 @@ ni --worktree a worker-start --terminal. Pasá modelo/esfuerzo al ejecutor detr�
 `aislado` fija el perfil personal y los modos permitidos. Los subagentes internos de orquestar
 heredan el aislamiento. Si hay error al abrir o esperar, frená; no despaches a otra pestaña.
 
+Si se agota la cuota de un ejecutor, seguí con otro modelo certificado del mismo nivel o más bajo
+(según la tabla del `CLAUDE.md` global, sin modelos tope ni salir de `aislado`). Si no queda cuota
+en ningún modelo del mismo nivel ni más bajo, sustituí la regla de foco y no mandes `pregunta:` a
+Denis: usá la skill `despertador-limite` (`scripts/cron-despertar.sh`, `CronCreate` tras el reset
+y respaldo horario `7 * * * *`) para despertar solo y retomar sin preguntar, borrando los crons al
+cerrar (`CronDelete`). Funciona mientras la sesión siga abierta (si se cierra, avisa la guardia).
+
 Para traspasar/abrir el orquestador usá la misma envoltura `sh -c` con
 `<scripts>/aislado -- <perfil> -n orq-<slug> --effort <nivel> --autocompact 500k -- "$(cat <archivo>)"`
 en lugar del comando directo, con comillas que preserven el prompt y el perfil del alta; incluí en el prompt
@@ -129,8 +136,9 @@ Con la principal contenida en la rama, cierre frena 0, diff definitivo y permiso
 `python3 <scripts>/freno comprobar --operacion integrar --destino <principal>`, pedir si requiere,
 y `python3 <scripts>/freno integrar <rama feature>`. Nunca hagas git merge en la carpeta principal.
 Si avanzó la principal entre la comprobación y la operación, repetí desde traerla y verificar.
-`python3 <scripts>/freno publicar <principal>` publica la integrada; para publicar la rama usa
-`freno publicar <rama feature>`. Si exige permiso de publicación aplicá comprobar/pedir/habilitar.
+`python3 <scripts>/freno publicar <principal>` publica la principal ya integrada sin permiso nuevo
+(conserva la autorización habitual). Publicar un cambio protegido sin integrar a `origin/<principal>`
+sí exige comprobar/pedir/habilitar; para publicar la rama de feature usa `freno publicar <rama feature>`.
 Conservá entrega y comprobación del plan (si requieren operaciones fuera del aislamiento, las
 hace Denis), registro de SHAs y vuelta atrás; los cambios posteriores/archivo se commitean en la
 rama de trabajo y se integran por la misma puerta, inspeccionando su diff. Limpieza de ramas
