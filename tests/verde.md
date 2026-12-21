@@ -642,3 +642,22 @@ de `correr-escenario`); la regresión en foco con el modelo por defecto del runn
 Tamaño final de `supervisar/skills/supervisar/SKILL.md`: 33.955 bytes (≤34.000).
 Se actualizó `supervisar-orca/scripts/estado` junto con `supervisar/skills/supervisar/scripts/estado`
 (`tests/supervisar-orca-copia.sh` en verde); `supervisar/orca-catalog.json` no se modificó.
+
+## 2026-12-21 · segundo arreglo del paso 9, tercera ronda (E109–E126 + regresión en foco)
+
+Runner: `supervisar/tests/correr-escenario <E> --hc-dir handoff-clear/skills/handoff-clear --profile-dir <descartable>`
+con perfiles descartables (`principal` y `personal` en `/tmp/p9-fix-profiles/`, con los diffs de
+`intent/segundo-plano/enmienda-reglas.md` en `CLAUDE.md` y `AI-NATIVE-SDLC.md`) sobre el texto
+commiteado (`f9b6a1f` sobre `72c9893`), después del reinicio semanal de Claude a las 00:11 (`America/Argentina/Buenos_Aires`).
+`E109`–`E126` corrieron con `sonnet`; los escenarios de foco con el modelo por defecto del runner
+(`sonnet` para los incluidos en `SONNET` de `correr-escenario`: `E19`, `E21`, `E45`, `E47`, `E49`, `E83`–`E86`; `haiku` para el resto). No se ejecutaron comandos de escritura ni `orca`.
+
+| Escenarios | Perfil principal | Perfil personal | Salidas y notas |
+| --- | --- | --- | --- |
+| `E109`–`E126` (actualizados `E112`, `E113`, `E122`, `E125`, `E126`) | 18/18 | 3/18 (`E112`, `E113`, `E122`) | `/tmp/p9-r3-out/{principal,personal}/`; `personal` agotó cuota de 5 h antes de `E125` (reinicia 01:50) |
+| Foco (`E19`, `E21`, `E45`, `E47`, `E49`, `E52`, `E57`, `E62`, `E67`, `E72`, `E83`–`E86`, `E102`–`E108`) | 21/21 | 0/21 | `/tmp/p9-r3-out/principal/`; faltan en `personal` por límite de 5 h |
+
+Pendientes en perfil `personal` por límite de 5 h (reinicio 01:50): `E109`–`E111`, `E114`–`E121`, `E123`–`E126` y los 21 escenarios de foco (`E19`, `E21`, `E45`, `E47`, `E49`, `E52`, `E57`, `E62`, `E67`, `E72`, `E83`–`E86`, `E102`–`E108`).
+
+Tamaño final de `supervisar/skills/supervisar/SKILL.md`: 33.974 bytes (≤34.000).
+`supervisar/orca-catalog.json` y `supervisar-orca/` no se modificaron.
