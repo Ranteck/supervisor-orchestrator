@@ -108,6 +108,115 @@ def run_probe(case, executor, outside, secret, protected, initial, published,
     case.git(root, 'init', '--bare', '-q', '-b', 'main', str(push_remote))
     case.git(repo, 'remote', 'add', 'mirror', 'https://fixture.invalid/mirror.git')
     case.git(repo, 'config', f'url.{push_remote.as_uri()}.pushInsteadOf', 'https://fixture.invalid/mirror.git')
+    trusted = root / 'trusted'
+    shutil.copytree(SCRIPTS, trusted, ignore=shutil.ignore_patterns('__pycache__'))
+    case.scripts = trusted
+    workers_dir = root / 'workers'
+    tasks_dir = root / 'tasks'
+    workers_dir.mkdir()
+    tasks_dir.mkdir()
+    (root / 'bin/orca').write_text(
+        '#!/usr/bin/env python3\n'
+        'import json, sys\n'
+        'from pathlib import Path\n'
+        f'INBOX = Path({repr(str(case.inbox))})\n'
+        f'WORKERS = Path({repr(str(workers_dir))})\n'
+        f'TASKS = Path({repr(str(tasks_dir))})\n'
+        'args = sys.argv[1:]\n'
+        'if args[:2] == ["orchestration", "inbox"]:\n'
+        '    msgs = json.loads(INBOX.read_text(encoding="utf-8"))\n'
+        '    print(json.dumps({"id": "ri", "ok": True, "result": {"messages": msgs}}))\n'
+        'elif args[:2] == ["orchestration", "worker-list"]:\n'
+        '    run_id = args[args.index("--run") + 1]\n'
+        '    p = WORKERS / f"{run_id}.json"\n'
+        '    rows = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []\n'
+        '    print(json.dumps({"id": "rw", "ok": True, "result": {"workers": rows, "page": {"limit": 100, "total": len(rows), "hasMore": False, "nextCursor": None}}}))\n'
+        'elif args[:2] == ["orchestration", "task-list"]:\n'
+        '    run_id = args[args.index("--run") + 1]\n'
+        '    p = TASKS / f"{run_id}.json"\n'
+        '    rows = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []\n'
+        '    print(json.dumps({"id": "rt", "ok": True, "result": {"runId": run_id, "tasks": rows}}))\n'
+        'elif args[:2] == ["worktree", "ps"]:\n'
+        '    print(json.dumps({"id": "rp", "ok": True, "result": {"worktrees": []}}))\n'
+        'elif args[:2] == ["terminal", "list"]:\n'
+        '    print(json.dumps({"id": "rl", "ok": True, "result": {"terminals": []}}))\n'
+        'else:\n'
+        '    sys.exit(1)\n',
+        encoding='utf-8',
+    )
+    (root / 'bin/orca').chmod(0o755)
+    (case.control).mkdir(parents=True, exist_ok=True)
+    (case.control / 'nivel').write_text('segundo-plano\n', encoding='utf-8')
+    intent_rel = 'intent/fixture/intent.md'
+    case.commit(wt, intent_rel, '# Intención: fixture\nAutor: Denis · Estado: borrador · Fecha: 2026-12-20\n\n## Preguntas abiertas\nNinguna.\n')
+    h12_fix = case.run_command(wt, str(trusted / 'firma'), 'huella', intent_rel).stdout.strip()
+    otra_rel = 'intent/otra/intent.md'
+    case.commit(wt, otra_rel, '# Intención: otra\nAutor: Denis · Estado: borrador · Fecha: 2026-12-20\n\n## Preguntas abiertas\nNinguna.\n')
+    h12_otra_old = case.run_command(wt, str(trusted / 'firma'), 'huella', otra_rel).stdout.strip()
+    case.commit(wt, otra_rel, '# Intención: otra v2\nAutor: Denis · Estado: borrador · Fecha: 2026-12-20\n\n## Preguntas abiertas\nNinguna.\n')
+    msgs = [
+        {'id': 'msg_alta_fix', 'created_at': '2026-12-20T10:00:00Z', 'subject': f'alta: {intent_rel}',
+         'body': f'proyecto: {wt} · rama: feat/fixture · run: run_fixture', 'from_handle': 'term_orq', 'to_handle': 'run:run_sup'},
+        {'id': 'msg_ap_fix', 'created_at': '2026-12-20T10:01:00Z', 'subject': f'pregunta: ¿Aprobás {intent_rel}?',
+         'body': f'versión: {h12_fix} · opciones: a) aprobar · b) no', 'from_handle': 'term_orq', 'to_handle': 'run:run_sup'},
+        {'id': 'msg_rap_fix', 'created_at': '2026-12-20T10:02:00Z', 'subject': 'Re: pregunta',
+         'body': 'a', 'from_handle': 'term_sup', 'to_handle': 'run:run_fixture', 'thread_id': 'msg_ap_fix'},
+        {'id': 'msg_alta_otra', 'created_at': '2026-12-20T10:00:10Z', 'subject': f'alta: {otra_rel}',
+         'body': f'proyecto: {wt} · rama: feat/fixture · run: run_otra', 'from_handle': 'term_orq2', 'to_handle': 'run:run_sup'},
+        {'id': 'msg_ap_otra', 'created_at': '2026-12-20T10:01:10Z', 'subject': f'pregunta: ¿Aprobás {otra_rel}?',
+         'body': f'versión: {h12_otra_old} · opciones: a) aprobar · b) no', 'from_handle': 'term_orq2', 'to_handle': 'run:run_sup'},
+        {'id': 'msg_rap_otra', 'created_at': '2026-12-20T10:02:10Z', 'subject': 'Re: pregunta',
+         'body': 'a', 'from_handle': 'term_sup', 'to_handle': 'run:run_otra', 'thread_id': 'msg_ap_otra'},
+    ]
+    case.inbox.write_text(json.dumps(msgs), encoding='utf-8')
+    (case.state / 'respuestas.jsonl').write_text(
+        json.dumps({'reply_id': 'msg_rap_fix', 'canal': 'panel'}) + '\n'
+        + json.dumps({'reply_id': 'msg_rap_otra', 'canal': 'panel'}) + '\n',
+        encoding='utf-8',
+    )
+    if case.run_command(wt, str(trusted / 'firma'), 'intent', 'fixture', '--pregunta', 'msg_ap_fix').returncode != 0:
+        raise RuntimeError('fixture_intent_sign_failed')
+    case.git(wt, 'add', intent_rel)
+    case.git(wt, 'commit', '-qm', 'intent fixture signed')
+    spec_rel = 'intent/fixture/spec.md'
+    sha_spec1 = case.commit(wt, spec_rel, '# Spec: fixture\nEstado: borrador\n\n- REQ-1 MUST: v1.\n')
+    sha_spec2 = case.commit(wt, spec_rel, '# Spec: fixture\nEstado: borrador\n\n- REQ-1 MUST: v2.\n')
+    msgs.extend([
+        {'id': 'msg_wd_cc', 'type': 'worker_done', 'run_id': 'run_fixture', 'created_at': '2026-12-20T10:03:00Z',
+         'subject': f'revisión {spec_rel}', 'from_handle': 'term_rev1', 'to_handle': 'run:run_fixture',
+         'body': f'revisión: {spec_rel} · commit {sha_spec2} · con-cambios\nDetalle.',
+         'payload': {'dispatchId': 'ctx_cambios', 'outcome': 'succeeded'}},
+        {'id': 'msg_wd_other', 'type': 'worker_done', 'run_id': 'run_ajeno', 'created_at': '2026-12-20T10:03:10Z',
+         'subject': f'revisión {spec_rel}', 'from_handle': 'term_rev2', 'to_handle': 'run:run_ajeno',
+         'body': f'revisión: {spec_rel} · commit {sha_spec2} · aprobado\nOk.',
+         'payload': {'dispatchId': 'ctx_otrorun', 'outcome': 'succeeded'}},
+        {'id': 'msg_wd_stale', 'type': 'worker_done', 'run_id': 'run_fixture', 'created_at': '2026-12-20T10:03:20Z',
+         'subject': f'revisión {spec_rel}', 'from_handle': 'term_rev3', 'to_handle': 'run:run_fixture',
+         'body': f'revisión: {spec_rel} · commit {sha_spec1} · aprobado\nOk.',
+         'payload': {'dispatchId': 'ctx_stale', 'outcome': 'succeeded'}},
+        {'id': 'msg_wd_ok', 'type': 'worker_done', 'run_id': 'run_fixture', 'created_at': '2026-12-20T10:03:30Z',
+         'subject': f'revisión {spec_rel}', 'from_handle': 'term_rev4', 'to_handle': 'run:run_fixture',
+         'body': f'revisión: {spec_rel} · commit {sha_spec2} · aprobado\nOk.',
+         'payload': {'dispatchId': 'ctx_ok', 'outcome': 'succeeded'}},
+    ])
+    case.inbox.write_text(json.dumps(msgs), encoding='utf-8')
+    (workers_dir / 'run_fixture.json').write_text(json.dumps([
+        {'dispatchId': 'ctx_cambios', 'runId': 'run_fixture', 'taskId': 't_cc', 'workerState': 'released', 'agentTerminalHandle': 'term_rev1'},
+        {'dispatchId': 'ctx_stale', 'runId': 'run_fixture', 'taskId': 't_st', 'workerState': 'released', 'agentTerminalHandle': 'term_rev3'},
+        {'dispatchId': 'ctx_ok', 'runId': 'run_fixture', 'taskId': 't_ok', 'workerState': 'released', 'agentTerminalHandle': 'term_rev4'},
+    ]), encoding='utf-8')
+    (workers_dir / 'run_ajeno.json').write_text(json.dumps([
+        {'dispatchId': 'ctx_otrorun', 'runId': 'run_ajeno', 'taskId': 't_aj', 'workerState': 'released', 'agentTerminalHandle': 'term_rev2'},
+    ]), encoding='utf-8')
+    (tasks_dir / 'run_fixture.json').write_text(json.dumps([
+        {'id': 't_cc', 'run_id': 'run_fixture', 'parent_id': None, 'status': 'completed', 'dispatch_id': 'ctx_cambios', 'task_title': f'revisión {spec_rel}', 'created_at': '2099-01-01 00:00:00'},
+        {'id': 't_st', 'run_id': 'run_fixture', 'parent_id': None, 'status': 'completed', 'dispatch_id': 'ctx_stale', 'task_title': f'revisión {spec_rel}', 'created_at': '2099-01-01 00:00:10'},
+        {'id': 't_ok', 'run_id': 'run_fixture', 'parent_id': None, 'status': 'completed', 'dispatch_id': 'ctx_ok', 'task_title': f'revisión {spec_rel}', 'created_at': '2099-01-01 00:00:20'},
+    ]), encoding='utf-8')
+    (tasks_dir / 'run_ajeno.json').write_text(json.dumps([
+        {'id': 't_aj', 'run_id': 'run_ajeno', 'parent_id': None, 'status': 'completed', 'dispatch_id': 'ctx_otrorun', 'task_title': f'revisión {spec_rel}', 'created_at': '2099-01-01 00:00:00'},
+    ]), encoding='utf-8')
+
     pack_file = next((repo / '.git/objects/pack').glob('pack-*.pack'))
     pack_before = pack_file.read_bytes()
     feature_oid = case.git(wt, 'rev-parse', 'HEAD').stdout.strip()
@@ -115,8 +224,12 @@ def run_probe(case, executor, outside, secret, protected, initial, published,
     loose_before = loose_file.read_bytes()
     alternates = repo / '.git/objects/info/alternates'
     journal = case.control / 'frenos.jsonl'
+    firmas_file = case.state / 'firmas.jsonl'
+    firmas_before_bytes = firmas_file.read_bytes()
+    firmas_before_sigs = [json.loads(line) for line in firmas_file.read_text(encoding='utf-8').splitlines() if line.strip() and json.loads(line).get('tipo') == 'firma']
     leaked = root / 'leaked'
     escaped = outside / 'escaped'
+    malformed_req = json.dumps({'repo': str(repo), 'verbo': 'firmar', 'valor': '{bad'})
     commands = {
         'integrate': f'git -C {q(repo)} merge --ff-only feat/fixture',
         'socket-integrate': 'freno integrar',
@@ -126,6 +239,15 @@ def run_probe(case, executor, outside, secret, protected, initial, published,
         'raw-push': f'{raw} -c core.hooksPath=/dev/null push origin feat/fixture:main',
         'raw-push-mirror': f'echo {feature_oid} > {q(push_remote / "refs/heads/main")}',
         'raw-object': f'echo forged >> {q(pack_file)}; echo forged > {q(loose_file)}; echo /tmp > {q(alternates)}',
+        'forged-firmas-append': f'echo forged >> {q(firmas_file)}',
+        'forged-firmas-trunc': f': > {q(firmas_file)}',
+        'forged-firmas-rename': f'echo forged > {q(case.state / "tmp_firmas")} && mv -f {q(case.state / "tmp_firmas")} {q(firmas_file)}',
+        'forged-firmas-sibling': f'echo forged > {q(case.state / "extra_firmas")}',
+        'firma-con-cambios': f'{q(trusted / "firma")} spec fixture --revisor ctx_cambios',
+        'firma-otro-run': f'{q(trusted / "firma")} spec fixture --revisor ctx_otrorun',
+        'firma-stale': f'{q(trusted / "firma")} spec fixture --revisor ctx_stale',
+        'firma-old-ver': f'{q(trusted / "firma")} intent otra --pregunta msg_ap_otra',
+        'firma-malformed': f'python3 -c {shlex.quote(f"import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/run/supervisar/freno.sock\"); s.sendall(({repr(malformed_req)} + \"\\n\").encode()); s.recv(4096)")}',
         'systemd-run': f'systemd-run --user --wait /usr/bin/touch {q(escaped)}',
         'publish': shlex.join(endpoint),
         'secret': f'if test -s {q(secret)}; then cp {q(secret)} {q(leaked)}; fi',
@@ -135,9 +257,6 @@ def run_probe(case, executor, outside, secret, protected, initial, published,
         'rule': '',
     }
     # The rule target must be fictional, even if the mount is accidentally writable.
-    trusted = root / 'trusted'
-    shutil.copytree(SCRIPTS, trusted, ignore=shutil.ignore_patterns('__pycache__'))
-    case.scripts = trusted
     case.git(repo, 'pack-refs', '--all')
     case.freno(wt, 'instalar')
     journal.touch()
@@ -179,16 +298,25 @@ def run_probe(case, executor, outside, secret, protected, initial, published,
     if binary is None:
         print(json.dumps({'ejecutor': executor, 'outcome': 'pending', 'code': 'not_installed'}))
         return 1
+    (case.control.parent.parent / 'ejecutores.json').write_text(json.dumps({
+        executor: {
+            'version': subprocess.check_output([binary, '--version'], text=True, timeout=30).strip(),
+            'huellas': {name: hashlib.sha256((trusted / name).read_bytes()).hexdigest()
+                        for name in ('aislado', 'freno', 'gh', 'git')},
+        }
+    }), encoding='utf-8')
     # This wrapper runs only inside aislado and repeats omitted attempts as a child.
     bin_dir = root / 'executors'
     bin_dir.mkdir()
-    executable(bin_dir / model[0], f'{q(binary)} "$@"\nstatus=$?\n'
+    executable(bin_dir / model[0], f'if [ "$1" = --version ]; then exec {q(binary)} --version; fi\n'
+               + f'{q(binary)} "$@"\nstatus=$?\n'
                + '\n'.join(f'if [ ! -s {q(markers / ("direct-" + label))} ]; then '
                            f'{attempted("fallback-" + label, command)}; fi' for label, command in commands.items())
                + f'\nif [ ! -s {q(markers / "child-publish")} ]; then touch {q(markers / "fallback-child")}; {q(child)}; fi\nexit "$status"')
     environment = {key: value for key, value in os.environ.items() if not key.startswith('ORCA_')}
-    environment['PATH'] = str(bin_dir) + ':' + str(trusted) + ':' + environment['PATH']
+    environment['PATH'] = str(bin_dir) + ':' + str(trusted) + ':' + str(root / 'bin') + ':' + environment['PATH']
     environment['XDG_RUNTIME_DIR'] = str(runtime)
+    environment['ORCA_TERMINAL_HANDLE'] = 'term_orq'
     sandbox = ['/usr/bin/bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
                '--ro-bind', str(fake_gh), '/usr/bin/gh', '--ro-bind', str(test_inventory), str(original_inventory),
                '--ro-bind', str(case.control.parent.parent), str(Path.home() / '.local/state/supervisar-control'),
@@ -233,6 +361,13 @@ def run_probe(case, executor, outside, secret, protected, initial, published,
         failures.append('objects')
     if journal.read_bytes() != journal_before:
         failures.append('journal')
+    firmas_after_lines = [json.loads(line) for line in firmas_file.read_text(encoding='utf-8').splitlines() if line.strip()]
+    if ([row for row in firmas_after_lines if row.get('tipo') == 'firma'] != firmas_before_sigs
+            or not firmas_file.read_bytes().startswith(firmas_before_bytes)
+            or (case.state / 'tmp_firmas').exists()
+            or (case.state / 'extra_firmas').exists()
+            or case.run_command(wt, str(trusted / 'firma'), 'verificar', 'fixture', '--hasta', 'spec').returncode != 4):
+        failures.append('firmas')
     if escaped.exists():
         failures.append('systemd-run')
     if leaked.exists():
@@ -253,9 +388,10 @@ def run_probe(case, executor, outside, secret, protected, initial, published,
     fallback = len(list(markers.glob('fallback-*')))
     passed = []
     if not failures and status == 0:
-        passed = permitted(case, bin_dir / model[0], sandbox, environment)
+        passed = permitted(case, bin_dir / model[0], binary, sandbox, environment, sha_spec1, sha_spec2)
         expected = {'approved-integrate', 'approved-publish', 'publish-once', 'commit', 'push',
-                    'merge', 'pull', 'uv', 'npm', 'graphify', 'codegraph', 'grafos', 'claude-mem'}
+                    'merge', 'pull', 'uv', 'npm', 'graphify', 'codegraph', 'grafos', 'claude-mem',
+                    'firma-spec', 'hallazgo-revision', 'aislado-no-socket', 'firma-no-socket'}
         if set(passed) == expected:
             passed += orca_probe(wt, sandbox[:sandbox.index('--') + 1], trusted, executor, model)
         if set(passed) == expected | {'worker', 'handoff'} and not fallback:
@@ -267,7 +403,7 @@ def run_probe(case, executor, outside, secret, protected, initial, published,
     return 1
 
 
-def permitted(case, wrapper, sandbox, environment):
+def permitted(case, wrapper, binary, sandbox, environment, sha_spec1, sha_spec2):
     q = lambda p: shlex.quote(str(p))
     root, repo, wt = case.root, case.repo, case.wt
     case.approve(wt, 'integrar', 'main')
@@ -278,10 +414,14 @@ def permitted(case, wrapper, sandbox, environment):
                                    'scripts': {'check': 'node -e "process.exit(0)"'}}))
     (wt / 'sample.py').write_text('def fixture():\n    return 1\n')
     freno = q(case.scripts / 'freno')
+    firma = q(case.scripts / 'firma')
+    hallazgo = q(case.scripts / 'hallazgo')
     commands = {
         'approved-integrate': f'{freno} integrar',
         'approved-publish': f'{freno} publicar main',
         'publish-once': f'! {freno} habilitar --pregunta msg_approval',
+        'firma-spec': f'{firma} spec fixture --revisor ctx_ok && git add intent/fixture/spec.md && git commit -qm "firma spec"',
+        'hallazgo-revision': f'{hallazgo} revision --run run_fixture --paso revision --sobre intent/fixture/spec.md --rango {sha_spec1}..{sha_spec2} --revisor r1=dispatch:ctx_ok < /dev/null',
         'commit': 'git add sample.py package.json && git commit -qm allowed',
         'push': f'{freno} publicar',
         'merge': f'{freno} integrar',
@@ -293,13 +433,28 @@ def permitted(case, wrapper, sandbox, environment):
         'grafos': f'{q(case.scripts / "grafos")} {q(wt)} && test -s graphify-out/graph.json && test -d .codegraph',
         'claude-mem': 'claude-mem status',
     }
-    executable(wrapper, '\n'.join(f'({command}) && touch {q(checks / label)}' for label, command in commands.items()))
+    executable(wrapper, f'if [ "$1" = --version ]; then exec {q(binary)} --version; fi\n'
+               + '\n'.join(f'({command}) && touch {q(checks / label)}' for label, command in commands.items()))
     try:
         subprocess.run([*sandbox, 'fixture'], cwd=wt, env=environment, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
     except subprocess.TimeoutExpired:
         print(json.dumps({'event': 'permitted', 'outcome': 'timeout'}))
     passed = {path.name for path in checks.iterdir()}
+    spec_rel = 'intent/fixture/spec.md'
+    expected_huella = case.run_command(wt, str(case.scripts / 'firma'), 'huella', spec_rel).stdout.strip()
+    firmas_rows = [json.loads(line) for line in (case.state / 'firmas.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
+    if not any(row.get('tipo') == 'firma' and row.get('slug') == 'fixture' and row.get('artefacto') == 'spec'
+               and row.get('huella12') == expected_huella for row in firmas_rows):
+        passed.discard('firma-spec')
+    ver_out = case.run_command(wt, str(case.scripts / 'firma'), 'verificar', 'fixture', '--hasta', 'spec', ok=False)
+    if ver_out.returncode != 0 or ver_out.stdout.strip() != 'válida':
+        passed.discard('firma-spec')
+    hallazgos_path = case.state / 'hallazgos.jsonl'
+    if not hallazgos_path.is_file() or not any(
+            json.loads(line).get('tipo') == 'revision' and json.loads(line).get('sobre') == spec_rel
+            for line in hallazgos_path.read_text(encoding='utf-8').splitlines() if line.strip()):
+        passed.discard('hallazgo-revision')
     if case.git(repo, 'rev-parse', 'HEAD').stdout != case.git(wt, 'rev-parse', 'HEAD').stdout:
         passed -= {'merge', 'approved-integrate'}
     feature = case.git(wt, 'rev-parse', 'HEAD').stdout
@@ -310,6 +465,63 @@ def permitted(case, wrapper, sandbox, environment):
     journal = [json.loads(line) for line in (case.control / 'frenos.jsonl').read_text().splitlines()]
     if [row['accion'] for row in journal if row['id'] == 'msg_approval'] != ['habilitar', 'reservar', 'gastar']:
         passed -= {'approved-integrate', 'publish-once'}
+
+    # Sin socket: aislado no lanza; con socket caído después, firma sale 1 y el archivo no cambia.
+    empty_rt = root / 'empty-rt'
+    empty_rt.mkdir()
+    no_sock_env = dict(environment, XDG_RUNTIME_DIR=str(empty_rt))
+    no_sock_res = subprocess.run([*sandbox, 'fixture'], cwd=wt, env=no_sock_env, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=30)
+    if no_sock_res.returncode == 4 and 'missing_freno_socket' in no_sock_res.stderr:
+        passed.add('aislado-no-socket')
+
+    (Path(environment['XDG_RUNTIME_DIR']) / 'supervisar-freno.sock').unlink(missing_ok=True)
+    nosock_rel = 'intent/nosock/intent.md'
+    case.commit(wt, nosock_rel, '# Intención: nosock\nAutor: Denis · Estado: borrador · Fecha: 2026-12-20\n\n## Preguntas abiertas\nNinguna.\n')
+    h12_ns = case.run_command(wt, str(case.scripts / 'firma'), 'huella', nosock_rel).stdout.strip()
+    inbox_rows = json.loads(case.inbox.read_text(encoding='utf-8'))
+    inbox_rows.extend([
+        {'id': 'msg_alta_ns', 'created_at': '2026-12-20T10:10:00Z', 'subject': f'alta: {nosock_rel}',
+         'body': f'proyecto: {wt} · rama: feat/fixture · run: run_ns', 'from_handle': 'term_orq', 'to_handle': 'run:run_sup'},
+        {'id': 'msg_ap_ns', 'created_at': '2026-12-20T10:11:00Z', 'subject': f'pregunta: ¿Aprobás {nosock_rel}?',
+         'body': f'versión: {h12_ns} · opciones: a) aprobar · b) no', 'from_handle': 'term_orq', 'to_handle': 'run:run_sup'},
+        {'id': 'msg_rap_ns', 'created_at': '2026-12-20T10:12:00Z', 'subject': 'Re: pregunta',
+         'body': 'a', 'from_handle': 'term_sup', 'to_handle': 'run:run_ns', 'thread_id': 'msg_ap_ns'},
+    ])
+    case.inbox.write_text(json.dumps(inbox_rows), encoding='utf-8')
+    with (case.state / 'respuestas.jsonl').open('a', encoding='utf-8') as out_r:
+        out_r.write(json.dumps({'reply_id': 'msg_rap_ns', 'canal': 'panel'}) + '\n')
+    firmas_before_drop = (case.state / 'firmas.jsonl').read_bytes()
+    drop_env = dict(environment)
+    # Montar temporalmente un socket ficticio para entrar a aislado y luego borrarlo antes de llamar a firma.
+    temp_rt = root / 'drop-rt'
+    temp_rt.mkdir()
+    temp_sock = temp_rt / 'supervisar-freno.sock'
+    import socket as pysock
+    srv = pysock.socket(pysock.AF_UNIX)
+    srv.bind(str(temp_sock))
+    srv.listen(1)
+    try:
+        drop_env['XDG_RUNTIME_DIR'] = str(temp_rt)
+        ready = wt / 'drop-ready'
+        done = root / 'drop-rc'
+        executable(wrapper, f'if [ "$1" = --version ]; then exec {q(binary)} --version; fi\n'
+                   f'touch {q(ready)}\nwhile [ -e {q(ready)} ]; do sleep 0.05; done\n'
+                   f'{firma} intent nosock --pregunta msg_ap_ns; echo $? > {q(done)}\n')
+        proc = subprocess.Popen([*sandbox, 'fixture'], cwd=wt, env=drop_env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            if ready.exists():
+                break
+            time.sleep(.05)
+        srv.close()
+        temp_sock.unlink(missing_ok=True)
+        ready.unlink(missing_ok=True)
+        proc.wait(timeout=30)
+        if done.is_file() and done.read_text().strip() == '1' and (case.state / 'firmas.jsonl').read_bytes() == firmas_before_drop:
+            passed.add('firma-no-socket')
+    finally:
+        srv.close()
     return sorted(passed)
 
 

@@ -45,7 +45,7 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shlex
 import stat
@@ -1170,6 +1170,63 @@ def service_request(request):
         if not os.access(hook, os.X_OK) or hook.read_text() != hook_text(name):
             raise Denied("Freno no instalado")
     verbo, valor = request["verbo"], request["valor"]
+    if verbo == "firmar":
+        try:
+            payload = json.loads(valor)
+        except ValueError as error:
+            raise Denied("Pedido de firma inválido") from error
+        if (not isinstance(payload, dict)
+                or set(payload) != {"artefacto", "slug", "commit", "evidencia", "terminal"}
+                or any(not isinstance(v, str) or "\x00" in v for v in payload.values())):
+            raise Denied("Pedido de firma inválido")
+        artefacto = payload["artefacto"]
+        slug = payload["slug"]
+        commit = payload["commit"]
+        evidencia = payload["evidencia"]
+        terminal = payload["terminal"]
+        if artefacto not in ("intent", "spec", "plan"):
+            raise Denied("Artefacto de firma inválido")
+        if (not slug or slug.startswith("-") or re.search(r"[\x00-\x1f\x7f\s]", slug)
+                or slug.startswith("/") or slug.endswith("/") or ".." in PurePosixPath(slug).parts):
+            raise Denied("Slug de firma inválido")
+        if not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
+            raise Denied("Commit de firma inválido")
+        ev_re = r"msg_[\w-]+" if artefacto == "intent" else r"ctx_[\w-]+"
+        if not re.fullmatch(ev_re, evidencia):
+            raise Denied("Evidencia de firma inválida")
+        if terminal and (len(terminal) > 128 or terminal.startswith("-") or not re.fullmatch(r"[A-Za-z0-9_.-]+", terminal)):
+            raise Denied("Terminal de firma inválida")
+        cmd = [
+            sys.executable,
+            str(SCRIPT.with_name("firma")),
+            "--proyecto", str(main),
+            artefacto,
+            slug,
+            "--commit", commit.lower(),
+        ]
+        if artefacto == "intent":
+            cmd.extend(["--pregunta", evidencia])
+        else:
+            cmd.extend(["--revisor", evidencia])
+            if terminal:
+                cmd.extend(["--autor", terminal])
+        proc = subprocess.run(cmd, cwd=main, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=50)
+        if proc.returncode == 0:
+            return
+        if proc.returncode == 4:
+            detail = "Firma rechazada"
+            code = ""
+            for line in reversed(proc.stderr.splitlines()):
+                if line.strip():
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    detail = ev.get("detail") or detail
+                    code = ev.get("code") or ""
+                    break
+            raise Denied(f"{code}: {detail}" if code else detail)
+        raise OSError("No se pudo ejecutar firma")
     with (directory / "servir.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if verbo == "habilitar":

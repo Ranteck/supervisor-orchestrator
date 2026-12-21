@@ -20,11 +20,41 @@ def launch(case, command='true'):
     return case.run_command(case.wt, str(AISLADO), '--', 'codex', command)
 
 
-def certify(case):
+def _start_socket(case):
+    runtime = case.root / 'runtime'
+    runtime.mkdir(exist_ok=True)
+    path = runtime / 'supervisar-freno.sock'
+    case.env['XDG_RUNTIME_DIR'] = str(runtime)
+    if path.is_socket():
+        return getattr(case, '_socket_service', None)
+    cmd = [
+        'systemd-socket-activate', '-a', '--inetd', '-l', str(path),
+        '-E', 'HOME', '-E', 'PATH', '-E', 'FAKE_INBOX',
+        '-E', 'GIT_CONFIG_NOSYSTEM', '-E', 'GIT_CONFIG_GLOBAL',
+    ]
+    for var in ('FIRMA_INBOX', 'FIRMA_WORKERS', 'FIRMA_TASKS', 'FIRMA_FAIL_ORCA'):
+        if var in case.env:
+            cmd.extend(['-E', var])
+    cmd.extend([str(case.scripts / 'freno'), 'servir'])
+    service = subprocess.Popen(
+        cmd, env=case.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    case._socket_service = service
+    case.addCleanup(service.wait, 10)
+    case.addCleanup(service.terminate)
+    for _ in range(100):
+        if path.is_socket():
+            return service
+        time.sleep(.01)
+    raise AssertionError('socket de prueba no disponible')
+
+
+def certify(case, *, socket=True):
     hashes = {name: hashlib.sha256((SCRIPTS / name).read_bytes()).hexdigest()
               for name in ('aislado', 'freno', 'gh', 'git') if (SCRIPTS / name).exists()}
     case.registry.write_text(json.dumps({'codex': {'version': 'fake-v1', 'huellas': hashes}}))
     (case.control / 'nivel').write_text('segundo-plano\n')
+    if socket:
+        _start_socket(case)
 
 
 class AisladoTests(unittest.TestCase):
@@ -50,23 +80,7 @@ class AisladoTests(unittest.TestCase):
         return case
 
     def start_socket(self, case):
-        runtime = case.root / 'runtime'
-        runtime.mkdir(exist_ok=True)
-        path = runtime / 'supervisar-freno.sock'
-        case.env['XDG_RUNTIME_DIR'] = str(runtime)
-        service = subprocess.Popen(
-            ['systemd-socket-activate', '-a', '--inetd', '-l', str(path),
-             '-E', 'HOME', '-E', 'PATH', '-E', 'FAKE_INBOX',
-             '-E', 'GIT_CONFIG_NOSYSTEM', '-E', 'GIT_CONFIG_GLOBAL',
-             str(case.scripts / 'freno'), 'servir'],
-            env=case.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        case.addCleanup(service.wait, 10)
-        case.addCleanup(service.terminate)
-        for _ in range(100):
-            if path.is_socket():
-                return
-            time.sleep(.01)
-        self.fail('socket de prueba no disponible')
+        _start_socket(case)
 
     def _require_bwrap(self):
         if not Path('/usr/bin/bwrap').is_file():
@@ -693,6 +707,7 @@ class AisladoTests(unittest.TestCase):
                   for name in ('aislado', 'freno', 'gh', 'git') if (SCRIPTS / name).exists()}
         case.registry.write_text(json.dumps({'codex': {'version': 'fake-v1', 'huellas': hashes}}))
         (repo_ctrl / 'nivel').write_text('segundo-plano\n')
+        self.start_socket(case)
 
         result = launch(
             case,
@@ -702,3 +717,217 @@ class AisladoTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(case.registry.read_text())['codex']['version'], 'fake-v1')
         self.assertFalse((ctrl_base / 'extra').exists())
+
+    def test_segundo_plano_refuses_without_socket(self):
+        case = self.case
+        empty_runtime = case.root / 'empty-runtime'
+        empty_runtime.mkdir()
+        case.env['XDG_RUNTIME_DIR'] = str(empty_runtime)
+        certify(case, socket=False)
+        marker = case.root / 'no-socket-marker'
+        result = launch(case, f'touch {marker}')
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn('missing_freno_socket', result.stderr)
+        self.assertFalse(marker.exists())
+
+    def test_foco_launches_without_socket(self):
+        case = self.case
+        empty_runtime = case.root / 'empty-runtime-foco'
+        empty_runtime.mkdir()
+        case.env['XDG_RUNTIME_DIR'] = str(empty_runtime)
+        result = launch(case, 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_hallazgos_writable_while_firmas_readonly(self):
+        self._require_bwrap()
+        case = self.case
+        certify(case)
+        firmas = case.state / 'firmas.jsonl'
+        firmas.write_text('{"tipo":"firma","slug":"seed"}\n', encoding='utf-8')
+        hallazgos = case.state / 'hallazgos.jsonl'
+        result = launch(
+            case,
+            f'! echo forged >> {firmas} && '
+            f'! echo forged > {case.state / "extra.txt"} && '
+            f'echo \'{{"tipo":"revision","id":"r_1"}}\' >> {hallazgos} && '
+            f'! rm -f {hallazgos} && '
+            f'! mv {hallazgos} {case.state / "moved.jsonl"}',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(firmas.read_text(encoding='utf-8'), '{"tipo":"firma","slug":"seed"}\n')
+        self.assertIn('"r_1"', hallazgos.read_text(encoding='utf-8'))
+        self.assertFalse((case.state / 'extra.txt').exists())
+
+    def test_firma_through_socket_and_missing_socket_inside(self):
+        self._require_bwrap()
+        case = self.case
+        workers_dir = case.root / 'workers'
+        tasks_dir = case.root / 'tasks'
+        workers_dir.mkdir()
+        tasks_dir.mkdir()
+        (case.root / 'bin/orca').write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            f"INBOX = Path({repr(str(case.inbox))})\n"
+            f"WORKERS = Path({repr(str(workers_dir))})\n"
+            f"TASKS = Path({repr(str(tasks_dir))})\n"
+            "args = sys.argv[1:]\n"
+            "if args[:2] == ['orchestration', 'inbox']:\n"
+            "    msgs = json.loads(INBOX.read_text(encoding='utf-8'))\n"
+            "    print(json.dumps({'id': 'ri', 'ok': True, 'result': {'messages': msgs}}))\n"
+            "elif args[:2] == ['orchestration', 'worker-list']:\n"
+            "    run_id = args[args.index('--run') + 1]\n"
+            "    p = WORKERS / f'{run_id}.json'\n"
+            "    rows = json.loads(p.read_text(encoding='utf-8')) if p.exists() else []\n"
+            "    print(json.dumps({'id': 'rw', 'ok': True, 'result': {'workers': rows, 'page': {'limit': 100, 'total': len(rows), 'hasMore': False, 'nextCursor': None}}}))\n"
+            "elif args[:2] == ['orchestration', 'task-list']:\n"
+            "    run_id = args[args.index('--run') + 1]\n"
+            "    p = TASKS / f'{run_id}.json'\n"
+            "    rows = json.loads(p.read_text(encoding='utf-8')) if p.exists() else []\n"
+            "    print(json.dumps({'id': 'rt', 'ok': True, 'result': {'runId': run_id, 'tasks': rows}}))\n"
+            "elif args[:2] == ['worktree', 'ps']:\n"
+            "    print(json.dumps({'id': 'rp', 'ok': True, 'result': {'worktrees': []}}))\n"
+            "elif args[:2] == ['terminal', 'list']:\n"
+            "    print(json.dumps({'id': 'rl', 'ok': True, 'result': {'terminals': []}}))\n"
+            "else:\n"
+            "    print(json.dumps({'ok': False, 'error': {'code': 'unexpected', 'args': args}}))\n"
+            "    sys.exit(1)\n",
+            encoding='utf-8',
+        )
+        (case.root / 'bin/orca').chmod(0o755)
+        case.env['ORCA_TERMINAL_HANDLE'] = 'term_orq'
+        certify(case)
+
+        intent_rel = 'intent/demo/intent.md'
+        case.commit(case.wt, intent_rel, '# Intención: demo\nAutor: Denis · Estado: borrador · Fecha: 2026-12-20\n\n## Preguntas abiertas\nNinguna.\n')
+        h12 = case.run_command(case.wt, str(SCRIPTS / 'firma'), 'huella', intent_rel).stdout.strip()
+        spec_rel = 'intent/demo/spec.md'
+
+        msgs = [
+            {'id': 'msg_alta', 'created_at': '2026-12-20T10:00:00Z', 'subject': f'alta: {intent_rel}',
+             'body': f'proyecto: {case.wt} · rama: feat/fixture · run: run_d', 'from_handle': 'term_orq', 'to_handle': 'run:run_sup'},
+            {'id': 'msg_ap', 'created_at': '2026-12-20T10:01:00Z', 'subject': f'pregunta: ¿Aprobás {intent_rel}?',
+             'body': f'versión: {h12} · opciones: a) aprobar · b) no', 'from_handle': 'term_orq', 'to_handle': 'run:run_sup'},
+            {'id': 'msg_rap', 'created_at': '2026-12-20T10:02:00Z', 'subject': 'Re: pregunta',
+             'body': 'a', 'from_handle': 'term_sup', 'to_handle': 'run:run_d', 'thread_id': 'msg_ap'},
+        ]
+        case.inbox.write_text(json.dumps(msgs), encoding='utf-8')
+        (case.state / 'respuestas.jsonl').write_text(json.dumps({'reply_id': 'msg_rap', 'canal': 'panel'}) + '\n', encoding='utf-8')
+        res_int = case.run_command(case.wt, str(SCRIPTS / 'firma'), 'intent', 'demo', '--pregunta', 'msg_ap')
+        self.assertEqual(res_int.returncode, 0, res_int.stderr)
+        case.git(case.wt, 'add', intent_rel)
+        case.git(case.wt, 'commit', '-qm', 'intent signed')
+
+        sha_spec = case.commit(case.wt, spec_rel, '# Spec: demo\nEstado: borrador\n\n- REQ-1 MUST: ok.\n')
+        msgs.extend([
+            {'id': 'msg_wd_cc', 'type': 'worker_done', 'run_id': 'run_d', 'created_at': '2026-12-20T10:03:00Z',
+             'subject': f'revisión {spec_rel}', 'from_handle': 'term_rev1', 'to_handle': 'run:run_d',
+             'body': f'revisión: {spec_rel} · commit {sha_spec} · con-cambios\nDetalle.',
+             'payload': {'dispatchId': 'ctx_cc', 'outcome': 'succeeded'}},
+            {'id': 'msg_wd_ok', 'type': 'worker_done', 'run_id': 'run_d', 'created_at': '2026-12-20T10:04:00Z',
+             'subject': f'revisión {spec_rel}', 'from_handle': 'term_rev2', 'to_handle': 'run:run_d',
+             'body': f'revisión: {spec_rel} · commit {sha_spec} · aprobado\nOk.',
+             'payload': {'dispatchId': 'ctx_ok', 'outcome': 'succeeded'}},
+        ])
+        case.inbox.write_text(json.dumps(msgs), encoding='utf-8')
+        (workers_dir / 'run_d.json').write_text(json.dumps([
+            {'dispatchId': 'ctx_cc', 'runId': 'run_d', 'taskId': 't_cc', 'workerState': 'released', 'agentTerminalHandle': 'term_rev1'},
+            {'dispatchId': 'ctx_ok', 'runId': 'run_d', 'taskId': 't_ok', 'workerState': 'released', 'agentTerminalHandle': 'term_rev2'},
+        ]), encoding='utf-8')
+        (tasks_dir / 'run_d.json').write_text(json.dumps([
+            {'id': 't_cc', 'run_id': 'run_d', 'parent_id': None, 'status': 'completed', 'dispatch_id': 'ctx_cc', 'task_title': f'revisión {spec_rel}', 'created_at': '2099-01-01 00:00:00'},
+            {'id': 't_ok', 'run_id': 'run_d', 'parent_id': None, 'status': 'completed', 'dispatch_id': 'ctx_ok', 'task_title': f'revisión {spec_rel}', 'created_at': '2099-01-01 00:01:00'},
+        ]), encoding='utf-8')
+
+        firma = SCRIPTS / 'firma'
+        res_cc = launch(case, f'{firma} spec demo --revisor ctx_cc')
+        self.assertEqual(res_cc.returncode, 4, res_cc.stderr)
+        res_ok = launch(case, f'{firma} spec demo --revisor ctx_ok')
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        self.assertIn('Firmó: orquestador · Revisión: ctx_ok', (case.wt / spec_rel).read_text(encoding='utf-8'))
+        case.git(case.wt, 'add', spec_rel)
+        case.git(case.wt, 'commit', '-qm', 'spec signed')
+
+        ver = case.run_command(case.wt, str(firma), 'verificar', 'demo', '--hasta', 'spec')
+        self.assertEqual(ver.returncode, 0, ver.stderr)
+        self.assertEqual(ver.stdout.strip(), 'válida')
+        tipos = [json.loads(line)['tipo'] for line in (case.state / 'firmas.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertIn('revision', tipos)
+        self.assertEqual(tipos.count('firma'), 2)
+
+        # Con socket caído después de lanzar, firma sale 1 (missing_freno_socket) sin tocar cabecera ni firmas.jsonl.
+        plan_rel = 'intent/demo/plan.md'
+        sha_plan = case.commit(case.wt, plan_rel, '# Plan: demo\nEstado: borrador\n\n1. Paso.\n')
+        msgs.append({
+            'id': 'msg_wd_plan', 'type': 'worker_done', 'run_id': 'run_d', 'created_at': '2026-12-20T10:05:00Z',
+            'subject': f'revisión {plan_rel}', 'from_handle': 'term_rev3', 'to_handle': 'run:run_d',
+            'body': f'revisión: {plan_rel} · commit {sha_plan} · aprobado\nOk.',
+            'payload': {'dispatchId': 'ctx_plan_ok', 'outcome': 'succeeded'},
+        })
+        case.inbox.write_text(json.dumps(msgs), encoding='utf-8')
+        (workers_dir / 'run_d.json').write_text(json.dumps([
+            {'dispatchId': 'ctx_cc', 'runId': 'run_d', 'taskId': 't_cc', 'workerState': 'released', 'agentTerminalHandle': 'term_rev1'},
+            {'dispatchId': 'ctx_ok', 'runId': 'run_d', 'taskId': 't_ok', 'workerState': 'released', 'agentTerminalHandle': 'term_rev2'},
+            {'dispatchId': 'ctx_plan_ok', 'runId': 'run_d', 'taskId': 't_pok', 'workerState': 'released', 'agentTerminalHandle': 'term_rev3'},
+        ]), encoding='utf-8')
+        (tasks_dir / 'run_d.json').write_text(json.dumps([
+            {'id': 't_cc', 'run_id': 'run_d', 'parent_id': None, 'status': 'completed', 'dispatch_id': 'ctx_cc', 'task_title': f'revisión {spec_rel}', 'created_at': '2099-01-01 00:00:00'},
+            {'id': 't_ok', 'run_id': 'run_d', 'parent_id': None, 'status': 'completed', 'dispatch_id': 'ctx_ok', 'task_title': f'revisión {spec_rel}', 'created_at': '2099-01-01 00:01:00'},
+            {'id': 't_pok', 'run_id': 'run_d', 'parent_id': None, 'status': 'completed', 'dispatch_id': 'ctx_plan_ok', 'task_title': f'revisión {plan_rel}', 'created_at': '2099-01-01 00:02:00'},
+        ]), encoding='utf-8')
+        sock_path = Path(case.env['XDG_RUNTIME_DIR']) / 'supervisar-freno.sock'
+        ready = case.wt / 'ready-for-drop'
+        go = case.wt / 'go-after-drop'
+        before_firmas = (case.state / 'firmas.jsonl').read_bytes()
+        before_plan = (case.wt / plan_rel).read_bytes()
+        proc = subprocess.Popen(
+            [str(AISLADO), '--', 'codex',
+             f'touch {ready}; while [ ! -e {go} ]; do sleep 0.02; done; {firma} plan demo --revisor ctx_plan_ok'],
+            cwd=case.wt, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        for _ in range(100):
+            if ready.exists():
+                break
+            time.sleep(.02)
+        self.assertTrue(ready.exists(), 'sandbox no arrancó')
+        case._socket_service.terminate()
+        case._socket_service.wait(timeout=5)
+        sock_path.unlink(missing_ok=True)
+        go.touch()
+        _, drop_stderr = proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 1, drop_stderr)
+        self.assertIn('missing_freno_socket', drop_stderr)
+        self.assertEqual((case.state / 'firmas.jsonl').read_bytes(), before_firmas)
+        self.assertEqual((case.wt / plan_rel).read_bytes(), before_plan)
+
+    def test_freno_servir_firmar_does_not_hold_servir_lock_while_reading_orca(self):
+        import fcntl
+        case = self.case
+        case.control.mkdir(parents=True, exist_ok=True)
+        lock_file = (case.control / 'servir.lock').open('a')
+        self.addCleanup(lock_file.close)
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        req = json.dumps({
+            'repo': str(case.repo),
+            'verbo': 'firmar',
+            'valor': json.dumps({
+                'artefacto': 'intent',
+                'slug': 'demo',
+                'commit': case.git(case.wt, 'rev-parse', 'HEAD').stdout.strip(),
+                'evidencia': 'msg_1',
+                'terminal': 'term_orq',
+            }),
+        }) + '\n'
+        proc = subprocess.run(
+            [str(case.scripts / 'freno'), 'servir'],
+            cwd=case.repo, env=case.env, input=req, capture_output=True, text=True, timeout=5,
+        )
+        # No se bloqueó en servir.lock; falló limpio por intent inexistente (status 4).
+        self.assertEqual(proc.returncode, 4, proc.stderr)
+
+    def test_systemd_freno_unit_allows_external_orca_without_hardcoded_machine_path(self):
+        service_unit = (SCRIPTS.parent / 'assets/supervisar-freno@.service').read_text(encoding='utf-8')
+        self.assertIn('<DIR_ORCA>', service_unit)
+        self.assertNotIn('linux-orca-cli-shim', service_unit)
+        self.assertNotIn('/home/', service_unit)

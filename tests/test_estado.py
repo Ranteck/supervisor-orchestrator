@@ -1644,3 +1644,22 @@ class EstadoTest(unittest.TestCase):
         ev = json.loads(res.stderr)
         self.assertEqual(ev["outcome"], "success")
         self.assertTrue(any("Piloto:" in n for n in json.loads(res.stdout)["notices"]))
+
+    def test_aviso_piloto_solo_lectura_informa_sin_caer(self):
+        self.local_fixtures()
+        sup_dir = self.repo / ".git" / "supervisar"
+        (self.control / "niveles.jsonl").write_text(
+            json.dumps({"fecha": "2026-12-01T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sup"}) + "\n",
+            encoding="utf-8",
+        )
+        sup_dir.chmod(0o555)
+        self.addCleanup(sup_dir.chmod, 0o755)
+        env_14 = dict(self.env, SUPERVISAR_AHORA="2026-12-15T10:00:00Z")
+        res = subprocess.run([sys.executable, str(ESTADO)], cwd=self.repo, env=env_14, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        ev = json.loads(res.stderr)
+        self.assertEqual(ev["outcome"], "degraded")
+        self.assertEqual(ev.get("pilot_code"), "unwritable_piloto_aviso")
+        self.assertIn("piloto-aviso", res.stdout.casefold())
+        self.assertIn("Piloto:", res.stdout)
+        self.assertFalse((sup_dir / "piloto-aviso").exists())

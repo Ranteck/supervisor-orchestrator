@@ -1,10 +1,10 @@
-# Sustituir <RUTA_FRENO> por la ruta absoluta al script instalado.
+# Sustituir <RUTA_FRENO> por la ruta absoluta al script instalado y <DIR_ORCA> por el directorio de orca (dirname "$(command -v orca)").
 [Unit]
 Description=Intermediario del freno de Supervisar
 
 [Service]
 Type=exec
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=<DIR_ORCA>:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/bin/env python3 <RUTA_FRENO> servir
 StandardInput=socket
 StandardOutput=socket

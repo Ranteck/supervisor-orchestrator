@@ -293,6 +293,9 @@ class GuardiaTest(unittest.TestCase):
         timer_txt = TIMER_UNIT.read_text(encoding="utf-8")
         self.assertIn("ExecStart=", service_txt)
         self.assertRegex(service_txt, r"<[^>]*GUARDIA[^>]*>")
+        self.assertIn("<DIR_ORCA>", service_txt)
+        self.assertNotIn("linux-orca-cli-shim", service_txt)
+        self.assertNotIn("/home/", service_txt)
         self.assertIn("OnUnitActiveSec=3min", timer_txt)
 
     def test_pasada_sana_guarda_inventario_sin_avisar(self):

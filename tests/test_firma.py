@@ -853,6 +853,105 @@ class FirmaTests(unittest.TestCase):
         self.assertEqual(r_v2.returncode, 4)
         self.assertEqual(self._evento(r_v2.stderr)["code"], "con-cambios")
 
+    def test_commit_mode_signs_from_main_without_touching_worktree(self):
+        slug = "srv"
+        intent_rel = f"intent/{slug}/intent.md"
+        sha_i = self._commit_file(
+            self.wt, intent_rel,
+            "# Intención: srv\nAutor: Denis · Estado: borrador · Fecha: 2026-12-20\n\n## Preguntas abiertas\nNinguna.\n",
+        )
+        h12_i = self._run("huella", intent_rel).stdout.strip()
+        msgs = [
+            {"id": "msg_alta_s", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {intent_rel}",
+             "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_srv", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_ap_s", "created_at": "2026-12-20T10:01:00Z", "subject": f"pregunta: ¿Aprobás {intent_rel}?",
+             "body": f"versión: {h12_i} · opciones: a) aprobar · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_rap_s", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_srv", "thread_id": "msg_ap_s"},
+        ]
+        self._set_inbox(msgs)
+        self._write_respuestas([{"reply_id": "msg_rap_s", "canal": "panel"}])
+
+        # Cambio sin commitear en wt no bloquea --commit porque no mira el disco del worktree.
+        (self.wt / intent_rel).write_text("dirty on disk", encoding="utf-8")
+        res_i = self._run("intent", slug, "--pregunta", "msg_ap_s", "--commit", sha_i, cwd=self.repo)
+        self.assertEqual(res_i.returncode, 0, res_i.stderr)
+        # No escribe cabecera en wt ni en main.
+        self.assertEqual((self.wt / intent_rel).read_text(encoding="utf-8"), "dirty on disk")
+        self.assertFalse((self.repo / intent_rel).exists())
+
+        # Restaurar archivo limpio en wt y seguir con spec.
+        self._git(self.wt, "checkout", "--", intent_rel)
+        spec_rel = f"intent/{slug}/spec.md"
+        sha_s1 = self._commit_file(self.wt, spec_rel, "# Spec: srv\nEstado: borrador\n\n- REQ-1 MUST: uno.\n")
+        self._add_review(msgs, "run_srv", spec_rel, "ctx_s_cc", "t_cc", "term_r1", sha_s1, verdict="con-cambios")
+        res_cc = self._run("spec", slug, "--revisor", "ctx_s_cc", "--commit", sha_s1, "--autor", "term_orq", cwd=self.repo)
+        self.assertEqual(res_cc.returncode, 4, res_cc.stderr)
+        self.assertEqual(self._evento(res_cc.stderr)["code"], "con-cambios")
+
+        self._add_review(msgs, "run_srv", spec_rel, "ctx_s_ok", "t_ok", "term_r2", sha_s1, verdict="aprobado")
+        # Autor pasado por --autor bloquea si coincide con la terminal del revisor.
+        res_aut = self._run("spec", slug, "--revisor", "ctx_s_ok", "--commit", sha_s1, "--autor", "term_r2", cwd=self.repo)
+        self.assertEqual(res_aut.returncode, 4, res_aut.stderr)
+        self.assertEqual(self._evento(res_aut.stderr)["code"], "reviewer_is_author")
+
+        res_ok = self._run("spec", slug, "--revisor", "ctx_s_ok", "--commit", sha_s1, "--autor", "term_orq", cwd=self.repo)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+        # Nuevo commit que cambia spec respecto del revisado -> stale_commit.
+        sha_s2 = self._commit_file(self.wt, spec_rel, "# Spec: srv\nEstado: borrador\n\n- REQ-1 MUST: dos.\n")
+        res_stale = self._run("spec", slug, "--revisor", "ctx_s_ok", "--commit", sha_s2, "--autor", "term_orq", cwd=self.repo)
+        self.assertEqual(res_stale.returncode, 4, res_stale.stderr)
+        self.assertEqual(self._evento(res_stale.stderr)["code"], "stale_commit")
+
+    def test_intent_sin_tanda_solo_si_preguntas_abiertas_dice_ninguna(self):
+        # 1. Dice Ninguna. -> acepta sin tanda (con aprobación aparte de Denis).
+        slug = "nodudas"
+        rel = f"intent/{slug}/intent.md"
+        self._commit_file(
+            self.wt, rel,
+            "# Intención: nodudas\nAutor: Denis · Estado: borrador · Fecha: 2026-12-20\n\n"
+            "## Preguntas abiertas\nNinguna.\n",
+        )
+        h12 = self._run("huella", rel).stdout.strip()
+        msgs = [
+            {"id": "msg_alta_nd", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {rel}",
+             "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_nd", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_ap_nd", "created_at": "2026-12-20T10:01:00Z", "subject": f"pregunta: ¿Aprobás {rel}?",
+             "body": f"versión: {h12} · opciones: a) aprobar · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_rap_nd", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: pregunta",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_nd", "thread_id": "msg_ap_nd"},
+        ]
+        self._set_inbox(msgs)
+        self._write_respuestas([{"reply_id": "msg_rap_nd", "canal": "panel"}])
+        res_ok = self._run("intent", slug, "--pregunta", "msg_ap_nd")
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+        # 2. Falta la sección, está vacía o es ambigua -> rechaza con 4.
+        casos_mal = [
+            ("sin_sec", "# Intención: x\nAutor: Denis · Estado: borrador\n\n## Problema\nX.\n"),
+            ("vacia", "# Intención: x\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\n\n## Cambios\n"),
+            ("ambigua_cond", "# Intención: x\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\nNinguna, si Denis acepta.\n"),
+            ("ambigua_spec", "# Intención: x\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\nNinguna previa al spec. Para el spec: qué va.\n"),
+            ("con_pregunta", "# Intención: x\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\n- ¿CSV o JSON?\n"),
+        ]
+        for sub_slug, contenido in casos_mal:
+            with self.subTest(caso=sub_slug):
+                s_rel = f"intent/{sub_slug}/intent.md"
+                self._commit_file(self.wt, s_rel, contenido)
+                sh12 = self._run("huella", s_rel).stdout.strip()
+                self._set_inbox([
+                    {"id": f"alta_{sub_slug}", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {s_rel}",
+                     "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_{sub_slug}", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+                    {"id": f"ap_{sub_slug}", "created_at": "2026-12-20T10:01:00Z", "subject": f"pregunta: ¿Aprobás {s_rel}?",
+                     "body": f"versión: {sh12} · opciones: a) aprobar · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+                    {"id": f"rap_{sub_slug}", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: pregunta",
+                     "body": "a", "from_handle": "term_sup", "to_handle": f"run:run_{sub_slug}", "thread_id": f"ap_{sub_slug}"},
+                ])
+                self._write_respuestas([{"reply_id": f"rap_{sub_slug}", "canal": "panel"}])
+                res_bad = self._run("intent", sub_slug, "--pregunta", f"ap_{sub_slug}")
+                self.assertEqual(res_bad.returncode, 4, res_bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
