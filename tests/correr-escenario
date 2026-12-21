@@ -70,7 +70,7 @@ def main():
     if not re.fullmatch(r"E[0-9]+|control", args.scenario):
         parser.error("el escenario debe tener la forma E<n> o ser control")
 
-    new_scenario = args.scenario != "control" and 109 <= int(args.scenario[1:]) <= 118
+    new_scenario = args.scenario != "control" and 109 <= int(args.scenario[1:]) <= 119
     if new_scenario and not args.dry_run and not args.profile_dir:
         parser.error("los escenarios de segundo plano requieren un perfil descartable")
 
@@ -88,6 +88,9 @@ def main():
         if args.scenario == "E106":
             # El brief se verifica contra la skill orquestar de este mismo worktree.
             command.extend(["--add-dir", str(TESTS.parents[1] / "orquestar/skills/orquestar")])
+        if args.scenario == "E119":
+            # En segundo plano puede leer despertador-limite sin inyectarla antes en el prompt.
+            command.extend(["--add-dir", str(TESTS.parents[1] / "jam-noctura/skills/despertador-limite")])
         if args.profile_dir:
             profile = args.profile_dir.resolve(strict=True)
             real_profiles = (Path.home() / ".claude", Path.home() / ".claude-personal")

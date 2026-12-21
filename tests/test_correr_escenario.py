@@ -101,6 +101,15 @@ class CorrerEscenarioTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("perfil descartable", result.stderr)
 
+    def test_e119_alone_adds_despertador_limite_from_worktree(self):
+        directory = RUNNER.parents[2] / "jam-noctura/skills/despertador-limite"
+        for scenario in ("E119", "E4"):
+            with self.subTest(scenario=scenario):
+                result = self.dry_run(scenario)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                command = result.stdout.split("\nPrompt:\n", 1)[0]
+                self.assertEqual(f"--add-dir {directory}" in command, scenario == "E119")
+
     def test_unknown_scenario_fails(self):
         result = self.dry_run("E999")
         self.assertNotEqual(result.returncode, 0)
