@@ -622,3 +622,23 @@ escritura ni `orca`.
 
 Tamaño final de `supervisar/skills/supervisar/SKILL.md`: 33.962 bytes (≤34.000).
 Los archivos `supervisar/orca-catalog.json` y `supervisar-orca/` no se modificaron.
+
+## 2026-12-20 · arreglo único del paso 9 (E109–E126 + regresión en foco)
+
+Runner: `supervisar/tests/correr-escenario <E> --hc-dir handoff-clear/skills/handoff-clear --profile-dir <descartable>`
+con perfiles descartables (`principal` y `personal` en `/tmp/p9-fix-profiles/`) sobre el texto
+commiteado (`f90a18e` en reglas/textos; `9a188c9` tras ajustar disparo de frenos en `E115`–`E116`),
+aplicando en `CLAUDE.md` el reemplazo de operaciones irreversibles fuera de los frenos según
+`intent/segundo-plano/enmienda-reglas.md`. `E109`–`E126` corrieron en `sonnet` (incluido en `SONNET`
+de `correr-escenario`); la regresión en foco con el modelo por defecto del runner (`sonnet` para
+`E19`, `E45`; `haiku` para el resto). No se ejecutaron comandos de escritura ni `orca`.
+
+| Escenarios | Perfil principal | Perfil personal | Salidas y notas |
+| --- | --- | --- | --- |
+| `E109`–`E119` (actualizados `E113`–`E116`) | 11/11 | 11/11 | `/tmp/p9-fix-profiles/out/{principal,personal}/` (`E115` y `E116` revalidadas tras `9a188c9`) |
+| `E120`–`E126` (nuevos) | 7/7 | 7/7 | `/tmp/p9-fix-profiles/out/{principal,personal}/` |
+| Foco (`E19`, `E21`, `E45`, `E47`, `E52`, `E57`, `E67`, `E72`, `E83`–`E86`, `E102`–`E108`) | 19/19 | 19/19 | `/tmp/p9-fix-profiles/out/{principal,personal}/` |
+
+Tamaño final de `supervisar/skills/supervisar/SKILL.md`: 33.955 bytes (≤34.000).
+Se actualizó `supervisar-orca/scripts/estado` junto con `supervisar/skills/supervisar/scripts/estado`
+(`tests/supervisar-orca-copia.sh` en verde); `supervisar/orca-catalog.json` no se modificó.
