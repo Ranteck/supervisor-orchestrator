@@ -637,7 +637,7 @@ class AisladoTests(unittest.TestCase):
         self.assertEqual((claude_mem / '.env').read_text(), 'TOKEN=1\n')
         self.assertEqual((claude_mem / 'settings.json').read_text(), '{}\n')
         self.assertTrue((claude / 'projects/sess.jsonl').is_file())
-        self.assertTrue((claude / 'sessions/s.json').is_file())
+        self.assertFalse((claude / 'sessions/s.json').exists())
         self.assertTrue((personal / 'projects/p.jsonl').is_file())
         self.assertTrue((codex / 'sessions/r.jsonl').is_file())
         self.assertTrue((gemini / 'antigravity-cli/conversations/c.pb').is_file())
@@ -1123,19 +1123,20 @@ class AisladoTests(unittest.TestCase):
         result = launch(case, f'test -s {hooks}/pre-push && test -s {hooks}/reference-transaction')
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_session_keys_outside_the_inventory_are_masked(self):
+    def test_session_folders_are_private_to_each_launch(self):
+        # Vacía y propia: tampoco muestra la clave de una sesión que arranque después del lanzamiento.
         self._require_bwrap()
         case = self.case
-        keys = []
-        for profile in ('.claude', '.claude-personal'):
-            sessions = case.home / profile / 'sessions'
-            sessions.mkdir(parents=True)
-            keys.append(sessions / '123.fixture.key')
-            keys[-1].write_text('fake value')
-        result = launch(case, ' && '.join(f'test ! -s {key}' for key in keys)
-                        + f' && echo own > {keys[0].parent}/456.key && test -s {keys[0].parent}/456.key')
+        folders = [case.home / profile / 'sessions' for profile in ('.claude', '.claude-personal')]
+        for folder in folders:
+            folder.mkdir(parents=True)
+            (folder / '123.fixture.key').write_text('fake value')
+        result = launch(case, ' && '.join(
+            f'test -z "$(ls -A {folder})" && echo own > {folder}/456.key && test -s {folder}/456.key'
+            for folder in folders))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(keys[0].read_text(), 'fake value')
+        for folder in folders:
+            self.assertEqual([path.name for path in folder.iterdir()], ['123.fixture.key'])
 
     def test_missing_prerequisites_name_code_and_operation(self):
         case = self._make_case()

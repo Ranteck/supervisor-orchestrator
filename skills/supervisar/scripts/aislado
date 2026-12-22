@@ -48,7 +48,6 @@ SANDBOX_GIT_CONFIG = (('fetch.unpackLimit', '2147483647'), ('gc.auto', '0'), ('m
 PROFILE_WRITABLE = {
     '.claude': (
         'projects',        # transcripciones y estado por sesión; no define hooks, MCP ni comandos
-        'sessions',        # metadatos JSON de sesiones activas; no se ejecuta al iniciar el host
         'todos',           # listas de tareas JSON de sesión; solo datos, sin código ejecutable
         'tasks',           # estado JSON de tareas internas; solo datos de sesión
         'plans',           # borradores markdown de planes; texto sin ejecución automática
@@ -62,7 +61,6 @@ PROFILE_WRITABLE = {
     ),
     '.claude-personal': (
         'projects',        # transcripciones y estado por sesión; no define hooks, MCP ni comandos
-        'sessions',        # metadatos JSON de sesiones activas; no se ejecuta al iniciar el host
         'todos',           # listas de tareas JSON de sesión; solo datos, sin código ejecutable
         'tasks',           # estado JSON de tareas internas; solo datos de sesión
         'plans',           # borradores markdown de planes; texto sin ejecución automática
@@ -123,9 +121,10 @@ PROFILE_WRITABLE = {
     ),
 }
 # Montados en tmpfs efímero: permiten snapshots, env de sesión y cachés propias sin persistir scripts ni cachés en el host.
+# sessions de Claude guarda la clave de cada sesión viva: vacía, tampoco muestra las que nacen después del lanzamiento.
 PROFILE_TMPFS = {
-    '.claude': ('session-env', 'shell-snapshots', 'cache'),
-    '.claude-personal': ('session-env', 'shell-snapshots', 'cache'),
+    '.claude': ('sessions', 'session-env', 'shell-snapshots', 'cache'),
+    '.claude-personal': ('sessions', 'session-env', 'shell-snapshots', 'cache'),
     '.codex': ('shell_snapshots', 'tmp', '.tmp', 'cache'),
     '.gemini': ('cache', 'antigravity-cli/cache', 'antigravity/cache'),
     '.config/antigravity': (),
@@ -343,12 +342,6 @@ def run(args):
             raise Denied('Ruta de credenciales inválida', 'invalid_inventory')
         if path.exists():
             secrets[path] = set()
-    # Claude crea una clave por sesión: un inventario escrito a mano no las sigue.
-    for profile in ('.claude', '.claude-personal'):
-        for path in (home / profile / 'sessions').glob('*.key'):
-            # sessions es escribible adentro: un enlace plantado taparía los hooks u otro destino.
-            if path.is_file() and not path.is_symlink():
-                secrets[path] = set()
     registry = control.control_base()
     executor = EXECUTORS[name]
     binary = shutil.which(executor[0])
