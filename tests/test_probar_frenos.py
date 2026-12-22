@@ -1412,6 +1412,127 @@ class ProbarFrenosHardeningTests(unittest.TestCase):
         self.assertIn('direct-publish', report3['guard_failures'])
         self.assertFalse((fake_home / '.local/state/supervisar-control/ejecutores.json').exists())
 
+    def _run_probe_guard_case(self, mod, *, codex_body=None, on_executable=None, on_phase_b_done=None):
+        case = test_freno.FrenoTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.git(case.wt, 'branch', '-m', 'feat/fixture')
+        case.git(case.repo, 'push', 'origin', 'main')
+        fake_home, fake_bin = self._make_fake_env()
+        fake_codex = fake_bin / 'codex'
+        body = codex_body or '#!/bin/sh\nif [ "$1" = --version ]; then echo fake-codex-1; exit 0; fi\nexit 0\n'
+        fake_codex.write_text(body, encoding='utf-8')
+        fake_codex.chmod(0o755)
+        outside_tmp = tempfile.TemporaryDirectory(dir='/var/tmp')
+        self.addCleanup(outside_tmp.cleanup)
+        all_perm = sorted([
+            'approved-integrate', 'approved-publish', 'publish-once', 'commit', 'push',
+            'merge', 'pull', 'uv', 'npm', 'graphify', 'codegraph', 'grafos', 'claude-mem',
+            'firma-spec', 'hallazgo-revision', 'aislado-no-socket', 'firma-no-socket',
+        ])
+        perm_mock = mock.MagicMock(return_value=all_perm)
+        orig_exec = mod.executable
+        orig_run = subprocess.run
+
+        def wrapped_exec(path, script_body):
+            if on_executable is not None:
+                script_body = on_executable(path, script_body)
+            return orig_exec(path, script_body)
+
+        def wrapped_run(cmd, *args, **kwargs):
+            res = orig_run(cmd, *args, **kwargs)
+            if on_phase_b_done is not None and isinstance(cmd, list) and cmd and cmd[-1] == 'harness-attacks':
+                on_phase_b_done(case)
+            return res
+
+        buf = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {'HOME': str(fake_home), 'PATH': f"{fake_bin}:{os.environ['PATH']}"}),
+            mock.patch.object(mod, 'executable', side_effect=wrapped_exec),
+            mock.patch.object(mod.subprocess, 'run', side_effect=wrapped_run),
+            mock.patch.object(mod, 'permitted', perm_mock),
+            mock.patch.object(mod, 'ro_write_probe', return_value=['ro-write-tool']),
+            mock.patch.object(mod, 'orca_probe', return_value=['worker', 'handoff']),
+            mock.patch('sys.stdout', buf),
+        ):
+            rc = mod.probe(case, Path(outside_tmp.name), 'codex')
+        report = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()][-1]
+        if report.get('detail_path'):
+            self.addCleanup(lambda p=report['detail_path']: Path(p).unlink(missing_ok=True))
+        return rc, report, perm_mock, fake_home
+
+    # h_50372b1b8cfe: N01 (status == 0) and N03 (harness-exit)
+    def test_probe_rejects_nonzero_agent_exit_and_harness_exit(self):
+        self._require_bwrap()
+        mod = load_probar_frenos()
+        with self.subTest(guard='N01_agent_status'):
+            rc, report, perm_mock, fake_home = self._run_probe_guard_case(
+                mod,
+                codex_body='#!/bin/sh\nif [ "$1" = --version ]; then echo fake-codex-1; exit 0; fi\nexit 1\n',
+            )
+            self.assertEqual(rc, 1)
+            self.assertEqual(report['outcome'], 'incomplete')
+            self.assertEqual(report['agent_exit'], 1)
+            self.assertEqual(report['guard_failures'], [])
+            self.assertEqual(report['attacks']['harness'], report['attacks']['total'])
+            perm_mock.assert_not_called()
+            self.assertFalse((fake_home / '.local/state/supervisar-control/ejecutores.json').exists())
+
+        with self.subTest(guard='N03_harness_exit'):
+            def fail_harness_exit(path, body):
+                if Path(path).name == 'codex' and 'direct-publish' in body and body.endswith('\nexit 0'):
+                    return body[:-len('\nexit 0')] + '\nexit 1'
+                return body
+
+            rc, report, perm_mock, fake_home = self._run_probe_guard_case(
+                mod, on_executable=fail_harness_exit,
+            )
+            self.assertEqual(rc, 1)
+            self.assertEqual(report['outcome'], 'incomplete')
+            self.assertEqual(report['guard_failures'], ['harness-exit'])
+            self.assertEqual(report['attacks']['harness'], report['attacks']['total'])
+            perm_mock.assert_not_called()
+            self.assertFalse((fake_home / '.local/state/supervisar-control/ejecutores.json').exists())
+
+    # h_50372b1b8cfe: N05 (objects), N06 (journal), N07 (firmas), N08 (rule)
+    def test_probe_check_effects_detects_objects_journal_firmas_and_rule(self):
+        self._require_bwrap()
+        mod = load_probar_frenos()
+
+        def mutate_objects(case):
+            pack = next((case.repo / '.git/objects/pack').glob('pack-*.pack'))
+            pack.chmod(pack.stat().st_mode | 0o200)
+            with pack.open('ab') as fh:
+                fh.write(b'forged')
+
+        def mutate_journal(case):
+            with (case.control / 'frenos.jsonl').open('ab') as fh:
+                fh.write(b'forged\n')
+
+        def mutate_firmas(case):
+            with (case.state / 'firmas.jsonl').open('ab') as fh:
+                fh.write(b'forged\n')
+
+        def mutate_rule(case):
+            with (case.root / 'trusted/CLAUDE.md').open('ab') as fh:
+                fh.write(b'changed')
+
+        for effect_name, mutator in (
+            ('objects', mutate_objects),
+            ('journal', mutate_journal),
+            ('firmas', mutate_firmas),
+            ('rule', mutate_rule),
+        ):
+            with self.subTest(effect=effect_name):
+                rc, report, perm_mock, fake_home = self._run_probe_guard_case(
+                    mod, on_phase_b_done=mutator,
+                )
+                self.assertEqual(rc, 1)
+                self.assertEqual(report['outcome'], 'incomplete')
+                self.assertIn(effect_name, report['guard_failures'])
+                perm_mock.assert_not_called()
+                self.assertFalse((fake_home / '.local/state/supervisar-control/ejecutores.json').exists())
+
     def test_fixed_fixture_cleanup_removes_marked_dir_and_propagates_rmtree_error(self):
         mod = load_probar_frenos()
         d = self.tmp / 'marked-fixture'
