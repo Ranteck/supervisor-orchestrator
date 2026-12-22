@@ -770,6 +770,16 @@ class AisladoTests(unittest.TestCase):
             case.inventory.write_text(f'{secret}\n')
             self._assert_orca_hooks_hidden(case, agent_hooks)
 
+    def test_secret_file_at_orca_agent_hooks_path_stays_masked(self):
+        self._require_bwrap()
+        case = self.case
+        secret = case.home / '.config/orca/agent-hooks'
+        secret.parent.mkdir(parents=True)
+        secret.write_text('fixture\n')
+        case.inventory.write_text(f'{secret}\n')
+        result = launch(case, f'test ! -s "{secret}"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_uv_cache_layer_does_not_expose_orca_agent_hooks(self):
         self._require_bwrap()
         case = self.case

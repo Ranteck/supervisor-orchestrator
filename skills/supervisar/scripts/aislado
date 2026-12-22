@@ -529,11 +529,13 @@ def run(args):
                 sessions.mkdir(mode=0o700, exist_ok=True)
                 command += ['--tmpfs', str(sessions.resolve())]
         # Con su endpoint el hook registra la sesión y Orca la reanudaría sin aislar.
-        if orca_hooks.is_dir():
+        hooks_hidden = orca_hooks.is_dir()
+        if hooks_hidden:
             command += ['--tmpfs', str(orca_hooks), '--remount-ro', str(orca_hooks)]
         for path, owners in secrets.items():
             # Lo que está dentro de orca_hooks ya no se ve, y ahí no se puede crear un punto de montaje.
-            if name not in owners and path.exists() and not path.resolve().is_relative_to(orca_hooks):
+            if (name not in owners and path.exists()
+                    and not (hooks_hidden and path.resolve().is_relative_to(orca_hooks))):
                 if path.is_dir():
                     command += ['--tmpfs', str(path.resolve()), '--remount-ro', str(path.resolve())]
                 else:
