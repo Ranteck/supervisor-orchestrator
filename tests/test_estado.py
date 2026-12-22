@@ -482,7 +482,7 @@ class EstadoTest(unittest.TestCase):
             dict(run="run_export", intent="intent/export/intent.md", msg_id="msg_alta_11",
                  created_at=fixture_stamp("12:11:00"),
                  session=None, profile="claude-personal", worktree=str(self.repo / "export"),
-                 status="inactive", questions=[
+                 status="inactive", effort="medium", questions=[
                      dict(msg_id="msg_oldest", run="run_export", intent="intent/export/intent.md",
                           orchestrator="orq-export", created_at=fixture_stamp("12:02:00"),
                           question="¿Qué formato?", options=["a) CSV", "b) JSON"],
@@ -496,7 +496,7 @@ class EstadoTest(unittest.TestCase):
                  ]),
             dict(run="run_legacy", intent="intent/legacy/intent.md", msg_id="msg_alta_6",
                  created_at=fixture_stamp("12:06:00"),
-                 session=None, profile=None, worktree=str(self.repo / "legacy"), status="inactive",
+                 session=None, profile=None, worktree=str(self.repo / "legacy"), status="inactive", effort="high",
                  questions=[
                      dict(msg_id="msg_open", run="run_legacy", intent="intent/legacy/intent.md",
                           orchestrator="orq-legacy", created_at=fixture_stamp("12:07:00"),
