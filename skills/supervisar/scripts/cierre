@@ -200,6 +200,13 @@ def _has_unquoted_blocking_verdict(linea: str) -> bool:
     return bool(_BLOCKING_VERDICT_TEXT_RE.search(sin_citas))
 
 
+def _prefijo_con_veredicto(linea: str) -> bool:
+    """Una línea `nota:` o `Revisión:` cuenta si trae un veredicto, también citado tras la flecha."""
+    _, flecha, tras = linea.replace("->", "→").rpartition("→")
+    return _has_unquoted_blocking_verdict(linea) or bool(
+        flecha and (linea.startswith("Revisión:") or _BLOCKING_VERDICT_TEXT_RE.search(tras)))
+
+
 def parsear_ultima_prueba_final(texto: str) -> dict:
     """Extrae y valida la última sección `prueba final` y sus líneas de revisión de cierre."""
     secciones = re.split(r"(?m)^(?=## )", texto)
@@ -249,11 +256,13 @@ def parsear_ultima_prueba_final(texto: str) -> dict:
             continue
         if linea.startswith(("deuda ·", "causa:", "Verificación previa:", "Deuda:")):
             continue
-        if linea.startswith(("nota:", "Revisión:")) and not _has_unquoted_blocking_verdict(linea):
+        con_prefijo = linea.startswith(("nota:", "Revisión:"))
+        if con_prefijo and not _prefijo_con_veredicto(linea):
             continue
 
         es_candidata = (
-            "→" in linea
+            con_prefijo
+            or "→" in linea
             or bool(_REVIEW_SECTION_HINT_RE.match(linea))
             or (en_bloque_revision and "->" in linea)
             or _has_unquoted_blocking_verdict(linea)
