@@ -736,8 +736,13 @@ class CierreTests(unittest.TestCase):
         self.assertTrue(archivos)
         for p in archivos:
             with self.subTest(archivo=str(p.relative_to(REPO_ROOT))):
-                parsed = cierre.parsear_ultima_prueba_final(p.read_text(encoding="utf-8"))
+                text = p.read_text(encoding="utf-8")
+                parsed = cierre.parsear_ultima_prueba_final(text)
                 self.assertEqual(parsed["veredicto"], "aprueba")
+                # Un intent en foco puede cerrar con prosa, sin líneas de revisión; delegado, `frena` lo rechaza.
+                if "→ cumple" not in text.rpartition("prueba final: aprueba")[2]:
+                    self.assertEqual(parsed["revisiones"], [])
+                    continue
                 self.assertTrue(parsed["revisiones"])
                 self.assertEqual(parsed["errores"], [])
 
