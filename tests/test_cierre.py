@@ -1112,6 +1112,7 @@ class CierreTests(unittest.TestCase):
             'nota: Restricciones · "X" no verificable',
             '- Restricciones · "X" no cumple',
             "pytest → exit 1 (no cumple)",
+            "El instalador no cumple lo pedido",
             'Revisión: Restricciones · "X" → "no cumple" · falta',
             "Revisión: Restricciones · «X» → `no verificable` · sin probar",
             'Revisión: Restricciones · "X" → dudoso · sin evidencia',

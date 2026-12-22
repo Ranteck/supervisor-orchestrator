@@ -207,7 +207,9 @@ del cierre, incluidos los `freno`, va igual.
 Antes de la prueba final verificá firmas hasta plan. Antes de integrar, verificá el nivel y
 `python3 <scripts>/cierre frena <slug>`. Si plan cambió, nueva revisión/firma; repetí la prueba
 final ante cualquier cambio fuera de `intent/` (como exige `cierre frena`) y también si cambian
-criterios, comandos o restricciones del plan o del intent, aunque solo cambie `intent/`. Si un
+criterios, comandos o restricciones del plan o del intent, aunque solo cambie `intent/`.
+En el registro de la prueba final, cada punto va como `<sección> · "<cita>" → <veredicto> · <evidencia>`: uno
+bloqueante sin cita, o una línea con `no cumple` o `no verificable` en otro formato, frena el cierre. Si un
 punto no cumple, o no verificable afecta restricción, freno o
 flujo final, elevá a Denis la pregunta con `punto: <sección> · "<cita>"`,
 `opciones: a) Aceptar · b) Rechazar · versión: <sha probado>`; no integres hasta que cierre frena
@@ -242,7 +244,8 @@ El resumen abre con lo no verificable y las decisiones dudosas (disenso/riesgo, 
 con cómo revertir cada una; luego hechos, descartes y costo, marcado parcial cuando corresponda.
 No reordenes a mano. Después de borrar el worktree del orquestador con `orca worktree rm` y con la
 rama ya integrada, corré `python3 <scripts>/freno limpiar <rama>`: `rm` conserva la rama. La guardia de usuario avisa PC y celular aun sin Orca, una vez por episodio;
-mostrá los avisos sin entregar de estado. No retomes un caído sin OK de Denis ni avises por un
+mostrá los avisos sin entregar de estado. Si `estado` dice «guardia desactualizada», nadie está
+vigilando caídas: avisale a Denis (se revisa con `systemctl --user status supervisar-guardia.timer`). No retomes un caído sin OK de Denis ni avises por un
 intent explícitamente pausado; conserva sus preguntas. Para retomar un caído con su OK en segundo
 plano, envolvé el comando de `estado` (o la sesión nueva con `run-use --id <run>` en el prompt si
 dice «sin sesión») dentro de `aislado` en el worktree destino (`sh -c '<scripts>/aislado -- <comando>'`);
