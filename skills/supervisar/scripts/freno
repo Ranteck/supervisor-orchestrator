@@ -59,6 +59,9 @@ import tempfile
 
 import control
 
+# Solo cambia lo que lee `git config`: el freno y sus hooks verían otra configuración que el comando real.
+os.environ.pop("GIT_CONFIG", None)
+
 SEGMENTS = {"skills", "agents", "hooks", ".claude", ".codex", ".claude-plugin"}
 RULES = {"CLAUDE.md", "AGENTS.md"}
 OCTET = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
@@ -101,8 +104,6 @@ def digest(value):
 
 
 def git_result(*args, cwd=None, globals_=(), timeout=30, env=None):
-    # GIT_CONFIG solo cambia lo que lee `git config`: la consulta vería otra configuración que el comando real.
-    env = {key: value for key, value in (os.environ if env is None else env).items() if key != "GIT_CONFIG"}
     return subprocess.run([real("git"), *globals_, *args], cwd=cwd, env=env,
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
 
@@ -529,6 +530,7 @@ def hook_text(name):
                "correr freno instalar desde el plugin actual, o quitar los hooks reference-transaction "
                "y pre-push si se revirtió la feature' >&2\n  exit 1\n")
     branch_lookup = (
+            'unset GIT_CONFIG\n'
             'binary=/usr/bin/git\n'
             'if [ -x /run/supervisar/reales/git ]; then binary=/run/supervisar/reales/git; fi\n'
             'branch=$("$binary" config --get supervisar.principal 2>/dev/null)\n'

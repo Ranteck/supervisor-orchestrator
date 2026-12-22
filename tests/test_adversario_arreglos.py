@@ -140,6 +140,20 @@ class AdversarioArreglosTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 4, result.stderr)
                 self.assertEqual(case.git(case.repo, "rev-parse", "main").stdout.strip(), initial)
 
+    def test_git_config_env_no_cambia_la_principal_que_ven_los_hooks(self):
+        for wrapped in (True, False):
+            with self.subTest(wrapped=wrapped):
+                case = self._setup_repo_with_freno()
+                initial = case.git(case.repo, "rev-parse", "main").stdout.strip()
+                feat_sha = case.git(case.wt, "rev-parse", "HEAD").stdout.strip()
+                decoy = case.root / "decoy.gitconfig"
+                decoy.write_text("[supervisar]\n\tprincipal = decoy\n")
+                case.env["GIT_CONFIG"] = str(decoy)
+                args = ("update-ref", "refs/heads/main", feat_sha)
+                result = self._wrap_git(case, case.repo, *args) if wrapped else case.git(case.repo, *args, ok=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(case.git(case.repo, "rev-parse", "main").stdout.strip(), initial)
+
     def test_git_config_ilegible_frena(self):
         case = self._setup_repo_with_freno()
         broken = case.root / "broken.gitconfig"
