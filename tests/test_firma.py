@@ -1674,19 +1674,54 @@ class FirmaTests(unittest.TestCase):
                 self.assertEqual(r_p.returncode, 4, r_p.stderr)
                 self.assertEqual(self._evento(r_p.stderr)["code"], "reviewer_is_author")
 
-        # 4) worker_done previo sin filesModified -> rechaza
+        # 4) worker_done sin filesModified válido: posible autor; bloquea solo al revisor que coincide con él
+        def posible_autor(msgs, ctx, handle, **payload):
+            self._add_review(msgs, "run_e5", spec_rel, ctx, f"t_{ctx}", handle, sha,
+                             task_title="preparar algo", first_line="listo")
+            sin_archivos(msgs, ctx, **payload)
+
+        def sin_archivos(msgs, ctx, **payload):
+            for m in msgs:
+                if m["id"] == f"msg_wd_{ctx}":
+                    pl = json.loads(m["payload"])
+                    pl.pop("filesModified", None)
+                    m["payload"] = json.dumps({**pl, **payload})
+            self._set_inbox(msgs)
+
+        def revisar(msgs, ctx, handle, *, from_handle=None, prior=()):
+            self._add_review(msgs, "run_e5", spec_rel, ctx, f"t_{ctx}", handle, sha)
+            if from_handle:
+                next(m for m in msgs if m["id"] == f"msg_wd_{ctx}")["from_handle"] = from_handle
+                self._set_inbox(msgs)
+            wpath = self.workers_dir / "run_e5.json"
+            workers = json.loads(wpath.read_text(encoding="utf-8"))
+            workers[-1]["resource"]["priorOwnerDispatchIds"] = list(prior)
+            wpath.write_text(json.dumps(workers), encoding="utf-8")
+            return self._run("spec", "e5", "--revisor", ctx, handle="term_orq")
+
+        for caso, payload, revisor in (
+            ("handle", {}, {"handle": "term_pa", "from_handle": "term_otra"}),
+            ("from_handle", {}, {"handle": "term_otra", "from_handle": "term_pa"}),
+            ("dispatch previo", {}, {"handle": "term_otra", "prior": ["ctx_pa"]}),
+            ("reportedBy", {"reportedBy": "term_rep"}, {"handle": "term_rep", "from_handle": "term_otra"}),
+            ("completedBy", {"completedBy": "term_comp"}, {"handle": "term_comp", "from_handle": "term_otra"}),
+            ("lista inválida", {"filesModified": "spec.md"}, {"handle": "term_pa", "from_handle": "term_otra"}),
+        ):
+            with self.subTest(posible_autor=caso):
+                msgs = reset_run()
+                posible_autor(msgs, "ctx_pa", "term_pa", **payload)
+                r_pa = revisar(msgs, "ctx_rev_pa", **revisor)
+                self.assertEqual(r_pa.returncode, 4, r_pa.stderr)
+                self.assertEqual(self._evento(r_pa.stderr)["code"], "reviewer_may_be_author")
+
+        # Un revisor ajeno firma, aunque ni otro worker ni él declaren filesModified.
         msgs = reset_run()
-        self._add_review(msgs, "run_e5", spec_rel, "ctx_nofm", "t_nofm", "term_otro", sha,
-                         task_title="preparar algo", first_line="listo")
-        for m in msgs:
-            if m["id"] == "msg_wd_ctx_nofm":
-                pl = json.loads(m["payload"])
-                pl.pop("filesModified", None)
-                m["payload"] = json.dumps(pl)
-        self._add_review(msgs, "run_e5", spec_rel, "ctx_rev_ok", "t_rev_ok", "term_rev_ok", sha)
-        r_nfm = self._run("spec", "e5", "--revisor", "ctx_rev_ok", handle="term_orq")
-        self.assertEqual(r_nfm.returncode, 4, r_nfm.stderr)
-        self.assertEqual(self._evento(r_nfm.stderr)["code"], "missing_files_modified")
+        posible_autor(msgs, "ctx_pa", "term_pa")
+        self._add_review(msgs, "run_e5", spec_rel, "ctx_rev_aj", "t_rev_aj", "term_ajeno", sha)
+        sin_archivos(msgs, "ctx_rev_aj")
+        r_aj = self._run("spec", "e5", "--revisor", "ctx_rev_aj", handle="term_orq")
+        self.assertEqual(r_aj.returncode, 0, r_aj.stderr)
+        self._git(self.wt, "checkout", "--", spec_rel)
 
         # 5) worker_done previo con filesModified: [] (ej. otro revisor) NO bloquea
         msgs = reset_run()
@@ -1702,7 +1737,7 @@ class FirmaTests(unittest.TestCase):
             "# Intención: e6\nAutor: Denis · Estado: aceptado · Fecha: 2026-12-20\n",
         )
         nivel_file = self.control / "nivel"
-        for caso, esperado_code in (("invalido", "invalid_nivel"), ("directorio", "IsADirectoryError"), ("ausente", "missing_nivel")):
+        for caso, esperado_code in (("invalido", "invalid_nivel"), ("directorio", "IsADirectoryError"), ("ausente", "ok")):
             with self.subTest(caso=caso):
                 if nivel_file.is_dir():
                     nivel_file.rmdir()
@@ -1716,9 +1751,10 @@ class FirmaTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertEqual(res.stdout.strip(), "no-delegado")
                 ev = self._evento(res.stderr)
-                self.assertEqual(ev["level"], "WARNING")
-                self.assertEqual(ev["outcome"], "degraded")
-                self.assertEqual(ev["code"], esperado_code)
+                # Sin archivo rige foco por defecto: no es una falla y no avisa.
+                esperado = ("INFO", "success", "ok") if caso == "ausente" else ("WARNING", "degraded", esperado_code)
+                self.assertEqual((ev["level"], ev["outcome"], ev["code"]), esperado)
+                self.assertNotIn("aviso_nivel", ev)
 
     def test_e12_error_sin_traceback_al_registrar_revision_no_aprobada(self):
         _, _, msgs = self._setup_signed_intent("e12", "run_e12", "term_orq")

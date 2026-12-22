@@ -1126,6 +1126,8 @@ def _cmd_spec_o_plan(
     wd_por_dispatch: dict[str, dict] = {}
     autor_handles: set[str] = set(orq_handles)
     autor_dispatches: set[str] = set()
+    posibles_handles: set[str] = set()
+    posibles_dispatches: set[str] = set()
     actual_handle = os.environ.get("ORCA_TERMINAL_HANDLE", "").strip()
     if actual_handle:
         autor_handles.add(actual_handle)
@@ -1144,20 +1146,19 @@ def _cmd_spec_o_plan(
         did = pl.get("dispatchId")
         if isinstance(did, str) and did:
             wd_por_dispatch[did] = msg
+        handles = {h for h in (msg.get("from_handle"), pl.get("reportedBy"), pl.get("completedBy"))
+                   if isinstance(h, str) and h}
         files_mod = pl.get("filesModified")
         if not isinstance(files_mod, list) or not all(isinstance(f, str) for f in files_mod):
+            # Sin lista de archivos no se sabe qué tocó: es posible autor, salvo el propio revisor.
             if did != ctx_id:
-                raise FirmaError("validar revisor", "missing_files_modified",
-                                 f"el worker_done previo {did or msg.get('id', '')} no informa filesModified",
-                                 exit_code=4, level=logging.WARNING, outcome="rejected",
-                                 slug=slug, artefacto=artefacto, revisor=ctx_id)
-            continue
-        if _toca(files_mod, objetivos_autor):
+                posibles_handles |= handles
+                if isinstance(did, str) and did:
+                    posibles_dispatches.add(did)
+        elif _toca(files_mod, objetivos_autor):
             if isinstance(did, str) and did:
                 autor_dispatches.add(did)
-            for h in (msg.get("from_handle"), pl.get("reportedBy"), pl.get("completedBy")):
-                if isinstance(h, str) and h:
-                    autor_handles.add(h)
+            autor_handles |= handles
 
     for t in tasks:
         res_d = _payload_dict(t.get("result"))
@@ -1186,6 +1187,13 @@ def _cmd_spec_o_plan(
             or bool(prior_owners & autor_dispatches)):
         raise FirmaError("validar revisor", "reviewer_is_author",
                          f"el dispatch {ctx_id} comparte autoría con {relpath}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id)
+    if (rev_handle in posibles_handles
+            or wd_rev_handle in posibles_handles
+            or bool(prior_owners & posibles_dispatches)):
+        raise FirmaError("validar revisor", "reviewer_may_be_author",
+                         f"el dispatch {ctx_id} comparte terminal o dispatch con un worker_done sin filesModified",
                          exit_code=4, level=logging.WARNING, outcome="rejected",
                          slug=slug, artefacto=artefacto, revisor=ctx_id)
 
@@ -1390,7 +1398,8 @@ def _cmd_verificar(root: Path, sup_dir: Path, raw_slug: str, hasta: str | None, 
     rutas = _rutas_slug(root, sup_dir, slug)
     etapas = _etapas_verificar(root, rutas, hasta)
     nivel_actual, nivel_origen, nivel_code = nivel_mod._leer_nivel(sup_dir)
-    extra_nivel = {"aviso_nivel": nivel_code} if nivel_code is not None else {}
+    # Sin archivo, foco es el valor por defecto: solo se avisa de un nivel inválido o ilegible.
+    extra_nivel = {"aviso_nivel": nivel_code} if nivel_origen == "invalido" else {}
 
     if nivel_actual == "foco":
         firmas, _ = _leer_firmas(sup_dir)
@@ -1428,14 +1437,9 @@ def _cmd_verificar(root: Path, sup_dir: Path, raw_slug: str, hasta: str | None, 
                                          slug=slug, artefacto=art, ruta=rel, antecedente=prev_rel, **extra_nivel)
         print("no-delegado")
         if extra_nivel:
-            detail = (
-                "sin archivo de nivel; rige foco"
-                if nivel_code == "missing_nivel"
-                else "nivel inválido o ilegible; rige foco"
-            )
             _log(logging.WARNING, unit_id, "verificar", "degraded", nivel_code,
                  slug=slug, nivel="foco", origen=nivel_origen, resultado="no-delegado",
-                 etapas=list(etapas), detail=detail)
+                 etapas=list(etapas), detail="nivel inválido o ilegible; rige foco")
         else:
             _log(logging.INFO, unit_id, "verificar", "success", "ok",
                  slug=slug, nivel="foco", resultado="no-delegado", etapas=list(etapas))
