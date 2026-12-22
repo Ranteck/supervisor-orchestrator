@@ -87,14 +87,16 @@ Quien la manda mantiene abierto su intent hasta la respuesta de Denis.
 
 Solo cuenta la respuesta de Denis por el panel, el bot o el supervisor. Si contesta en la pestaña
 del orquestador, pedile que responda por uno de esos canales, sin mandar `decisión:`.
-Si la pregunta quedó cerrada, anulada o en conflicto, mandá otra con el mismo comienzo de asunto
-y ` · reemplaza a <msg_id>` al final; vale la respuesta a la nueva.
+Si la pregunta quedó cerrada, anulada, en conflicto o con una respuesta no válida, mandá otra con
+el mismo comienzo de asunto (`pregunta: regresión crítica: …`, nunca `pregunta: conflicto`) y
+` · reemplaza a <msg_id>` al final; vale la respuesta a la nueva.
 
 `firma spec|plan` rechaza las firmas del proyecto con `critical_regression_open` y el id de la
 pregunta mientras alguna siga pendiente. No vence. Si el buzón es ilegible, frena.
 Las firmas ya otorgadas siguen válidas. Con b), se libera esa pregunta. Con a), quien recibe
-la respuesta avisa al supervisor con asunto `decisión: <msg_id>` y cuerpo `a) volver a foco`;
-el supervisor corre `python3 <scripts>/nivel fijar foco --proyecto <worktree>`. Hasta entonces
+la respuesta avisa al supervisor con asunto `decisión: <msg_id>` y cuerpo `a) volver a foco`,
+aunque haya llegado por `reply` (excepción a `SKILL.md`); ante ese aviso o si la respuesta pasó
+por él, el supervisor corre `python3 <scripts>/nivel fijar foco --proyecto <worktree>`. Hasta entonces
 no se firma; en foco las aprobaciones pendientes son de Denis.
 
 ## Decisiones y frenos
