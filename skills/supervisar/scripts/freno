@@ -993,7 +993,8 @@ def gh_parse(args, kind):
             key, separator, value = arg.partition("=")
             if not separator and len(key) > 2 and not key.startswith("--") and key[:2] in values:
                 key, value, separator = key[:2], key[2:], "attached"
-            if key in flags:
+            # Como valor de otra opción o tras --, --help no es la ayuda: gh ejecuta igual.
+            if key in flags or arg == "--help":
                 options.setdefault(key, []).append(value if separator else True)
             elif key in values:
                 option = values[key]
@@ -1092,9 +1093,10 @@ def gh_plan(original, temp):
 def resolve_gh(original, temp):
     args = gh_expand(original)
     kind = gh_kind(args)
-    if not kind or kind.split()[0] in {"help"} or "--help" in args:
+    if not kind or kind.split()[0] in {"help"}:
         return None, args, None, "", os.environ.copy()
-    if kind.split()[0] not in GH_BUILTINS or kind in {"extension exec", "repo fork", "repo unarchive"}:
+    if kind.split()[0] not in GH_BUILTINS or kind in {
+            "extension exec", "repo fork", "repo unarchive", "repo sync", "release delete", "release delete-asset"}:
         raise Denied("Operación gh no comprobable; ejecutalo a mano")
     if kind == "repo edit" and not any(arg == "--visibility" or arg.startswith("--visibility=") for arg in args):
         return None, args, None, "", os.environ.copy()
@@ -1102,6 +1104,8 @@ def resolve_gh(original, temp):
         return None, args, None, "", os.environ.copy()
     options, positions, files = gh_parse(args, kind)
     env = os.environ.copy()
+    if "--help" in options:
+        return None, args, None, "", env
     if kind == "api":
         method = last(options, "--method", "POST" if any(key in options for key in ("--field", "--raw-field", "--input")) else "GET")
         if method == "GET":

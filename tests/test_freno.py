@@ -755,6 +755,7 @@ class FrenoTests(unittest.TestCase):
         self.env["FAKE_PR"] = "{}"
         for args in [("pr", "--body", "foo", "merge", "5"), ("--body", "foo", "pr", "merge", "5"),
                      ("repo", "--yes", "delete", "owner/repo"), ("release", "-t", "x", "create", "v1"),
+                     ("pr", "--body", "view", "merge", "5"),
                      ("pr", "mergex", "5"), ("repo", "destroy"), ("release", "publish", "v1")]:
             with self.subTest(args=args):
                 self.assertEqual(self.run_command(self.repo, wrapper, *args).returncode, 4)
@@ -765,6 +766,30 @@ class FrenoTests(unittest.TestCase):
             with self.subTest(args=args):
                 result = self.run_command(self.repo, wrapper, *args)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_gh_help_como_valor_no_saltea_el_freno(self):
+        scripts = self.fake_gh()
+        wrapper = str(scripts / "gh")
+        self.env["FAKE_PR"] = "{}"
+        for args in [("pr", "merge", "5", "-t", "--help"), ("repo", "delete", "owner/repo", "--", "--help"),
+                     ("release", "create", "v1", "--notes", "--help"),
+                     ("api", "repos/owner/repo", "-X", "DELETE", "-q", "--help"),
+                     ("repo", "edit", "--visibility", "public", "--description", "--help"),
+                     ("desconocido", "--help"), ("extension", "exec", "otra", "--help")]:
+            with self.subTest(args=args):
+                self.assertNotEqual(self.run_command(self.repo, wrapper, *args).returncode, 0)
+        for args in [("pr", "merge", "--help"), ("repo", "delete", "--help"), ("api", "--help"),
+                     ("release", "create", "--help"), ("pr", "view", "--help"), ("--help",)]:
+            with self.subTest(args=args):
+                result = self.run_command(self.repo, wrapper, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_gh_niega_borrar_releases_y_sincronizar_repos(self):
+        scripts = self.fake_gh()
+        for args in [("release", "delete", "v1", "--yes"), ("release", "delete-asset", "v1", "a.zip"),
+                     ("repo", "sync", "owner/fork", "--force")]:
+            with self.subTest(args=args):
+                self.assertEqual(self.run_command(self.repo, str(scripts / "gh"), *args).returncode, 4)
 
     def test_gh_repo_delete_archive_rename_piden_ok_de_una_vez(self):
         scripts = self.fake_gh()
