@@ -76,6 +76,19 @@ y su respuesta registrada) contra el historial en
    nueva, también tras un traspaso. Una salida 4 o un error impiden avanzar; `no-delegado` exige
    el flujo de foco. Solo se acepta `válida` para delegación.
 
+## Regresión crítica
+
+Si una feature delegada ya mergeada causa pérdida de datos, dinero, un fallo de seguridad o deja
+`main` inutilizable, quien lo detecta manda al supervisor la pregunta con asunto exacto
+`pregunta: regresión crítica: <slug> · <qué se rompió>` y cuerpo
+`opciones: a) volver a foco (recomendada) · b) reanudar las firmas`.
+Hasta que Denis responda cada una de esas preguntas, `firma spec|plan` rechaza las firmas de
+todo el proyecto con `critical_regression_open` y el id de la pregunta. No vence ni se levanta con
+`anulada:`. Si el buzón no se puede leer, frená. Las firmas ya otorgadas siguen válidas.
+Con a), el supervisor corre `python3 <scripts>/nivel fijar foco --proyecto <worktree>`;
+en foco las aprobaciones pendientes son de Denis. Con b), se reanudan cuando no queda ninguna
+regresión crítica sin respuesta de Denis.
+
 ## Decisiones y frenos
 
 Una duda tardía fuera de firmas, frenos y cierre se resuelve con la opción recomendada, registrando

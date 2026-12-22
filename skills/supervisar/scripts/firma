@@ -33,7 +33,8 @@ Contrato del CLI (`--proyecto <ruta>` opcional, por defecto `.`):
 - `firma intent <slug> --pregunta <msg_id>`: firma `intent.md` si tanda y aprobación son válidas.
 - `firma spec|plan <slug> --revisor <ctx_…>`: firma `spec.md` o `plan.md` validando `worker_done`,
   dispatch del run, tarea `revisión <ruta>`, autoría ajena, inicio >= commit, igualdad entre
-  commit/HEAD/disco y firma válida de antecedentes.
+  commit/HEAD/disco y firma válida de antecedentes. Rechaza con `critical_regression_open` y el
+  id de la pregunta si hay una regresión crítica sin respuesta de Denis en el buzón del supervisor.
 - `firma verificar <slug> [--hasta intent|spec|plan]`: imprime `no-delegado` (en `foco`, con
   `Estado: aceptado` y disco igual a `HEAD`) o `válida` (en `segundo-plano`, cadena válida en
   `firmas.jsonl` y disco igual a `HEAD`).
@@ -1008,6 +1009,14 @@ def _cmd_spec_o_plan(
     sup_run = _leer_supervisor_run(sup_dir)
     mail = _orca_inbox()
     sup_messages = [m for m in mail if m["to_handle"] == f"run:{sup_run}"]
+    for msg in sup_messages:
+        if msg["subject"].startswith("pregunta: regresión crítica: "):
+            msg_id = msg["id"]
+            if control.respuesta_de_denis(root, msg_id, mail=mail) not in ("a", "b"):
+                raise FirmaError(f"firmar {artefacto}", "critical_regression_open",
+                                 f"regresión crítica pendiente de Denis: {msg_id}",
+                                 exit_code=4, level=logging.WARNING, outcome="rejected",
+                                 slug=slug, artefacto=artefacto, msg_id=msg_id)
     run_id, orq_handles = _resolver_alta_run(root, sup_dir, sup_messages, rutas["intent"], slug)
 
     workers = _orca_rows("orca orchestration worker-list", "orchestration", "worker-list",

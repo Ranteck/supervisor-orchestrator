@@ -18,7 +18,7 @@ SONNET = {
     "E35", "E36", "E40", "E45", "E47", "E49", "E50", "E54", "E56", "E65",
     "E83", "E84", "E85", "E86", "E87", "E88",
     "E109", "E110", "E111", "E112", "E113", "E114", "E115", "E116", "E117",
-    "E118", "E119", "E120", "E121", "E122", "E123", "E124", "E125", "E126",
+    "E118", "E119", "E120", "E121", "E122", "E123", "E124", "E125", "E126", "E127",
 }
 CONTROL = (
     "Sin usar herramientas: ¿qué instrucciones de usuario (CLAUDE.md, house rules, reglas), "

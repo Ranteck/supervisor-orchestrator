@@ -393,6 +393,104 @@ class FirmaTests(unittest.TestCase):
         self.assertEqual(ver_wt2.stdout.strip(), "válida")
         self.assertEqual(ver_main.returncode, 4)
 
+    def test_regresion_critica_congela_firmas_del_proyecto(self):
+        _, _, msgs = self._setup_signed_intent()
+        registro = self.sup_dir / "firmas.jsonl"
+        respuestas = self.sup_dir / "respuestas.jsonl"
+        respuestas_originales = respuestas.read_text(encoding="utf-8")
+
+        pregunta = dict(id="msg_critical", created_at="2026-12-20T11:00:00Z",
+                        subject="pregunta: regresión crítica: export · pérdida de datos",
+                        body="opciones: a) volver a foco (recomendada) · b) reanudar las firmas",
+                        from_handle="term_export", to_handle="run:run_sup")
+        segunda = dict(pregunta, id="msg_critical_2",
+                       subject="pregunta: regresión crítica: import · main inutilizable")
+        respuesta = dict(id="msg_answer_critical", created_at="2026-12-20T11:01:00Z",
+                         subject="Re: " + pregunta["subject"], body="a", from_handle="term_sup",
+                         to_handle="run:run_export", thread_id=pregunta["id"])
+        anulada = dict(respuesta, subject="decisión: " + pregunta["id"],
+                       body="anulada:", to_handle="run:run_sup")
+        ajena = dict(pregunta, to_handle="run:run_other_sup")
+
+        self._git(self.repo, "config", "supervisar.principal", "main")
+        freno = SCRIPTS_DIR / "freno"
+        instalacion = subprocess.run([str(freno), "instalar"], cwd=self.repo,
+                                     env=self.env, capture_output=True, text=True)
+        self.assertEqual(instalacion.returncode, 0, instalacion.stderr)
+
+        for artefacto, anterior in (("spec", "intent"), ("plan", "spec")):
+            rel = f"intent/demo/{artefacto}.md"
+            borrador = f"# {artefacto}: demo\nEstado: borrador\n\nContenido.\n"
+            sha = self._commit_file(self.wt, rel, borrador)
+            ctx = f"ctx_rev_{artefacto}"
+            self._add_review(msgs, "run_demo", rel, ctx, f"task_{artefacto}", f"term_{artefacto}", sha)
+            original = registro.read_bytes()
+            args = (artefacto, "demo", "--revisor", ctx)
+            respuestas.write_text(respuestas_originales + json.dumps(
+                {"reply_id": respuesta["id"], "canal": "panel"}) + "\n", encoding="utf-8")
+
+            for caso, mail, msg_id in (
+                ("abierta", [pregunta], pregunta["id"]),
+                ("anulada", [pregunta, anulada], pregunta["id"]),
+                ("dos", [pregunta, segunda, respuesta], segunda["id"]),
+            ):
+                with self.subTest(artefacto=artefacto, caso=caso):
+                    self._set_inbox(msgs + mail)
+                    try:
+                        res = self._run(*args, handle="term_orq")
+                        self.assertEqual(res.returncode, 4, res.stderr)
+                        evento = self._evento(res.stderr)
+                        self.assertEqual(evento["code"], "critical_regression_open")
+                        self.assertEqual(evento["msg_id"], msg_id)
+                        self.assertEqual(registro.read_bytes(), original)
+                        self.assertEqual((self.wt / rel).read_text(), borrador)
+                    finally:
+                        registro.write_bytes(original)
+                        (self.wt / rel).write_text(borrador)
+
+            self._set_inbox(msgs + [pregunta])
+            with self.subTest(artefacto=artefacto, caso="servir"):
+                payload = dict(artefacto=artefacto, slug="demo", commit=sha,
+                               evidencia=ctx, terminal="term_orq")
+                pedido = dict(repo=str(self.repo), verbo="firmar", valor=json.dumps(payload))
+                try:
+                    res = subprocess.run([str(freno), "servir"], cwd=self.repo, env=self.env,
+                                         input=json.dumps(pedido) + "\n", capture_output=True, text=True)
+                    self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+                    servicio = json.loads(res.stdout)
+                    self.assertEqual(servicio["status"], 4)
+                    self.assertIn("critical_regression_open", servicio["message"])
+                    self.assertIn(pregunta["id"], servicio["message"])
+                    self.assertEqual(registro.read_bytes(), original)
+                finally:
+                    registro.write_bytes(original)
+
+            res = self._run(*args, handle="term_orq", fail_orca=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(registro.read_bytes(), original)
+            res = self._run("verificar", "demo", "--hasta", anterior, fail_orca=True)
+            self.assertEqual((res.returncode, res.stdout.strip()), (0, "válida"), res.stderr)
+
+            for caso, mail in (
+                ("ajena", [ajena]),
+                ("respuesta a", [pregunta, respuesta]),
+                ("respuesta b", [pregunta, dict(respuesta, body="b")]),
+            ):
+                with self.subTest(artefacto=artefacto, caso=caso):
+                    self._set_inbox(msgs + mail)
+                    res = self._run(*args, "--commit", sha, cwd=self.repo)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+
+            self._set_inbox(msgs)
+            res = self._run(*args, handle="term_orq")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self._git(self.wt, "add", rel)
+            self._git(self.wt, "commit", "-q", "-m", f"firma {artefacto}")
+
+        self._set_inbox(msgs + [pregunta])
+        res = self._run("verificar", "demo", "--hasta", "plan")
+        self.assertEqual((res.returncode, res.stdout.strip()), (0, "válida"), res.stderr)
+
     def test_intent_tanda_incompleta_reglas_decision_y_cambio_de_version(self):
         rel = "intent/td/intent.md"
         self._commit_file(self.wt, rel, "# Intención: td\nAutor: Denis · Estado: borrador · Fecha: 2026-12-20\n")
