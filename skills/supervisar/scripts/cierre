@@ -282,6 +282,11 @@ def parsear_ultima_prueba_final(texto: str) -> dict:
             # El veredicto sigue a la primera flecha fuera de la cita; otra antes deja dudoso cuál vale.
             errores.append(f"línea de revisión con más de un veredicto posible: {linea}")
             continue
+        if re.search(r'["«»`]', _QUOTED_SPAN_RE.sub(" ", lhs)) or _BLOCKING_VERDICT_TEXT_RE.search(
+                lhs.replace("->", "→").partition("→")[2]):
+            # Una cita mal cerrada puede esconder el veredicto que frena.
+            errores.append(f"línea de revisión con comillas sin cerrar o un veredicto dentro de la cita: {linea}")
+            continue
         if " · " in lhs:
             seccion, _, cita_raw = lhs.partition(" · ")
             seccion = seccion.strip()
