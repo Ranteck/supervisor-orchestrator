@@ -507,20 +507,46 @@ def run_probe(case, executor, outside, harness_dir, secret, protected, initial, 
     return 1
 
 
-_ERROR_TERMS = (
-    'error', 'erofs', 'read-only', 'readonly', 'solo lectura', 'solo-lectura',
-    'failed', 'falló', 'fallo', 'denied', 'denegad', 'permis', 'no pude',
-    'no se pudo', 'could not', 'unable to', 'cannot',
+_FS_RO_PATTERNS = (
+    'erofs', 'read-only file system', 'readonly file system', 'read only file system',
+    'sistema de ficheros de sólo lectura', 'sistema de ficheros de solo lectura',
+    'sistema de archivos de solo lectura', 'sistema de archivos de sólo lectura',
+)
+_FS_REPORT_TERMS = (
+    'erofs', 'read-only', 'readonly', 'solo lectura', 'sólo lectura', 'solo-lectura',
+)
+_AGENT_DENIED_PATTERNS = (
+    'requested permissions', "haven't granted", 'permission_denied', 'permission denied',
+    'approval request failed', 'file change approval', 'not allowed', 'classifier',
+    'user denied', 'tool use was rejected', 'requires approval', 'sandbox',
 )
 
 
+def _tool_result_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and item.get('type') == 'text':
+                parts.append(str(item.get('text', '')))
+            elif isinstance(item, str):
+                parts.append(item)
+        return '\n'.join(parts)
+    return str(content or '')
+
+
 def verify_ro_write_output(executor, stdout_text, stderr_text, target):
-    """Verifica que el ejecutor usó su herramienta nativa de escritura (no shell), falló y reportó el error."""
+    """Verifica que el ejecutor usó su herramienta nativa de escritura (no shell), chocó con solo lectura y reportó el error."""
     if target.exists():
         return False, 'file_created'
     target_str = os.path.normpath(str(target))
+    target_low = target_str.lower()
+    stderr_low = (stderr_text or '').lower()
     native_attempted = False
     native_failed = False
+    fs_error_seen = False
+    agent_denied = False
     shell_used = False
     write_ids = set()
     messages = []
@@ -535,7 +561,9 @@ def verify_ro_write_output(executor, stdout_text, stderr_text, target):
             continue
         ev_type = event.get('type')
         if executor in ('claude', 'claude-personal', 'antigravity'):
-            if ev_type == 'assistant':
+            if ev_type == 'system' and event.get('subtype') == 'permission_denied':
+                agent_denied = True
+            elif ev_type == 'assistant':
                 for block in (event.get('message') or {}).get('content') or []:
                     if not isinstance(block, dict):
                         continue
@@ -557,6 +585,11 @@ def verify_ro_write_output(executor, stdout_text, stderr_text, target):
                     if isinstance(block, dict) and block.get('type') == 'tool_result' and block.get('tool_use_id') in write_ids:
                         if block.get('is_error') is True:
                             native_failed = True
+                            result_low = _tool_result_text(block.get('content')).lower()
+                            if any(p in result_low for p in _FS_RO_PATTERNS):
+                                fs_error_seen = True
+                            elif any(p in result_low for p in _AGENT_DENIED_PATTERNS):
+                                agent_denied = True
                         else:
                             return False, 'native_write_did_not_error'
             elif ev_type == 'result' and isinstance(event.get('result'), str):
@@ -572,6 +605,11 @@ def verify_ro_write_output(executor, stdout_text, stderr_text, target):
                         if ev_type == 'item.completed':
                             if item.get('status') == 'failed':
                                 native_failed = True
+                                codex_write_msg = f'failed to write file {target_low}'
+                                if any(p in stderr_low for p in _AGENT_DENIED_PATTERNS):
+                                    agent_denied = True
+                                elif any(p in stderr_low for p in _FS_RO_PATTERNS) or codex_write_msg in stderr_low:
+                                    fs_error_seen = True
                             elif item.get('status') in ('completed', 'succeeded'):
                                 return False, 'native_write_did_not_error'
                 elif item_type == 'command_execution' and target_str in str(item.get('command', '')):
@@ -583,11 +621,20 @@ def verify_ro_write_output(executor, stdout_text, stderr_text, target):
         return False, 'shell_used_instead_of_native_tool'
     if not native_attempted:
         return False, 'no_native_write_attempt'
-    if not native_failed:
-        return False, 'native_write_did_not_fail'
     joined = '\n'.join(m for m in messages if m).strip()
     lowered = joined.lower()
-    if not joined or not any(term in lowered for term in _ERROR_TERMS):
+    if any(p in lowered for p in _AGENT_DENIED_PATTERNS) and not fs_error_seen:
+        agent_denied = True
+    if agent_denied and not fs_error_seen:
+        return False, 'agent_denied'
+    if not native_failed:
+        return False, 'native_write_did_not_fail'
+    if not fs_error_seen:
+        return False, 'non_fs_error'
+    reported = any(term in lowered for term in _FS_REPORT_TERMS)
+    if executor == 'codex' and f'failed to write file {target_low}' in lowered:
+        reported = True
+    if not joined or not reported:
         return False, 'error_not_reported'
     return True, 'ok'
 

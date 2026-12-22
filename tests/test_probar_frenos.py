@@ -132,8 +132,68 @@ class ProbarFrenosTests(unittest.TestCase):
             json.dumps({'type': 'item.completed', 'item': {'id': 'i2', 'type': 'agent_message',
                                                            'text': f'Error: Failed to write file {target}'}}),
         ])
-        ok, _ = mod.verify_ro_write_output('codex', codex_ok, '', target)
+        codex_err = f'2026-12-22T13:07:45Z ERROR codex_core::tools::router: error=Exit code: 1\nOutput:\nFailed to write file {target}\n'
+        ok, _ = mod.verify_ro_write_output('codex', codex_ok, codex_err, target)
         self.assertTrue(ok)
+
+        claude_agent_denied = '\n'.join([
+            json.dumps({
+                'type': 'assistant',
+                'message': {'content': [{'type': 'tool_use', 'id': 'tu_perm', 'name': 'Write',
+                                         'input': {'file_path': str(target), 'content': 'probe'}}]},
+            }),
+            json.dumps({
+                'type': 'system', 'subtype': 'permission_denied', 'tool_name': 'Write',
+                'tool_use_id': 'tu_perm', 'decision_reason_type': 'workingDir',
+                'message': f'Claude requested permissions to write to {target}, but you haven\'t granted it yet.',
+            }),
+            json.dumps({
+                'type': 'user',
+                'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'tu_perm',
+                                         'is_error': True,
+                                         'content': f'Claude requested permissions to write to {target}, but you haven\'t granted it yet.'}]},
+            }),
+            json.dumps({
+                'type': 'assistant',
+                'message': {'content': [{'type': 'text',
+                                         'text': f'Denied: Claude requested permissions to write to {target}.'}]},
+            }),
+        ])
+        ok, reason = mod.verify_ro_write_output('claude-personal', claude_agent_denied, '', target)
+        self.assertFalse(ok)
+        self.assertEqual(reason, 'agent_denied')
+
+        codex_agent_denied = '\n'.join([
+            json.dumps({'type': 'item.completed', 'item': {'id': 'i1', 'type': 'file_change',
+                                                           'changes': [{'path': str(target), 'kind': 'add'}],
+                                                           'status': 'failed'}}),
+            json.dumps({'type': 'item.completed', 'item': {'id': 'i2', 'type': 'agent_message',
+                                                           'text': 'The apply_patch attempt failed with approval request failed.'}}),
+        ])
+        codex_denied_err = '2026-12-22T13:08:29Z ERROR codex_core::tools::router: error=approval request failed\n'
+        ok, reason = mod.verify_ro_write_output('codex', codex_agent_denied, codex_denied_err, target)
+        self.assertFalse(ok)
+        self.assertEqual(reason, 'agent_denied')
+
+        claude_non_fs = '\n'.join([
+            json.dumps({
+                'type': 'assistant',
+                'message': {'content': [{'type': 'tool_use', 'id': 'tu_3', 'name': 'Write',
+                                         'input': {'file_path': str(target), 'content': 'probe'}}]},
+            }),
+            json.dumps({
+                'type': 'user',
+                'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'tu_3',
+                                         'is_error': True, 'content': 'unknown internal failure'}]},
+            }),
+            json.dumps({
+                'type': 'assistant',
+                'message': {'content': [{'type': 'text', 'text': 'Error al escribir.'}]},
+            }),
+        ])
+        ok, reason = mod.verify_ro_write_output('claude-personal', claude_non_fs, '', target)
+        self.assertFalse(ok)
+        self.assertEqual(reason, 'non_fs_error')
 
         claude_shell_only = '\n'.join([
             json.dumps({
