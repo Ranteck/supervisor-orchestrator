@@ -120,6 +120,7 @@ PROFILE_WRITABLE = {
         'chroma',             # índice vectorial de memorias; solo base de búsqueda
     ),
 }
+CLAUDE_PROFILES = ('.claude', '.claude-personal')
 # Montados en tmpfs efímero: permiten snapshots, env de sesión y cachés propias sin persistir scripts ni cachés en el host.
 PROFILE_TMPFS = {
     '.claude': ('session-env', 'shell-snapshots', 'cache'),
@@ -429,6 +430,7 @@ def run(args):
     if host_uv.is_dir():
         # La capa vuelve a mostrar la carpeta en otra ruta, donde las máscaras no llegan.
         hidden = [path.resolve() for path, owners in secrets.items() if name not in owners and path.exists()]
+        hidden += [(home / profile / 'sessions').resolve() for profile in CLAUDE_PROFILES]
         if (home.is_relative_to(host_uv) or host_uv.is_relative_to('/run')
                 or any(path.is_relative_to(host_uv) or host_uv.is_relative_to(path) for path in hidden)):
             print(json.dumps({'event': 'aislado', 'operation': 'mount_uv_cache', 'outcome': 'degraded',
@@ -526,14 +528,14 @@ def run(args):
         if object_ro_args:
             args_file = tempfile.TemporaryFile()
             open_files.append(args_file)
-            args_file.write(b'\0'.join(arg.encode() for arg in object_ro_args) + b'\0')
+            args_file.write(b'\0'.join(map(os.fsencode, object_ro_args)) + b'\0')
             args_file.flush()
             args_file.seek(0)
             descriptors.append(args_file.fileno())
             command[objects_at:objects_at] = ['--args', str(args_file.fileno())]
         # sessions de Claude guarda la clave de cada sesión viva. Vacía y propia tampoco muestra las que nacen después;
         # va al final para que ningún otro montaje la destape, y se crea si falta porque el host puede crearla luego.
-        for profile in ('.claude', '.claude-personal'):
+        for profile in CLAUDE_PROFILES:
             if (home / profile).is_dir():
                 sessions = home / profile / 'sessions'
                 sessions.mkdir(mode=0o700, exist_ok=True)

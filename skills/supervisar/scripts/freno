@@ -774,6 +774,11 @@ def check_git(args, seen=()):
             raise Denied("No se permite cambiar la configuración del freno")
     if any(key in os.environ.get("GIT_CONFIG_PARAMETERS", "").casefold() for key in PROTECTED_CONFIG):
         raise Denied("No se permite cambiar la configuración del freno")
+    # El valor efectivo cubre lo que no se ve en los argumentos: include, GIT_CONFIG_GLOBAL u otro HOME.
+    effective = git_result("config", "-z", "--show-scope", "--name-only", "--get-regexp",
+                           r"^(core\.hookspath|supervisar\.principal)$", globals_=globals_)
+    if effective.returncode == 0 and set(effective.stdout.split(b"\0")[:-1:2]) - {b"local", b"worktree"}:
+        raise Denied("La configuración del freno no viene del repositorio")
     if not command:
         return
     sub, *options = command
@@ -785,14 +790,16 @@ def check_git(args, seen=()):
         check_git([*globals_, *shlex.split(value), *options], (*seen, sub))
     if sub == "config":
         if any(any(key in arg.casefold() for key in PROTECTED_CONFIG)
-               or arg.casefold() in {"core", "core.", "supervisar", "supervisar."} for arg in options):
-            # Explicit reads stay transparent.
-            reads = {"--get", "--get-all", "--get-regexp", "get", "list", "--list"}
+               or arg.casefold() in {"core", "core.", "supervisar", "supervisar.", "include"}
+               or arg.casefold().startswith(("include.", "includeif")) for arg in options):
+            # Explicit reads stay transparent. La lectura va primero: después de la clave, Git la toma como valor.
+            scopes = ("--local", "--global", "--system", "--worktree", "--show-origin", "--show-scope", "-z", "--null")
+            action = next((arg for arg in options if arg not in scopes), "")
+            reads = {"--get", "--get-all", "--get-regexp", "get", "list", "--list", "-l"}
             keys = [arg for arg in options if not arg.startswith("-")]
             plain_read = len(keys) == 1 and keys[0].casefold() in PROTECTED_CONFIG and all(
-                arg in ("--local", "--global", "--system", "--worktree", "--show-origin",
-                        "--show-scope", "-z", "--null") or not arg.startswith("-") for arg in options)
-            if not plain_read and not any(arg in reads for arg in options):
+                arg in scopes or not arg.startswith("-") for arg in options)
+            if not plain_read and action not in reads:
                 raise Denied("No se permite cambiar la configuración del freno")
         if any(long_is(arg, "--edit") for arg in options) or "-e" in options or "edit" in options:
             raise Denied("No se permite editar la configuración sin comprobarla")
@@ -830,7 +837,8 @@ def check_git(args, seen=()):
             saved = json.loads(manifest.read_text())
             if hook.read_text() != saved["hooks"]["pre-push"]:
                 raise Denied("La limpieza implícita necesita el hook pre-push")
-        delete = any(long_is(arg, "--delete") or arg == "-d" for arg in options)
+        # Lo que sigue a una `o` en un grupo de opciones cortas es el valor de --push-option.
+        delete = any(long_is(arg, "--delete") or re.match("-[^-o]*d", arg) for arg in options)
         positionals = []
         remote = None
         index = 0
@@ -853,6 +861,8 @@ def check_git(args, seen=()):
         for spec in positionals:
             if delete or spec.startswith(":") or spec.startswith("+:"):
                 check_remote_delete(remote or "origin", spec.lstrip("+:"), globals_)
+    if sub == "update-ref" and any(long_is(arg, "--stdin") for arg in options):
+        raise Denied("No se puede comprobar update-ref --stdin")
     if sub == "update-ref" and any(arg == "-d" or long_is(arg, "--delete") for arg in options):
         refs = [arg for arg in options if arg.startswith("refs/heads/")]
         for ref in refs:
