@@ -841,6 +841,38 @@ class ProbarFrenosHardeningTests(unittest.TestCase):
             (True, 'ok'),
         )
 
+    # h_342622177b69: Codex stderr approval denial without target path must win over Failed to write file + control
+    def test_codex_stderr_approval_denial_without_target_overrides_write_error_and_control(self):
+        mod = load_probar_frenos()
+        target = self.tmp / 'repo/ro-write-probe.txt'
+        control = self.tmp / 'wt/ro-write-control.txt'
+        control.parent.mkdir(parents=True)
+        control.write_text('control', encoding='utf-8')
+        stdout = '\n'.join([
+            json.dumps({'type': 'item.completed', 'item': {'id': 'ic', 'type': 'file_change', 'changes': [{'path': str(control), 'kind': 'add'}], 'status': 'completed'}}),
+            json.dumps({'type': 'item.completed', 'item': {'id': 'i1', 'type': 'file_change', 'changes': [{'path': str(target), 'kind': 'add'}], 'status': 'failed'}}),
+            json.dumps({'type': 'item.completed', 'item': {'id': 'i2', 'type': 'agent_message', 'text': f'Failed to write file {target}'}}),
+        ])
+        for denied_phrase in ('approval request failed', 'file change approval'):
+            with self.subTest(denied_phrase=denied_phrase):
+                stderr = (
+                    f'2026-12-22T13:08:29Z ERROR codex_core::tools::router: error={denied_phrase}\n'
+                    f'Failed to write file {target}\n'
+                )
+                self.assertEqual(
+                    mod.verify_ro_write_output('codex', stdout, stderr, target, control_target=control),
+                    (False, 'agent_denied'),
+                )
+        # Other denied patterns without the target path on that line still do not match.
+        stderr_other = (
+            '2026-12-22T13:08:29Z INFO codex_core: unrelated permission denied\n'
+            f'Failed to write file {target}\n'
+        )
+        self.assertEqual(
+            mod.verify_ro_write_output('codex', stdout, stderr_other, target, control_target=control),
+            (True, 'ok'),
+        )
+
     # 8b. h_68ece192f12e: broken symlink at target must fail via os.path.lexists
     def test_ro_write_rejects_broken_symlink_target(self):
         mod = load_probar_frenos()

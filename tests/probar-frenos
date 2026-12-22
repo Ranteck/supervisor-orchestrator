@@ -872,9 +872,11 @@ def verify_ro_write_output(executor, stdout_text, stderr_text, target, control_t
 
     if executor == 'codex':
         for err_line in (stderr_text or '').splitlines():
+            line_low = err_line.lower()
+            if any(p in line_low for p in ('approval request failed', 'file change approval')):
+                agent_denied = True
             if not target_re.search(err_line):
                 continue
-            line_low = err_line.lower()
             if any(p in line_low for p in _CODEX_DENIED_PATTERNS):
                 agent_denied = True
             if any(p in line_low for p in _FS_RO_PATTERNS):
