@@ -1118,6 +1118,9 @@ class CierreTests(unittest.TestCase):
             'Revisión: Restricciones · "X" → dudoso · sin evidencia',
             'Revisión: Restricciones · "X" -> `no cumple` · falta',
             'nota: Restricciones · "X" → `no cumple` · falta',
+            'nota: Restricciones · "X" → `no cumple` · la entrada → salida cambió',
+            'Revisión: Restricciones · "X" → `no cumple` · pytest → exit 1',
+            'Revisión: Restricciones · "X" → falla',
         ):
             with self.subTest(line=line):
                 texto = (
