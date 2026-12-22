@@ -77,15 +77,6 @@ PROFILE_WRITABLE = {
         'history.jsonl',                    # historial JSONL de prompts; solo registro de texto
         'session_index.jsonl',              # índice JSONL de sesiones; solo metadatos de búsqueda
         'log',                              # logs de ejecución; solo texto de diagnóstico
-        'logs_2.sqlite',                    # base SQLite de logs de Codex; sin ejecución
-        'logs_2.sqlite-shm',                # memoria compartida WAL de logs SQLite
-        'logs_2.sqlite-wal',                # write-ahead log de logs SQLite
-        'state_5.sqlite',                   # base SQLite de estado de hilos; sin configuración
-        'state_5.sqlite-shm',               # memoria compartida WAL de estado SQLite
-        'state_5.sqlite-wal',               # write-ahead log de estado SQLite
-        'thread_history_1.sqlite',          # historial SQLite de hilos; solo transcripciones
-        'turn_metadata_1.sqlite',           # metadatos SQLite de turnos; solo estadísticas
-        'sqlite',                           # bases auxiliares de estado; no define hooks ni comandos
         'thread-writer-locks',              # locks de escritura de hilos; solo coordinación
         'tui-thread-reference-capabilities',  # caché JSON de capacidades de UI por hilo
         'models_cache.json',                # caché de lista de modelos; solo catálogo
@@ -392,6 +383,10 @@ def run(args):
     if name == 'claude-personal':
         command += ['--setenv', 'CLAUDE_CONFIG_DIR', str(home / '.claude-personal'),
                     '--setenv', 'DISABLE_AUTOUPDATER', '1']
+    if name == PROVEEDOR_CODEX:
+        # Sus bases WAL no abren en el perfil de solo lectura sin un -shm previo: van a una carpeta descartable.
+        command += ['--dir', '/run/supervisar/codex-sqlite',
+                    '--setenv', 'CODEX_SQLITE_HOME', '/run/supervisar/codex-sqlite']
     extra = [Path(path).resolve(strict=True) for path in args.rw]
     if any(home.is_relative_to(path) or path.is_relative_to('/run')
            or not path.is_dir() or path.stat().st_uid != os.getuid() for path in extra):

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -94,6 +95,63 @@ class AisladoTests(unittest.TestCase):
                                capture_output=True, text=True)
         if probe.returncode != 0:
             self.skipTest(f'bwrap no disponible en este entorno: {probe.stderr.strip()}')
+
+    def test_codex_opens_wal_database_without_shm(self):
+        self._require_bwrap()
+        case = self.case
+        host = case.home / '.codex/goals_1.sqlite'
+        host.parent.mkdir()
+        connection = sqlite3.connect(host)
+        connection.execute('PRAGMA journal_mode=WAL')
+        connection.execute('CREATE TABLE goals (body TEXT)')
+        connection.commit()
+        connection.close()
+        sidecars = [host.with_name(host.name + suffix) for suffix in ('-shm', '-wal')]
+        self.assertFalse(any(path.exists() for path in sidecars))
+        original = host.read_bytes()
+        script = ('import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); '
+                  'c.execute("PRAGMA journal_mode=WAL"); c.execute("CREATE TABLE IF NOT EXISTS goals (body TEXT)"); '
+                  'c.execute("INSERT INTO goals VALUES (1)"); c.commit(); c.close()')
+        result = launch(case, f"python3 -c '{script}' \"${{CODEX_SQLITE_HOME:-$HOME/.codex}}/goals_1.sqlite\"")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(host.read_bytes(), original)
+        self.assertFalse(any(path.exists() for path in sidecars))
+
+    def test_codex_host_databases_readonly_and_sessions_writable(self):
+        self._require_bwrap()
+        case = self.case
+        sessions = case.home / '.codex/sessions'
+        sessions.mkdir(parents=True)
+        state = case.home / '.codex/state_5.sqlite'
+        state.write_bytes(b'fake state')
+        result = launch(case, '! echo forged >> "$HOME/.codex/state_5.sqlite" && '
+                        'echo fixture > "$HOME/.codex/sessions/rollout"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(state.read_bytes(), b'fake state')
+        self.assertTrue((sessions / 'rollout').is_file())
+
+    def test_codex_sqlite_home_is_private_to_each_launch(self):
+        self._require_bwrap()
+        case = self.case
+        host = case.root / 'host-sqlite'
+        host.mkdir()
+        case.env['CODEX_SQLITE_HOME'] = str(host)
+        command = (f'test -n "$CODEX_SQLITE_HOME" && test "$CODEX_SQLITE_HOME" != {host} && '
+                   'test ! -e "$CODEX_SQLITE_HOME/mark" && touch "$CODEX_SQLITE_HOME/mark"')
+        for _ in range(2):
+            result = launch(case, command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(host.iterdir()), [])
+
+    def test_claude_has_no_codex_sqlite_home(self):
+        self._require_bwrap()
+        case = self.case
+        fake = case.root / 'bin/claude'
+        fake.write_text('#!/bin/sh\nexec /bin/sh -c "$3"\n')
+        fake.chmod(0o755)
+        case.env['CODEX_SQLITE_HOME'] = str(case.root)
+        result = case.run_command(case.wt, str(AISLADO), '--', 'claude', 'test -z "${CODEX_SQLITE_HOME+set}"')
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_secret_only_in_history(self):
         case = self.case
