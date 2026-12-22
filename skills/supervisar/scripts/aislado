@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -480,13 +481,22 @@ def run(args):
     # pack entero: protege también los packs que otro lanzamiento cree después.
     command += ['--ro-bind', str(info_dir), str(info_dir), '--ro-bind', str(pack_dir), str(pack_dir)]
     object_ro_args = []
+    descriptors = []
     for root_dir, dirnames, filenames in os.walk(objects_dir):
         root_path = Path(root_dir)
         if root_path == objects_dir:
             dirnames[:] = [d for d in dirnames if d not in ('info', 'pack')]
-        else:
+        elif root_path.parent == objects_dir and re.fullmatch('[0-9a-f]{2}', root_path.name):
             # Punto de montaje: sin esto se puede renombrar la carpeta y poner otro objeto en su lugar.
-            object_ro_args.extend(['--bind-try', str(root_path), str(root_path)])
+            # Por descriptor sin seguir enlaces: otro agente no puede desviar este montaje escribible.
+            try:
+                fd = os.open(root_path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                continue  # empaquetada y borrada por otro lanzamiento desde que se listó
+            except OSError:
+                raise Denied('Carpeta de objetos inválida', 'invalid_objects', 'build_sandbox') from None
+            descriptors.append(fd)
+            object_ro_args.extend(['--bind-fd', str(fd), str(root_path)])
         for filename in filenames:
             entry = root_path / filename
             if entry.is_file() and not entry.is_symlink():
@@ -511,7 +521,6 @@ def run(args):
         if helper.is_file() and (helper.resolve() != git_binary or helper.name in transport):
             command += ['--ro-bind', str(helper.resolve()), '/run/supervisar/git-core/' + helper.name]
     command += ['--setenv', 'GIT_EXEC_PATH', '/run/supervisar/git-core']
-    descriptors = []
     open_files = []
     try:
         if object_ro_args:
