@@ -80,14 +80,16 @@ _VALOR_IDENTIFICADOR_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 # Fuente oficial: https://developers.openai.com/api/docs/pricing (y https://openai.com/api/pricing)
 # Tarifas Standard en USD por 1M tokens: (entrada, caché, salida).
 # El contexto corto (hasta 272K) da un piso: los contextos más largos tienen tarifas mayores.
-TARIFAS_VERSION = "2026-12-14"
-TARIFAS_FECHA = "2026-12-14"
+TARIFAS_VERSION = "2026-12-22"
+TARIFAS_FECHA = "2026-12-22"
 TARIFAS_USD_POR_MILLON = {
     "gpt-6.2-sol": (2.00, 0.10, 10.00),
     "gpt-6.3-astra": (8.00, 0.40, 40.00),
     # Fuente: https://ai.google.dev/gemini-api/docs/pricing (2026-12-17). Clave: modelo base,
     # sin el sufijo de effort (-high, -medium).
     "gemini-4-hydrogen": (1.50, 0.075, 7.50),
+    # Fuente: https://aistudio.google.com/docs/pricing (2026-12-22), tarifa Standard.
+    "gemini-helium": (1.50, 0.075, 7.50),
 }
 
 ATRIBUTOS_GEN_AI = frozenset({

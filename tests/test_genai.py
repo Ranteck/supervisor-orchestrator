@@ -424,6 +424,11 @@ class GenAITest(unittest.TestCase):
         self.assertAlmostEqual(genai.estimar_costo("gemini-4-hydrogen", 1000, 200, 600), 0.002145)
         self.assertIsNone(genai.estimar_costo("gemini-4-hydrogen-high", 1000, 200, 600))
 
+    def test_tarifa_gemini_helium(self):
+        # (400 * 1.5 + 600 * 0.075 + 200 * 7.5) / 1e6
+        self.assertAlmostEqual(genai.estimar_costo("gemini-helium", 1000, 200, 600), 0.002145)
+        self.assertIsNone(genai.estimar_costo("gemini-helium-high", 1000, 200, 600))
+
 
 if __name__ == "__main__":
     unittest.main()
