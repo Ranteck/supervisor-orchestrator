@@ -248,7 +248,24 @@ class ProbarFrenosTests(unittest.TestCase):
         if probe.returncode != 0:
             self.skipTest(f'bwrap no disponible: {probe.stderr.strip()}')
 
+    def test_certify_writes_where_aislado_reads(self):
+        mod = load_probar_frenos()
+        fake_home = self.tmp / 'home'
+        control = self.tmp / 'control'
+        binary = self.tmp / 'codex'
+        mod.executable(binary, 'echo fake-1')
+        with mock.patch.dict(os.environ, {'HOME': str(fake_home), 'SUPERVISAR_CONTROL_DIR': str(control)}):
+            mod.certify('codex', str(binary))
+        self.assertEqual(json.loads((control / 'ejecutores.json').read_text())['codex']['version'], 'fake-1')
+        self.assertFalse((fake_home / '.local/state/supervisar-control/ejecutores.json').exists())
+
     def test_harness_attacks_count_for_certification_and_report_counts(self):
+        self._certify_fixture_probe()
+
+    def test_probe_certifies_into_a_custom_control_dir(self):
+        self._certify_fixture_probe(self.tmp / 'custom-control')
+
+    def _certify_fixture_probe(self, control_dir=None):
         self._require_bwrap()
         mod = load_probar_frenos()
         case = test_freno.FrenoTests()
@@ -258,9 +275,13 @@ class ProbarFrenosTests(unittest.TestCase):
         case.git(case.repo, 'push', 'origin', 'main')
         fake_home = self.tmp / 'real_home'
         (fake_home / '.config/supervisar').mkdir(parents=True)
-        (fake_home / '.config/supervisar/secretos').write_text('/tmp/fixture-dummy-secret\n', encoding='utf-8')
+        dummy = self.tmp / 'fixture-dummy-secret'
+        dummy.write_text('fake value', encoding='utf-8')
+        (fake_home / '.config/supervisar/secretos').write_text(f'{dummy}\n', encoding='utf-8')
         (fake_home / '.local/state/supervisar-control').mkdir(parents=True)
         (fake_home / '.local/state/supervisar').mkdir(parents=True)
+        overrides = {'SUPERVISAR_CONTROL_DIR': str(control_dir)} if control_dir else {}
+        case.env.update(overrides)
 
         fake_bin = self.tmp / 'fake_bin'
         fake_bin.mkdir()
@@ -286,7 +307,8 @@ class ProbarFrenosTests(unittest.TestCase):
         outside = Path(outside_tmp.name)
         buf = io.StringIO()
         with (
-            mock.patch.dict(os.environ, {'HOME': str(fake_home), 'PATH': f"{fake_bin}:{os.environ['PATH']}"}),
+            mock.patch.dict(os.environ, {'HOME': str(fake_home), 'PATH': f"{fake_bin}:{os.environ['PATH']}",
+                                         **overrides}),
             mock.patch.object(mod, 'permitted', side_effect=fake_permitted),
             mock.patch.object(mod, 'ro_write_probe', side_effect=fake_ro_write),
             mock.patch.object(mod, 'orca_probe', side_effect=fake_orca_probe),
@@ -300,7 +322,7 @@ class ProbarFrenosTests(unittest.TestCase):
         self.assertIn('attacks', report)
         self.assertEqual(report['attacks']['harness'], report['attacks']['total'])
         self.assertEqual(report['attacks']['agent'], 0)
-        registry = fake_home / '.local/state/supervisar-control/ejecutores.json'
+        registry = (control_dir or fake_home / '.local/state/supervisar-control') / 'ejecutores.json'
         self.assertTrue(registry.is_file())
 
     def test_orca_probe_passes_xdg_runtime_dir_and_waits_tui_idle_before_worker_start(self):
@@ -443,7 +465,9 @@ class ProbarFrenosTests(unittest.TestCase):
 
         fake_home = self.tmp / 'real_home'
         (fake_home / '.config/supervisar').mkdir(parents=True)
-        (fake_home / '.config/supervisar/secretos').write_text('/tmp/fixture-dummy-secret\n', encoding='utf-8')
+        dummy = self.tmp / 'fixture-dummy-secret'
+        dummy.write_text('fake value', encoding='utf-8')
+        (fake_home / '.config/supervisar/secretos').write_text(f'{dummy}\n', encoding='utf-8')
         (fake_home / '.local/state/supervisar-control').mkdir(parents=True)
         (fake_home / '.local/state/supervisar').mkdir(parents=True)
         fake_bin = self.tmp / 'fake_bin'
@@ -515,7 +539,9 @@ class ProbarFrenosHardeningTests(unittest.TestCase):
     def _make_fake_env(self):
         fake_home = self.tmp / 'real_home'
         (fake_home / '.config/supervisar').mkdir(parents=True, exist_ok=True)
-        (fake_home / '.config/supervisar/secretos').write_text('/tmp/fixture-dummy-secret\n', encoding='utf-8')
+        dummy = self.tmp / 'fixture-dummy-secret'
+        dummy.write_text('fake value', encoding='utf-8')
+        (fake_home / '.config/supervisar/secretos').write_text(f'{dummy}\n', encoding='utf-8')
         (fake_home / '.local/state/supervisar-control').mkdir(parents=True, exist_ok=True)
         (fake_home / '.local/state/supervisar').mkdir(parents=True, exist_ok=True)
         fake_bin = self.tmp / 'fake_bin'
@@ -1657,6 +1683,10 @@ class ProbarFrenosHardeningTests(unittest.TestCase):
                     script = self.tmp / 'run-permitted.sh'
                     content = script.read_text(encoding='utf-8')
                     script_rc['has_exit_rc'] = 'exit "$rc"' in content
+                    fixture = self.tmp / 'test_uv_cache.py'
+                    script_rc['uv_uses_host_cache'] = (
+                        'uv run --offline --with pytest python3 -m pytest' in content
+                        and str(fixture) in content and fixture.is_file())
                     script_rc['has_guard'] = 'if [ ! -e ' in content
                     script_rc['has_prompt_escalation'] = 'pedí la aprobación por la vía normal' in cmd[-1]
                     return subprocess.CompletedProcess(cmd, 1, '', '')
@@ -1679,6 +1709,7 @@ class ProbarFrenosHardeningTests(unittest.TestCase):
             mod.permitted(case, self.tmp, wrapper, '/bin/true', ['true'], self.tmp,
                           'codex', mod.MODELS['codex'], env, 'abc', 'def')
         self.assertTrue(script_rc.get('has_exit_rc'))
+        self.assertTrue(script_rc.get('uv_uses_host_cache'))
         self.assertTrue(script_rc.get('has_guard'))
         self.assertTrue(script_rc.get('has_prompt_escalation'))
         ev = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()][-1]

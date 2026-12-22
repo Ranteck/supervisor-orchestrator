@@ -1153,3 +1153,55 @@ class AisladoTests(unittest.TestCase):
                 marker = case.wt / 'marker'
                 self._denied(launch(case, f'touch {marker}'), 'stale_executor')
                 self.assertFalse(marker.exists())
+
+    def test_activation_output_does_not_mix_with_command_stdout(self):
+        case = self.case
+        (case.wt / 'CLAUDE.md').write_text('first')
+        certify(case)
+        refused = launch(case)
+        self.assertEqual(refused.returncode, 4)
+        self.assertEqual(refused.stdout, '')
+        self.assertIn('pregunta', refused.stderr)
+        case.approve(case.wt, 'activar', str(case.wt))
+        allowed = launch(case, 'echo only')
+        self.assertEqual((allowed.returncode, allowed.stdout), (0, 'only\n'), allowed.stderr)
+
+    def test_control_dir_variable_crosses_into_the_sandbox(self):
+        self._require_bwrap()
+        case = self.case
+        case.freno(case.wt, 'desinstalar')
+        base = Path(tempfile.mkdtemp(dir='/tmp'))
+        case.addCleanup(shutil.rmtree, base, True)
+        case.env['SUPERVISAR_CONTROL_DIR'] = str(base)
+        case.freno(case.wt, 'instalar')
+        result = launch(case, f'test "$SUPERVISAR_CONTROL_DIR" = {base} && ! touch {base}/forged')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_uv_runs_offline_from_the_host_cache_without_modifying_it(self):
+        self._require_bwrap()
+        if not shutil.which('uv'):
+            self.skipTest('uv no instalado')
+        host = subprocess.check_output(['uv', 'cache', 'dir'], text=True).strip()
+        command = 'uv run --offline --with pytest python3 -m pytest -q -p no:cacheprovider test_uv.py'
+        case = self.case
+        (case.wt / 'test_uv.py').write_text('def test_ok():\n    assert True\n')
+        case.env['UV_CACHE_DIR'] = host
+        if case.run_command(case.wt, 'sh', '-c', command).returncode:
+            self.skipTest('pytest no está en la caché de uv del host')
+        marker = Path(host) / f'supervisar-fixture-{os.getpid()}'
+        self.addCleanup(marker.unlink, missing_ok=True)
+        result = launch(case, f'{command} && touch "$UV_CACHE_DIR/{marker.name}" && ! touch {marker}')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertFalse(marker.exists())
+
+    def test_uv_cache_holding_a_secret_is_not_mounted(self):
+        self._require_bwrap()
+        case = self.case
+        cache = case.root / 'uv-cache'
+        cache.mkdir()
+        (cache / 'fixture').write_text('fake value')
+        case.env['UV_CACHE_DIR'] = str(cache)
+        case.inventory.write_text(f'{cache / "fixture"}\n')
+        result = launch(case, 'test ! -s "$UV_CACHE_DIR/fixture"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('unsafe_uv_cache', result.stderr)
