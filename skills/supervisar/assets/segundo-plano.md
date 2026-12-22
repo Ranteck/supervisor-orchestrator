@@ -95,7 +95,9 @@ el mismo comienzo de asunto (`pregunta: regresión crítica: …`, nunca `pregun
 `firma spec|plan` rechaza las firmas del proyecto con salida 4, `critical_regression_open` y el id de la
 pregunta mientras alguna siga pendiente. No vence. Si el buzón es ilegible, frena.
 Las firmas ya otorgadas siguen válidas. Con b), se libera esa pregunta, y se vuelve a
-firmar solo cuando no queda ninguna pendiente. Con a), quien recibe
+firmar solo cuando no queda ninguna pendiente: entonces quien recibe la respuesta avisa a cada run
+`vivo` de `estado`, con `orca orchestration send --to run:<run> --subject "firmas reanudadas: <msg_id>"`
+y un cuerpo que pida reintentar la firma pendiente. Con a), quien recibe
 la respuesta avisa al supervisor con asunto `decisión: <msg_id>` y cuerpo `a) volver a foco`,
 aunque haya llegado por `reply` (excepción a `SKILL.md`); ante ese aviso o si la respuesta pasó
 por él, el supervisor corre `python3 <scripts>/nivel fijar foco --proyecto <worktree>`. Hasta entonces

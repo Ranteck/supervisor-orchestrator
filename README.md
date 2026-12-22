@@ -232,6 +232,32 @@ to use other checkouts containing the pinned commits.
 
    The orchestrator records each verification step's findings with `scripts/hallazgo` (alongside `responder`), appending to `<git common dir>/supervisar/hallazgos.jsonl`, which `metricas` reads.
 
+## Background projects
+
+A project runs in one of two levels, stored per repository and read with `scripts/nivel`:
+
+- **`foco`** (default): you approve intent, spec and plan, as always.
+- **`segundo-plano`**: you answer one batch of questions and approve the intent. The orchestrator then signs the spec and the plan after a fresh review and goes on until the merge. It stops for real money, publishing, deleting, secrets, a change to the intent, or a change to agent rules and permissions.
+
+Only you change the level: tell the supervisor, which runs `scripts/nivel fijar foco|segundo-plano --proyecto <worktree>`. Agents in the background run inside `scripts/aislado`, and only the executors certified by `supervisar/tests/probar-frenos <executor>` may run there. `antigravity` cannot be certified: its login needs the session bus, which the isolation closes.
+
+If a merged background feature causes a critical regression, no spec or plan is signed in that project until you answer the question «regresión crítica» in the panel, the bot or the supervisor chat.
+
+### Merging by hand
+
+`scripts/freno instalar` adds two Git hooks to a repository. If `origin/HEAD` is not set there, first run `git config supervisar.principal <main branch>`. With the hooks in place:
+
+- **A normal merge or push works as before.** You do not need any extra command.
+- **A merge that changes protected paths is refused** with «Falta OK vigente». Protected paths are `CLAUDE.md`, `AGENTS.md`, an accepted `intent.md`, `supervisar-orca/scripts/`, anything at any depth under `skills/`, `agents/`, `hooks/`, `.claude/`, `.codex/` or `.claude-plugin/`, and the ones you list in `~/.config/supervisar/rutas-sensibles`. Run `git reset --merge` to drop the half-done merge.
+
+To authorize that merge:
+
+1. In the feature's worktree, bring in the main branch and run `scripts/freno pedir --operacion integrar --destino <main branch>`. It prints the subject and the body of a question.
+2. Send them to the supervisor's run with `orca orchestration send`, and answer `a` in the panel, the bot or the supervisor chat.
+3. In the same worktree, run `scripts/freno habilitar --pregunta <msg_id>` and then `scripts/freno integrar <feature branch>`.
+
+The approval is valid once, for that destination and that exact content: if either branch changes, ask again. `scripts/freno desinstalar` removes the hooks.
+
 ## Question channels
 
 Orchestrator questions notify you through any enabled channels. You can enable several or none:
