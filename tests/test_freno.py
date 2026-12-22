@@ -546,3 +546,39 @@ class FrenoTests(unittest.TestCase):
         result = self.git(self.wt, "update-ref", "refs/heads/feature", "main", ok=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('"outcome":"denied"', result.stderr)
+
+    def test_habilitar_rechaza_b_y_respuesta_no_estricta_sin_escribir_frenos(self):
+        self.commit(self.wt, "skills/demo", "protected")
+        request = self.freno(self.wt, "pedir", "--operacion", "integrar", "--destino", "main")
+        subject, body = request.stdout.strip().split("\n", 1)
+        frenos = self.control / "frenos.jsonl"
+        for idx, resp_bodies in enumerate((
+            ("b",),
+            ("b) Rechazar",),
+            ("a, pero todavía no",),
+            ("a - no, mejor no",),
+            ("definitiva: a, pero no",),
+            ("a", "no, pará"),
+        ), start=1):
+            qid = f"msg_freno_deny_{idx}"
+            msgs = [{
+                "id": qid, "created_at": "2026-01-01T00:00:00Z", "subject": subject,
+                "body": body, "from_handle": "run:run_worker", "to_handle": "run:run_sup",
+            }]
+            reg = []
+            for r_idx, r_body in enumerate(resp_bodies, start=1):
+                rid = f"{qid}_r{r_idx}"
+                msgs.append({
+                    "id": rid, "created_at": f"2026-01-01T00:0{r_idx}:00Z",
+                    "subject": "Re: " + subject, "body": r_body, "from_handle": "run:run_sup",
+                    "to_handle": "run:run_worker", "thread_id": qid,
+                })
+                reg.append({"reply_id": rid, "canal": "panel"})
+            self.inbox.write_text(json.dumps(msgs))
+            (self.state / "respuestas.jsonl").write_text("".join(json.dumps(e) + "\n" for e in reg))
+            antes = frenos.read_bytes() if frenos.exists() else None
+            with self.subTest(respuestas=resp_bodies):
+                res = self.freno(self.wt, "habilitar", "--pregunta", qid, ok=False)
+                self.assertEqual(res.returncode, 4, res.stderr)
+                despues = frenos.read_bytes() if frenos.exists() else None
+                self.assertEqual(despues, antes)

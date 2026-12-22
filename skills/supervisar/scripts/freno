@@ -367,7 +367,7 @@ def enable(id_):
     with locked() as (directory, grants):
         if id_ in grants:
             raise Denied("La pregunta ya habilitó un permiso")
-        if control.respuesta_de_denis(Path.cwd(), id_) != "a":
+        if control.respuesta_de_denis(Path.cwd(), id_, estricta=True) != "a":
             raise Denied("No hay OK vigente de Denis")
         state = control._cargar_estado()
         supervisor = (control.carpeta(Path.cwd()) / "run").read_text().strip()

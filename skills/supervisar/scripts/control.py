@@ -13,13 +13,18 @@ Contratos públicos:
 - `agregar(carpeta, archivo, evento) -> None`: agrega una línea JSON compacta al archivo relativo
   `archivo` dentro de `carpeta`, creando el directorio si falta y serializando escrituras bajo
   `fcntl.flock(LOCK_EX)` con escritura completa y `os.fsync`.
-- `respuesta_de_denis(proyecto, msg_id) -> str | None`: lee el buzón del supervisor usando el lector
-  de `estado` y `respuestas.jsonl`. Devuelve la respuesta normalizada con `estado.answer_label`
-  (`"a"`, `"a) texto"`, `"definitiva: a)"`) solo si el `reply` vigente figura en `respuestas.jsonl`
-  con canal `panel`, `bot` o `supervisor`. Una `definitiva:` resuelve conflictos como en `estado`.
-  Ante cualquier duda (pregunta inexistente o de otro proyecto, conflicto sin resolver, `reglas`,
-  `decisión:`, `reemplaza a` o `anulada:` aunque haya `definitiva:`, archivo faltante o registro a
-  medias) devuelve `None`.
+- `respuesta_de_denis(proyecto, msg_id, *, mail=None, estricta=False) -> str | None`: lee el buzón del
+  supervisor usando el lector de `estado` y `respuestas.jsonl`. Devuelve la respuesta normalizada
+  con `estado.answer_label` (`"a"`, `"a) texto"`, `"definitiva: a)"`) solo si el `reply` vigente
+  figura en `respuestas.jsonl` con canal `panel`, `bot` o `supervisor`. Con `estricta=True` exige
+  la etiqueta sola (`a`, `a)`, `a.`), la etiqueta con el texto exacto de su opción (con o sin su
+  marca «(recomendada)») o ese texto exacto solo; cualquier respuesta posterior de Denis que no elija
+  la misma opción de forma estricta invalida la autorización. Una `definitiva:` resuelve conflictos
+  como en `estado`. Ante cualquier duda (pregunta inexistente o de otro proyecto, conflicto sin
+  resolver, `reglas`, `decisión:`, `reemplaza a` o `anulada:` aunque haya `definitiva:`, archivo
+  faltante o registro a medias) devuelve `None`.
+- `respuesta_de_denis_con_fecha(proyecto, msg_id, *, mail=None, estricta=False) -> tuple[str, str] | None`:
+  igual que `respuesta_de_denis`, pero devuelve `(etiqueta, created_at)` del mensaje ganador.
 """
 
 import fcntl
@@ -39,6 +44,8 @@ _MAX_BYTES_REGISTRO = 16 * 1024 * 1024
 _RUN_RE = re.compile(r"run_[\w-]+")
 _DEFINITIVA_RE = re.compile(r"definitiva:\s*(.*)", re.IGNORECASE | re.DOTALL)
 _ANULADA_RE = re.compile(r"anulada:", re.IGNORECASE)
+_RECOMENDADA_RE = re.compile(r"\(recomendad[oa]\)|\[recomendad[oa]\]", re.IGNORECASE)
+_STRICT_LABEL_RE = re.compile(r"^([a-z0-9]+)[.)]?$", re.IGNORECASE)
 
 
 class ControlError(Exception):
@@ -110,19 +117,31 @@ def agregar(carpeta_dir: str | os.PathLike, archivo: str | os.PathLike, evento: 
     objetivo = base / rel
     objetivo.parent.mkdir(parents=True, exist_ok=True)
 
-    fd = os.open(objetivo, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = os.open(objetivo, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ControlError("validar archivo", "not_regular_file", "el destino no es un archivo regular")
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:
-            view = memoryview(datos)
-            while view:
-                written = os.write(fd, view)
-                if written <= 0:
-                    raise OSError(f"escritura interrumpida en {objetivo.name}")
-                view = view[written:]
-            os.fsync(fd)
+            tamano_original = os.fstat(fd).st_size
+            payload = datos
+            if tamano_original > 0 and os.pread(fd, 1, tamano_original - 1) != b"\n":
+                payload = b"\n" + datos
+            try:
+                view = memoryview(payload)
+                while view:
+                    written = os.write(fd, view)
+                    if written <= 0:
+                        raise OSError(f"escritura interrumpida en {objetivo.name}")
+                    view = view[written:]
+                os.fsync(fd)
+            except BaseException:
+                # Si falla escritura o fsync, volver al tamaño previo para no dejar media línea.
+                try:
+                    os.ftruncate(fd, tamano_original)
+                except OSError:
+                    pass
+                raise
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
@@ -174,8 +193,53 @@ def _leer_registro_canales(registro_path: Path) -> tuple[dict[str, str | None], 
     return canales, True
 
 
-def respuesta_de_denis(proyecto: str | os.PathLike, msg_id: str, *, mail: list[dict] | None = None) -> str | None:
-    """Devuelve la respuesta normalizada y vigente de Denis a `msg_id`, o `None` ante cualquier duda."""
+def _etiqueta_estricta(answer: str, options: list[str]) -> str | None:
+    """Devuelve la etiqueta solo si `answer` coincide de forma exacta con una opción."""
+    texto = answer.strip()
+    if not texto or not options:
+        return None
+    sin_rec = _RECOMENDADA_RE.sub("", texto).strip()
+    if not sin_rec:
+        return None
+
+    etiquetas_validas: set[str] = set()
+    valores_por_etiqueta: dict[str, str] = {}
+    etiquetas_por_valor: dict[str, list[str]] = {}
+    for option in options:
+        label, _, value = option.partition(")")
+        norm_label = label.strip().casefold()
+        norm_value = value.strip()
+        etiquetas_validas.add(norm_label)
+        valores_por_etiqueta[norm_label] = norm_value
+        etiquetas_por_valor.setdefault(norm_value, []).append(norm_label)
+
+    # Etiqueta sola: "a", "a)", "a." (con o sin marca de recomendada).
+    m_label = _STRICT_LABEL_RE.fullmatch(sin_rec)
+    if m_label:
+        cand = m_label.group(1).casefold()
+        if cand in etiquetas_validas:
+            return cand
+
+    # Etiqueta con el texto exacto de su opción (con o sin marca de recomendada).
+    if ")" in sin_rec:
+        pref, _, resto = sin_rec.partition(")")
+        cand_label = pref.strip().casefold()
+        if cand_label in etiquetas_validas:
+            return cand_label if resto.strip() == valores_por_etiqueta[cand_label] else None
+
+    # Texto exacto de una única opción (con o sin marca de recomendada).
+    coincidencias = etiquetas_por_valor.get(sin_rec, [])
+    return coincidencias[0] if len(coincidencias) == 1 else None
+
+
+def respuesta_de_denis_con_fecha(
+    proyecto: str | os.PathLike,
+    msg_id: str,
+    *,
+    mail: list[dict] | None = None,
+    estricta: bool = False,
+) -> tuple[str, str] | None:
+    """Devuelve `(etiqueta, created_at)` de la respuesta vigente de Denis a `msg_id`, o `None`."""
     if not isinstance(msg_id, str) or not msg_id.strip() or msg_id.strip() != msg_id:
         return None
 
@@ -248,6 +312,8 @@ def respuesta_de_denis(proyecto: str | os.PathLike, msg_id: str, *, mail: list[d
     answers_by_label = {}
     final_answer = None
     final_msg = None
+    invalida_estricta = False
+    final_invalida_despues = False
 
     for answer, is_decision in sorted(answer_events, key=lambda item: estado.order(item[0])):
         body = answer["body"].strip()
@@ -258,18 +324,43 @@ def respuesta_de_denis(proyecto: str | os.PathLike, msg_id: str, *, mail: list[d
                 if candidate:
                     final_answer = candidate
                     final_msg = answer
+                    final_invalida_despues = False
+                    continue
+                if estricta:
+                    invalida_estricta = True
+                    if final_msg is not None:
+                        final_invalida_despues = True
                 continue
-        label = estado.answer_label(body, options)
-        if label is not None or is_decision:
-            key = label if label is not None else body
-            answers_by_label.setdefault(key, (body, answer, is_decision))
+        if estricta:
+            label = _etiqueta_estricta(body, options)
+            if not is_decision:
+                if final_msg is not None:
+                    final_label = _etiqueta_estricta(final_answer, options)
+                    if label is None or label != final_label:
+                        final_invalida_despues = True
+                if label is None:
+                    invalida_estricta = True
+                    continue
+                answers_by_label.setdefault(label, (body, answer, is_decision))
+            else:
+                key = label if label is not None else body
+                answers_by_label.setdefault(key, (body, answer, is_decision))
+        else:
+            label = estado.answer_label(body, options)
+            if label is not None or is_decision:
+                key = label if label is not None else body
+                answers_by_label.setdefault(key, (body, answer, is_decision))
 
     if final_msg is not None:
+        if estricta and final_invalida_despues:
+            return None
         if reg_canales.get(final_msg["id"]) not in CANALES_DENIS:
             return None
-        normalized = estado.answer_label(final_answer, options)
-        return normalized if normalized else None
+        normalized = _etiqueta_estricta(final_answer, options) if estricta else estado.answer_label(final_answer, options)
+        return (normalized, str(final_msg.get("created_at") or "")) if normalized else None
 
+    if estricta and invalida_estricta:
+        return None
     if len(answers_by_label) != 1:
         return None
     _, (body, resp_msg, is_decision) = next(iter(answers_by_label.items()))
@@ -277,5 +368,17 @@ def respuesta_de_denis(proyecto: str | os.PathLike, msg_id: str, *, mail: list[d
         return None
     if reg_canales.get(resp_msg["id"]) not in CANALES_DENIS:
         return None
-    normalized = estado.answer_label(body, options)
-    return normalized if normalized else None
+    normalized = _etiqueta_estricta(body, options) if estricta else estado.answer_label(body, options)
+    return (normalized, str(resp_msg.get("created_at") or "")) if normalized else None
+
+
+def respuesta_de_denis(
+    proyecto: str | os.PathLike,
+    msg_id: str,
+    *,
+    mail: list[dict] | None = None,
+    estricta: bool = False,
+) -> str | None:
+    """Devuelve la respuesta normalizada y vigente de Denis a `msg_id`, o `None` ante cualquier duda."""
+    detalle = respuesta_de_denis_con_fecha(proyecto, msg_id, mail=mail, estricta=estricta)
+    return detalle[0] if detalle is not None else None

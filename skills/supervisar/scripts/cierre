@@ -387,7 +387,7 @@ def _cargar_excepciones_denis(
         punto = _parse_punto_excepcion(raw_punto)
         if punto is None:
             continue
-        if control.respuesta_de_denis(root, qid) != "a":
+        if control.respuesta_de_denis(root, qid, estricta=True) != "a":
             continue
         aceptadas.append({
             "msg_id": qid,
