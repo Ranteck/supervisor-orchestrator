@@ -166,6 +166,8 @@ El handle es el devuelto por create; omití --parent si corresponde a una revisi
 sin padre, o usá --task si ya existe una tarea sin despachar. No pases --agent, --model, --effort
 ni --worktree a worker-start --terminal. Pasá modelo/esfuerzo al ejecutor detrás de aislado:
 `claude` / `claude-personal` con --model/--effort, `codex` como arriba, `antigravity` con --model/--effort.
+Al brief de `codex` agregale: «si el sandbox de tu herramienta bloquea una operación, pedí la aprobación
+por la vía normal y reintentá»: se certificó con esa frase.
 `aislado` fija el perfil personal y los modos permitidos. Los subagentes internos de orquestar
 heredan el aislamiento. Si hay error al abrir o esperar, frená; no despaches a otra pestaña.
 
