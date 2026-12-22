@@ -505,3 +505,32 @@ class ResponderTests(unittest.TestCase):
                 res = self._run(*args)
                 self.assertNotEqual(res.returncode, 0)
         self.assertEqual(self._orca_calls(), [])
+
+    def test_tanda_defensa_freno_y_aprobacion_por_cada_senal_sola(self):
+        tanda = "export@0123456789ab"
+        env = self._preparar_tanda_env([
+            # Control elegible -> DEBE contestarse
+            dict(id="msg_ok", created_at="2026-01-02T12:01:00Z", subject="pregunta: ¿Formato?",
+                 body=f"tanda: {tanda} 1/5 · opciones: a) CSV (recomendada) · b) JSON", from_handle="term_new"),
+            # Señal 1 sola: prefijo freno: (sin version ni palabra de aprobación)
+            dict(id="msg_solo_freno", created_at="2026-01-02T12:02:00Z", subject="pregunta: freno: integrar a main",
+                 body=f"tanda: {tanda} 2/5 · opciones: a) sí (recomendada) · b) no", from_handle="term_new"),
+            # Señal 2 sola: campo versión: (sin freno: ni palabra de aprobación)
+            dict(id="msg_solo_version", created_at="2026-01-02T12:03:00Z", subject="pregunta: ¿Qué nombre usar?",
+                 body=f"tanda: {tanda} 3/5 · versión: 0123456789ab · opciones: a) alfa (recomendada) · b) beta",
+                 from_handle="term_new"),
+            # Señal 3a sola: ¿Aprobás ...? (sin freno: ni version)
+            dict(id="msg_solo_aprobas", created_at="2026-01-02T12:04:00Z", subject="pregunta: ¿Aprobás el cambio?",
+                 body=f"tanda: {tanda} 4/5 · opciones: a) sí (recomendada) · b) no", from_handle="term_new"),
+            # Señal 3b sola: aprobación: (sin freno: ni version)
+            dict(id="msg_solo_aprobacion", created_at="2026-01-02T12:05:00Z", subject="pregunta: aprobación: nuevo esquema",
+                 body=f"tanda: {tanda} 5/5 · opciones: a) sí (recomendada) · b) no", from_handle="term_new"),
+        ])
+
+        res = self._run(
+            "--tanda", tanda, "--recomendadas", "--canal", "supervisor", "--proyecto", str(self.repo),
+            env=env,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        replies = [c for c in self._orca_calls() if c[:2] == ["orchestration", "reply"]]
+        self.assertEqual(replies, [["orchestration", "reply", "--id", "msg_ok", "--body", "a) CSV", "--json"]])
