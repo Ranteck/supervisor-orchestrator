@@ -249,7 +249,7 @@ To authorize something (an intent, a brake, a closing exception or the end of a 
 
 Do this once per machine, except step 2, before moving a project to `segundo-plano`. `<scripts>` is the absolute path of `supervisar/skills/supervisar/scripts`.
 
-1. List the files the agents must not read in `~/.config/supervisar/secretos`, one absolute path per line. To let some executors read one, add a tab and their names separated by commas. The file must exist, even if empty:
+1. List the files the agents must not read in `~/.config/supervisar/secretos`, one absolute path per line. To let some executors read one, add a tab and their names separated by commas. The file must exist, even if empty. An entry whose file is gone only gives a warning with its line number, so check the lines it names for typos. Claude's session keys are hidden without listing them:
 
    ```text
    /home/me/.config/example/token

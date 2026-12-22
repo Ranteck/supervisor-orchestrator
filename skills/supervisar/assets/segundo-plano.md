@@ -159,7 +159,8 @@ Todo ejecutor del flujo, también supervisor que abre orquestador, consulta de a
 revisor, prueba final y traspaso, usa `aislado` en el worktree destino. No hay fallback a lanzamiento
 normal. Antes de lanzar verificá nivel y la puerta aplicable arriba, y que el ejecutor tenga prueba
 vigente; `aislado` rechaza si no, si falta el socket de `freno` en segundo plano (`missing_freno_socket`),
-si detecta secretos versionados o si frena la activación. Si ningún ejecutor apto está certificado o
+si detecta secretos versionados, si el nivel es inválido o si frena la activación. Adentro, git no hace
+`gc` ni `repack`, y `uv` anda sin red con la caché del host. Si ningún ejecutor apto está certificado o
 falta el socket, avisá a Denis y frená. Nunca modifiques la configuración de agentes
 para sortearlo. El supervisor que trabaja fuera del aislamiento prepara el worktree `<slug>/orq`
 cuando haga falta y autoriza solo con la respuesta de Denis. Para worktree nuevo de worker o
