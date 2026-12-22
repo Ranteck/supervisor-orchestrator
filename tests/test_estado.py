@@ -52,6 +52,41 @@ class EstadoTest(unittest.TestCase):
         self.env["PATH"] = f"{fixtures}:{self.env['PATH']}"
         return fixtures
 
+    def test_questions_with_same_timestamp_follow_sequence(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        ids = ["msg_d", "msg_c", "msg_b", "msg_a"]
+        for sequence, msg_id in enumerate(ids, start=1):
+            payload["result"]["messages"].append(dict(
+                id=msg_id, created_at="2026-01-02T12:20:00Z", sequence=sequence,
+                subject=f"pregunta: {sequence}/4", body="", from_handle="term_new",
+            ))
+        inbox.write_text(json.dumps(payload))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        rows = json.loads(output.stdout)["questions"]
+        self.assertEqual([row["msg_id"] for row in rows[-4:]], ids)
+
+    def test_same_timestamp_answers_keep_first_by_sequence(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        payload["result"]["messages"].extend([
+            dict(id="msg_z_first", created_at="2026-01-02T12:20:00Z", sequence=1,
+                 subject="Re: ¿Qué formato?", body="a) CSV", from_handle="term_new",
+                 thread_id="msg_oldest"),
+            dict(id="msg_a_second", created_at="2026-01-02T12:20:00Z", sequence=2,
+                 subject="decisión: msg_oldest", body="a) CSV confirmado", from_handle="term_new"),
+        ])
+        inbox.write_text(json.dumps(payload))
+
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual(json.loads(output.stdout)["closed_questions"]["msg_oldest"],
+                         {"reason": "answered", "answers": ["a) CSV"], "origin": "other"})
+
     def test_question_preserves_options_and_context(self):
         fixtures = self.local_fixtures()
         inbox = fixtures / "orchestration-inbox-run_sup.json"
@@ -1390,3 +1425,6 @@ class EstadoTest(unittest.TestCase):
                                                      expect_worktrees=False, expect_terminals=True)
             self.assertEqual([row["msg_id"] for row in live["questions"]], ["msg_unknown_live"])
 
+
+if __name__ == "__main__":
+    unittest.main()
