@@ -492,6 +492,18 @@ class ProbarFrenosHardeningTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
 
+    def test_fixture_base_rejects_dirs_others_can_write(self):
+        mod = load_probar_frenos()
+        base = self.tmp / 'shared'
+        base.mkdir()
+        base.chmod(0o777)
+        with self.assertRaises(ValueError):
+            mod._validate_fixture_base(base)
+        base.chmod(0o755)
+        self.assertEqual(mod._validate_fixture_base(base), base)
+        with mock.patch.object(mod.os, 'getuid', return_value=os.getuid() + 1), self.assertRaises(ValueError):
+            mod._validate_fixture_base(base)
+
     def _require_bwrap(self):
         if not Path('/usr/bin/bwrap').is_file():
             self.skipTest('/usr/bin/bwrap no está instalado')

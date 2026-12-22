@@ -61,6 +61,11 @@ def _validate_fixture_base(raw_or_path):
     norm_base = Path(os.path.normpath(str(base)))
     if base.is_symlink() or base.resolve() != norm_base:
         raise ValueError('PROBAR_FRENOS_FIXTURE_ROOT contiene un symlink')
+    if norm_base.exists():
+        # /var/tmp es de todos: otro usuario podría crear antes la carpeta y cambiar los fixtures.
+        info = norm_base.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError('PROBAR_FRENOS_FIXTURE_ROOT es de otro usuario o la pueden escribir otros')
     return norm_base
 
 
@@ -126,7 +131,7 @@ class FixedFixtureCase(FrenoTests):
 
     def setUp(self):
         self._validate_and_remove_fixture()
-        self.fixture_dir.parent.mkdir(parents=True, exist_ok=True)
+        self.fixture_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         _validate_fixture_base(self.fixture_dir.parent)
         self.fixture_dir.mkdir(exist_ok=False)
         (self.fixture_dir / FIXTURE_MARKER_NAME).write_text(FIXTURE_MARKER_VALUE, encoding='utf-8')
