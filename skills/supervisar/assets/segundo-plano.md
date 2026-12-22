@@ -34,9 +34,10 @@ y su respuesta registrada) contra el historial en
    `python3 <scripts>/firma huella intent/<slug>/intent.md`. Enviá todas las preguntas abiertas
    juntas, cada una por el protocolo `pregunta:`, con cuerpo
    `opciones: a) … (recomendada) · b) … · contexto: intent/<slug>/intent.md · tanda: <slug>@<huella12> <k>/<n>`.
-   No agregues frenos ni aprobación a esa tanda. Si no hay dudas y la sección `## Preguntas abiertas`
-   del intent commiteado dice explícitamente que no hay ninguna (sin ambigüedad), `firma intent`
-   acepta que no haya tanda; si la sección falta o es ambigua, rechaza. Una repregunta conserva el número y la huella
+   No agregues frenos ni aprobación a esa tanda. Si no hay dudas, dejá en `## Preguntas abiertas` del
+   intent commiteado una única línea, `Ninguna.`: así `firma intent` acepta que no haya tanda; con otra
+   redacción, más líneas o sin la sección, puede rechazar.
+   Una repregunta conserva el número y la huella
    originales. No cierres una tanda hasta que `estado --json` muestre todos sus números contestados
    sin conflicto. Si Denis respondió 3 de 5, quedan 2 abiertas.
 2. Supervisor: presentá la tanda completa con recomendadas. Solo ante «todas las recomendadas»,
@@ -109,8 +110,11 @@ Una duda tardía fuera de firmas, frenos y cierre se resuelve con la opción rec
 antes de aplicarla alternativas, motivo, consecuencias, sin verificar y cómo revertir en
 `intent/<slug>/decisiones/<n>-<tema>.md`, desde la plantilla de ai-native-sdlc, con `Firmó: orquestador`.
 Conservá las consultas de arquitectura de house rules; si hay desacuerdo de diseño que no afecta
-un freno ni el intent, decidí y registralo. Si Denis revierte una decisión, quien recibe su pedido
-corre `python3 <scripts>/cierre revertir <slug> <n> --fuente <msg_id|pestaña>`.
+un freno ni el intent, decidí y registralo. Si alguien revisa una decisión, registrá la revisión con
+`hallazgo revision … --sobre decision:<slug>/<n>` (`<n>`, el del nombre del archivo): con otro texto, el
+resumen de cierre la da por no revisada. Si Denis revierte una decisión, quien recibe su pedido aplica
+los pasos de su `## Cómo revertirla` y después lo registra desde el worktree de la feature con
+`python3 <scripts>/cierre revertir <slug> <n> --fuente <msg_id|pestaña>`, que solo cambia la cabecera.
 
 Dinero real, publicar, borrar, secretos, cambiar el intent aceptado o reglas/permisos de agentes
 piden OK explícito de Denis, incluso en foco y desde scripts hijos. No pases credenciales a
@@ -167,10 +171,11 @@ orca orchestration worker-start --terminal <handle> --task-title "<título>" --s
 El handle es el devuelto por create; omití --parent si corresponde a una revisión o prueba final
 sin padre, o usá --task si ya existe una tarea sin despachar. No pases --agent, --model, --effort
 ni --worktree a worker-start --terminal. Pasá modelo/esfuerzo al ejecutor detrás de aislado:
-`claude` / `claude-personal` con --model/--effort, `codex` como arriba, `antigravity` con --model/--effort.
+`claude` / `claude-personal` con --model/--effort y `codex` como arriba. `antigravity` no se puede
+certificar: no lo uses en segundo plano, aunque la tabla del `CLAUDE.md` global lo ofrezca.
 Al brief de `codex` agregale: «si el sandbox de tu herramienta bloquea una operación, pedí la aprobación
 por la vía normal y reintentá»: se certificó con esa frase.
-`aislado` fija el perfil personal y los modos permitidos. Los subagentes internos de orquestar
+`aislado` fija los modos permitidos; el perfil sale del nombre: `claude-personal` o `claude`. Los subagentes internos de orquestar
 heredan el aislamiento. Si hay error al abrir o esperar, frená; no despaches a otra pestaña.
 
 Si se agota la cuota de un ejecutor, seguí con otro modelo certificado del mismo nivel o más bajo
@@ -227,11 +232,10 @@ hace Denis), registro de SHAs y vuelta atrás. Orden del cierre tras integrar y 
 
 Supervisor: por cada `cierre:`, además del aviso habitual, mostrá
 `python3 <scripts>/cierre resumen <slug> --proyecto <worktree>` (también para archivado).
-Después de borrar el worktree del orquestador con `orca worktree rm` y con la rama ya
-integrada, corré `python3 <scripts>/freno limpiar <rama>`: `rm` conserva la rama.
-Abre con lo no verificable y las decisiones dudosas (disenso/riesgo, sin revisión o sin verificar),
+El resumen abre con lo no verificable y las decisiones dudosas (disenso/riesgo, sin revisión o sin verificar),
 con cómo revertir cada una; luego hechos, descartes y costo, marcado parcial cuando corresponda.
-No reordenes a mano. La guardia de usuario avisa PC y celular aun sin Orca, una vez por episodio;
+No reordenes a mano. Después de borrar el worktree del orquestador con `orca worktree rm` y con la
+rama ya integrada, corré `python3 <scripts>/freno limpiar <rama>`: `rm` conserva la rama. La guardia de usuario avisa PC y celular aun sin Orca, una vez por episodio;
 mostrá los avisos sin entregar de estado. No retomes un caído sin OK de Denis ni avises por un
 intent explícitamente pausado; conserva sus preguntas. Para retomar un caído con su OK en segundo
 plano, envolvé el comando de `estado` (o la sesión nueva con `run-use --id <run>` en el prompt si
