@@ -1205,3 +1205,16 @@ class AisladoTests(unittest.TestCase):
         result = launch(case, 'test ! -s "$UV_CACHE_DIR/fixture"')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('unsafe_uv_cache', result.stderr)
+
+    def test_uv_cache_inside_a_secret_folder_is_not_mounted(self):
+        self._require_bwrap()
+        case = self.case
+        vault = case.root / 'vault'
+        cache = vault / 'uv-cache'
+        cache.mkdir(parents=True)
+        (cache / 'fixture').write_text('fake value')
+        case.env['UV_CACHE_DIR'] = str(cache)
+        case.inventory.write_text(f'{vault}\n')
+        result = launch(case, 'test ! -s "$UV_CACHE_DIR/fixture"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('unsafe_uv_cache', result.stderr)
