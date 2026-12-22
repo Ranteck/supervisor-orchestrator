@@ -582,3 +582,251 @@ class FrenoTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 4, res.stderr)
                 despues = frenos.read_bytes() if frenos.exists() else None
                 self.assertEqual(despues, antes)
+
+    def servir(self, verbo, valor, ok=False):
+        request = json.dumps({"repo": str(self.repo), "verbo": verbo, "valor": valor}) + "\n"
+        result = self.freno(self.repo, "servir", input=request, ok=ok)
+        return result, json.loads(result.stdout.splitlines()[-1])
+
+    def events(self, result):
+        return [json.loads(line) for line in result.stderr.splitlines() if line.startswith('{"')]
+
+    def patched_scripts(self, old, new):
+        copied = self.root / "patched"
+        shutil.copytree(SCRIPTS, copied)
+        script = copied / "freno"
+        source = script.read_text()
+        self.assertIn(old, source)
+        script.write_text(source.replace(old, new))
+        self.scripts = copied
+
+    def test_servir_integrar_ignora_sin_trackear_que_el_merge_no_pisa(self):
+        head = self.commit(self.wt, "ordinary", "work")
+        self.freno(self.repo, "instalar")
+        (self.repo / "loose").write_text("mine")
+        _, response = self.servir("integrar", "feature", ok=True)
+        self.assertEqual(response["status"], 0, response)
+        self.assertEqual(self.git(self.repo, "rev-parse", "HEAD").stdout.strip(), head)
+        self.assertEqual((self.repo / "loose").read_text(), "mine")
+
+    def test_servir_integrar_frena_cambios_y_sin_trackear_que_pisaria(self):
+        self.commit(self.wt, "incoming", "theirs")
+        self.freno(self.repo, "instalar")
+        base = self.git(self.repo, "rev-parse", "HEAD").stdout
+        exclude = self.repo / ".git/info/exclude"
+        for case in ("modified", "staged", "untracked", "ignored"):
+            with self.subTest(case=case):
+                exclude.write_text("incoming\n" if case == "ignored" else "")
+                if case in ("modified", "staged"):
+                    (self.repo / "normal").write_text("local")
+                    if case == "staged":
+                        self.git(self.repo, "add", "normal")
+                    mine = self.repo / "normal"
+                else:
+                    mine = self.repo / "incoming"
+                    mine.write_text("local")
+                result, response = self.servir("integrar", "feature")
+                self.assertEqual((result.returncode, response["status"]), (4, 4), response)
+                self.assertEqual(mine.read_text(), "local")
+                self.assertEqual(self.git(self.repo, "rev-parse", "HEAD").stdout, base)
+                self.git(self.repo, "reset", "-q", "--hard")
+                (self.repo / "incoming").unlink(missing_ok=True)
+
+    def remote_hook(self, body):
+        hook = self.remote / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\n" + body + "\n")
+        hook.chmod(0o755)
+
+    def test_push_vencido_es_resultado_desconocido(self):
+        import time
+        self.patched_scripts("PUSH_TIMEOUT = 120", "PUSH_TIMEOUT = 1")
+        self.freno(self.repo, "instalar")
+        self.commit(self.repo, "ordinary", "work")
+        self.remote_hook("sleep 3; exit 1")
+        result, response = self.servir("publicar", "main")
+        self.assertEqual(response["status"], 1, response)
+        self.assertIn("desconocido", response["message"])
+        self.assertIn("remoto", response["message"])
+        event = self.events(result)[-1]
+        self.assertEqual((event["verbo"], event["code"]), ("publicar", "push_vencido"))
+        time.sleep(3)
+
+    def test_fallo_de_push_distingue_denegado_de_fallo_sin_copiar_credenciales(self):
+        self.freno(self.repo, "instalar")
+        self.commit(self.repo, "ordinary", "work")
+        self.remote_hook("exit 1")
+        result, response = self.servir("publicar", "main")
+        self.assertEqual(response["status"], 4, response)
+        event = self.events(result)[-1]
+        self.assertEqual((event["verbo"], event["code"], event["outcome"]), ("publicar", "push_rechazado", "denied"))
+        self.assertEqual(event["salida"], 1)
+        self.assertIn("pre-receive", event["detalle"])
+        self.remote_hook("echo token=hunter2; exit 1")
+        result, _ = self.servir("publicar", "main")
+        self.assertEqual(self.events(result)[-1]["detalle"], "omitida: puede traer credenciales")
+        self.assertNotIn("hunter2", result.stdout + result.stderr)
+        self.git(self.repo, "remote", "set-url", "origin", "file://user:hunter2@/nonexistent")
+        result, response = self.servir("publicar", "main")
+        self.assertEqual(response["status"], 1, response)
+        event = self.events(result)[-1]
+        self.assertEqual((event["code"], event["outcome"]), ("push_fallo", "error"))
+        self.assertEqual(event["salida"], 128)
+        self.assertIn("remoto", response["message"])
+        self.assertNotIn("hunter2", result.stdout + result.stderr)
+
+    def test_fallo_de_firma_no_es_denegado_y_queda_en_el_journal(self):
+        self.patched_scripts("PUSH_TIMEOUT = 120", "PUSH_TIMEOUT = 120")
+        self.freno(self.repo, "instalar")
+        (self.scripts / "firma").write_text(
+            'import json, sys\nprint(json.dumps({"code": "git_error", "detail": "no se pudo leer"}), file=sys.stderr)\n'
+            "sys.exit(1)\n")
+        payload = json.dumps({"artefacto": "spec", "slug": "demo", "commit": "a" * 40,
+                              "evidencia": "ctx_1", "terminal": ""})
+        result, response = self.servir("firmar", payload)
+        self.assertEqual(response["status"], 1, response)
+        event = self.events(result)[-1]
+        self.assertEqual((event["verbo"], event["code"], event["salida"]), ("firmar", "git_error", 1))
+        self.assertEqual(event["detalle"], "no se pudo leer")
+
+    def test_cliente_sin_respuesta_al_publicar_dice_resultado_desconocido(self):
+        import socket
+        import threading
+        runtime = self.root / "run"
+        runtime.mkdir()
+        self.env["XDG_RUNTIME_DIR"] = str(runtime)
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(runtime / "supervisar-freno.sock"))
+            server.listen(1)
+
+            def drop():
+                connection, _ = server.accept()
+                connection.recv(4096)
+                connection.close()
+
+            thread = threading.Thread(target=drop, daemon=True)
+            thread.start()
+            result = self.freno(self.repo, "publicar", "main", ok=False)
+            thread.join(5)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("desconocido", result.stdout)
+        self.assertIn("remoto", result.stdout)
+
+    def test_plazos_del_push_cliente_y_unidad_acordes(self):
+        import runpy
+        import re
+        import sys
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        freno = runpy.run_path(str(SCRIPTS / "freno"))
+        unit = (SCRIPTS.parent / "assets/supervisar-freno@.service").read_text()
+        limits = dict(re.findall(r"^(TimeoutStartSec|RuntimeMaxSec)=(\d+)$", unit, re.M))
+        self.assertGreater(freno["PUSH_TIMEOUT"], 30)
+        self.assertGreater(int(limits["RuntimeMaxSec"]), freno["PUSH_TIMEOUT"])
+        self.assertEqual(limits["TimeoutStartSec"], limits["RuntimeMaxSec"])
+        self.assertGreater(freno["CLIENT_TIMEOUT"], int(limits["RuntimeMaxSec"]))
+
+    def test_ok_gastado_por_push_que_no_llego_lo_dice(self):
+        self.commit(self.wt, "skills/demo", "protected")
+        self.freno(self.repo, "instalar")
+        self.approve(self.wt, "publicar", "origin/main")
+        self.remote_hook("exit 1")
+        first = self.git(self.wt, "push", "origin", "feature:main", ok=False)
+        self.assertNotEqual(first.returncode, 0)
+        self.assertIn("OK gastado", first.stderr)
+        second = self.git(self.wt, "push", "origin", "feature:main", ok=False)
+        self.assertIn("ya se gastó", second.stdout + second.stderr)
+
+    def test_sin_script_el_hook_solo_frena_lo_que_toca_la_principal(self):
+        self.patched_scripts("PUSH_TIMEOUT = 120", "PUSH_TIMEOUT = 120")
+        self.freno(self.repo, "instalar")
+        (self.scripts / "freno").unlink()
+        self.commit(self.wt, "ordinary", "work")
+        self.git(self.wt, "push", "-q", "origin", "feature")
+        for args in (("push", "origin", "feature:main"), ("push", "origin", ":feature"),
+                     ("update-ref", "refs/heads/main", "HEAD")):
+            with self.subTest(args=args):
+                result = self.git(self.wt, *args, ok=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("freno instalar", result.stderr)
+
+    def test_gh_niega_opciones_antes_del_subcomando_y_subcomandos_desconocidos(self):
+        scripts = self.fake_gh()
+        wrapper = str(scripts / "gh")
+        self.env["FAKE_PR"] = "{}"
+        for args in [("pr", "--body", "foo", "merge", "5"), ("--body", "foo", "pr", "merge", "5"),
+                     ("repo", "--yes", "delete", "owner/repo"), ("release", "-t", "x", "create", "v1"),
+                     ("pr", "--body", "view", "merge", "5"),
+                     ("pr", "mergex", "5"), ("repo", "destroy"), ("release", "publish", "v1")]:
+            with self.subTest(args=args):
+                self.assertEqual(self.run_command(self.repo, wrapper, *args).returncode, 4)
+        for args in [("pr", "view", "5"), ("pr", "-R", "owner/repo", "list"), ("pr", "--repo=owner/repo", "checks"),
+                     ("pr", "diff", "5"), ("pr", "status"), ("repo", "view", "owner/repo"), ("repo", "clone", "owner/repo"),
+                     ("release", "list"), ("release", "view", "v1"), ("release", "download", "v1"),
+                     ("pr", "--help"), ("--version",), ("pr", "create", "--title", "x"), ("pr", "ls")]:
+            with self.subTest(args=args):
+                result = self.run_command(self.repo, wrapper, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_gh_help_como_valor_no_saltea_el_freno(self):
+        scripts = self.fake_gh()
+        wrapper = str(scripts / "gh")
+        self.env["FAKE_PR"] = "{}"
+        for args in [("pr", "merge", "5", "-t", "--help"), ("repo", "delete", "owner/repo", "--", "--help"),
+                     ("release", "create", "v1", "--notes", "--help"),
+                     ("api", "repos/owner/repo", "-X", "DELETE", "-q", "--help"),
+                     ("repo", "edit", "--visibility", "public", "--description", "--help"),
+                     ("desconocido", "--help"), ("extension", "exec", "otra", "--help")]:
+            with self.subTest(args=args):
+                self.assertNotEqual(self.run_command(self.repo, wrapper, *args).returncode, 0)
+        for args in [("pr", "merge", "--help"), ("repo", "delete", "--help"), ("api", "--help"),
+                     ("release", "create", "--help"), ("pr", "view", "--help"), ("--help",)]:
+            with self.subTest(args=args):
+                result = self.run_command(self.repo, wrapper, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_gh_niega_borrar_releases_y_sincronizar_repos(self):
+        scripts = self.fake_gh()
+        for args in [("release", "delete", "v1", "--yes"), ("release", "delete-asset", "v1", "a.zip"),
+                     ("repo", "sync", "owner/fork", "--force")]:
+            with self.subTest(args=args):
+                self.assertEqual(self.run_command(self.repo, str(scripts / "gh"), *args).returncode, 4)
+
+    def test_gh_repo_delete_archive_rename_piden_ok_de_una_vez(self):
+        scripts = self.fake_gh()
+        wrapper = str(scripts / "gh")
+        for index, (args, dest) in enumerate([
+                (("repo", "delete", "owner/other", "--yes"), "github.com/owner/other"),
+                (("repo", "archive", "owner/other", "--yes"), "github.com/owner/other"),
+                (("repo", "rename", "newname", "--yes"), "github.com/owner/repo")]):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_command(self.repo, wrapper, *args).returncode, 4)
+                self.approve(self.repo, "publicar", dest, ("--", "gh", *args), id=f"msg_{index}")
+                self.assertEqual(self.run_command(self.repo, wrapper, *args).returncode, 0)
+                self.assertEqual(self.run_command(self.repo, wrapper, *args).returncode, 4)
+
+    def test_git_real_no_borra_la_principal_remota(self):
+        self.git(self.remote, "config", "receive.denyDeleteCurrent", "ignore")
+        self.freno(self.repo, "instalar")
+        result = self.git(self.repo, "push", "origin", ":main", ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No se permite borrar la principal remota", result.stdout + result.stderr)
+        self.assertTrue(self.git(self.repo, "ls-remote", "--heads", "origin", "main").stdout)
+
+    def test_servir_limpiar_conserva_una_rama_subida_sin_integrar(self):
+        self.git(self.wt, "checkout", "-q", "-b", "step")
+        self.commit(self.wt, "ordinary", "unmerged")
+        self.git(self.wt, "push", "-q", "-u", "origin", "step")
+        self.git(self.wt, "checkout", "-q", "feature")
+        self.freno(self.repo, "instalar")
+        result, response = self.servir("limpiar", "step")
+        self.assertEqual((result.returncode, response["status"]), (4, 4), response)
+        self.git(self.repo, "rev-parse", "--verify", "refs/heads/step")
+
+    def test_archivar_y_editar_un_intent_en_el_mismo_commit_frena(self):
+        self.commit(self.repo, "intent/demo/intent.md", "Autor: Denis · Estado: aceptado\noriginal")
+        self.git(self.wt, "merge", "--ff-only", "main")
+        self.freno(self.repo, "instalar")
+        (self.wt / "intent/archivo").mkdir()
+        self.git(self.wt, "mv", "intent/demo", "intent/archivo/demo")
+        self.commit(self.wt, "intent/archivo/demo/intent.md", "Autor: Denis · Estado: aceptado\nchanged")
+        self.assertNotEqual(self.git(self.repo, "merge", "--ff-only", "feature", ok=False).returncode, 0)
