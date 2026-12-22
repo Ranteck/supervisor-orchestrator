@@ -1102,13 +1102,29 @@ class AisladoTests(unittest.TestCase):
         self.assertEqual((warning['count'], warning['lines']), (2, [2, 3]))
         self.assertNotIn('gone-fixture', result.stderr)
 
-    def test_missing_inventory_entry_refuses_in_segundo_plano(self):
+    def test_missing_inventory_entry_warns_in_segundo_plano(self):
+        # Una clave de sesión o un worktree borrado no pueden impedir todo lanzamiento.
         case = self.case
         case.inventory.write_text(f'{case.home / "gone-fixture"}\n')
         certify(case)
         result = launch(case)
-        self._denied(result, 'missing_secret', 'read_inventory')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('missing_secret', result.stderr)
         self.assertNotIn('gone-fixture', result.stderr)
+
+    def test_session_keys_outside_the_inventory_are_masked(self):
+        self._require_bwrap()
+        case = self.case
+        keys = []
+        for profile in ('.claude', '.claude-personal'):
+            sessions = case.home / profile / 'sessions'
+            sessions.mkdir(parents=True)
+            keys.append(sessions / '123.fixture.key')
+            keys[-1].write_text('fake value')
+        result = launch(case, ' && '.join(f'test ! -s {key}' for key in keys)
+                        + f' && echo own > {keys[0].parent}/456.key && test -s {keys[0].parent}/456.key')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(keys[0].read_text(), 'fake value')
 
     def test_missing_prerequisites_name_code_and_operation(self):
         case = self._make_case()
@@ -1226,7 +1242,7 @@ class AisladoTests(unittest.TestCase):
         sub = case.repo / '.git/objects' / oids[0][:2]
         result = launch(
             case,
-            f'! mv {sub} {sub}.moved && '
+            f'! mv {sub} {sub}.moved && ! chmod u+w {sub / oids[0][2:]} && '
             'i=0; while [ $i -lt 40 ]; do echo new $i > n$i; i=$((i+1)); done; '
             'git add . && git commit -qm many',
         )

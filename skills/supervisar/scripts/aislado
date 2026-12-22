@@ -342,6 +342,10 @@ def run(args):
             raise Denied('Ruta de credenciales inválida', 'invalid_inventory')
         if path.exists():
             secrets[path] = set()
+    # Claude crea una clave por sesión: un inventario escrito a mano no las sigue.
+    for profile in ('.claude', '.claude-personal'):
+        for path in (home / profile / 'sessions').glob('*.key'):
+            secrets[path] = set()
     registry = control.control_base()
     executor = EXECUTORS[name]
     binary = shutil.which(executor[0])
@@ -353,9 +357,6 @@ def run(args):
         count = versioned(secrets, worktrees)
         if count:
             raise Denied(f'{count} secreto(s) versionado(s)', 'versioned_secret')
-        if missing:
-            raise Denied(f'{len(missing)} entrada(s) del inventario sin archivo', 'missing_secret',
-                         'read_inventory')
         version = subprocess.check_output([binary, '--version'], text=True, timeout=30).strip()
         try:
             entries = json.loads((registry / 'ejecutores.json').read_text())
