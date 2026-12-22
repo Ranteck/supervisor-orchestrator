@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -236,6 +237,70 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual({tuple(call[:2]) for call in calls}, allowed)
         screens = [call[3] for call in calls if call[:2] == ["terminal", "read"]]
         self.assertEqual(screens, ["term_closed", "term_new"] * 2)
+
+    def parallel_task_fixtures(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        for n in range(10):
+            run_id = f"run_{n:02}"
+            payload["result"]["messages"].append(dict(
+                id=f"msg_parallel_{n}", created_at="2026-01-02T12:15:00Z",
+                subject=f"alta: intent/parallel-{n}/intent.md",
+                body=f"proyecto: $REPO/export · rama: feat/parallel-{n} · run: {run_id}",
+                from_handle=f"term_parallel_{n}",
+            ))
+            shutil.copyfile(fixtures / "orchestration-task-list-run_export.json",
+                            fixtures / f"orchestration-task-list-{run_id}.json")
+        inbox.write_text(json.dumps(payload))
+        gate = self.repo / "task-gate"
+        gate.mkdir()
+        return gate
+
+    def test_parallel_task_lists_preserve_snapshot_and_cap(self):
+        gate = self.parallel_task_fixtures()
+        expected_json = self.estado("--json")
+        expected_markdown = self.estado()
+        self.assertEqual(expected_json.returncode, 0, expected_json.stderr)
+        self.assertEqual(expected_markdown.returncode, 0, expected_markdown.stderr)
+
+        self.env.update(FIXTURE_TASK_GATE=str(gate), FIXTURE_TASK_HOLD="1")
+        for args, expected in [(("--json",), expected_json), ((), expected_markdown)]:
+            with self.subTest(args=args):
+                self.log.unlink()
+                with subprocess.Popen([sys.executable, ESTADO, *args], cwd=self.repo,
+                                      env=self.env, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) as process:
+                    deadline = time.monotonic() + 3
+                    while len(list(gate.glob("started-*"))) < 8 and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    # Hold the first eight until an extra worker would have a chance to enter.
+                    deadline = time.monotonic() + 0.5
+                    while not (gate / "over-cap").exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    (gate / "release").touch()
+                    stdout, stderr = process.communicate(timeout=10)
+                self.assertEqual(process.returncode, 0, stderr)
+                self.assertEqual(stdout, expected.stdout)
+                calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+                self.assertCountEqual(
+                    [call[3] for call in calls if call[:2] == ["orchestration", "task-list"]],
+                    [f"run_{n:02}" for n in range(10)] + ["run_closed", "run_export", "run_legacy"],
+                )
+                self.assertFalse((gate / "over-cap").exists())
+                completion_order = (gate / "completion-order").read_text().splitlines()
+                self.assertLess(completion_order.index("run_01"), completion_order.index("run_00"))
+                for marker in gate.iterdir():
+                    marker.unlink()
+
+    def test_parallel_task_lists_report_first_error_in_run_order(self):
+        gate = self.parallel_task_fixtures()
+        self.env.update(FIXTURE_TASK_GATE=str(gate), FIXTURE_TASK_ERRORS="1")
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 1, output.stderr)
+        self.assertEqual(output.stdout, "")
+        self.assertEqual(json.loads(output.stderr)["code"], "failed_run_00")
+        self.assertFalse(list(gate.glob("active-*")))
 
     def test_retomar_con_pasos_va_en_medium(self):
         output = self.estado("--json")
