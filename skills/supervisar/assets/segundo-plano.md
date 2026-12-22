@@ -134,7 +134,8 @@ Antes de aplicar reglas cambiadas al lanzar o integrar/publicar diffs protegidos
 Enviá asunto y cuerpo exactos de su salida como pregunta al supervisor, con gate; esperá a Denis.
 Con su respuesta válida: `python3 <scripts>/freno habilitar --pregunta <msg_id>`, y volvé a
 comprobar antes de operar. OK de una vez por operación/destino/versión; activar solo ese worktree
-hasta que cambien sus blobs. Un error o permiso vencido frena. Adentro del aislamiento `gh` no
+hasta que cambien sus blobs. Un error o permiso vencido frena. Ante
+«Resultado desconocido», mirá el remoto antes de repetir el push. Adentro del aislamiento `gh` no
 funciona (incluidos PR/CI) y `freno pedir --operacion publicar --destino <objeto> -- gh <args>`
 también consulta GitHub y falla adentro: tanto `freno pedir` para una acción `gh` como la
 operación de `gh` las corre Denis afuera (frená y elevá `pregunta:` sin correr `gh` ni

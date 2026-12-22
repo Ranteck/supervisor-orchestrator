@@ -9,6 +9,9 @@ CLI desde el worktree de la feature:
   Integrar usa la rama principal por defecto; publicar por git usa remoto/rama
   (rama sola significa origin/rama); activar usa la ruta absoluta del worktree.
 - instalar / desinstalar: administra los dos hooks compartidos.
+- integrar [RAMA] / publicar [RAMA] / limpiar RAMA: piden la operación al servicio
+  por supervisar-freno.socket, también desde el aislamiento.
+- servir: atiende un pedido del socket (habilitar, integrar, publicar, limpiar o firmar).
 - reference-transaction FASE / pre-push REMOTO URL: entradas internas de Git.
 
 Estado en la carpeta de control por repositorio:
@@ -35,7 +38,7 @@ Estado en la carpeta de control por repositorio:
   cuando no están al lado del ejecutable, y el binario real en
   /run/supervisar/reales antes de /usr/bin.
 
-Salida 0 permite, 4 rechaza, 1 error. Los reemplazos git/gh ejecutan los
+Salida 0 permite, 4 rechaza, 1 no se pudo ejecutar o comprobar (tampoco permite). Los reemplazos git/gh ejecutan los
 binarios reales con I/O heredado cuando la operación no requiere permiso.
 """
 import argparse
@@ -1096,7 +1099,8 @@ def resolve_gh(original, temp):
     if not kind or kind.split()[0] in {"help"}:
         return None, args, None, "", os.environ.copy()
     if kind.split()[0] not in GH_BUILTINS or kind in {
-            "extension exec", "repo fork", "repo unarchive", "repo sync", "release delete", "release delete-asset"}:
+            "extension exec", "repo fork", "repo unarchive", "repo sync", "release delete",
+            "release delete-asset", "release upload"}:
         raise Denied("Operación gh no comprobable; ejecutalo a mano")
     if kind == "repo edit" and not any(arg == "--visibility" or arg.startswith("--visibility=") for arg in args):
         return None, args, None, "", os.environ.copy()

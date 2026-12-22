@@ -256,11 +256,11 @@ Do this once per machine, except step 2, before moving a project to `segundo-pla
    /home/me/.config/other/credentials	codex,claude
    ```
 
-2. In each repository, run `<scripts>/freno instalar`. It adds the Git hooks described below and sets `gc.packRefs=false`. Run it again whenever the folder that holds the scripts changes, for example after a plugin update.
+2. In each repository, run `<scripts>/freno instalar`. It adds the Git hooks described below and sets `gc.packRefs=false`. Run it again after every plugin update: the hooks hold the scripts' path, and the brake refuses hooks from another version. If the script is missing, the hooks still let through anything that neither touches the main branch nor deletes a remote branch.
 3. Copy `supervisar-freno.socket`, `supervisar-freno@.service`, `supervisar-guardia.service` and `supervisar-guardia.timer` from `supervisar/skills/supervisar/assets/` to `~/.config/systemd/user/`. In the two `.service` files, replace `<RUTA_FRENO>` and `<RUTA_GUARDIA>` with the absolute paths of `freno` and `guardia`, and `<DIR_ORCA>` with the output of `dirname "$(command -v orca)"`. Then run:
 
    ```bash
-   systemctl --user daemon-reload
+   systemctl --user daemon-reload   # again after replacing a unit file
    systemctl --user enable --now supervisar-freno.socket supervisar-guardia.timer
    ```
 
@@ -279,7 +279,9 @@ To authorize that merge:
 2. Send them to the supervisor's run with `orca orchestration send`, and answer `a` in the panel, the bot or the supervisor chat.
 3. In the same worktree, run `scripts/freno habilitar --pregunta <msg_id>` and then `scripts/freno integrar <feature branch>`. The second command needs `supervisar-freno.socket` running (see [Setup](#setup)) and the repository's main folder on the main branch with no uncommitted changes.
 
-The approval is valid once, for that destination and that exact content: if either branch changes, ask again. `scripts/freno desinstalar` removes the hooks.
+The approval is valid once, for that destination and that exact content: if either branch changes, ask again. It is also spent if the push does not reach the remote. When the result is «Resultado desconocido», look at the remote before you repeat the push.
+
+`scripts/freno desinstalar` removes the hooks. Run it before you revert or uninstall the plugin: without the script, the hooks refuse any commit on the main branch, the revert included.
 
 ## Question channels
 

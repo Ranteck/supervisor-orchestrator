@@ -784,9 +784,10 @@ class FrenoTests(unittest.TestCase):
                 result = self.run_command(self.repo, wrapper, *args)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_gh_niega_borrar_releases_y_sincronizar_repos(self):
+    def test_gh_niega_cambiar_archivos_de_releases_y_sincronizar_repos(self):
         scripts = self.fake_gh()
         for args in [("release", "delete", "v1", "--yes"), ("release", "delete-asset", "v1", "a.zip"),
+                     ("release", "upload", "v1", "a.zip", "--clobber"),
                      ("repo", "sync", "owner/fork", "--force")]:
             with self.subTest(args=args):
                 self.assertEqual(self.run_command(self.repo, str(scripts / "gh"), *args).returncode, 4)
