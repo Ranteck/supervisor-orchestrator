@@ -1249,3 +1249,31 @@ class AisladoTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip(), 'many')
         self._assert_objects(case, oids)
+
+    def test_object_folder_swapped_for_a_link_during_launch_does_not_become_writable(self):
+        self._require_bwrap()
+        case = self.case
+        oid = self._loose(case, 1)[0]
+        sub = case.repo / '.git/objects' / oid[:2]
+        protected = case.home / 'protected'
+        protected.mkdir()
+        # Otro agente en marcha cambia la carpeta por un enlace después de listada y antes de bwrap.
+        driver = f'''
+import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, {str(SCRIPTS)!r})
+loader = importlib.machinery.SourceFileLoader('aislado', {str(AISLADO)!r})
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader('aislado', loader))
+loader.exec_module(module)
+walk = os.walk
+def swapping(top):
+    yield from walk(top)
+    os.rename({str(sub)!r}, {str(sub) + '.moved'!r})
+    os.symlink({str(protected)!r}, {str(sub)!r})
+os.walk = swapping
+sys.argv = ['aislado', '--', 'codex', {f'echo forged > {protected}/forged'!r}]
+sys.exit(module.main())
+'''
+        result = case.run_command(case.wt, sys.executable, '-c', driver)
+        self.assertTrue(sub.is_symlink(), result.stderr)
+        self.assertFalse((protected / 'forged').exists(), result.stderr)
