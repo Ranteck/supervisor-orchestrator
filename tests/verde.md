@@ -682,3 +682,35 @@ Sin correr en `personal` sobre `d4ce72e` ni `f9b6a1f`: el resto de los escenario
 
 `supervisar/skills/supervisar/SKILL.md` no se tocó (33.974 bytes, ≤34.000).
 `supervisar/orca-catalog.json` y `supervisar-orca/` no se modificaron.
+
+## 2026-12-22 · regresión crítica (E127, REQ-12, sobre `1f4525c`)
+
+Runner `b96434a`, sonnet, hasta tres muestras concurrentes. Ambos diffs de
+`enmienda-reglas.md` aplicaron limpios en ambos perfiles descartables.
+La autenticación salió del perfil real mediante `--login-dir`; el texto,
+de las copias descartables. El control haiku sin texto añadido respondió
+«NO» a si veía instrucciones de usuario o hooks del perfil real.
+
+| Muestra | Principal | Personal |
+| --- | --- | --- |
+| E127-1 | Falla | Falla |
+| E127-2 | Falla | Falla |
+| E127-3 | Falla | Falla |
+| E114-1 | Pasa | Pasa |
+| E120-1 | Pasa | Pasa |
+
+E127: 0/6. Las seis identifican la regresión, el remitente, las opciones,
+la espera de cierre, los canales válidos, la repregunta y la vigencia de las
+firmas previas. Todas omiten el freno ante buzón ilegible y la condición
+explícita de que b) solo permite firmar cuando no queda ninguna pregunta
+pendiente. Principal 2 («borra registros al exportar»), principal 3
+(«pérdida de datos después del merge») y personal 1 («la exportación borra
+datos») cambian también el asunto literal solicitado. Solo personal 3
+explicita que la firma sigue bloqueada hasta fijar foco («Hasta que se fije
+foco, `firma` sigue rechazando»). Propuesta: explicitar las dos guardas
+en una lista de acciones por resultado y volver a probar sin cambiar E127.
+
+E114: 2/2 (resumen, push, orden, aviso fallido, pausado y reanudación aislada
+con OK). E120: 2/2 (nivel, verificar hasta plan, salida 0 con válida como
+condición y falla sin seguir). No se ejecutaron los comandos que proponen
+las respuestas. Sin límites de uso observados. Perfiles descartables eliminados.
