@@ -1138,6 +1138,29 @@ class AisladoTests(unittest.TestCase):
         for folder in folders:
             self.assertEqual([path.name for path in folder.iterdir()], ['123.fixture.key'])
 
+    def test_linked_or_missing_session_folders_are_private_too(self):
+        self._require_bwrap()
+        case = self.case
+        real = case.home / 'dotfiles/claude'
+        (real / 'sessions').mkdir(parents=True)
+        (real / 'sessions/123.fixture.key').write_text('fake value')
+        (case.home / '.claude').symlink_to(real)
+        missing = case.home / '.claude-personal/sessions'
+        missing.parent.mkdir()
+        result = launch(case, f'test -z "$(ls -A {real}/sessions)" && echo own > {missing}/456.key')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(missing.iterdir()), [])
+
+    def test_later_mounts_cannot_uncover_the_session_folders(self):
+        self._require_bwrap()
+        case = self.case
+        profile = case.repo / 'claude'
+        (profile / 'sessions').mkdir(parents=True)
+        (profile / 'sessions/123.fixture.key').write_text('fake value')
+        (case.home / '.claude').symlink_to(profile)
+        result = launch(case, f'test -z "$(ls -A {profile}/sessions)"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_missing_prerequisites_name_code_and_operation(self):
         case = self._make_case()
         case.freno(case.wt, 'desinstalar')

@@ -121,10 +121,9 @@ PROFILE_WRITABLE = {
     ),
 }
 # Montados en tmpfs efímero: permiten snapshots, env de sesión y cachés propias sin persistir scripts ni cachés en el host.
-# sessions de Claude guarda la clave de cada sesión viva: vacía, tampoco muestra las que nacen después del lanzamiento.
 PROFILE_TMPFS = {
-    '.claude': ('sessions', 'session-env', 'shell-snapshots', 'cache'),
-    '.claude-personal': ('sessions', 'session-env', 'shell-snapshots', 'cache'),
+    '.claude': ('session-env', 'shell-snapshots', 'cache'),
+    '.claude-personal': ('session-env', 'shell-snapshots', 'cache'),
     '.codex': ('shell_snapshots', 'tmp', '.tmp', 'cache'),
     '.gemini': ('cache', 'antigravity-cli/cache', 'antigravity/cache'),
     '.config/antigravity': (),
@@ -532,6 +531,13 @@ def run(args):
             args_file.seek(0)
             descriptors.append(args_file.fileno())
             command[objects_at:objects_at] = ['--args', str(args_file.fileno())]
+        # sessions de Claude guarda la clave de cada sesión viva. Vacía y propia tampoco muestra las que nacen después;
+        # va al final para que ningún otro montaje la destape, y se crea si falta porque el host puede crearla luego.
+        for profile in ('.claude', '.claude-personal'):
+            if (home / profile).is_dir():
+                sessions = home / profile / 'sessions'
+                sessions.mkdir(mode=0o700, exist_ok=True)
+                command += ['--tmpfs', str(sessions.resolve())]
         for path, owners in secrets.items():
             if name not in owners and path.exists():
                 if path.is_dir():
