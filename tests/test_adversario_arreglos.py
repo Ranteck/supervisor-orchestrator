@@ -123,6 +123,30 @@ class AdversarioArreglosTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertEqual(case.git(case.repo, "rev-parse", "main").stdout.strip(), initial)
 
+    def test_git_config_env_no_engana_la_consulta_del_freno(self):
+        for how in ("global", "include"):
+            with self.subTest(how=how):
+                case = self._setup_repo_with_freno()
+                initial = case.git(case.repo, "rev-parse", "main").stdout.strip()
+                feat_sha = case.git(case.wt, "rev-parse", "HEAD").stdout.strip()
+                evil = str(self._evil_gitconfig(case.root))
+                env = {"GIT_CONFIG": "/dev/null"}
+                args = ["update-ref", "refs/heads/main", feat_sha]
+                if how == "global":
+                    env["GIT_CONFIG_GLOBAL"] = evil
+                else:
+                    args = ["-c", "include.path=" + evil, *args]
+                result = self._wrap_git(case, case.repo, *args, extra_env=env)
+                self.assertEqual(result.returncode, 4, result.stderr)
+                self.assertEqual(case.git(case.repo, "rev-parse", "main").stdout.strip(), initial)
+
+    def test_git_config_ilegible_frena(self):
+        case = self._setup_repo_with_freno()
+        broken = case.root / "broken.gitconfig"
+        broken.write_text("[core\n")
+        result = self._wrap_git(case, case.repo, "status", extra_env={"GIT_CONFIG_GLOBAL": str(broken)})
+        self.assertEqual(result.returncode, 4, result.stderr)
+
     def test_git_config_no_escribe_include_en_el_repo(self):
         case = self._setup_repo_with_freno()
         evil = str(self._evil_gitconfig(case.root))
@@ -133,7 +157,7 @@ class AdversarioArreglosTests(unittest.TestCase):
 
     def test_git_normal_sigue_pasando(self):
         case = self._setup_repo_with_freno()
-        for args in (("config", "--get", "core.hooksPath"), ("config", "--local", "--list"),
+        for args in (("--version",), ("--exec-path",), ("config", "--get", "core.hooksPath"), ("config", "--local", "--list"),
                      ("config", "user.name", "Test"), ("config", "get", "user.name"),
                      ("-c", "color.ui=false", "status"), ("push", "-odraft", "--dry-run", "origin", "HEAD:refs/heads/x")):
             with self.subTest(args=args):

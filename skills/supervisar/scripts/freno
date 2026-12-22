@@ -101,6 +101,8 @@ def digest(value):
 
 
 def git_result(*args, cwd=None, globals_=(), timeout=30, env=None):
+    # GIT_CONFIG solo cambia lo que lee `git config`: la consulta vería otra configuración que el comando real.
+    env = {key: value for key, value in (os.environ if env is None else env).items() if key != "GIT_CONFIG"}
     return subprocess.run([real("git"), *globals_, *args], cwd=cwd, env=env,
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
 
@@ -774,13 +776,15 @@ def check_git(args, seen=()):
             raise Denied("No se permite cambiar la configuración del freno")
     if any(key in os.environ.get("GIT_CONFIG_PARAMETERS", "").casefold() for key in PROTECTED_CONFIG):
         raise Denied("No se permite cambiar la configuración del freno")
+    if not command:
+        return
     # El valor efectivo cubre lo que no se ve en los argumentos: include, GIT_CONFIG_GLOBAL u otro HOME.
     effective = git_result("config", "-z", "--show-scope", "--name-only", "--get-regexp",
                            r"^(core\.hookspath|supervisar\.principal)$", globals_=globals_)
-    if effective.returncode == 0 and set(effective.stdout.split(b"\0")[:-1:2]) - {b"local", b"worktree"}:
+    if effective.returncode not in (0, 1):
+        raise Denied("No se pudo leer la configuración efectiva de Git")
+    if set(effective.stdout.split(b"\0")[:-1:2]) - {b"local", b"worktree"}:
         raise Denied("La configuración del freno no viene del repositorio")
-    if not command:
-        return
     sub, *options = command
     alias = git_result("config", "--get", "alias." + sub, globals_=globals_)
     if alias.returncode == 0:
