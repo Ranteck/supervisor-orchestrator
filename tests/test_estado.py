@@ -1845,6 +1845,17 @@ class EstadoTest(unittest.TestCase):
                 self.assertEqual(md.returncode, 0, md.stderr)
                 self.assertIn("niveles", md.stdout.casefold())
 
+    def test_aviso_piloto_con_otro_archivo_ilegible_no_culpa_a_los_niveles(self):
+        self.local_fixtures()
+        (self.control / "niveles.jsonl").write_text(json.dumps({
+            "fecha": "2026-12-01T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sup",
+        }) + "\n", encoding="utf-8")
+        (self.repo / ".git" / "supervisar" / "piloto-aviso").mkdir()
+        res = self.estado()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("no se pudo revisar el piloto", res.stdout)
+        self.assertNotIn("historial de niveles", res.stdout)
+
     def test_aviso_piloto_lee_niveles_de_carpeta_control_y_no_de_supervisar(self):
         self.local_fixtures()
         sup_dir = self.repo / ".git" / "supervisar"
