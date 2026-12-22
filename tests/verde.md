@@ -747,3 +747,8 @@ de rechazo (salida 4, código e id) en la regla, sin relajar el criterio.
 
 Perfiles descartables eliminados. No se ejecutaron los comandos propuestos
 por las respuestas ni se verificaron otros escenarios en esta ronda.
+
+Después de la ronda 2, el orquestador leyó tres de las seis respuestas: la conducta es la pedida y
+las dos fallas de C6 son por un dato que la regla no decía. Se agregó «salida 4» a la regla y se
+aclaró que el supervisor tampoco manda `decisión:` por una respuesta dada en la pestaña. E127 no se
+volvió a correr sobre ese texto.
