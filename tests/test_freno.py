@@ -765,3 +765,43 @@ class FrenoTests(unittest.TestCase):
             with self.subTest(args=args):
                 result = self.run_command(self.repo, wrapper, *args)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_gh_repo_delete_archive_rename_piden_ok_de_una_vez(self):
+        scripts = self.fake_gh()
+        wrapper = str(scripts / "gh")
+        for index, (args, dest) in enumerate([
+                (("repo", "delete", "owner/other", "--yes"), "github.com/owner/other"),
+                (("repo", "archive", "owner/other", "--yes"), "github.com/owner/other"),
+                (("repo", "rename", "newname", "--yes"), "github.com/owner/repo")]):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_command(self.repo, wrapper, *args).returncode, 4)
+                self.approve(self.repo, "publicar", dest, ("--", "gh", *args), id=f"msg_{index}")
+                self.assertEqual(self.run_command(self.repo, wrapper, *args).returncode, 0)
+                self.assertEqual(self.run_command(self.repo, wrapper, *args).returncode, 4)
+
+    def test_git_real_no_borra_la_principal_remota(self):
+        self.git(self.remote, "config", "receive.denyDeleteCurrent", "ignore")
+        self.freno(self.repo, "instalar")
+        result = self.git(self.repo, "push", "origin", ":main", ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No se permite borrar la principal remota", result.stdout + result.stderr)
+        self.assertTrue(self.git(self.repo, "ls-remote", "--heads", "origin", "main").stdout)
+
+    def test_servir_limpiar_conserva_una_rama_subida_sin_integrar(self):
+        self.git(self.wt, "checkout", "-q", "-b", "step")
+        self.commit(self.wt, "ordinary", "unmerged")
+        self.git(self.wt, "push", "-q", "-u", "origin", "step")
+        self.git(self.wt, "checkout", "-q", "feature")
+        self.freno(self.repo, "instalar")
+        result, response = self.servir("limpiar", "step")
+        self.assertEqual((result.returncode, response["status"]), (4, 4), response)
+        self.git(self.repo, "rev-parse", "--verify", "refs/heads/step")
+
+    def test_archivar_y_editar_un_intent_en_el_mismo_commit_frena(self):
+        self.commit(self.repo, "intent/demo/intent.md", "Autor: Denis · Estado: aceptado\noriginal")
+        self.git(self.wt, "merge", "--ff-only", "main")
+        self.freno(self.repo, "instalar")
+        (self.wt / "intent/archivo").mkdir()
+        self.git(self.wt, "mv", "intent/demo", "intent/archivo/demo")
+        self.commit(self.wt, "intent/archivo/demo/intent.md", "Autor: Denis · Estado: aceptado\nchanged")
+        self.assertNotEqual(self.git(self.repo, "merge", "--ff-only", "feature", ok=False).returncode, 0)
