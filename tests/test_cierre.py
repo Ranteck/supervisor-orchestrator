@@ -984,6 +984,375 @@ class CierreTests(unittest.TestCase):
         self.assertIn("Opción A", descarto_sec)
         self.assertNotIn("Opción B", descarto_sec)
 
+    # --- Tests de revisión de rama (T4, R2, T5, E7, E6, R5, E12, P4, P12) ---
+
+    def test_frena_ignora_cambios_en_intent_con_acentos_y_espacios_y_pycache(self):
+        base, sha = self._crear_feature_firmada("demo")
+        nota_con_acento = base / "notas con acento áéí.md"
+        nota_con_acento.write_text("inicial\n", encoding="utf-8")
+        self._git(self.wt, "add", str(nota_con_acento.relative_to(self.wt)))
+        self._git(self.wt, "commit", "-q", "-m", "docs: nota con acento")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        # Modificar archivo con acentos/espacios dentro de intent/ (primera fila de git status empieza con " M ").
+        nota_con_acento.write_text("modificado\n", encoding="utf-8")
+        (base / "más espacio ñ.md").write_text("nuevo\n", encoding="utf-8")
+        # __pycache__ generado por scripts.
+        pycache = self.wt / "scripts" / "__pycache__"
+        pycache.mkdir(parents=True)
+        (pycache / "cierre.cpython-312.pyc").write_bytes(b"\x00\x01")
+
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_frena_rechaza_archivo_sin_commitear_fuera_de_intent(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        (self.wt / "extra.py").write_text("x = 1\n", encoding="utf-8")
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        ev = self._evento(res.stderr)
+        self.assertEqual(ev["code"], "uncommitted_changes")
+        self.assertIn("extra.py", res.stdout)
+
+    def test_frena_rechaza_rename_sin_commitear_de_afuera_a_intent(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        self._git(self.wt, "mv", "app.py", "intent/app.py")
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        ev = self._evento(res.stderr)
+        self.assertTrue(any(m.get("code") == "uncommitted_changes" for m in ev["motivos"]), ev)
+
+    def test_frena_punto_bloqueante_sin_cita_es_error_de_formato(self):
+        base, sha = self._crear_feature_firmada("demo")
+        for line in (
+            "Restricciones → no verificable · sin probar",
+            "Resultado esperado → no cumple · falta X",
+        ):
+            with self.subTest(line=line):
+                self._escribir_avance(
+                    base,
+                    f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+                    f"prueba final: aprueba · commit {sha}\n"
+                    f"{line}\n",
+                )
+                res = self._run("frena", "demo")
+                self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+                ev = self._evento(res.stderr)
+                self.assertEqual(ev["code"], "invalid_prueba_final")
+                self.assertIn("cita", res.stdout.casefold())
+
+    def test_parser_no_cumple_o_no_verificable_incomprensible_va_a_errores(self):
+        cierre = _load_cierre()
+        sha = "a" * 40
+        for line in (
+            'Restricciones · "X" → no cumple',
+            'Revisión: Restricciones · "X" → no verificable',
+            "Revisión: algo no cumple",
+            'nota: Restricciones · "X" no verificable',
+            '- Restricciones · "X" no cumple',
+            "pytest → exit 1 (no cumple)",
+        ):
+            with self.subTest(line=line):
+                texto = (
+                    f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+                    f"prueba final: aprueba · commit {sha}\n"
+                    f"{line}\n"
+                )
+                parsed = cierre.parsear_ultima_prueba_final(texto)
+                self.assertTrue(parsed["errores"], f"debía ir a errores: {line!r} -> {parsed}")
+
+        # Con formato completo y prefijo Revisión:, no se descarta en silencio: se parsea como revisión bloqueante.
+        parsed_rev = cierre.parsear_ultima_prueba_final(
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Revisión: Restricciones · "X" → no verificable · sin probar\n'
+        )
+        self.assertEqual(parsed_rev["errores"], [])
+        self.assertEqual(len(parsed_rev["revisiones"]), 1)
+        self.assertTrue(cierre._es_punto_bloqueante(parsed_rev["revisiones"][0]))
+
+    def test_parser_causa_y_deuda_no_frenan(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n'
+            f"causa: el test marcó no cumple por fixture vieja\n"
+            f"deuda · pruebas · impacto 2 · riesgo 1 · esfuerzo 1 · no verificable sin red\n"
+            f"Deuda: dos puntos no verificable ya registrados\n"
+            f"nota: todo bien por acá\n",
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_frena_exige_valida_en_segundo_plano_y_acepta_no_delegado_en_foco(self):
+        # 1. En segundo-plano, si firma verificar devolviera no-delegado con exit 0, cierre frena debe rechazar.
+        base, sha = self._crear_feature_firmada("demo", nivel="segundo-plano")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        wrapper = (
+            "import importlib.machinery, importlib.util, subprocess, sys\n"
+            "real_run = subprocess.run\n"
+            "def fake_run(cmd, *a, **kw):\n"
+            "    if len(cmd) >= 5 and str(cmd[1]).endswith('/firma') and 'verificar' in cmd:\n"
+            "        return subprocess.CompletedProcess(cmd, 0, stdout='no-delegado\\n', stderr='{\"event\":\"firma\",\"outcome\":\"success\"}\\n')\n"
+            "    return real_run(cmd, *a, **kw)\n"
+            "subprocess.run = fake_run\n"
+            "loader = importlib.machinery.SourceFileLoader('cierre_mod', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_loader('cierre_mod', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            "sys.exit(mod.main(sys.argv[2:]))\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", wrapper, str(CIERRE), "--proyecto", str(self.wt), "frena", "demo"],
+            env=self.env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        ev = self._evento(res.stderr)
+        self.assertEqual(ev["code"], "unexpected_firma_result")
+
+        # 2. En foco con artefactos firmados por Denis, no-delegado sigue valiendo.
+        base_f, sha_f = self._crear_feature_firmada("foco-feat", nivel="foco")
+        for art in ("spec.md", "plan.md"):
+            p = base_f / art
+            p.write_text(p.read_text(encoding="utf-8").replace("Firmó: orquestador", "Firmó: Denis"), encoding="utf-8")
+        self._git(self.wt, "add", "intent/foco-feat")
+        self._git(self.wt, "commit", "-q", "-m", "docs: denis signs")
+        self._escribir_avance(
+            base_f,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha_f}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        ok = self._run("frena", "foco-feat")
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+    def test_frena_con_nivel_ilegible_frena(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        for label, raw in (("basura", b"otra-cosa\n"), ("utf8_roto", b"\xff\xfe\n")):
+            with self.subTest(case=label):
+                (self.control / "nivel").write_bytes(raw)
+                res = self._run("frena", "demo")
+                self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+                ev = self._evento(res.stderr)
+                self.assertEqual(ev["code"], "invalid_nivel")
+
+    def test_resumen_medidas_error_sale_como_sin_datos_sin_traceback(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        wrapper = (
+            "import importlib.machinery, importlib.util, sys\n"
+            "loader = importlib.machinery.SourceFileLoader('cierre_mod', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_loader('cierre_mod', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            "def boom(*a, **kw):\n"
+            "    raise mod.medidas.MedidasError('leer decisiones', 'bad_decision', 'falló')\n"
+            "mod.medidas.leer_decisiones_feature = boom\n"
+            "sys.exit(mod.main(sys.argv[2:]))\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", wrapper, str(CIERRE), "--proyecto", str(self.wt), "resumen", "demo"],
+            env=self.env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertIn("sin datos", res.stdout.casefold())
+        ev = self._evento(res.stderr)
+        self.assertEqual(ev["outcome"], "degraded")
+
+    def test_main_cierra_con_evento_ante_medidas_error_inesperado(self):
+        self._crear_feature_firmada("demo")
+        wrapper = (
+            "import importlib.machinery, importlib.util, sys\n"
+            "loader = importlib.machinery.SourceFileLoader('cierre_mod', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_loader('cierre_mod', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            "def boom(*a, **kw):\n"
+            "    raise mod.medidas.MedidasError('buscar feature', 'boom_medidas', 'falló')\n"
+            "mod.medidas.buscar_feature_dir = boom\n"
+            "sys.exit(mod.main(sys.argv[2:]))\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", wrapper, str(CIERRE), "--proyecto", str(self.wt), "resumen", "demo"],
+            env=self.env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        ev = self._evento(res.stderr)
+        self.assertEqual(ev["outcome"], "error")
+        self.assertEqual(ev["code"], "boom_medidas")
+
+    def test_revertir_timeout_git_commit_restaura_decision(self):
+        base, _ = self._crear_feature_firmada("demo", archivar=True)
+        dec_dir = base / "decisiones"
+        dec_dir.mkdir()
+        dec_file = dec_dir / "1-elegir.md"
+        original = (
+            "# 1. Elegir\nEstado: aceptada · Fecha: 2026-12-19 · Firmó: orquestador\n\n"
+            "## Cómo revertirla\nDeshacer.\n"
+        )
+        dec_file.write_text(original, encoding="utf-8")
+        self._git(self.wt, "add", str(dec_file.relative_to(self.wt)))
+        self._git(self.wt, "commit", "-q", "-m", "docs: add decision 1")
+
+        wrapper = (
+            "import importlib.machinery, importlib.util, subprocess, sys\n"
+            "real_run = subprocess.run\n"
+            "def fake_run(cmd, *a, **kw):\n"
+            "    if len(cmd) >= 4 and cmd[0] == 'git' and 'commit' in cmd:\n"
+            "        raise subprocess.TimeoutExpired(cmd, 20)\n"
+            "    return real_run(cmd, *a, **kw)\n"
+            "subprocess.run = fake_run\n"
+            "loader = importlib.machinery.SourceFileLoader('cierre_mod', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_loader('cierre_mod', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            "sys.exit(mod.main(sys.argv[2:]))\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", wrapper, str(CIERRE), "--proyecto", str(self.wt),
+             "revertir", "demo", "1", "--fuente", "msg_rev_1"],
+            env=self.env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(res.returncode, 1, res.stderr)
+        ev = self._evento(res.stderr)
+        self.assertEqual(ev["code"], "TimeoutExpired")
+        self.assertEqual(dec_file.read_text(encoding="utf-8"), original)
+
+    def test_frena_prueba_final_falla_con_todo_en_cumple(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: falla · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        ev = self._evento(res.stderr)
+        self.assertEqual(ev["code"], "prueba_final_failed")
+
+    def test_frena_commit_probado_no_es_ancestro_de_head(self):
+        base, _ = self._crear_feature_firmada("demo")
+        # Crear un commit en otra rama que existe como objeto pero no es ancestro de HEAD.
+        self._git(self.wt, "branch", "otra-rama")
+        self._git(self.wt, "checkout", "-q", "otra-rama")
+        (self.wt / "otro.txt").write_text("otro\n", encoding="utf-8")
+        self._git(self.wt, "add", "otro.txt")
+        self._git(self.wt, "commit", "-q", "-m", "other branch commit")
+        other_sha = self._git(self.wt, "rev-parse", "HEAD")
+        self._git(self.wt, "checkout", "-q", "feat/demo")
+
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {other_sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        ev = self._evento(res.stderr)
+        self.assertEqual(ev["code"], "tested_commit_not_ancestor")
+
+    def test_frena_avance_sin_commitear_sale_4(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+            commit=True,
+        )
+        # Editar avance.md sin commitearlo.
+        (base / "avance.md").write_text(
+            (base / "avance.md").read_text(encoding="utf-8") + "\nLinea sin commitear.\n",
+            encoding="utf-8",
+        )
+        res = self._run("frena", "demo")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        ev = self._evento(res.stderr)
+        self.assertEqual(ev["code"], "uncommitted_avance")
+
+    def test_resumen_costo_completo_no_marca_parcial(self):
+        base, sha = self._crear_feature_firmada("demo", archivar=True)
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        self._set_inbox([self._alta_msg("demo", "run_1")])
+        self._set_tasks("run_1", [
+            {"id": "t_1", "task_title": "paso 1: algo", "status": "completed", "parent_id": None, "dispatch_id": "ctx_w1"},
+        ])
+        self._set_workers("run_1", [
+            {"dispatchId": "ctx_w1", "taskId": "t_1", "agentTerminalHandle": "term_w1",
+             "projection": {"provider": {"id": "claude-code", "model": "claude-opus-5-5"}}},
+        ])
+        ev_orq = {
+            "recibido": "2026-12-20T10:01:00Z",
+            "senal": "logs",
+            "servicio": "claude-code",
+            "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_orq_run_1", "orca.worktree.id": f"repo::{self.wt}"},
+            "nombre": "claude_code.api_request",
+            "inicio": "2026-12-20T10:01:00Z",
+            "atributos": {"session.id": "s_orq", "model": "claude-opus-5-5", "input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10, "cost_usd": 0.02},
+        }
+        ev1 = {
+            "recibido": "2026-12-20T10:02:00Z",
+            "senal": "logs",
+            "servicio": "claude-code",
+            "recurso": {"service.name": "claude-code", "orca.terminal.handle": "term_w1", "orca.worktree.id": f"repo::{self.wt}"},
+            "nombre": "claude_code.api_request",
+            "inicio": "2026-12-20T10:02:00Z",
+            "atributos": {"session.id": "s1", "model": "claude-opus-5-5", "input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20, "cost_usd": 0.05},
+        }
+        (self.otel_dir / "2026-12-20.jsonl").write_text(
+            json.dumps(ev_orq) + "\n" + json.dumps(ev1) + "\n", encoding="utf-8"
+        )
+        res = self._run("resumen", "demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        ev = self._evento(res.stderr)
+        self.assertEqual(ev["outcome"], "success")
+        costo_sec = res.stdout.split("## Costo", 1)[1].split("## Cómo revertir", 1)[0]
+        self.assertIn("$0.0700", costo_sec)
+        self.assertNotIn("parcial", costo_sec.casefold())
+
 
 if __name__ == "__main__":
     unittest.main()
