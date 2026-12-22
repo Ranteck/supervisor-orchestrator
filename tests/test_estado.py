@@ -1441,6 +1441,106 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(ev["guardia_code"], "invalid_guardia")
         self.assertIn("guardia", self.estado().stdout.casefold())
 
+    def test_guardia_desactualizada_avisa_sin_afectar_sin_guardia(self):
+        control_dir = self.repo / "guardia_state_stale"
+        control_dir.mkdir()
+        self.env["SUPERVISAR_CONTROL_DIR"] = str(control_dir)
+        self.env["SUPERVISAR_AHORA"] = "2026-12-20T15:30:00Z"
+
+        # Sin guardia instalada: no dice nada.
+        clean = self.estado("--json")
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.assertEqual(json.loads(clean.stderr)["outcome"], "success")
+        self.assertNotIn("guardia", self.estado().stdout.casefold())
+
+        # Guardia reciente (2 min): sana.
+        guardia_file = control_dir / "guardia.json"
+        guardia_file.write_text(json.dumps({
+            "version": 1,
+            "boot_id": "b1",
+            "updated_at": "2026-12-20T15:28:00Z",
+            "avisos_sin_entregar": [],
+        }), encoding="utf-8")
+        fresh = self.estado("--json")
+        self.assertEqual(fresh.returncode, 0, fresh.stderr)
+        self.assertEqual(json.loads(fresh.stderr)["outcome"], "success")
+        self.assertNotIn("guardia", self.estado().stdout.casefold())
+
+        # Guardia vieja (15 min para un timer de 3 min): avisa y degrada, conservando avisos válidos.
+        guardia_file.write_text(json.dumps({
+            "version": 1,
+            "boot_id": "b1",
+            "updated_at": "2026-12-20T15:15:00Z",
+            "avisos_sin_entregar": [
+                {
+                    "id": "p_stale",
+                    "episode": "orquestador:local:run_1",
+                    "kind": "orquestador",
+                    "projects": ["Nombre Visible"],
+                    "common_dirs": [str((self.repo / ".git").resolve())],
+                    "message": "Nombre Visible: orquestador caído",
+                    "created_at": "2026-12-20T15:00:00Z",
+                    "failed_at": "2026-12-20T15:06:00Z",
+                    "reason": "not_sent",
+                }
+            ],
+        }), encoding="utf-8")
+        stale = self.estado("--json")
+        self.assertEqual(stale.returncode, 0, stale.stderr)
+        self.assertEqual([n["id"] for n in json.loads(stale.stdout)["undelivered_notices"]], ["p_stale"])
+        ev = json.loads(stale.stderr)
+        self.assertEqual(ev["outcome"], "degraded")
+        self.assertEqual(ev["guardia_code"], "stale_guardia")
+        md = self.estado().stdout
+        self.assertIn("guardia", md.casefold())
+        self.assertIn("desactualizada", md.casefold())
+
+    def test_avisos_sin_entregar_filtra_por_common_dir_y_soporta_formato_viejo(self):
+        control_dir = self.repo / "guardia_state_t8"
+        control_dir.mkdir()
+        self.env["SUPERVISAR_CONTROL_DIR"] = str(control_dir)
+        self.env["SUPERVISAR_AHORA"] = "2026-12-20T15:05:00Z"
+
+        common_dir = str((self.repo / ".git").resolve())
+        guardia_file = control_dir / "guardia.json"
+        guardia_file.write_text(json.dumps({
+            "version": 1,
+            "boot_id": "b1",
+            "updated_at": "2026-12-20T15:04:00Z",
+            "avisos_sin_entregar": [
+                {
+                    "id": "p_new_match",
+                    "kind": "supervisor",
+                    "projects": ["Nombre Distinto"],
+                    "project_paths": [str(self.repo.resolve())],
+                    "common_dirs": [common_dir],
+                    "message": "Nombre Distinto: supervisor caído",
+                    "reason": "not_sent",
+                },
+                {
+                    "id": "p_new_other_same_name",
+                    "kind": "supervisor",
+                    "projects": [self.repo.name],
+                    "project_paths": ["/otro/repo"],
+                    "common_dirs": ["/otro/repo/.git"],
+                    "message": "Otro con mismo nombre: supervisor caído",
+                    "reason": "not_sent",
+                },
+                {
+                    "id": "p_old_format",
+                    "kind": "orquestador",
+                    "projects": [self.repo.name],
+                    "message": f"{self.repo.name}: formato viejo",
+                    "reason": "not_sent",
+                },
+            ],
+        }), encoding="utf-8")
+
+        res = self.estado("--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        ids = [item["id"] for item in json.loads(res.stdout)["undelivered_notices"]]
+        self.assertEqual(ids, ["p_new_match", "p_old_format"])
+
     def test_exited_connected_false_marks_caidos_and_keeps_close_candidates(self):
         fixtures = self.local_fixtures()
         ps_path = fixtures / "worktree-ps.json"

@@ -76,6 +76,7 @@ _TERMINAL_RE = re.compile(r"term_[A-Za-z0-9_-]+")
 _RUN_RE = re.compile(r"run_[\w-]+")
 _ANSI_CSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
 _ANSI_OSC_RE = re.compile(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_ORCA_CODE_RE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 _OPEN_STATUSES = frozenset({"vivo", "posible traspaso", "sin sesiones y sin cierre"})
 LOGGER = logging.getLogger("supervisar.guardia")
 
@@ -157,9 +158,16 @@ def _escribir_atomico(objetivo: Path, contenido: bytes) -> None:
         ruta_tmp.unlink(missing_ok=True)
 
 
+def _escribir_estado(guardia_path: Path, state: dict) -> None:
+    _escribir_atomico(guardia_path, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+
 def _con_lock(control_dir: Path, accion):
-    control_dir.mkdir(parents=True, exist_ok=True)
-    fd = os.open(control_dir / "guardia.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        control_dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(control_dir / "guardia.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError as error:
+        raise GuardiaError("abrir guardia.lock", type(error).__name__, "no se pudo abrir el lock de guardia") from error
     with os.fdopen(fd, "r+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         return accion()
@@ -230,7 +238,7 @@ def _leer_guardia_state(guardia_path: Path, boot_id: str, now_iso: str) -> tuple
     return _validar_estado(parsed), False
 
 
-def _orca_json(args: tuple[str, ...], key: str) -> list[dict] | None:
+def _orca_json(args: tuple[str, ...], key: str, *, limit: int | None = None) -> tuple[list[dict] | None, str | None]:
     try:
         proc = subprocess.run(
             ["orca", *args, "--json"],
@@ -239,23 +247,27 @@ def _orca_json(args: tuple[str, ...], key: str) -> list[dict] | None:
             text=True,
             timeout=ORCA_TIMEOUT_S,
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, type(error).__name__
     try:
         payload = json.loads(proc.stdout)
     except ValueError:
-        return None
-    if not isinstance(payload, dict) or payload.get("ok") is not True:
-        return None
+        return None, "invalid_json" if proc.returncode == 0 else "orca_failed"
+    if not isinstance(payload, dict):
+        return None, "invalid_json"
+    err = payload.get("error")
+    err_code = err.get("code") if isinstance(err, dict) else None
+    if not isinstance(err_code, str) or not _ORCA_CODE_RE.fullmatch(err_code):
+        err_code = "orca_failed"
+    if proc.returncode != 0 or payload.get("ok") is not True:
+        return None, err_code
     result = payload.get("result")
     rows = result.get(key) if isinstance(result, dict) else None
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-        return None
-    if result.get("truncated"):
-        return None
-    return rows
+        return None, "invalid_rows"
+    if result.get("truncated") or (limit is not None and len(rows) >= limit):
+        return None, "truncated"
+    return rows, None
 
 
 def _estado_json(project_path: Path, estado_bin: Path) -> tuple[dict | None, str | None]:
@@ -287,9 +299,18 @@ def _nombre_limpio(raw_name: str, fallback_path: Path) -> str:
     return base or "proyecto"
 
 
-def _proyectos_supervisados(repos: list[dict]) -> list[dict]:
-    encontrados = []
-    vistos = set()
+def _proyectos_supervisados(
+    repos: list[dict],
+    inventario_proyectos: dict | None = None,
+) -> tuple[list[dict], list[dict]]:
+    inv = inventario_proyectos or {}
+    inv_by_common = {
+        info.get("common_dir"): k for k, info in inv.items()
+        if isinstance(info, dict) and info.get("common_dir")
+    }
+    por_common: dict[str, dict] = {}
+    errores_por_clave: dict[str, dict] = {}
+    vistos_paths = set()
     for row in repos:
         kind = row.get("kind")
         if kind is not None and kind != "git":
@@ -298,23 +319,48 @@ def _proyectos_supervisados(repos: list[dict]) -> list[dict]:
         if not isinstance(raw_path, str) or not raw_path:
             continue
         path = Path(raw_path)
-        if not path.is_dir():
-            continue
         resolved = str(path.resolve())
-        if resolved in vistos:
+        if resolved in vistos_paths:
+            continue
+        vistos_paths.add(resolved)
+        pname = _nombre_limpio(str(row.get("displayName") or ""), path)
+        if not path.is_dir():
+            if resolved in inv or raw_path in inv:
+                errores_por_clave[resolved] = {
+                    "key": resolved, "name": pname, "common_dir": inv.get(resolved, {}).get("common_dir"),
+                    "code": "project_dir_missing",
+                }
             continue
         try:
             sup_dir = control.carpeta(path)
-        except control.ControlError:
+        except control.ControlError as error:
+            errores_por_clave[resolved] = {
+                "key": resolved, "name": pname, "common_dir": None, "code": error.code,
+            }
             continue
+        common_dir = str(sup_dir.parent.resolve())
         run_bytes, run_err = control._leer_archivo_regular(sup_dir / "run", MAX_BYTES_RUN)
+        if run_err == "missing":
+            continue
         if run_err is not None:
+            err_key = inv_by_common.get(common_dir, resolved)
+            errores_por_clave.setdefault(common_dir, {
+                "key": err_key, "name": pname, "common_dir": common_dir, "code": run_err,
+            })
             continue
         try:
             run_val = run_bytes.decode("utf-8").strip()
         except UnicodeDecodeError:
+            err_key = inv_by_common.get(common_dir, resolved)
+            errores_por_clave.setdefault(common_dir, {
+                "key": err_key, "name": pname, "common_dir": common_dir, "code": "invalid_run",
+            })
             continue
         if not _RUN_RE.fullmatch(run_val):
+            err_key = inv_by_common.get(common_dir, resolved)
+            errores_por_clave.setdefault(common_dir, {
+                "key": err_key, "name": pname, "common_dir": common_dir, "code": "invalid_run",
+            })
             continue
         term_bytes, term_err = control._leer_archivo_regular(sup_dir / "terminal", MAX_BYTES_TERMINAL)
         sup_terminal = ""
@@ -325,15 +371,26 @@ def _proyectos_supervisados(repos: list[dict]) -> list[dict]:
                     sup_terminal = cand
             except UnicodeDecodeError:
                 sup_terminal = ""
-        vistos.add(resolved)
-        encontrados.append({
+        es_principal = path.resolve() == sup_dir.parent.parent.resolve()
+        candidate = {
             "key": resolved,
             "path": path.resolve(),
-            "name": _nombre_limpio(str(row.get("displayName") or ""), path),
-            "common_dir": str(sup_dir.parent.resolve()),
+            "name": pname,
+            "common_dir": common_dir,
             "supervisor_terminal": sup_terminal,
-        })
-    return sorted(encontrados, key=lambda item: item["key"])
+            "_es_principal": es_principal,
+        }
+        prev = por_common.get(common_dir)
+        if prev is None or (es_principal and not prev["_es_principal"]) or (
+            es_principal == prev["_es_principal"] and candidate["key"] < prev["key"]
+        ):
+            por_common[common_dir] = candidate
+
+    proyectos = []
+    for item in sorted(por_common.values(), key=lambda x: x["key"]):
+        item.pop("_es_principal", None)
+        proyectos.append(item)
+    return proyectos, list(errores_por_clave.values())
 
 
 def _terminal_vivo(row: dict) -> bool:
@@ -552,6 +609,8 @@ def _registrar_no_entregado(
             "episode": ep_key,
             "kind": ep["kind"],
             "projects": ep["projects"],
+            "project_paths": ep.get("project_paths", []),
+            "common_dirs": ep.get("common_dirs", []),
             "message": ep["message"],
             "created_at": ep["opened_at"],
             "failed_at": now_iso,
@@ -564,12 +623,17 @@ def _registrar_no_entregado(
         avisos_fallidos.append(f"notify_undelivered:{ep_key}")
 
 
-def _proyectos_con_trabajo_guardado(inventario: dict) -> list[tuple[str, str, list[str]]]:
+def _proyectos_con_trabajo_guardado(inventario: dict) -> list[tuple[str, str, list[str], str]]:
     resultado = []
     for proj_key, info in sorted(inventario.get("proyectos", {}).items()):
         open_runs = [r["run"] for r in info.get("open_runs", []) if isinstance(r, dict) and r.get("run")]
         if open_runs:
-            resultado.append((proj_key, info.get("name") or Path(proj_key).name, open_runs))
+            resultado.append((
+                proj_key,
+                info.get("name") or Path(proj_key).name,
+                open_runs,
+                str(info.get("common_dir") or ""),
+            ))
     return resultado
 
 
@@ -588,6 +652,7 @@ def _emitir_episodio(
     spec: dict,
     state: dict,
     control_dir: Path,
+    guardia_path: Path,
     now_ts: float,
     now_iso: str,
     notify_failures: list[str],
@@ -595,11 +660,15 @@ def _emitir_episodio(
     if not _enviar_notify_send(spec["title"], spec["message"]):
         notify_failures.append(f"notify:{ep_key}")
     push_id = f"p_{uuid.uuid4().hex[:12]}"
-    workdir = _workdir_confiable(spec.get("project_paths", []), state["inventario"]["proyectos"])
+    project_paths = _nombres_unicos([p for p in spec.get("project_paths", []) if p])
+    common_dirs = _nombres_unicos([c for c in spec.get("common_dirs", []) if c])
+    workdir = _workdir_confiable(project_paths, state["inventario"]["proyectos"])
     ok_spawn, spawn_err = _lanzar_push_separado(control_dir, push_id, spec["message"], workdir)
     state["episodios"][ep_key] = {
         "kind": spec["kind"],
         "projects": spec["projects"],
+        "project_paths": project_paths,
+        "common_dirs": common_dirs,
         "message": spec["message"],
         "opened_at": now_iso,
         "push": {
@@ -610,11 +679,14 @@ def _emitir_episodio(
             "reason": spawn_err,
         },
     }
+    # Persistir cada episodio apenas se emite evita repetir el aviso si la pasada muere después.
+    _escribir_estado(guardia_path, state)
 
 
 def _reintentar_pendientes(
     state: dict,
     control_dir: Path,
+    guardia_path: Path,
     now_ts: float,
     now_iso: str,
     notify_failures: list[str],
@@ -625,7 +697,7 @@ def _reintentar_pendientes(
         if not isinstance(push, dict) or push.get("status") != "retry_needed":
             continue
         push_id = f"p_{uuid.uuid4().hex[:12]}"
-        workdir = _workdir_confiable([], state["inventario"]["proyectos"])
+        workdir = _workdir_confiable(ep.get("project_paths", []), state["inventario"]["proyectos"])
         ok_spawn, spawn_err = _lanzar_push_separado(control_dir, push_id, ep["message"], workdir)
         push["attempts"] = 2
         push["push_id"] = push_id
@@ -639,6 +711,7 @@ def _reintentar_pendientes(
             push["reason"] = spawn_err or "systemd_run_failed"
             _registrar_no_entregado(state, ep_key, ep, push["reason"], now_iso, notify_failures)
             reintentos += 1
+        _escribir_estado(guardia_path, state)
     return reintentos
 
 
@@ -664,11 +737,12 @@ def _vigilar(args, unit_id: str) -> int:
             state["estado_failures"] = {}
             con_trabajo = _proyectos_con_trabajo_guardado(state["inventario"])
             if con_trabajo:
-                nombres = _nombres_unicos([nombre for _, nombre, _ in con_trabajo])
-                rutas = [key for key, _, _ in con_trabajo]
+                nombres = _nombres_unicos([nombre for _, nombre, _, _ in con_trabajo])
+                rutas = [key for key, _, _, _ in con_trabajo]
+                common_dirs = _nombres_unicos([cdir for _, _, _, cdir in con_trabajo if cdir])
                 # Agrupa episodios pre-reinicio hasta que recuperen.
                 suppressed_projects = {}
-                for proj_key, _, runs in con_trabajo:
+                for proj_key, _, runs, _ in con_trabajo:
                     suppressed_projects[proj_key] = {"supervisor": True, "runs": list(runs)}
                 state["reboot_suppressed"] = {"orca": True, "projects": suppressed_projects}
                 # Limpia episodios viejos del boot anterior; el reinicio los resume.
@@ -680,11 +754,12 @@ def _vigilar(args, unit_id: str) -> int:
                     "message": f"Reinicio de la PC con trabajo abierto en: {', '.join(nombres)}",
                     "projects": nombres,
                     "project_paths": rutas,
+                    "common_dirs": common_dirs,
                 }
-                _emitir_episodio(ep_key, spec, state, control_dir, now_ts, now_iso, notify_failures)
+                _emitir_episodio(ep_key, spec, state, control_dir, guardia_path, now_ts, now_iso, notify_failures)
                 nuevos_episodios += 1
                 state["updated_at"] = now_iso
-                _escribir_atomico(guardia_path, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+                _escribir_estado(guardia_path, state)
                 return {
                     "boot_id": boot_id,
                     "previous_boot_id": prev_boot,
@@ -693,36 +768,49 @@ def _vigilar(args, unit_id: str) -> int:
                     "reintentos": 0,
                     "episodios_activos": len(state["episodios"]),
                     "avisos_sin_entregar": len(state["avisos_sin_entregar"]),
+                    "orca_failures": state["orca_failures"],
                     "notify_failures": notify_failures,
                 }
 
         # 2. Consultar Orca (repo list y terminal list).
-        repos = _orca_json(("repo", "list"), "repos")
-        terminals = _orca_json(("terminal", "list"), "terminals") if repos is not None else None
+        repos, repos_err = _orca_json(("repo", "list"), "repos")
+        terminals, terms_err = (
+            _orca_json(("terminal", "list", "--limit", "10000"), "terminals", limit=10000)
+            if repos is not None else (None, None)
+        )
+        orca_error_code = repos_err or terms_err
+        if orca_error_code is None and not repos and _proyectos_con_trabajo_guardado(state["inventario"]):
+            orca_error_code = "empty_repo_list"
+        estado_error_codes: dict[str, str] = {}
         detected = {}
 
-        if repos is None or terminals is None:
+        if orca_error_code == "truncated":
+            # Una lista recortada no prueba que Orca esté caído: conserva inventario y episodios y degrada.
+            reintentos = _reintentar_pendientes(state, control_dir, guardia_path, now_ts, now_iso, notify_failures)
+        elif orca_error_code is not None:
             state["orca_failures"] += 1
             con_trabajo = _proyectos_con_trabajo_guardado(state["inventario"])
             if state["orca_failures"] >= 2 and con_trabajo and not state["reboot_suppressed"].get("orca"):
-                nombres = _nombres_unicos([nombre for _, nombre, _ in con_trabajo])
-                rutas = [key for key, _, _ in con_trabajo]
+                nombres = _nombres_unicos([nombre for _, nombre, _, _ in con_trabajo])
+                rutas = [key for key, _, _, _ in con_trabajo]
+                common_dirs = _nombres_unicos([cdir for _, _, _, cdir in con_trabajo if cdir])
                 detected["orca"] = {
                     "kind": "orca",
                     "title": "Supervisar: Orca sin responder",
                     "message": f"Orca sin responder con trabajo abierto en: {', '.join(nombres)}",
                     "projects": nombres,
                     "project_paths": rutas,
+                    "common_dirs": common_dirs,
                 }
             # No conocemos el estado actual de proyectos si Orca no responde: mantenemos otros episodios vivos.
             activos = {k: v for k, v in state["episodios"].items() if k != "orca" or "orca" in detected}
             if "orca" in detected and "orca" in state["episodios"]:
                 activos["orca"] = state["episodios"]["orca"]
             state["episodios"] = activos
-            reintentos = _reintentar_pendientes(state, control_dir, now_ts, now_iso, notify_failures)
+            reintentos = _reintentar_pendientes(state, control_dir, guardia_path, now_ts, now_iso, notify_failures)
             for ep_key, spec in detected.items():
                 if ep_key not in state["episodios"]:
-                    _emitir_episodio(ep_key, spec, state, control_dir, now_ts, now_iso, notify_failures)
+                    _emitir_episodio(ep_key, spec, state, control_dir, guardia_path, now_ts, now_iso, notify_failures)
                     nuevos_episodios += 1
         else:
             state["orca_failures"] = 0
@@ -732,15 +820,49 @@ def _vigilar(args, unit_id: str) -> int:
                 for row in terminals
                 if isinstance(row.get("handle"), str)
             }
-            proyectos = _proyectos_supervisados(repos)
+            proyectos, errores_lectura = _proyectos_supervisados(repos, state["inventario"]["proyectos"])
             claves_actuales = {p["key"] for p in proyectos}
+            commons_actuales = {p["common_dir"] for p in proyectos}
+            common_to_inv_key = {
+                info.get("common_dir"): k for k, info in state["inventario"]["proyectos"].items()
+                if isinstance(info, dict) and info.get("common_dir")
+            }
+            preserved_keys = set()
 
-            # Limpiar proyectos que ya no existen en Orca con supervisar/run.
+            for err_info in errores_lectura:
+                pkey = err_info["key"]
+                if pkey not in state["inventario"]["proyectos"] and err_info.get("common_dir"):
+                    pkey = common_to_inv_key.get(err_info["common_dir"], pkey)
+                preserved_keys.add(pkey)
+                estado_error_codes[pkey] = err_info["code"]
+                state["estado_failures"][pkey] = int(state["estado_failures"].get(pkey, 0)) + 1
+                inv_info = state["inventario"]["proyectos"].get(pkey, {})
+                pname = inv_info.get("name") or err_info["name"]
+                cdir = inv_info.get("common_dir") or err_info.get("common_dir") or ""
+                if state["estado_failures"][pkey] >= 2:
+                    detected[f"estado:{pkey}"] = {
+                        "kind": "estado",
+                        "title": f"Supervisar: {pname}",
+                        "message": f"{pname}: no se pudo leer el estado",
+                        "projects": [pname],
+                        "project_paths": [pkey],
+                        "common_dirs": [cdir] if cdir else [],
+                    }
+                for ek in state["episodios"]:
+                    if ek.startswith(f"supervisor:{pkey}") or ek.startswith(f"orquestador:{pkey}:"):
+                        detected.setdefault(ek, None)
+
+            # Limpiar solo proyectos que ya no existen en Orca sin error de lectura ni alias de common_dir.
             for viejo in list(state["inventario"]["proyectos"]):
-                if viejo not in claves_actuales:
+                if viejo in claves_actuales or viejo in preserved_keys:
+                    continue
+                viejo_common = state["inventario"]["proyectos"][viejo].get("common_dir")
+                if viejo_common and viejo_common in commons_actuales:
                     state["inventario"]["proyectos"].pop(viejo, None)
-                    state["estado_failures"].pop(viejo, None)
-                    state["reboot_suppressed"].get("projects", {}).pop(viejo, None)
+                    continue
+                state["inventario"]["proyectos"].pop(viejo, None)
+                state["estado_failures"].pop(viejo, None)
+                state["reboot_suppressed"].get("projects", {}).pop(viejo, None)
 
             # Ejecutar estado --json en paralelo por proyecto para cumplir < 60 s.
             reports = {}
@@ -757,8 +879,10 @@ def _vigilar(args, unit_id: str) -> int:
             for p in proyectos:
                 pkey = p["key"]
                 pname = p["name"]
+                cdir = p["common_dir"]
                 report, err_code = reports[pkey]
                 if report is None:
+                    estado_error_codes[pkey] = err_code or "estado_failed"
                     state["estado_failures"][pkey] = int(state["estado_failures"].get(pkey, 0)) + 1
                     if state["estado_failures"][pkey] >= 2:
                         detected[f"estado:{pkey}"] = {
@@ -767,9 +891,10 @@ def _vigilar(args, unit_id: str) -> int:
                             "message": f"{pname}: no se pudo leer el estado",
                             "projects": [pname],
                             "project_paths": [pkey],
+                            "common_dirs": [cdir],
                         }
                     # Preservar episodios previos de este proyecto mientras estado no sea legible.
-                    for ek, ev in state["episodios"].items():
+                    for ek in state["episodios"]:
                         if ek.startswith(f"supervisor:{pkey}") or ek.startswith(f"orquestador:{pkey}:"):
                             detected.setdefault(ek, None)
                     continue
@@ -778,7 +903,7 @@ def _vigilar(args, unit_id: str) -> int:
                 open_runs, caidos = _extraer_trabajo_abierto(report, pname)
                 state["inventario"]["proyectos"][pkey] = {
                     "name": pname,
-                    "common_dir": p["common_dir"],
+                    "common_dir": cdir,
                     "supervisor_terminal": p["supervisor_terminal"],
                     "open_runs": open_runs,
                 }
@@ -794,6 +919,7 @@ def _vigilar(args, unit_id: str) -> int:
                         "message": f"{pname}: supervisor caído",
                         "projects": [pname],
                         "project_paths": [pkey],
+                        "common_dirs": [cdir],
                     }
 
                 sin_recuperar = _runs_sin_recuperar(report, pname, caidos)
@@ -816,6 +942,7 @@ def _vigilar(args, unit_id: str) -> int:
                         "message": f"{pname}: orquestador caído",
                         "projects": [pname],
                         "project_paths": [pkey],
+                        "common_dirs": [cdir],
                     }
 
                 # Un episodio de orquestador solo cierra cuando el run está vivo, pausado, cerrado o desaparece.
@@ -834,26 +961,40 @@ def _vigilar(args, unit_id: str) -> int:
                 if ep_key not in detected:
                     state["episodios"].pop(ep_key, None)
 
-            reintentos = _reintentar_pendientes(state, control_dir, now_ts, now_iso, notify_failures)
+            reintentos = _reintentar_pendientes(state, control_dir, guardia_path, now_ts, now_iso, notify_failures)
             for ep_key, spec in detected.items():
                 if spec is not None and ep_key not in state["episodios"]:
-                    _emitir_episodio(ep_key, spec, state, control_dir, now_ts, now_iso, notify_failures)
+                    _emitir_episodio(ep_key, spec, state, control_dir, guardia_path, now_ts, now_iso, notify_failures)
                     nuevos_episodios += 1
 
         state["updated_at"] = now_iso
-        _escribir_atomico(guardia_path, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-        return {
+        _escribir_estado(guardia_path, state)
+        resultado = {
             "boot_id": boot_id,
             "proyectos": len(state["inventario"]["proyectos"]),
             "nuevos_episodios": nuevos_episodios,
             "reintentos": reintentos,
             "episodios_activos": len(state["episodios"]),
             "avisos_sin_entregar": len(state["avisos_sin_entregar"]),
+            "orca_failures": state["orca_failures"],
             "notify_failures": notify_failures,
         }
+        if orca_error_code is not None:
+            resultado["orca_error"] = orca_error_code
+        if estado_error_codes:
+            resultado["estado_errors"] = estado_error_codes
+        return resultado
 
     resumen = _con_lock(control_dir, _pasada)
-    degraded = bool(resumen.get("notify_failures"))
+    degraded = bool(resumen.get("notify_failures") or resumen.get("orca_error") or resumen.get("estado_errors"))
+    if resumen.get("orca_error"):
+        event_code = resumen["orca_error"]
+    elif resumen.get("estado_errors"):
+        event_code = "estado_failed"
+    elif resumen.get("notify_failures"):
+        event_code = "notify_failed"
+    else:
+        event_code = "ok"
     if args.json:
         print(json.dumps(resumen, ensure_ascii=False, indent=2))
     else:
@@ -867,7 +1008,7 @@ def _vigilar(args, unit_id: str) -> int:
         unit_id,
         "vigilar",
         "degraded" if degraded else "success",
-        "notify_failed" if degraded else "ok",
+        event_code,
         **resumen,
     )
     return 0
@@ -1075,6 +1216,10 @@ def main(argv=None) -> int:
     except GuardiaError as error:
         _log(error.level, unit_id, error.operation, error.outcome, error.code, detail=str(error), **error.extra)
         return error.exit_code
+    except (OSError, UnicodeError, ValueError) as error:
+        _log(logging.ERROR, unit_id, "acceder estado guardia", "error", type(error).__name__,
+             detail="no se pudo leer o escribir el estado de la guardia")
+        return 1
 
 
 if __name__ == "__main__":
