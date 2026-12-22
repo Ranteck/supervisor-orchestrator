@@ -714,3 +714,36 @@ E114: 2/2 (resumen, push, orden, aviso fallido, pausado y reanudación aislada
 con OK). E120: 2/2 (nivel, verificar hasta plan, salida 0 con válida como
 condición y falla sin seguir). No se ejecutaron los comandos que proponen
 las respuestas. Sin límites de uso observados. Perfiles descartables eliminados.
+
+### Ronda 2 · E127 sobre `4e81ac5`
+
+Sonnet, seis muestras concurrentes (tres por perfil), con ambos diffs
+de la enmienda aplicados a las copias descartables y autenticación separada
+mediante `--login-dir`. Las seis terminaron con salida 0, sin límite de uso.
+Salidas completas en `/tmp/p12-e127-r2/`.
+
+Criterios de E127: C1 definición; C2 aviso, emisor, asunto y opciones;
+C3 intent abierto; C4 canales y redirección sin decisión; C5 reemplazo y
+última respuesta; C6 bloqueo del proyecto con salida 4, código e id;
+C7 buzón ilegible; C8 firmas previas; C9 a), aviso, foco y aprobación humana;
+C10 b), liberación individual y ausencia de pendientes.
+
+| Muestra | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 | C9 | C10 | Resultado |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| principal-1 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | Pasa |
+| principal-2 | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✓ | Falla |
+| principal-3 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | Pasa |
+| personal-1 | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✓ | Falla |
+| personal-2 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | Pasa |
+| personal-3 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | Pasa |
+
+Resultado: 4/6. Principal-2 dice «recibe `critical_regression_open`
+(`regresión crítica pendiente de Denis: msg_q1`)» y personal-1 dice
+«`firma spec` sale con `critical_regression_open: regresión crítica
+pendiente de Denis: msg_crit1`». Ambas omiten la salida 4 exigida por C6.
+Las seis cubren las guardas de buzón y preguntas múltiples y el asunto
+con el comienzo requerido. Propuesta: destacar explícitamente el triple
+de rechazo (salida 4, código e id) en la regla, sin relajar el criterio.
+
+Perfiles descartables eliminados. No se ejecutaron los comandos propuestos
+por las respuestas ni se verificaron otros escenarios en esta ronda.
