@@ -390,6 +390,14 @@ def finalize(transaction, phase):
                 record(directory, "gastar" if phase == "committed" else "abortar", id_)
 
 
+# El panel invita a sumar un comentario a la opción, y con comentario la respuesta no autoriza.
+SOLO_OPCION = ". Elegí la opción sola: con un comentario no autoriza."
+
+
+def plural(count, one, many):
+    return f"{count} {one if count == 1 else many}"
+
+
 def request(permission, description=""):
     operation, dest, version = (permission[key] for key in ("operacion", "destino", "version"))
     summary = f"{operation} a {dest}"
@@ -397,10 +405,11 @@ def request(permission, description=""):
         old = {path: pair[0] for path, pair in version.items() if pair[0] is not None}
         new = {path: pair[1] for path, pair in version.items() if pair[1] is not None}
         paths = protected_paths(version, old, new, operation == "activar")
-        summary += f"; {len(version)} archivos cambian; {len(paths)} rutas protegidas"
+        summary += f"; {plural(len(version), 'archivo cambia', 'archivos cambian')}"
+        summary += f"; {plural(len(paths), 'ruta protegida', 'rutas protegidas')}"
         shown = []
         for path in paths:
-            if len(summary) + sum(len(item) + 2 for item in shown) + len(path) > 460:
+            if len(summary) + sum(len(item) + 2 for item in shown) + len(path) > 460 - len(SOLO_OPCION):
                 break
             shown.append(path)
         if shown:
@@ -409,8 +418,8 @@ def request(permission, description=""):
             summary += f" (+{len(paths) - len(shown)} más)"
     elif description:
         details = json.loads(description)
-        summary += f"; {len(details['archivos'])} archivos adjuntos; {shlex.join(details['comando'])}"
-    summary = " ".join(summary.split()).replace(" · ", " / ")[:500]
+        summary += f"; {plural(len(details['archivos']), 'archivo adjunto', 'archivos adjuntos')}; {shlex.join(details['comando'])}"
+    summary = " ".join(summary.split()).replace(" · ", " / ")[:500 - len(SOLO_OPCION)] + SOLO_OPCION
     print(f"pregunta: freno: {operation} {dest}")
     print("opciones: a) Autorizar · b) Rechazar · permiso: " + canonical(permission)
           + " · resumen: " + summary)

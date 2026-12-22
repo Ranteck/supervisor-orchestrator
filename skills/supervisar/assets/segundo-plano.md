@@ -50,8 +50,10 @@ y su respuesta registrada) contra el historial en
    con el texto de esa opción. Con un comentario o una condición, o si después llega otra respuesta distinta, no
    autoriza. El supervisor manda la etiqueta sola si Denis la eligió sin condiciones; si agregó algo, manda su texto
    tal cual y el orquestador lo atiende y repregunta con `reemplaza a <msg_id>`.
+   El panel ofrece sumar un comentario: cerrá el cuerpo de esas preguntas con ` · resumen: <qué se aprueba y qué
+   pasa si no, en llano>. Elegí la opción sola: con un comentario no autoriza.` `freno pedir` ya lo agrega.
 3. Tras la tanda (o sin tanda si no hay dudas), incorporá las respuestas al intent y commitealo como borrador. Pedí a Denis el OK
-   aparte, con `opciones: a) Aceptar · b) Rechazar · contexto: intent/<slug>/intent.md · versión: <huella12 vigente>`.
+   aparte, con `opciones: a) Aceptar · b) Rechazar · contexto: intent/<slug>/intent.md · versión: <huella12 vigente> · resumen: …`.
    Si cambia el texto, recalculá la huella y pedí nuevamente aprobación, sin otra tanda.
    `python3 <scripts>/firma intent <slug> --pregunta <msg_id>` verifica y pide la firma a
    `freno servir` por el socket (cuando corrés dentro de `aislado`), actualiza la cabecera solo
@@ -88,7 +90,7 @@ Si una feature delegada ya mergeada causa pérdida de datos, dinero, un fallo de
 `main` inutilizable, el worker que lo detecta avisa a su orquestador. El orquestador con alta
 vigente o el supervisor manda al supervisor la pregunta con asunto
 `pregunta: regresión crítica: <slug> · <qué se rompió>` y cuerpo
-`opciones: a) volver a foco (recomendada) · b) reanudar las firmas`.
+`opciones: a) volver a foco (recomendada) · b) reanudar las firmas · resumen: …` (el de la aprobación del intent).
 Quien la manda mantiene abierto su intent hasta la respuesta de Denis.
 
 Solo cuenta la respuesta de Denis por el panel, el bot o el supervisor. Si contesta en la pestaña
@@ -214,7 +216,7 @@ En el registro de la prueba final, cada punto va como `<sección> · "<cita>" �
 bloqueante sin cita, o una línea con `no cumple` o `no verificable` en otro formato, frena el cierre. Si un
 punto no cumple, o no verificable afecta restricción, freno o
 flujo final, elevá a Denis la pregunta con `punto: <sección> · "<cita>"`,
-`opciones: a) Aceptar · b) Rechazar · versión: <sha probado>`; no integres hasta que cierre frena
+`opciones: a) Aceptar · b) Rechazar · versión: <sha probado> · resumen: …` (qué no cumple; el panel no muestra `punto`); no integres hasta que cierre frena
 salga 0. Lo demás no verificable se muestra al principio del resumen.
 
 Traé la principal a tu rama (git merge de la ref local desde el worktree de feature `<slug>/orq`), resolvé
