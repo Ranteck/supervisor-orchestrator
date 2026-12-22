@@ -972,3 +972,12 @@ class AisladoTests(unittest.TestCase):
         appimage.symlink_to(outside_target)
         sym_res = launch(case, f'test ! -e {appimage / "secret"}')
         self.assertEqual(sym_res.returncode, 0, sym_res.stderr)
+
+        # Si ~/.cache/orca es un symlink, tampoco se monta appimage adentro.
+        shutil.rmtree(orca_dir)
+        outside_orca = case.root / 'orca-symlink-target'
+        (outside_orca / 'appimage').mkdir(parents=True)
+        (outside_orca / 'appimage/secret').write_text('nope', encoding='utf-8')
+        orca_dir.symlink_to(outside_orca)
+        orca_sym_res = launch(case, f'test ! -e {orca_dir / "appimage/secret"}')
+        self.assertEqual(orca_sym_res.returncode, 0, orca_sym_res.stderr)
