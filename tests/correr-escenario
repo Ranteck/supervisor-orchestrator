@@ -67,6 +67,7 @@ def main():
     parser.add_argument("--hc-dir", type=Path, required=True)
     parser.add_argument("--model")
     parser.add_argument("--profile-dir", type=Path, help="Perfil descartable con CLAUDE.md y AI-NATIVE-SDLC.md")
+    parser.add_argument("--login-dir", type=Path, help="Perfil de inicio de sesión separado del texto descartable")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"E[0-9]+|control", args.scenario):
@@ -122,8 +123,13 @@ def main():
         env.update(
             LANG="es_AR.UTF-8",
             DISABLE_AUTOUPDATER="1",
-            CLAUDE_CONFIG_DIR=str(args.profile_dir.resolve() if args.profile_dir else Path(env["HOME"]) / ".claude-personal"),
         )
+        if args.login_dir:
+            login = args.login_dir.expanduser().resolve()
+            if login != (Path.home() / ".claude").resolve():
+                env["CLAUDE_CONFIG_DIR"] = str(login)
+        else:
+            env["CLAUDE_CONFIG_DIR"] = str(args.profile_dir.resolve() if args.profile_dir else Path(env["HOME"]) / ".claude-personal")
         with tempfile.TemporaryDirectory(dir="/tmp") as cwd:
             result = subprocess.run(
                 command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,

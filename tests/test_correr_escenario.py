@@ -88,6 +88,30 @@ class CorrerEscenarioTest(unittest.TestCase):
             self.assertIn("nivel` devuelve foco", focus.stdout)
             self.assertNotIn("nivel` devuelve foco", result.stdout)
 
+    def test_login_dir_controls_claude_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory)
+            (profile / "CLAUDE.md").write_text("Regla de prueba")
+            (profile / "AI-NATIVE-SDLC.md").write_text("Puerta de prueba")
+            fake = profile / "claude"
+            fake.write_text('#!/bin/sh\nprintf "%s\\n" "${CLAUDE_CONFIG_DIR-unset}"\n')
+            fake.chmod(0o755)
+            for args, expected in (
+                ([], directory),
+                (["--login-dir", str(Path.home() / ".claude")], "unset"),
+                (["--login-dir", str(Path.home() / ".claude-personal")],
+                 str((Path.home() / ".claude-personal").resolve())),
+            ):
+                with self.subTest(args=args):
+                    result = subprocess.run(
+                        [str(RUNNER), "E127", "--hc-dir", HC_DIR,
+                         "--profile-dir", directory, *args],
+                        capture_output=True, text=True, timeout=3,
+                        env={**os.environ, "PATH": directory + os.pathsep + os.environ["PATH"]},
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), expected)
+
     def test_new_scenarios_require_disposable_profile(self):
         with tempfile.TemporaryDirectory() as directory:
             fake = Path(directory) / "claude"
