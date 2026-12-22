@@ -14,6 +14,39 @@ if command == os.environ.get("FIXTURE_FAIL"):
     print(json.dumps({"ok": False, "error": {"code": "fixture_error"}}))
     sys.exit(1)
 
+# Opt-in rendezvous for the parallel task-list tests.
+if command == "orchestration task-list" and os.environ.get("FIXTURE_TASK_GATE"):
+    import fcntl
+    import time
+
+    gate = Path(os.environ["FIXTURE_TASK_GATE"])
+    run_id = args[3]
+    with (gate / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        (gate / f"active-{run_id}").touch()
+        (gate / f"started-{run_id}").touch()
+        active = len(list(gate.glob("active-*")))
+        if active > 8:
+            (gate / "over-cap").touch()
+        fcntl.flock(lock, fcntl.LOCK_UN)
+    deadline = time.monotonic() + 4
+    while (
+        len(list(gate.glob("started-*"))) < 8
+        or (os.environ.get("FIXTURE_TASK_HOLD") and not (gate / "release").exists())
+        or (run_id == "run_00" and not (gate / "finished-run_01").exists())
+    ):
+        if time.monotonic() >= deadline:
+            print(json.dumps({"ok": False, "error": {"code": "rendezvous_timeout"}}))
+            sys.exit(1)
+        time.sleep(0.01)
+    with (gate / "completion-order").open("a") as log:
+        print(run_id, file=log)
+    (gate / f"active-{run_id}").unlink()
+    (gate / f"finished-{run_id}").touch()
+    if os.environ.get("FIXTURE_TASK_ERRORS") and run_id in {"run_00", "run_01"}:
+        print(json.dumps({"ok": False, "error": {"code": f"failed_{run_id}"}}))
+        sys.exit(1)
+
 base = Path(__file__).resolve().parent
 name = "-".join(args[:2])
 if name in {"orchestration-task-list", "terminal-read"}:

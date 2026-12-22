@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -87,8 +88,8 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
         closed = report["closed_questions"]
-        self.assertEqual(closed["msg_reply"], {"reason": "answered", "answers": ["Sí"]})
-        self.assertEqual(closed["msg_decided"], {"reason": "answered", "answers": ["Sí"]})
+        self.assertEqual(closed["msg_reply"], {"reason": "answered", "answers": ["Sí"], "origin": "other"})
+        self.assertEqual(closed["msg_decided"], {"reason": "answered", "answers": ["Sí"], "origin": "tab"})
         self.assertEqual(closed["msg_oldest"], {"reason": "resolved", "answers": []})
         self.assertEqual(closed["msg_closed_q"], {"reason": "closed", "answers": []})
         self.assertNotIn("msg_open", closed)
@@ -241,6 +242,70 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual({tuple(call[:2]) for call in calls}, allowed)
         screens = [call[3] for call in calls if call[:2] == ["terminal", "read"]]
         self.assertEqual(screens, ["term_closed", "term_new"] * 2)
+
+    def parallel_task_fixtures(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        for n in range(10):
+            run_id = f"run_{n:02}"
+            payload["result"]["messages"].append(dict(
+                id=f"msg_parallel_{n}", created_at="2026-01-02T12:15:00Z",
+                subject=f"alta: intent/parallel-{n}/intent.md",
+                body=f"proyecto: $REPO/export · rama: feat/parallel-{n} · run: {run_id}",
+                from_handle=f"term_parallel_{n}",
+            ))
+            shutil.copyfile(fixtures / "orchestration-task-list-run_export.json",
+                            fixtures / f"orchestration-task-list-{run_id}.json")
+        inbox.write_text(json.dumps(payload))
+        gate = self.repo / "task-gate"
+        gate.mkdir()
+        return gate
+
+    def test_parallel_task_lists_preserve_snapshot_and_cap(self):
+        gate = self.parallel_task_fixtures()
+        expected_json = self.estado("--json")
+        expected_markdown = self.estado()
+        self.assertEqual(expected_json.returncode, 0, expected_json.stderr)
+        self.assertEqual(expected_markdown.returncode, 0, expected_markdown.stderr)
+
+        self.env.update(FIXTURE_TASK_GATE=str(gate), FIXTURE_TASK_HOLD="1")
+        for args, expected in [(("--json",), expected_json), ((), expected_markdown)]:
+            with self.subTest(args=args):
+                self.log.unlink()
+                with subprocess.Popen([sys.executable, ESTADO, *args], cwd=self.repo,
+                                      env=self.env, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) as process:
+                    deadline = time.monotonic() + 3
+                    while len(list(gate.glob("started-*"))) < 8 and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    # Hold the first eight until an extra worker would have a chance to enter.
+                    deadline = time.monotonic() + 0.5
+                    while not (gate / "over-cap").exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    (gate / "release").touch()
+                    stdout, stderr = process.communicate(timeout=10)
+                self.assertEqual(process.returncode, 0, stderr)
+                self.assertEqual(stdout, expected.stdout)
+                calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+                self.assertCountEqual(
+                    [call[3] for call in calls if call[:2] == ["orchestration", "task-list"]],
+                    [f"run_{n:02}" for n in range(10)] + ["run_closed", "run_export", "run_legacy"],
+                )
+                self.assertFalse((gate / "over-cap").exists())
+                completion_order = (gate / "completion-order").read_text().splitlines()
+                self.assertLess(completion_order.index("run_01"), completion_order.index("run_00"))
+                for marker in gate.iterdir():
+                    marker.unlink()
+
+    def test_parallel_task_lists_report_first_error_in_run_order(self):
+        gate = self.parallel_task_fixtures()
+        self.env.update(FIXTURE_TASK_GATE=str(gate), FIXTURE_TASK_ERRORS="1")
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 1, output.stderr)
+        self.assertEqual(output.stdout, "")
+        self.assertEqual(json.loads(output.stderr)["code"], "failed_run_00")
+        self.assertFalse(list(gate.glob("active-*")))
 
     def test_retomar_con_pasos_va_en_medium(self):
         output = self.estado("--json")
@@ -659,6 +724,25 @@ class EstadoTest(unittest.TestCase):
         self.assertNotIn("no sé", output.stderr)
         return json.loads(output.stdout)
 
+    def test_respuesta_unica_del_supervisor_conserva_origen(self):
+        for body in ("a", "definitiva: a"):
+            with self.subTest(body=body):
+                self.setUp()
+                fixtures = self.local_fixtures()
+                self.set_body(fixtures, "msg_oldest", "opciones: a) sí · b) no")
+                inbox = fixtures / "orchestration-inbox-run_sup.json"
+                payload = json.loads(inbox.read_text())
+                payload["result"]["messages"].append(dict(
+                    id="msg_supervisor_answer", created_at="2026-01-02T12:20:00Z",
+                    subject="Re: ¿Qué formato?", body=body, from_handle="term_sup", thread_id="msg_oldest",
+                ))
+                inbox.write_text(json.dumps(payload))
+                (self.repo / ".git/supervisar/terminal").write_text("term_sup\n")
+                output = self.estado("--json")
+                self.assertEqual(output.returncode, 0, output.stderr)
+                self.assertEqual(json.loads(output.stdout)["closed_questions"]["msg_oldest"],
+                                 {"reason": "answered", "answers": ["a"], "origin": "supervisor"})
+
     def test_respuesta_ambigua_no_cierra(self):
         report = self.answers_to_oldest("opciones: a) sí · b) no", ("Re: ¿Qué formato?", "no sé"))
         self.assertIn("msg_oldest", {row["msg_id"] for row in report["questions"]})
@@ -672,7 +756,7 @@ class EstadoTest(unittest.TestCase):
                     "opciones: a) sí · b) no", ("Re: ¿Qué formato?", body), ("Re: ¿Qué formato?", "a"),
                 )
                 self.assertEqual(report["closed_questions"].get("msg_oldest"),
-                                 {"reason": "answered", "answers": [body]})
+                                 {"reason": "answered", "answers": [body], "origin": "other"})
 
     def test_rotulo_sin_separador_no_vale(self):
         for body in ("a + c", "a en el panel", "ab", "la a"):
@@ -688,7 +772,7 @@ class EstadoTest(unittest.TestCase):
             ("Re: ¿Qué formato?", "b"),
         )
         self.assertEqual(report["closed_questions"].get("msg_oldest"),
-                         {"reason": "answered", "answers": ["A: exportar"]})
+                         {"reason": "answered", "answers": ["A: exportar"], "origin": "other"})
 
     def test_misma_opcion_distinto_texto_no_es_conflicto(self):
         report = self.answers_to_oldest(
@@ -696,7 +780,7 @@ class EstadoTest(unittest.TestCase):
             ("Re: ¿Qué formato?", "a"), ("decisión: msg_oldest", "A) sí, dale"),
         )
         self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["conflicts"]})
-        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a"]})
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a"], "origin": "other"})
 
     def test_opciones_distintas_conflicto(self):
         report = self.answers_to_oldest(
@@ -757,12 +841,12 @@ class EstadoTest(unittest.TestCase):
     def test_sin_opciones_cualquier_texto_vale(self):
         report = self.answers_to_oldest("", ("Re: ¿Qué formato?", "Dale, exportá los dos"))
         self.assertEqual(report["closed_questions"]["msg_oldest"],
-                         {"reason": "answered", "answers": ["Dale, exportá los dos"]})
+                         {"reason": "answered", "answers": ["Dale, exportá los dos"], "origin": "other"})
 
     def test_decision_texto_libre_cierra(self):
         report = self.answers_to_oldest("opciones: a) sí · b) no", ("decisión: msg_oldest", "dale, la a"))
         self.assertEqual(report["closed_questions"]["msg_oldest"],
-                         {"reason": "answered", "answers": ["dale, la a"]})
+                         {"reason": "answered", "answers": ["dale, la a"], "origin": "tab"})
 
     def test_texto_exacto_y_rotulo_numerico_equivalen(self):
         report = self.answers_to_oldest(
@@ -770,7 +854,7 @@ class EstadoTest(unittest.TestCase):
             ("Re: ¿Qué formato?", "1)"), ("Re: ¿Qué formato?", "1"),
         )
         self.assertEqual(report["closed_questions"]["msg_oldest"],
-                         {"reason": "answered", "answers": ["Exportar"]})
+                         {"reason": "answered", "answers": ["Exportar"], "origin": "other"})
 
     def test_titulos_supervisar_ignorados(self):
         fixtures = self.local_fixtures()
@@ -901,7 +985,7 @@ class EstadoTest(unittest.TestCase):
             "opciones: a, b", ("Re: ¿Qué formato?", "a"), ("Re: ¿Qué formato?", "A) sí"),
         )
         self.assertEqual(report["closed_questions"].get("msg_oldest"),
-                         {"reason": "answered", "answers": ["a"]})
+                         {"reason": "answered", "answers": ["a"], "origin": "other"})
 
     def test_recommended_option_is_marked_and_stripped(self):
         fixtures = self.local_fixtures()
@@ -948,7 +1032,7 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
         self.assertEqual([q["msg_id"] for q in report["questions"]], ["msg_open"])
-        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a) CSV"]})
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a) CSV"], "origin": "tab"})
 
         payload["result"]["messages"].append(dict(decision, id="msg_tab_decision", body="a) CSV",
                                                   from_handle="term_new"))
@@ -957,7 +1041,7 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
         self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
-        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a) CSV"]})
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a) CSV"], "origin": "tab"})
 
     def test_conflicto_con_marca_de_panel_cierra_resolved_sin_respuestas(self):
         report = self.answers_to_oldest(
@@ -981,7 +1065,7 @@ class EstadoTest(unittest.TestCase):
             )
             self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
             self.assertEqual(report["closed_questions"]["msg_oldest"],
-                             {"reason": "answered", "answers": ["b) no"]})
+                             {"reason": "answered", "answers": ["b) no"], "origin": "other"})
 
             self.setUp()
             free_text = self.answers_to_oldest(
@@ -989,7 +1073,7 @@ class EstadoTest(unittest.TestCase):
                 ("Re: ¿Qué formato?", "definitiva: pará"),
             )
             self.assertEqual(free_text["closed_questions"]["msg_oldest"],
-                             {"reason": "answered", "answers": ["pará"]})
+                             {"reason": "answered", "answers": ["pará"], "origin": "other"})
 
         with self.subTest("dos_definitivas_con_entrada_invertida_vale_la_ultima_por_fecha"):
             self.setUp()
@@ -1013,7 +1097,7 @@ class EstadoTest(unittest.TestCase):
             self.assertEqual(output.returncode, 0, output.stderr)
             report = json.loads(output.stdout)
             self.assertEqual(report["closed_questions"]["msg_oldest"],
-                             {"reason": "answered", "answers": ["b) no"]})
+                             {"reason": "answered", "answers": ["b) no"], "origin": "other"})
 
         for options in ("opciones: a) sí · b) no", ""):
             with self.subTest(empty_only=options):
@@ -1040,7 +1124,7 @@ class EstadoTest(unittest.TestCase):
             )
             self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
             self.assertEqual(report["closed_questions"]["msg_oldest"],
-                             {"reason": "answered", "answers": ["a — aprobado"]})
+                             {"reason": "answered", "answers": ["a — aprobado"], "origin": "other"})
 
         with self.subTest("otro_rotulo"):
             self.setUp()
@@ -1089,7 +1173,8 @@ class EstadoTest(unittest.TestCase):
                 report = json.loads(output.stdout)
                 self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
                 self.assertIn("msg_repregunta", {row["msg_id"] for row in report["questions"]})
-                self.assertEqual(report["closed_questions"]["msg_oldest"]["reason"], "answered")
+                self.assertEqual(report["closed_questions"]["msg_oldest"],
+                                 {"reason": "answered", "answers": ["a) CSV", "b) JSON"]})
 
     def test_anulada_cierra_incluso_con_una_o_dos_respuestas_posteriores(self):
         with self.subTest("anulada_sola"):
@@ -1108,7 +1193,7 @@ class EstadoTest(unittest.TestCase):
                 ("Re: ¿Qué formato?", "a"),
             )
             self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
-            self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a"]})
+            self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a"], "origin": "other"})
 
         with self.subTest("anulada_y_dos_respuestas"):
             self.setUp()
@@ -1763,3 +1848,183 @@ class EstadoTest(unittest.TestCase):
         self.assertIn("piloto-aviso", res.stdout.casefold())
         self.assertIn("Piloto:", res.stdout)
         self.assertFalse((sup_dir / "piloto-aviso").exists())
+
+    def assert_pregunta_matches_full(self, msg_id, *, task_runs, expect_worktrees=True, expect_terminals=True):
+        full_output = self.estado("--json")
+        self.assertEqual(full_output.returncode, 0, full_output.stderr)
+        full = json.loads(full_output.stdout)
+        self.log.unlink(missing_ok=True)
+        single_output = self.estado("--json", "--pregunta", msg_id)
+        self.assertEqual(single_output.returncode, 0, single_output.stderr)
+        single = json.loads(single_output.stdout)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines() if line.strip()]
+
+        def without_number(rows):
+            return [{k: v for k, v in row.items() if k != "number"} for row in rows]
+
+        expected_open = [row for row in full["questions"] if row["msg_id"] == msg_id]
+        self.assertEqual(without_number(single["questions"]), without_number(expected_open))
+        if single["questions"]:
+            self.assertEqual(single["questions"][0]["number"], 1)
+        self.assertEqual(single["conflicts"], [row for row in full["conflicts"] if row["msg_id"] == msg_id])
+        expected_closed = {msg_id: full["closed_questions"][msg_id]} if msg_id in full["closed_questions"] else {}
+        self.assertEqual(single["closed_questions"], expected_closed)
+
+        expected_caidos = [
+            {**row, "questions": [q for q in row["questions"] if q["msg_id"] == msg_id]}
+            for row in full["caidos"]
+            if row["run"] in task_runs
+        ]
+        self.assertEqual(single["caidos"], expected_caidos)
+        for empty_key in ("orchestrators", "sessions", "duplicates_and_blocks",
+                          "notices", "close_candidates", "unarchived_features"):
+            self.assertEqual(single[empty_key], [], empty_key)
+        self.assertIsNone(single["debt"])
+        self.assertEqual(single["project"], full["project"])
+        self.assertEqual(single["as_of"], full["as_of"])
+
+        actual_task_runs = [call[3] for call in calls if call[:2] == ["orchestration", "task-list"]]
+        self.assertEqual(actual_task_runs, task_runs)
+        self.assertFalse(any(call[:2] == ["terminal", "read"] for call in calls))
+        self.assertEqual(any(call[:2] == ["worktree", "ps"] for call in calls), expect_worktrees)
+        self.assertEqual(any(call[:2] == ["terminal", "list"] for call in calls), expect_terminals)
+        return single
+
+    def test_pregunta_requiere_json(self):
+        output = self.estado("--pregunta", "msg_oldest")
+        self.assertEqual(output.returncode, 2)
+        self.assertIn("--pregunta requiere --json", output.stderr)
+
+    def test_pregunta_equivale_a_lectura_completa_y_limita_consultas(self):
+        with self.subTest("abierta_primera_y_segunda"):
+            self.assert_pregunta_matches_full("msg_oldest", task_runs=["run_export"])
+            self.assert_pregunta_matches_full("msg_open", task_runs=["run_legacy"])
+
+        with self.subTest("conflicto"):
+            self.assert_pregunta_matches_full("msg_conflict", task_runs=["run_export"])
+
+        with self.subTest("respondida"):
+            self.assert_pregunta_matches_full("msg_reply", task_runs=["run_export"])
+            self.assert_pregunta_matches_full("msg_decided", task_runs=["run_export"])
+
+        with self.subTest("cerrada"):
+            self.assert_pregunta_matches_full("msg_closed_q", task_runs=[],
+                                              expect_worktrees=False, expect_terminals=False)
+
+        with self.subTest("inexistente_y_no_pregunta"):
+            for unknown in ("msg_inexistente", "msg_ignore"):
+                single = self.assert_pregunta_matches_full(
+                    unknown, task_runs=[], expect_worktrees=False, expect_terminals=False
+                )
+                self.assertEqual(single["questions"], [])
+                self.assertEqual(single["conflicts"], [])
+                self.assertEqual(single["closed_questions"], {})
+                self.assertEqual(single["caidos"], [])
+
+        with self.subTest("definitiva"):
+            self.setUp()
+            fixtures = self.local_fixtures()
+            self.set_body(fixtures, "msg_oldest", "opciones: a) sí · b) no")
+            inbox = fixtures / "orchestration-inbox-run_sup.json"
+            payload = json.loads(inbox.read_text())
+            payload["result"]["messages"].extend([
+                dict(id="msg_def_1", created_at="2026-01-02T12:20:00Z",
+                     subject="Re: ¿Qué formato?", body="a) sí",
+                     from_handle="term_new", thread_id="msg_oldest"),
+                dict(id="msg_def_2", created_at="2026-01-02T12:20:01Z",
+                     subject="Re: ¿Qué formato?", body="definitiva: b) no",
+                     from_handle="term_new", thread_id="msg_oldest"),
+            ])
+            inbox.write_text(json.dumps(payload))
+            single = self.assert_pregunta_matches_full("msg_oldest", task_runs=["run_export"])
+            self.assertEqual(single["closed_questions"]["msg_oldest"],
+                             {"reason": "answered", "answers": ["b) no"], "origin": "other"})
+
+        with self.subTest("resuelta"):
+            self.setUp()
+            fixtures = self.local_fixtures()
+            inbox = fixtures / "orchestration-inbox-run_sup.json"
+            payload = json.loads(inbox.read_text())
+            payload["result"]["messages"].append(dict(
+                id="msg_panel_decision", created_at="2026-01-02T12:20:00Z",
+                subject="decisión: msg_oldest", body="ya resuelta (panel)", from_handle="term_panel",
+            ))
+            inbox.write_text(json.dumps(payload))
+            single = self.assert_pregunta_matches_full("msg_oldest", task_runs=["run_export"])
+            self.assertEqual(single["closed_questions"]["msg_oldest"], {"reason": "resolved", "answers": []})
+
+        with self.subTest("reemplazada"):
+            self.setUp()
+            fixtures = self.local_fixtures()
+            inbox = fixtures / "orchestration-inbox-run_sup.json"
+            payload = json.loads(inbox.read_text())
+            payload["result"]["messages"].append(dict(
+                id="msg_replacer", created_at="2026-01-02T12:20:00Z",
+                subject="pregunta: ¿Formato nuevo? · reemplaza a msg_oldest",
+                body="opciones: a) sí", from_handle="term_legacy",
+            ))
+            inbox.write_text(json.dumps(payload))
+            single = self.assert_pregunta_matches_full("msg_oldest", task_runs=["run_export"])
+            self.assertEqual(single["closed_questions"]["msg_oldest"], {"reason": "replaced", "answers": []})
+
+        with self.subTest("archivada"):
+            self.setUp()
+            self.archive("export")
+            single = self.assert_pregunta_matches_full("msg_oldest", task_runs=[],
+                                                       expect_worktrees=False, expect_terminals=False)
+            self.assertEqual(single["closed_questions"]["msg_oldest"], {"reason": "archived", "answers": []})
+
+        with self.subTest("caida"):
+            self.setUp()
+            self.env["FIXTURE_INBOX"] = "caidos"
+            self.assert_pregunta_matches_full("msg_oldest", task_runs=["run_export"])
+            self.assert_pregunta_matches_full("msg_conflict", task_runs=["run_export"])
+            self.assert_pregunta_matches_full("msg_reply", task_runs=["run_export"])
+            self.assert_pregunta_matches_full("msg_open", task_runs=["run_legacy"])
+
+        with self.subTest("sin_pestana_y_sin_run_viva"):
+            self.setUp()
+            fixtures = self.local_fixtures()
+            inbox = fixtures / "orchestration-inbox-run_sup.json"
+            payload = json.loads(inbox.read_text())
+            payload["result"]["messages"].extend([
+                dict(id="msg_unknown_dead", created_at="2026-01-02T12:20:00Z",
+                     subject="pregunta: ¿Sin pestaña?", body="", from_handle="term_unknown"),
+                dict(id="msg_unknown_live", created_at="2026-01-02T12:20:01Z",
+                     subject="pregunta: ¿Viva sin run?", body="", from_handle="term_unknown_live"),
+            ])
+            inbox.write_text(json.dumps(payload))
+            self.add_live_tab(fixtures, "term_unknown_live")
+            dead = self.assert_pregunta_matches_full("msg_unknown_dead", task_runs=[],
+                                                     expect_worktrees=False, expect_terminals=True)
+            self.assertEqual(dead["closed_questions"]["msg_unknown_dead"],
+                             {"reason": "missing_tab", "answers": []})
+            live = self.assert_pregunta_matches_full("msg_unknown_live", task_runs=[],
+                                                     expect_worktrees=False, expect_terminals=True)
+            self.assertEqual([row["msg_id"] for row in live["questions"]], ["msg_unknown_live"])
+
+    def test_pregunta_con_tanda_y_pausa_no_arma_agregados(self):
+        tanda_id = "export@0123456789ab"
+        self._inbox_solo_tanda([
+            dict(id=f"msg_t_{k}", created_at=f"2026-01-02T12:0{k}:00Z", subject=f"pregunta: ¿Duda {k}?",
+                 body=f"tanda: {tanda_id} {k}/2 · opciones: a) sí · b) no", from_handle="term_new")
+            for k in (1, 2)
+        ])
+        (self.repo / ".git/supervisar/pausas").write_text("export\n")
+        control_dir = self.repo / "control"
+        self.env["SUPERVISAR_CONTROL_DIR"] = str(control_dir)
+        common = (self.repo / ".git").resolve()
+        niveles = control_dir / "repos" / hashlib.sha256(os.fsencode(common)).hexdigest() / "niveles.jsonl"
+        niveles.parent.mkdir(parents=True)
+        niveles.write_text(json.dumps({"nuevo": "segundo-plano", "fecha": "2026-01-01T00:00:00Z"}) + "\n")
+
+        full = json.loads(self.estado("--json").stdout)
+        self.assertTrue(any("Piloto:" in notice for notice in full["notices"]))
+        output = self.estado("--json", "--pregunta", "msg_t_2")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        single = json.loads(output.stdout)
+        self.assertEqual(single["questions"], [dict(full["questions"][1], number=1)])
+        self.assertEqual(single["questions"][0]["batch"]["k"], 2)
+        self.assertEqual(single["pausados"], ["export"])
+        self.assertEqual(single["batch"], {})
+        self.assertEqual(single["notices"], [])
