@@ -748,3 +748,20 @@ class FrenoTests(unittest.TestCase):
                 result = self.git(self.wt, *args, ok=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("freno instalar", result.stderr)
+
+    def test_gh_niega_opciones_antes_del_subcomando_y_subcomandos_desconocidos(self):
+        scripts = self.fake_gh()
+        wrapper = str(scripts / "gh")
+        self.env["FAKE_PR"] = "{}"
+        for args in [("pr", "--body", "foo", "merge", "5"), ("--body", "foo", "pr", "merge", "5"),
+                     ("repo", "--yes", "delete", "owner/repo"), ("release", "-t", "x", "create", "v1"),
+                     ("pr", "mergex", "5"), ("repo", "destroy"), ("release", "publish", "v1")]:
+            with self.subTest(args=args):
+                self.assertEqual(self.run_command(self.repo, wrapper, *args).returncode, 4)
+        for args in [("pr", "view", "5"), ("pr", "-R", "owner/repo", "list"), ("pr", "--repo=owner/repo", "checks"),
+                     ("pr", "diff", "5"), ("pr", "status"), ("repo", "view", "owner/repo"), ("repo", "clone", "owner/repo"),
+                     ("release", "list"), ("release", "view", "v1"), ("release", "download", "v1"),
+                     ("pr", "--help"), ("--version",), ("pr", "create", "--title", "x"), ("pr", "ls")]:
+            with self.subTest(args=args):
+                result = self.run_command(self.repo, wrapper, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)

@@ -935,6 +935,18 @@ def gh_expand(args):
     return expanded + args[1:]
 
 
+# Subcomandos conocidos (gh 2.108) de los grupos con operaciones protegidas.
+GH_SUBCOMMANDS = {
+    "pr": {"checkout", "checks", "close", "comment", "create", "diff", "edit", "list", "lock", "ls", "merge",
+           "new", "ready", "reopen", "revert", "review", "status", "unlock", "update-branch", "view"},
+    "repo": {"archive", "autolink", "clone", "create", "credits", "delete", "deploy-key", "edit", "fork",
+             "garden", "gitignore", "license", "list", "ls", "new", "read-dir", "read-file", "rename",
+             "set-default", "sync", "unarchive", "view"},
+    "release": {"create", "delete", "delete-asset", "download", "edit", "list", "ls", "new", "upload",
+                "verify", "verify-asset", "view"},
+}
+
+
 def gh_kind(args):
     # --repo is also accepted before the subcommand by some gh versions.
     command = []
@@ -949,8 +961,13 @@ def gh_kind(args):
             continue
         elif not value.startswith("-"):
             command.append(value)
-            if len(command) == 2:
+            if len(command) == 2 or value == "api":
                 break
+        elif value not in ("--help", "--version") and (not command or command[0] in GH_SUBCOMMANDS):
+            # gh acepta flags antes del subcomando y su valor lo ocultaría.
+            raise Denied("Opción gh antes del subcomando; ponela después", "gh_opcion_antes")
+    if len(command) == 2 and command[0] in GH_SUBCOMMANDS and command[1] not in GH_SUBCOMMANDS[command[0]]:
+        raise Denied("Subcomando gh desconocido; ejecutalo a mano", "gh_subcomando_desconocido")
     if not command:
         return ""
     if command[0] == "api":
