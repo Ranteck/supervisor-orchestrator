@@ -676,6 +676,51 @@ class CierreTests(unittest.TestCase):
                 res = self._run("frena", "demo")
                 self.assertEqual(res.returncode, 4, f"no debía aceptar con {bad_opts!r}: {res.stdout}")
 
+    def test_frena_excepcion_rechaza_b_y_respuesta_no_estricta(self):
+        base, sha = self._crear_feature_firmada("demo")
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Restricciones · "Sin secretos en disco" → no verificable · falta probar\n',
+        )
+        for idx, resp_bodies in enumerate((
+            ("b",),
+            ("b) Rechazar",),
+            ("a, pero todavía no",),
+            ("definitiva: a, pero no",),
+            ("a", "no, pará"),
+        ), start=1):
+            qid = f"msg_exc_deny_{idx}"
+            msgs = [
+                self._alta_msg("demo", "run_1"),
+                {
+                    "id": qid,
+                    "created_at": "2026-12-20T11:00:00Z",
+                    "subject": 'pregunta: ¿Aceptás Restricciones · "Sin secretos en disco"?',
+                    "body": f'opciones: a) Aceptar · b) Rechazar · punto: Restricciones · "Sin secretos en disco" · versión: {sha} · contexto: intent/demo/avance.md',
+                    "from_handle": "term_orq_run_1",
+                    "to_handle": "run:run_sup",
+                },
+            ]
+            reg = []
+            for r_idx, r_body in enumerate(resp_bodies, start=1):
+                rid = f"{qid}_r{r_idx}"
+                msgs.append({
+                    "id": rid,
+                    "created_at": f"2026-12-20T11:0{r_idx}:00Z",
+                    "subject": "Re: pregunta",
+                    "body": r_body,
+                    "thread_id": qid,
+                    "from_handle": "term_sup",
+                    "to_handle": "term_orq_run_1",
+                })
+                reg.append({"reply_id": rid, "canal": "supervisor"})
+            self._set_inbox(msgs)
+            self._write_respuestas(reg)
+            with self.subTest(respuestas=resp_bodies):
+                self.assertEqual(self._run("frena", "demo").returncode, 4)
+
     def test_parser_avance_real_en_intent_archivo(self):
         cierre = _load_cierre()
         archivos = sorted((REPO_ROOT / "intent" / "archivo").glob("*/avance.md"))

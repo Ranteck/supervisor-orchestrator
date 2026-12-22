@@ -482,6 +482,182 @@ class ControlTests(unittest.TestCase):
             else:
                 os.environ["SUPERVISAR_CONTROL_DIR"] = old
 
+    def test_respuesta_de_denis_estricta(self):
+        control = self._import_control()
+        aceptadas = [
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "a", "a"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "a)", "a"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "a.", "a"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "A", "a"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "a) Continuar", "a"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "a) Continuar (recomendada)", "a"),
+            ("opciones: a) Continuar [recomendado] · b) Rechazar", "a) Continuar [recomendado]", "a"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "Continuar", "a"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "Continuar (recomendada)", "a"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "definitiva: a)", "a"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "definitiva: a) Continuar", "a"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "definitiva: a) Continuar (recomendada)", "a"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "definitiva: Continuar", "a"),
+            ("opciones: a) CSV (UTF-8) · b) JSON", "a) CSV (UTF-8)", "a"),
+            ("opciones: a) CSV (UTF-8) · b) JSON", "CSV (UTF-8)", "a"),
+        ]
+        for idx, (q_body, r_body, esperado) in enumerate(aceptadas, start=1):
+            qid, rid = f"msg_qe_{idx}", f"msg_re_{idx}"
+            self._set_messages([
+                {
+                    "id": qid, "created_at": "2026-12-20T10:00:00Z",
+                    "subject": "pregunta: ¿Autorizás?", "body": q_body,
+                    "from_handle": "term_orq", "to_handle": "run:run_sup",
+                },
+                {
+                    "id": rid, "created_at": "2026-12-20T10:01:00.250Z",
+                    "subject": "Re: ¿Autorizás?", "body": r_body,
+                    "from_handle": "term_sup", "to_handle": "run:run_orq", "thread_id": qid,
+                },
+            ])
+            self._write_respuestas([{"reply_id": rid, "canal": "panel"}])
+            with self.subTest(caso="aceptada", body=r_body):
+                self.assertEqual(control.respuesta_de_denis(self.repo, qid, estricta=True), esperado)
+                self.assertEqual(
+                    control.respuesta_de_denis_con_fecha(self.repo, qid, estricta=True),
+                    (esperado, "2026-12-20T10:01:00.250Z"),
+                )
+
+        rechazadas = [
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "a, pero todavía no"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "a - no, mejor no"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "a) Continuar, pero todavía no"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "a. pero no"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "definitiva: a, pero todavía no"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "definitiva: a - no, mejor no"),
+            ("opciones: a) Continuar (recomendada) · b) Rechazar", "a) Continuar (extra)"),
+            ("sin opciones", "sí"),
+        ]
+        for idx, (q_body, r_body) in enumerate(rechazadas, start=1):
+            qid, rid = f"msg_qr_{idx}", f"msg_rr_{idx}"
+            self._set_messages([
+                {
+                    "id": qid, "created_at": "2026-12-20T10:00:00Z",
+                    "subject": "pregunta: ¿Autorizás?", "body": q_body,
+                    "from_handle": "term_orq", "to_handle": "run:run_sup",
+                },
+                {
+                    "id": rid, "created_at": "2026-12-20T10:01:00Z",
+                    "subject": "Re: ¿Autorizás?", "body": r_body,
+                    "from_handle": "term_sup", "to_handle": "run:run_orq", "thread_id": qid,
+                },
+            ])
+            self._write_respuestas([{"reply_id": rid, "canal": "panel"}])
+            with self.subTest(caso="rechazada", body=r_body):
+                self.assertIsNone(control.respuesta_de_denis(self.repo, qid, estricta=True))
+
+        # Sin estricta sigue aceptando matices (usado por las preguntas de una tanda).
+        self._set_messages([
+            {
+                "id": "msg_q_tanda", "created_at": "2026-12-20T10:00:00Z",
+                "subject": "pregunta: ¿Formato?", "body": "opciones: a) CSV · b) JSON",
+                "from_handle": "term_orq", "to_handle": "run:run_sup",
+            },
+            {
+                "id": "msg_r_tanda", "created_at": "2026-12-20T10:01:00Z",
+                "subject": "Re: ¿Formato?", "body": "a, pero con UTF-8",
+                "from_handle": "term_sup", "to_handle": "run:run_orq", "thread_id": "msg_q_tanda",
+            },
+        ])
+        self._write_respuestas([{"reply_id": "msg_r_tanda", "canal": "panel"}])
+        self.assertEqual(control.respuesta_de_denis(self.repo, "msg_q_tanda"), "a")
+        self.assertIsNone(control.respuesta_de_denis(self.repo, "msg_q_tanda", estricta=True))
+
+        # Respuesta posterior de Denis que no elige la misma opción de forma estricta invalida.
+        for idx, (r1, r2, esperado_estricto) in enumerate([
+            ("a", "no, pará", None),
+            ("a", "a, pero todavía no", None),
+            ("a", "a) Continuar", "a"),
+            ("definitiva: a", "no, pará", None),
+            ("definitiva: a", "a, pero mejor no", None),
+            ("definitiva: a", "a) Continuar", "a"),
+        ], start=1):
+            qid = f"msg_qs_{idx}"
+            self._set_messages([
+                {
+                    "id": qid, "created_at": "2026-12-20T10:00:00Z",
+                    "subject": "pregunta: ¿Autorizás?", "body": "opciones: a) Continuar · b) Rechazar",
+                    "from_handle": "term_orq", "to_handle": "run:run_sup",
+                },
+                {
+                    "id": f"msg_r1_{idx}", "created_at": "2026-12-20T10:01:00Z",
+                    "subject": "Re: ¿Autorizás?", "body": r1,
+                    "from_handle": "term_sup", "to_handle": "run:run_orq", "thread_id": qid,
+                },
+                {
+                    "id": f"msg_r2_{idx}", "created_at": "2026-12-20T10:02:00Z",
+                    "subject": "Re: ¿Autorizás?", "body": r2,
+                    "from_handle": "term_sup", "to_handle": "run:run_orq", "thread_id": qid,
+                },
+            ])
+            self._write_respuestas([
+                {"reply_id": f"msg_r1_{idx}", "canal": "panel"},
+                {"reply_id": f"msg_r2_{idx}", "canal": "panel"},
+            ])
+            with self.subTest(caso="posterior", r1=r1, r2=r2):
+                self.assertEqual(control.respuesta_de_denis(self.repo, qid, estricta=True), esperado_estricto)
+
+    def test_definitiva_vacia_no_cuenta_como_respuesta(self):
+        control = self._import_control()
+        base = {"from_handle": "term_sup", "to_handle": "run:run_orq", "thread_id": "msg_qv"}
+        self._set_messages([
+            {"id": "msg_qv", "created_at": "2026-12-20T10:00:00Z", "subject": "pregunta: ¿Seguimos?",
+             "body": "sin opciones", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            dict(base, id="msg_v1", created_at="2026-12-20T10:01:00Z", subject="Re: q", body="sí"),
+            dict(base, id="msg_v2", created_at="2026-12-20T10:02:00Z", subject="Re: q", body="definitiva:"),
+        ])
+        self._write_respuestas([{"reply_id": "msg_v1", "canal": "panel"}])
+        self.assertEqual(control.respuesta_de_denis(self.repo, "msg_qv"), "sí")
+
+    def test_agregar_separa_linea_sin_salto_y_trunca_si_falla_escritura(self):
+        from unittest import mock
+        control = self._import_control()
+        carpeta = self.base / "r8_dir"
+        carpeta.mkdir()
+        archivo = carpeta / "reg.jsonl"
+
+        # Sin salto de línea final -> empieza línea nueva.
+        archivo.write_bytes(b'{"a":1}')
+        control.agregar(carpeta, "reg.jsonl", {"b": 2})
+        self.assertEqual(archivo.read_bytes(), b'{"a":1}\n{"b":2}\n')
+        lineas = [json.loads(l) for l in archivo.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(lineas, [{"a": 1}, {"b": 2}])
+
+        # Si os.write falla tras escritura parcial, trunca al tamaño original.
+        original = archivo.read_bytes()
+        real_write = os.write
+        llamadas = []
+
+        def failing_write(fd, data):
+            llamadas.append(1)
+            if len(llamadas) == 1:
+                return real_write(fd, bytes(data)[:5])
+            raise OSError("disk full")
+
+        with mock.patch("control.os.write", side_effect=failing_write):
+            with self.assertRaises(OSError):
+                control.agregar(carpeta, "reg.jsonl", {"c": 3})
+        self.assertEqual(archivo.read_bytes(), original)
+
+        # Si os.fsync falla tras escribir todo, también trunca al tamaño original.
+        with mock.patch("control.os.fsync", side_effect=OSError("io error")):
+            with self.assertRaises(OSError):
+                control.agregar(carpeta, "reg.jsonl", {"d": 4})
+        self.assertEqual(archivo.read_bytes(), original)
+
+        # En archivo vacío que falla al escribir, queda vacío.
+        vacio = carpeta / "vacio.jsonl"
+        vacio.write_bytes(b"")
+        with mock.patch("control.os.write", side_effect=OSError("no space")):
+            with self.assertRaises(OSError):
+                control.agregar(carpeta, "vacio.jsonl", {"x": 1})
+        self.assertEqual(vacio.read_bytes(), b"")
+
 
 if __name__ == "__main__":
     unittest.main()

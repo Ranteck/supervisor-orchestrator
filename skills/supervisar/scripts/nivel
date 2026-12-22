@@ -8,7 +8,7 @@ Archivos de nivel en la carpeta de control por repo (compartidos entre worktrees
   (se registra antes de escribir `nivel` para que ningún cambio rija sin historial; si falla la
   escritura de `nivel` y se reintenta, se acepta una línea de más, nunca una de menos), con llaves
   exactas:
-  `{"fecha": "<YYYY-MM-DDTHH:MM:SSZ>", "anterior": "foco|segundo-plano", "nuevo": "foco|segundo-plano", "pestaña": "<term_...>"}`.
+  `{"fecha": "<YYYY-MM-DDTHH:MM:SS.mmmZ>", "anterior": "foco|segundo-plano", "nuevo": "foco|segundo-plano", "pestaña": "<term_...>"}`.
 - En `<git-common-dir>/supervisar/`, `pausas`: archivo de texto UTF-8 (regular, <= 65536 bytes), un `<slug>` por línea, ordenados
   lexicográficamente y terminados en `\\n` (`""` o ausente si no hay intents pausados). Cada `<slug>`
   es no vacío, sin espacios ni caracteres de control ni segmento `..`.
@@ -75,7 +75,7 @@ def _log(level, unit_id, operation, outcome, code, **extra):
 
 
 def _ahora():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
 def _git(proyecto: Path, operation, *args):
