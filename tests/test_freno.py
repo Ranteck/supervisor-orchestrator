@@ -735,3 +735,16 @@ class FrenoTests(unittest.TestCase):
         self.assertIn("OK gastado", first.stderr)
         second = self.git(self.wt, "push", "origin", "feature:main", ok=False)
         self.assertIn("ya se gastó", second.stdout + second.stderr)
+
+    def test_sin_script_el_hook_solo_frena_lo_que_toca_la_principal(self):
+        self.patched_scripts("PUSH_TIMEOUT = 120", "PUSH_TIMEOUT = 120")
+        self.freno(self.repo, "instalar")
+        (self.scripts / "freno").unlink()
+        self.commit(self.wt, "ordinary", "work")
+        self.git(self.wt, "push", "-q", "origin", "feature")
+        for args in (("push", "origin", "feature:main"), ("push", "origin", ":feature"),
+                     ("update-ref", "refs/heads/main", "HEAD")):
+            with self.subTest(args=args):
+                result = self.git(self.wt, *args, ok=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("freno instalar", result.stderr)

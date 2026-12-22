@@ -510,11 +510,11 @@ def pre_push(remote):
 
 def hook_text(name):
     script = shlex.quote(str(SCRIPT))
-    fast = ""
-    if name == "reference-transaction":
-        fast = (
-            'if [ "$1" = preparing ]; then exit 0; fi\n'
-            'data=$(cat) || exit 1\n'
+    # Sin el script, solo pasa lo que no toca la principal ni borra refs remotas.
+    missing = ("echo 'freno no disponible y la operación toca la rama principal o borra una rama remota: "
+               "correr freno instalar desde el plugin actual, o quitar los hooks reference-transaction "
+               "y pre-push si se revirtió la feature' >&2\n  exit 1\n")
+    branch_lookup = (
             'binary=/usr/bin/git\n'
             'if [ -x /run/supervisar/reales/git ]; then binary=/run/supervisar/reales/git; fi\n'
             'branch=$("$binary" config --get supervisar.principal 2>/dev/null)\n'
@@ -522,16 +522,27 @@ def hook_text(name):
             'if [ "$status" = 1 ]; then\n'
             '  branch=$("$binary" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)\n'
             '  status=$?\n  branch=${branch#origin/}\nfi\n'
-            'if [ "$status" = 0 ] && "$binary" check-ref-format "refs/heads/$branch" >/dev/null 2>&1; then\n'
-            """  if printf "%s\\n" "$data" | awk -v ref="refs/heads/$branch" '$3 == ref {found=1} END {exit found}'; then\n"""
-            '    exit 0\n  fi\nfi\n'
-            f'exec {script} {name} "$@" <<EOF\n$data\nEOF\n'
-        )
-    return ("#!/bin/sh\n# supervisar freno\n"
-            f"if [ ! -x {script} ]; then\n"
-            "  echo 'freno no disponible: reinstalar los hooks de supervisar' >&2\n"
-            "  exit 1\nfi\n"
-            + (fast or f'exec {script} {name} "$@"\n'))
+    )
+
+    def unrelated(condition):
+        return ('if [ "$status" = 0 ] && "$binary" check-ref-format "refs/heads/$branch" >/dev/null 2>&1; then\n'
+                f"""  if printf "%s\\n" "$data" | awk -v ref="refs/heads/$branch" '{condition} {{found=1}} END {{exit found}}'; then\n"""
+                '    exit 0\n  fi\nfi\n')
+
+    if name == "reference-transaction":
+        body = ('if [ "$1" = preparing ]; then exit 0; fi\n'
+                'data=$(cat) || exit 1\n'
+                + branch_lookup + unrelated("$3 == ref")
+                + f"if [ ! -x {script} ]; then\n  {missing}fi\n"
+                + f'exec {script} {name} "$@" <<EOF\n$data\nEOF\n')
+    else:
+        # aislado lee la última línea de pre-push: tiene que seguir siendo este exec.
+        body = (f"if [ ! -x {script} ]; then\n"
+                'data=$(cat) || exit 1\n'
+                + branch_lookup + unrelated("$3 == ref || $2 ~ /^0+$/")
+                + f"  {missing}fi\n"
+                + f'exec {script} {name} "$@"\n')
+    return "#!/bin/sh\n# supervisar freno\n" + body
 
 
 def install(remove=False):
