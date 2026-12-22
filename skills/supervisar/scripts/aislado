@@ -36,6 +36,11 @@ ENV = frozenset((
     'ORCA_RUNTIME_SOURCE_ID ORCA_RUNTIME_SOURCE_INCARNATION ORCA_RUNTIME_SOURCE_PROFILE_PATH '
     'FNM_MULTISHELL_PATH'
 ).split())
+# Por encima se empaquetan antes de lanzar: cada objeto suelto gasta tres argumentos de bwrap.
+LOOSE_LIMIT = 1000
+BWRAP_MAX_ARGS = 9000
+# objects/pack entra en solo lectura: adentro git no escribe packs ni hace mantenimiento.
+SANDBOX_GIT_CONFIG = (('fetch.unpackLimit', '2147483647'), ('gc.auto', '0'), ('maintenance.auto', 'false'))
 
 
 # Lista permitida de rutas de perfil escribibles (solo datos de sesión/historial/logs, sin configuración ejecutable).
@@ -134,8 +139,8 @@ class Denied(Exception):
         self.operation = operation
 
 
-def git(*args, cwd=None, allow=(0,)):
-    result = subprocess.run(['/usr/bin/git', *args], cwd=cwd, capture_output=True, timeout=60)
+def git(*args, cwd=None, allow=(0,), input=None, timeout=60):
+    result = subprocess.run(['/usr/bin/git', *args], cwd=cwd, capture_output=True, timeout=timeout, input=input)
     if result.returncode not in allow:
         raise Denied('No se pudo comprobar Git', 'git_validation', 'git ' + args[0])
     return result
@@ -147,6 +152,17 @@ def load(name):
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
     loader.exec_module(module)
     return module
+
+
+def pack_loose(objects_dir):
+    # pack-objects y prune-packed no borran inalcanzables y conviven con commits en curso.
+    loose = [path.parent.name + path.name for path in objects_dir.glob('[0-9a-f][0-9a-f]/*')
+             if len(path.name) in (38, 62) and set(path.name) <= set('0123456789abcdef')]
+    if len(loose) <= LOOSE_LIMIT:
+        return
+    git('pack-objects', '-q', str(objects_dir / 'pack' / 'pack'),
+        input=''.join(oid + '\n' for oid in loose).encode(), timeout=600)
+    git('prune-packed', '-q', timeout=600)
 
 
 def inventory(home):
@@ -371,7 +387,10 @@ def run(args):
     for key in ENV:
         if key in os.environ:
             command += ['--setenv', key, os.environ[key]]
-    command += ['--setenv', 'PYTHONDONTWRITEBYTECODE', '1']
+    command += ['--setenv', 'PYTHONDONTWRITEBYTECODE', '1',
+                '--setenv', 'GIT_CONFIG_COUNT', str(len(SANDBOX_GIT_CONFIG))]
+    for index, (key, value) in enumerate(SANDBOX_GIT_CONFIG):
+        command += ['--setenv', f'GIT_CONFIG_KEY_{index}', key, '--setenv', f'GIT_CONFIG_VALUE_{index}', value]
     if name == 'claude-personal':
         command += ['--setenv', 'CLAUDE_CONFIG_DIR', str(home / '.claude-personal'),
                     '--setenv', 'DISABLE_AUTOUPDATER', '1']
@@ -424,6 +443,9 @@ def run(args):
     objects_dir = common / 'objects'
     info_dir = objects_dir / 'info'
     info_dir.mkdir(parents=True, exist_ok=True)
+    pack_dir = objects_dir / 'pack'
+    pack_dir.mkdir(exist_ok=True)
+    pack_loose(objects_dir)
     # Re-bind entire directories after all writable mounts, including local test remotes.
     later_writable = (objects_dir, common / 'logs', git_dir, refs)
     protected = [worktrees[0], wt_git_file, common, hooks, control_dir, registry,
@@ -441,16 +463,18 @@ def run(args):
         target = git_dir / local_git_file
         if target.exists():
             command += ['--ro-bind', str(target.resolve()), str(target.resolve())]
-    command += ['--ro-bind', str(info_dir), str(info_dir)]
+    # pack entero: protege también los packs que otro lanzamiento cree después.
+    command += ['--ro-bind', str(info_dir), str(info_dir), '--ro-bind', str(pack_dir), str(pack_dir)]
     object_ro_args = []
     for root_dir, dirnames, filenames in os.walk(objects_dir):
         root_path = Path(root_dir)
-        if root_path == objects_dir and 'info' in dirnames:
-            dirnames.remove('info')
+        if root_path == objects_dir:
+            dirnames[:] = [d for d in dirnames if d not in ('info', 'pack')]
         for filename in filenames:
             entry = root_path / filename
             if entry.is_file() and not entry.is_symlink():
-                object_ro_args.extend(['--ro-bind', str(entry), str(entry)])
+                # -try: otro lanzamiento puede haberlo empaquetado desde que se listó.
+                object_ro_args.extend(['--ro-bind-try', str(entry), str(entry)])
     fnm = Path(os.environ.get('FNM_MULTISHELL_PATH', '/'))
     fnm_root = Path('/run/user') / str(os.getuid()) / 'fnm_multishells'
     if fnm.parent == fnm_root and fnm.is_dir():
@@ -490,6 +514,9 @@ def run(args):
                     descriptors.append(fd)
                     command += ['--ro-bind-data', str(fd), str(path.resolve())]
         command += ['--', binary, *executor[1:], *args.command[1:]]
+        if len(command) + len(object_ro_args) >= BWRAP_MAX_ARGS:
+            raise Denied('El aislamiento supera el tope de argumentos de bwrap', 'too_many_mounts',
+                         'build_sandbox')
         return subprocess.run(command, pass_fds=descriptors).returncode
     finally:
         for handle in open_files:

@@ -997,6 +997,85 @@ class AisladoTests(unittest.TestCase):
         if operation:
             self.assertEqual(event['operation'], operation, result.stderr)
 
+    def _loose(self, case, count, prefix='blob'):
+        folder = case.root / prefix
+        folder.mkdir()
+        for index in range(count):
+            (folder / str(index)).write_text(f'{prefix} {index}\n')
+        paths = ''.join(f'{folder / str(index)}\n' for index in range(count))
+        out = subprocess.run(['git', 'hash-object', '-w', '--stdin-paths'], cwd=case.repo, env=case.env,
+                             input=paths, capture_output=True, text=True, check=True).stdout
+        return out.split()
+
+    def _assert_objects(self, case, oids):
+        out = subprocess.run(['git', 'cat-file', '--batch-check'], cwd=case.repo, env=case.env,
+                             input=''.join(f'{oid}\n' for oid in oids),
+                             capture_output=True, text=True, check=True).stdout
+        self.assertNotIn('missing', out)
+
+    def test_many_loose_objects_launch_protected_and_commit_persists(self):
+        self._require_bwrap()
+        case = self.case
+        oids = self._loose(case, 3600)  # inalcanzables: no deben perderse
+        packs = case.repo / '.git/objects/pack'
+        result = launch(
+            case,
+            f'for f in {packs}/*.pack; do ! rm -f "$f" || exit 1; ! chmod u+w "$f" || exit 1; done && '
+            f'! mv {packs} {packs}.moved && '
+            'echo added > added.txt && git add added.txt && git commit -qm added',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip(), 'added')
+        self._assert_objects(case, oids)
+        self.assertTrue(list(packs.glob('*.pack')))
+
+    def test_running_sandbox_cannot_delete_pack_made_by_a_later_launch(self):
+        self._require_bwrap()
+        case = self.case
+        oids = self._loose(case, 50)
+        objects = case.repo / '.git/objects'
+        ready, go = case.wt / 'ready', case.wt / 'go'
+        proc = subprocess.Popen(
+            [str(AISLADO), '--', 'codex',
+             f'touch {ready}; while [ ! -e {go} ]; do sleep 0.02; done; '
+             f'ls {objects}/pack/*.pack && for f in {objects}/pack/*.pack; do ! rm -f "$f" || exit 1; done'],
+            cwd=case.wt, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(proc.kill)
+        for _ in range(200):
+            if ready.exists():
+                break
+            time.sleep(.02)
+        self.assertTrue(ready.exists(), 'sandbox no arrancó')
+        self._loose(case, 1200, 'later')
+        later = launch(case)
+        self.assertEqual(later.returncode, 0, later.stderr)
+        go.touch()
+        _, stderr = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, stderr)
+        self._assert_objects(case, oids)
+
+    def test_large_fetch_inside_still_works(self):
+        self._require_bwrap()
+        case = self.case
+        other = case.root / 'other'
+        case.git(case.root, 'clone', '-q', case.remote.as_uri(), str(other))
+        for index in range(150):
+            (other / f'f{index}').write_text(f'{index}\n')
+        case.git(other, 'add', '.')
+        case.git(other, '-c', 'user.name=F', '-c', 'user.email=f@example.test', 'commit', '-qm', 'many')
+        case.git(other, 'push', '-q', 'origin', 'main')
+        result = launch(case, f'git fetch -q {case.remote.as_uri()} main && git cat-file -e FETCH_HEAD:f149')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_argument_limit_has_its_own_code(self):
+        case = self.case
+        folders = [case.home / 'many' / str(index) for index in range(2300)]
+        for folder in folders:
+            folder.mkdir(parents=True)
+        case.inventory.write_text(''.join(f'{folder}\n' for folder in folders))
+        self._denied(launch(case), 'too_many_mounts', 'build_sandbox')
+
     def test_invalid_level_refuses(self):
         for kind in ('garbage', 'directory'):
             with self.subTest(kind=kind):
