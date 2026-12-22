@@ -57,6 +57,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import uuid
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -977,6 +978,40 @@ def _contar_revisiones_sin_aprobado(
     return seguidas
 
 
+def _es_regresion_critica(subject: str) -> bool:
+    if not subject.startswith("pregunta: "):
+        return False
+    texto = unicodedata.normalize("NFD", subject.removeprefix("pregunta: ").casefold())
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    return re.match(r"regresion critica\b", " ".join(texto.split())) is not None
+
+
+def _paso_por_foco(sup_dir: Path, created_at: str) -> bool:
+    try:
+        pregunta_dt, _ = medidas.parsear_fecha(created_at)
+        if pregunta_dt is None:
+            return False
+        raw, error = control._leer_archivo_regular(
+            control.carpeta_control(sup_dir.parent) / "niveles.jsonl", _MAX_BYTES_ARCHIVO)
+        if error is not None:
+            return False
+        posterior = False
+        for linea in raw.decode("utf-8").splitlines():
+            if not linea.strip():
+                continue
+            cambio = json.loads(linea)
+            if not isinstance(cambio, dict) or cambio.get("nuevo") not in ("foco", "segundo-plano"):
+                return False
+            fecha, _ = medidas.parsear_fecha(cambio.get("fecha"))
+            if fecha is None:
+                return False
+            posterior |= fecha > pregunta_dt
+    except (ValueError, OverflowError):
+        # Sin historial legible no hay evidencia de que se haya cumplido la orden de Denis.
+        return False
+    return posterior
+
+
 def _cmd_spec_o_plan(
     root: Path, sup_dir: Path, artefacto: str, raw_slug: str, ctx_id: str, unit_id: str,
     *, commit_ref: str | None = None, autor_extra: str | None = None,
@@ -1009,14 +1044,20 @@ def _cmd_spec_o_plan(
     sup_run = _leer_supervisor_run(sup_dir)
     mail = _orca_inbox()
     sup_messages = [m for m in mail if m["to_handle"] == f"run:{sup_run}"]
-    for msg in sup_messages:
-        if msg["subject"].startswith("pregunta: regresión crítica: "):
-            msg_id = msg["id"]
-            if control.respuesta_de_denis(root, msg_id, mail=mail) not in ("a", "b"):
-                raise FirmaError(f"firmar {artefacto}", "critical_regression_open",
-                                 f"regresión crítica pendiente de Denis: {msg_id}",
-                                 exit_code=4, level=logging.WARNING, outcome="rejected",
-                                 slug=slug, artefacto=artefacto, msg_id=msg_id)
+    criticas = [msg for msg in sup_messages if _es_regresion_critica(msg["subject"])]
+    reemplazadas = estado._replaced_ids(criticas)
+    for msg in criticas:
+        msg_id = msg["id"]
+        if msg_id.casefold() in reemplazadas:
+            continue
+        respuesta = control.respuesta_de_denis(root, msg_id, mail=mail)
+        if respuesta == "b" or (respuesta == "a" and _paso_por_foco(sup_dir, msg["created_at"])):
+            continue
+        motivo = "falta fijar foco" if respuesta == "a" else "pendiente de Denis"
+        raise FirmaError(f"firmar {artefacto}", "critical_regression_open",
+                         f"regresión crítica {motivo}: {msg_id}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, msg_id=msg_id)
     run_id, orq_handles = _resolver_alta_run(root, sup_dir, sup_messages, rutas["intent"], slug)
 
     workers = _orca_rows("orca orchestration worker-list", "orchestration", "worker-list",

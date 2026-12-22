@@ -411,6 +411,8 @@ class FirmaTests(unittest.TestCase):
         anulada = dict(respuesta, subject="decisión: " + pregunta["id"],
                        body="anulada:", to_handle="run:run_sup")
         ajena = dict(pregunta, to_handle="run:run_other_sup")
+        self._set_nivel("foco")
+        self._set_nivel("segundo-plano")
 
         self._git(self.repo, "config", "supervisar.principal", "main")
         freno = SCRIPTS_DIR / "freno"
@@ -490,6 +492,104 @@ class FirmaTests(unittest.TestCase):
         self._set_inbox(msgs + [pregunta])
         res = self._run("verificar", "demo", "--hasta", "plan")
         self.assertEqual((res.returncode, res.stdout.strip()), (0, "válida"), res.stderr)
+
+    def test_regresion_critica_salida(self):
+        _, _, msgs = self._setup_signed_intent()
+        rel = "intent/demo/spec.md"
+        borrador = "# spec: demo\nEstado: borrador\n\nContenido.\n"
+        sha = self._commit_file(self.wt, rel, borrador)
+        ctx = "ctx_rev_spec"
+        self._add_review(msgs, "run_demo", rel, ctx, "task_spec", "term_spec", sha)
+        registro = self.sup_dir / "firmas.jsonl"
+        original = registro.read_bytes()
+        respuestas = self.sup_dir / "respuestas.jsonl"
+        respuestas_originales = respuestas.read_text()
+        niveles = self.control / "niveles.jsonl"
+        pregunta = dict(id="msg_critical", created_at="2026-12-20T11:00:00Z",
+                        subject="pregunta: regresión crítica: export · pérdida de datos",
+                        body="opciones: a) volver a foco (recomendada) · b) reanudar las firmas",
+                        from_handle="term_export", to_handle="run:run_sup")
+        nueva = dict(pregunta, id="msg_new", created_at="2026-12-20T12:00:00Z",
+                     subject=pregunta["subject"] + " · reemplaza a msg_critical")
+        tercera = dict(nueva, id="msg_third", created_at="2026-12-20T13:00:00Z",
+                       subject=pregunta["subject"] + " · reemplaza a msg_new")
+        ajena = dict(nueva, subject="pregunta: otra cosa · reemplaza a msg_critical")
+        anulada = dict(pregunta, id="msg_cancel", created_at="2026-12-20T11:30:00Z",
+                       subject="decisión: msg_critical", body="anulada:")
+
+        def reply(q, body):
+            return dict(id="msg_reply_" + q["id"], created_at="2026-12-20T14:00:00Z",
+                        subject="Re: " + q["subject"], body=body, from_handle="term_sup",
+                        to_handle="run:run_export", thread_id=q["id"])
+
+        def cambio(fecha, nuevo="segundo-plano"):
+            return json.dumps(dict(fecha=fecha, anterior="foco" if nuevo == "segundo-plano" else "segundo-plano",
+                                   nuevo=nuevo, pestaña="term_sup")) + "\n"
+
+        posterior = cambio("2026-12-20T11:30:00Z", "foco") + cambio("2026-12-20T12:00:00Z")
+        aviso = dict(anulada, id="msg_aviso", created_at="2026-12-20T15:00:00Z",
+                     body="a) volver a foco")
+        segunda = dict(nueva, subject=pregunta["subject"])
+        casos = [
+            ("reemplazada respondida", [pregunta, nueva, reply(nueva, "b")], None, None),
+            ("solo vieja respondida", [pregunta, nueva, reply(pregunta, "b")], None, nueva["id"]),
+            ("otro asunto", [pregunta, ajena, reply(ajena, "b")], None, pregunta["id"]),
+            ("cadena", [pregunta, nueva, tercera, reply(tercera, "b")], None, None),
+            ("anulada repreguntada", [pregunta, anulada, nueva, reply(nueva, "b")], None, None),
+            ("a sin nivel", [pregunta, reply(pregunta, "a")], None, pregunta["id"]),
+            ("a tras foco", [pregunta, reply(pregunta, "a")], posterior, None),
+            ("aviso posterior", [pregunta, reply(pregunta, "a"), aviso], posterior, None),
+            ("a cambio anterior", [pregunta, reply(pregunta, "a")], cambio("2026-12-20T10:00:00Z"), pregunta["id"]),
+            ("a cambio igual", [pregunta, reply(pregunta, "a")], cambio(pregunta["created_at"]), pregunta["id"]),
+            ("a offset anterior", [pregunta, reply(pregunta, "a")], cambio("2026-12-20T12:00:00+02:00"), pregunta["id"]),
+            ("a offset posterior", [pregunta, reply(pregunta, "a")], cambio("2026-12-20T09:30:00-02:00"), None),
+            ("a sin cambios", [pregunta, reply(pregunta, "a")], "", pregunta["id"]),
+            ("a bytes ilegibles", [pregunta, reply(pregunta, "a")], b"\xff", pregunta["id"]),
+            ("a historia truncada", [pregunta, reply(pregunta, "a")], posterior + "no json", pregunta["id"]),
+            ("a nivel invalido", [pregunta, reply(pregunta, "a")], cambio("2026-12-20T12:00:00Z", "otro"), pregunta["id"]),
+            ("a ilegible", [pregunta, reply(pregunta, "a")], "no json", pregunta["id"]),
+            ("a fecha ilegible", [pregunta, reply(pregunta, "a")], cambio("invalida"), pregunta["id"]),
+            ("a fecha fuera de rango", [pregunta, reply(pregunta, "a")], cambio("9999-12-31T23:59:59-23:59"), pregunta["id"]),
+            ("a pregunta fuera de rango", [dict(pregunta, created_at="0001-01-01T00:00:00+23:59"), reply(pregunta, "a")], posterior, pregunta["id"]),
+            ("a pregunta ilegible", [dict(pregunta, created_at="invalida"), reply(pregunta, "a")], posterior, pregunta["id"]),
+            ("b sin nivel", [pregunta, reply(pregunta, "b")], None, None),
+            ("dos a y b", [pregunta, segunda, reply(pregunta, "a"), reply(segunda, "b")], None, pregunta["id"]),
+            ("c", [dict(pregunta, body=pregunta["body"] + " · c) otra"), reply(pregunta, "c")], None, pregunta["id"]),
+            ("sí", [dict(pregunta, body="sin opciones"), reply(pregunta, "sí")], None, pregunta["id"]),
+        ]
+        for asunto in ("Regresión crítica: export", "regresion critica: export",
+                       "regresión  crítica: export", "regresión crítica:export",
+                       "regresión crítica - export", "regresión crítica"):
+            casos.append((asunto, [dict(pregunta, subject="pregunta: " + asunto)], None, pregunta["id"]))
+        for asunto in ("pregunta: ¿Hay regresión crítica?", "pregunta: regresión críticamente grave",
+                       "regresión crítica: export", "pregunta:regresión crítica: export"):
+            casos.append((asunto, [dict(pregunta, subject=asunto)], None, None))
+
+        for caso, mail, historial, bloqueada in casos:
+            with self.subTest(caso=caso):
+                niveles.unlink(missing_ok=True)
+                if isinstance(historial, bytes):
+                    niveles.write_bytes(historial)
+                elif historial is not None:
+                    niveles.write_text(historial)
+                respuestas.write_text(respuestas_originales + "".join(
+                    json.dumps({"reply_id": m["id"], "canal": "panel"}) + "\n"
+                    for m in mail if m["subject"].startswith("Re:")))
+                self._set_inbox(msgs + mail)
+                try:
+                    res = self._run("spec", "demo", "--revisor", ctx, handle="term_orq")
+                    self.assertEqual(res.returncode, 4 if bloqueada else 0, res.stderr)
+                    if bloqueada:
+                        evento = self._evento(res.stderr)
+                        self.assertEqual(evento["code"], "critical_regression_open")
+                        self.assertEqual(evento["msg_id"], bloqueada)
+                        if caso.startswith("a ") or caso == "dos a y b":
+                            self.assertIn("foco", evento["detail"])
+                        self.assertEqual(registro.read_bytes(), original)
+                        self.assertEqual((self.wt / rel).read_text(), borrador)
+                finally:
+                    registro.write_bytes(original)
+                    (self.wt / rel).write_text(borrador)
 
     def test_intent_tanda_incompleta_reglas_decision_y_cambio_de_version(self):
         rel = "intent/td/intent.md"
