@@ -63,10 +63,25 @@ OPERATIONS = {"integrar", "publicar", "activar"}
 HOOKS = ("reference-transaction", "pre-push")
 PROTECTED_CONFIG = {"core.hookspath", "supervisar.principal"}
 SCRIPT = Path(__file__).resolve()
+# Segundos. Unidad del freno (150) > push; el cliente espera más que la unidad.
+PUSH_TIMEOUT = 120
+CLIENT_TIMEOUT = 160
+CREDENTIALS = r"(?i)((?:authorization|cookie)\s*:|bearer\s+|(?:token|password|secret|credential|api[_-]?key)\s*[=:]|gh[pousr]_[A-Za-z0-9]+|github_pat_|https?://[^/\s]+@)"
 
 
 class Denied(Exception):
-    pass
+    status = 4
+
+    def __init__(self, message, code="denied", salida=None, detalle=None):
+        super().__init__(message)
+        self.code = code
+        self.fields = {key: value for key, value in (("salida", salida), ("detalle", detalle))
+                       if value not in (None, "")}
+
+
+class Failed(Denied):
+    """No se pudo ejecutar o comprobar: tampoco permite, pero sale 1."""
+    status = 1
 
 
 def real(name):
@@ -82,16 +97,48 @@ def digest(value):
     return hashlib.sha256(value).hexdigest()
 
 
-def git_result(*args, cwd=None, globals_=()):
-    return subprocess.run([real("git"), *globals_, *args], cwd=cwd,
-                          stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+def git_result(*args, cwd=None, globals_=(), timeout=30, env=None):
+    return subprocess.run([real("git"), *globals_, *args], cwd=cwd, env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+
+
+def safe_output(data):
+    """Salida de un comando para el journal; se omite entera si puede traer credenciales."""
+    text = data.decode("utf-8", "replace").strip()
+    if re.search(CREDENTIALS, text) or re.search(r"://\S*[@?]", text):
+        return "omitida: puede traer credenciales"
+    return text[-2000:]
 
 
 def git(*args, cwd=None, globals_=()):
     result = git_result(*args, cwd=cwd, globals_=globals_)
     if result.returncode:
-        raise Denied("No se pudo comprobar Git: " + args[0])
+        error = Denied if result.returncode == 1 else Failed
+        raise error("No se pudo comprobar Git: " + args[0], "git_" + args[0],
+                    result.returncode, safe_output(result.stderr))
     return result.stdout.decode("utf-8", "surrogateescape").strip()
+
+
+def git_apply(operation, *args, timeout=30):
+    """Merge, push o borrado de freno servir: distingue lo denegado de lo que falló."""
+    label = {"push": "El push", "merge": "El merge", "branch": "El borrado de la rama"}[operation]
+    check = "; mirá el remoto antes de repetirlo" if operation == "push" else ""
+    try:
+        result = git_result(operation, *args, timeout=timeout, env=dict(os.environ, LC_ALL="C"))
+    except subprocess.TimeoutExpired as error:
+        if operation == "push":
+            raise Failed(f"Resultado desconocido: el push venció a los {timeout} s{check}",
+                         "push_vencido") from error
+        raise Failed(f"{label} venció", operation + "_vencido") from error
+    if result.returncode == 0:
+        return
+    refs = [line for line in result.stdout.splitlines() if line.startswith(b"!")]  # push --porcelain
+    rejected = any(b"[remote failure]" not in line for line in refs) or any(
+        marker in result.stderr for marker in (b"would be overwritten", b"not fully merged", b"used by worktree"))
+    fields = (result.returncode, safe_output(b"\n".join([result.stderr.strip(), *refs])))
+    if rejected or b'"outcome":"denied"' in result.stderr:
+        raise Denied(label + " fue denegado", operation + "_rechazado", *fields)
+    raise Failed(label + " falló" + check, operation + "_fallo", *fields)
 
 
 def principal(globals_=()):
@@ -327,6 +374,9 @@ def authorize(permission, action="comprobar", transaction=None):
                 elif action == "gastar" and permission["operacion"] != "activar":
                     record(directory, action, id_)
                 return
+        if any(grant["permiso"] == permission and grant["estado"] != "libre" for grant in grants.values()):
+            raise Denied("Ese OK ya se gastó o está reservado y no se recupera: pedí otro con freno pedir",
+                         "ok_gastado")
         raise Denied("Falta OK vigente: freno pedir; si quedó un merge pendiente, git reset --merge")
 
 
@@ -454,6 +504,8 @@ def pre_push(remote):
         raise Denied("Más de una publicación protegida")
     if permissions:
         authorize(permissions[0], "gastar")
+        # pre-push no sabe si el push llegará; devolver el OK abriría un segundo uso.
+        print("OK gastado: si el push no llega al remoto, hay que pedir otro (freno pedir)", file=sys.stderr)
 
 
 def hook_text(name):
@@ -605,13 +657,13 @@ def install_hooks(directory, remove):
         raise
 
 
-def report(name, operation, code, message, status):
+def report(name, operation, code, message, status, **fields):
     if message:
         print(message)
     print(canonical({"event": name, "operation": operation, "outcome": "ok" if status == 0 else
                      "denied" if status == 4 else "error", "code": code, "pid": os.getpid(),
                      "ts": datetime.now(timezone.utc).isoformat(),
-                     "level": "ERROR" if status == 1 else "INFO"}),
+                     "level": "ERROR" if status == 1 else "INFO", **fields}),
           file=sys.stderr)
     return status
 
@@ -622,7 +674,7 @@ def gate(name, operation, action):
             return 0
         return report(name, operation, "ok", "", 0)
     except Denied as error:
-        return report(name, operation, "denied", str(error), 4)
+        return report(name, operation, error.code, str(error), error.status, **error.fields)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError) as error:
         return report(name, operation, type(error).__name__, "No se pudo comprobar el freno", 1)
 
@@ -791,7 +843,7 @@ def git_main(args):
         check_git(args)
         os.execv(real("git"), [real("git"), *args])
     except Denied as error:
-        return report("git", "freno", "denied", str(error), 4)
+        return report("git", "freno", error.code, str(error), error.status, **error.fields)
     except (OSError, ValueError, subprocess.SubprocessError, control.ControlError) as error:
         return report("git", "freno", type(error).__name__, "No se pudo comprobar Git", 1)
 
@@ -965,7 +1017,7 @@ def gh_repo(options):
 
 def no_credentials(args):
     for arg in args:
-        if (re.search(r"(?i)((?:authorization|cookie)\s*:|bearer\s+|(?:token|password|secret|credential|api[_-]?key)\s*[=:]|gh[pousr]_[A-Za-z0-9]+|github_pat_|https?://[^/\s]+@)", arg)
+        if (re.search(CREDENTIALS, arg)
                 or any(ord(char) < 32 for char in arg)):
             raise Denied("Argumento no apto para una pregunta; ejecutalo a mano")
 
@@ -1133,7 +1185,7 @@ def gh_main(args):
                 return result.returncode
         os.execve(real("gh"), [real("gh"), *executed], env)
     except Denied as error:
-        return report("gh", "freno", "denied", str(error), 4)
+        return report("gh", "freno", error.code, str(error), error.status, **error.fields)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError) as error:
         return report("gh", "freno", type(error).__name__, "No se pudo comprobar gh", 1)
 
@@ -1210,23 +1262,29 @@ def service_request(request):
             cmd.extend(["--revisor", evidencia])
             if terminal:
                 cmd.extend(["--autor", terminal])
-        proc = subprocess.run(cmd, cwd=main, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=50)
+        try:
+            proc = subprocess.run(cmd, cwd=main, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=50)
+        except subprocess.TimeoutExpired as error:
+            raise Failed("La firma venció", "firma_vencida") from error
         if proc.returncode == 0:
             return
-        if proc.returncode == 4:
-            detail = "Firma rechazada"
-            code = ""
-            for line in reversed(proc.stderr.splitlines()):
-                if line.strip():
-                    try:
-                        ev = json.loads(line)
-                    except ValueError:
-                        continue
-                    detail = ev.get("detail") or detail
-                    code = ev.get("code") or ""
-                    break
-            raise Denied(f"{code}: {detail}" if code else detail)
-        raise OSError("No se pudo ejecutar firma")
+        detail = ""
+        code = ""
+        for line in reversed(proc.stderr.splitlines()):
+            if line.strip():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                detail = ev.get("detail") or ""
+                code = ev.get("code") or ""
+                break
+        salida = proc.returncode
+        journal = safe_output(str(detail).encode())
+        if salida == 4:
+            detail = detail or "Firma rechazada"
+            raise Denied(f"{code}: {detail}" if code else detail, code or "firma_rechazada", salida, journal)
+        raise Failed("La firma falló", code or "firma_fallo", salida, journal)
     with (directory / "servir.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if verbo == "habilitar":
@@ -1242,35 +1300,42 @@ def service_request(request):
         if verbo == "integrar":
             if (git("symbolic-ref", "--short", "HEAD") != branch
                     or not ancestor("refs/heads/" + branch, ref)
-                    or git("status", "--porcelain")):
-                raise Denied("La principal debe estar limpia y contenida en la rama")
+                    or git("status", "--porcelain", "--untracked-files=no")):
+                raise Denied("La principal debe estar limpia y contenida en la rama", "principal_no_lista")
             protected, version = changes(tree("HEAD"), tree(ref))
             if protected:
                 authorize(permit("integrar", branch, version))
-            git("merge", "--ff-only", "--", ref)
+            # git ya protege los sin trackear; los ignorados los pisa salvo que se pida.
+            git_apply("merge", "--ff-only", "--no-overwrite-ignore", "--", ref)
         elif verbo == "publicar":
-            git("push", "--", "origin", ref + ":" + ref)
+            git_apply("push", "--porcelain", "--", "origin", ref + ":" + ref, timeout=PUSH_TIMEOUT)
         else:
             if valor == branch or not integrated(git("rev-parse", ref), valor):
                 raise Denied("No se permite borrar una rama sin integrar")
-            git("branch", "-d", "--", valor)
+            git_apply("branch", "-d", "--", valor)
 
 
 def serve():
+    code, fields = "ok", {}
     try:
         line = sys.stdin.buffer.readline(16385)
         if len(line) > 16384 or not line.endswith(b"\n"):
             raise Denied("Pedido inválido")
-        service_request(json.loads(line))
+        request = json.loads(line)
+        verbo = request.get("verbo") if isinstance(request, dict) else None
+        if verbo in ("habilitar", "integrar", "publicar", "limpiar", "firmar"):
+            fields["verbo"] = verbo
+        service_request(request)
         response = {"status": 0, "message": ""}
     except Denied as error:
-        response = {"status": 4, "message": str(error)}
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError):
+        response = {"status": error.status, "message": str(error)}
+        code = error.code
+        fields.update(error.fields)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError) as error:
         response = {"status": 1, "message": "No se pudo comprobar el freno"}
+        code = type(error).__name__
     print(canonical(response), flush=True)
-    status = response["status"]
-    return report("freno", "servir", "ok" if status == 0 else "denied" if status == 4 else "invalid_request",
-                  "", status)
+    return report("freno", "servir", code, "", response["status"], **fields)
 
 
 def socket_client(verbo, valor):
@@ -1279,20 +1344,25 @@ def socket_client(verbo, valor):
         raise Denied("Repositorio inválido")
     message = {"repo": os.fsdecode(first[9:]), "verbo": verbo, "valor": valor}
     with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(40)
+        client.settimeout(CLIENT_TIMEOUT)
         runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/run/user/" + str(os.getuid())))
         client.connect(str(SOCKET if SOCKET.is_socket() else runtime / "supervisar-freno.sock"))
-        client.sendall((canonical(message) + "\n").encode())
-        with client.makefile("rb") as source:
-            response = json.loads(source.readline(16385))
-    if (not isinstance(response, dict) or set(response) != {"status", "message"}
-            or type(response["status"]) is not int or response["status"] not in (0, 1, 4)
-            or not isinstance(response["message"], str)):
-        raise ValueError("Respuesta del socket inválida")
-    if response["status"] == 4:
-        raise Denied(response["message"])
-    if response["status"] == 1:
-        raise OSError("Error del socket del freno")
+        try:
+            client.sendall((canonical(message) + "\n").encode())
+            with client.makefile("rb") as source:
+                response = json.loads(source.readline(16385))
+            if (not isinstance(response, dict) or set(response) != {"status", "message"}
+                    or type(response["status"]) is not int or response["status"] not in (0, 1, 4)
+                    or not isinstance(response["message"], str)):
+                raise ValueError("Respuesta del socket inválida")
+        except (OSError, ValueError) as error:
+            if verbo != "publicar":
+                raise
+            raise Failed("Resultado desconocido: el servicio no contestó; mirá el remoto antes de repetir",
+                         "push_desconocido") from error
+    if response["status"]:
+        error = Denied if response["status"] == 4 else Failed
+        raise error(response["message"] or "No se pudo comprobar el freno")
 
 
 class Parser(argparse.ArgumentParser):

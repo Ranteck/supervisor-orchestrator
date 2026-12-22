@@ -9,5 +9,5 @@ ExecStart=/usr/bin/env python3 <RUTA_FRENO> servir
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
-TimeoutStartSec=60
-RuntimeMaxSec=60
+TimeoutStartSec=150
+RuntimeMaxSec=150

@@ -582,3 +582,156 @@ class FrenoTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 4, res.stderr)
                 despues = frenos.read_bytes() if frenos.exists() else None
                 self.assertEqual(despues, antes)
+
+    def servir(self, verbo, valor, ok=False):
+        request = json.dumps({"repo": str(self.repo), "verbo": verbo, "valor": valor}) + "\n"
+        result = self.freno(self.repo, "servir", input=request, ok=ok)
+        return result, json.loads(result.stdout.splitlines()[-1])
+
+    def events(self, result):
+        return [json.loads(line) for line in result.stderr.splitlines() if line.startswith('{"')]
+
+    def patched_scripts(self, old, new):
+        copied = self.root / "patched"
+        shutil.copytree(SCRIPTS, copied)
+        script = copied / "freno"
+        source = script.read_text()
+        self.assertIn(old, source)
+        script.write_text(source.replace(old, new))
+        self.scripts = copied
+
+    def test_servir_integrar_ignora_sin_trackear_que_el_merge_no_pisa(self):
+        head = self.commit(self.wt, "ordinary", "work")
+        self.freno(self.repo, "instalar")
+        (self.repo / "loose").write_text("mine")
+        _, response = self.servir("integrar", "feature", ok=True)
+        self.assertEqual(response["status"], 0, response)
+        self.assertEqual(self.git(self.repo, "rev-parse", "HEAD").stdout.strip(), head)
+        self.assertEqual((self.repo / "loose").read_text(), "mine")
+
+    def test_servir_integrar_frena_cambios_y_sin_trackear_que_pisaria(self):
+        self.commit(self.wt, "incoming", "theirs")
+        self.freno(self.repo, "instalar")
+        base = self.git(self.repo, "rev-parse", "HEAD").stdout
+        exclude = self.repo / ".git/info/exclude"
+        for case in ("modified", "staged", "untracked", "ignored"):
+            with self.subTest(case=case):
+                exclude.write_text("incoming\n" if case == "ignored" else "")
+                if case in ("modified", "staged"):
+                    (self.repo / "normal").write_text("local")
+                    if case == "staged":
+                        self.git(self.repo, "add", "normal")
+                    mine = self.repo / "normal"
+                else:
+                    mine = self.repo / "incoming"
+                    mine.write_text("local")
+                result, response = self.servir("integrar", "feature")
+                self.assertEqual((result.returncode, response["status"]), (4, 4), response)
+                self.assertEqual(mine.read_text(), "local")
+                self.assertEqual(self.git(self.repo, "rev-parse", "HEAD").stdout, base)
+                self.git(self.repo, "reset", "-q", "--hard")
+                (self.repo / "incoming").unlink(missing_ok=True)
+
+    def remote_hook(self, body):
+        hook = self.remote / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\n" + body + "\n")
+        hook.chmod(0o755)
+
+    def test_push_vencido_es_resultado_desconocido(self):
+        import time
+        self.patched_scripts("PUSH_TIMEOUT = 120", "PUSH_TIMEOUT = 1")
+        self.freno(self.repo, "instalar")
+        self.commit(self.repo, "ordinary", "work")
+        self.remote_hook("sleep 3; exit 1")
+        result, response = self.servir("publicar", "main")
+        self.assertEqual(response["status"], 1, response)
+        self.assertIn("desconocido", response["message"])
+        self.assertIn("remoto", response["message"])
+        event = self.events(result)[-1]
+        self.assertEqual((event["verbo"], event["code"]), ("publicar", "push_vencido"))
+        time.sleep(3)
+
+    def test_fallo_de_push_distingue_denegado_de_fallo_sin_copiar_credenciales(self):
+        self.freno(self.repo, "instalar")
+        self.commit(self.repo, "ordinary", "work")
+        self.remote_hook("exit 1")
+        result, response = self.servir("publicar", "main")
+        self.assertEqual(response["status"], 4, response)
+        event = self.events(result)[-1]
+        self.assertEqual((event["verbo"], event["code"], event["outcome"]), ("publicar", "push_rechazado", "denied"))
+        self.assertEqual(event["salida"], 1)
+        self.assertIn("pre-receive", event["detalle"])
+        self.remote_hook("echo token=hunter2; exit 1")
+        result, _ = self.servir("publicar", "main")
+        self.assertEqual(self.events(result)[-1]["detalle"], "omitida: puede traer credenciales")
+        self.assertNotIn("hunter2", result.stdout + result.stderr)
+        self.git(self.repo, "remote", "set-url", "origin", "file://user:hunter2@/nonexistent")
+        result, response = self.servir("publicar", "main")
+        self.assertEqual(response["status"], 1, response)
+        event = self.events(result)[-1]
+        self.assertEqual((event["code"], event["outcome"]), ("push_fallo", "error"))
+        self.assertEqual(event["salida"], 128)
+        self.assertIn("remoto", response["message"])
+        self.assertNotIn("hunter2", result.stdout + result.stderr)
+
+    def test_fallo_de_firma_no_es_denegado_y_queda_en_el_journal(self):
+        self.patched_scripts("PUSH_TIMEOUT = 120", "PUSH_TIMEOUT = 120")
+        self.freno(self.repo, "instalar")
+        (self.scripts / "firma").write_text(
+            'import json, sys\nprint(json.dumps({"code": "git_error", "detail": "no se pudo leer"}), file=sys.stderr)\n'
+            "sys.exit(1)\n")
+        payload = json.dumps({"artefacto": "spec", "slug": "demo", "commit": "a" * 40,
+                              "evidencia": "ctx_1", "terminal": ""})
+        result, response = self.servir("firmar", payload)
+        self.assertEqual(response["status"], 1, response)
+        event = self.events(result)[-1]
+        self.assertEqual((event["verbo"], event["code"], event["salida"]), ("firmar", "git_error", 1))
+        self.assertEqual(event["detalle"], "no se pudo leer")
+
+    def test_cliente_sin_respuesta_al_publicar_dice_resultado_desconocido(self):
+        import socket
+        import threading
+        runtime = self.root / "run"
+        runtime.mkdir()
+        self.env["XDG_RUNTIME_DIR"] = str(runtime)
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(runtime / "supervisar-freno.sock"))
+            server.listen(1)
+
+            def drop():
+                connection, _ = server.accept()
+                connection.recv(4096)
+                connection.close()
+
+            thread = threading.Thread(target=drop, daemon=True)
+            thread.start()
+            result = self.freno(self.repo, "publicar", "main", ok=False)
+            thread.join(5)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("desconocido", result.stdout)
+        self.assertIn("remoto", result.stdout)
+
+    def test_plazos_del_push_cliente_y_unidad_acordes(self):
+        import runpy
+        import re
+        import sys
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        freno = runpy.run_path(str(SCRIPTS / "freno"))
+        unit = (SCRIPTS.parent / "assets/supervisar-freno@.service").read_text()
+        limits = dict(re.findall(r"^(TimeoutStartSec|RuntimeMaxSec)=(\d+)$", unit, re.M))
+        self.assertGreater(freno["PUSH_TIMEOUT"], 30)
+        self.assertGreater(int(limits["RuntimeMaxSec"]), freno["PUSH_TIMEOUT"])
+        self.assertEqual(limits["TimeoutStartSec"], limits["RuntimeMaxSec"])
+        self.assertGreater(freno["CLIENT_TIMEOUT"], int(limits["RuntimeMaxSec"]))
+
+    def test_ok_gastado_por_push_que_no_llego_lo_dice(self):
+        self.commit(self.wt, "skills/demo", "protected")
+        self.freno(self.repo, "instalar")
+        self.approve(self.wt, "publicar", "origin/main")
+        self.remote_hook("exit 1")
+        first = self.git(self.wt, "push", "origin", "feature:main", ok=False)
+        self.assertNotEqual(first.returncode, 0)
+        self.assertIn("OK gastado", first.stderr)
+        second = self.git(self.wt, "push", "origin", "feature:main", ok=False)
+        self.assertIn("ya se gastó", second.stdout + second.stderr)
