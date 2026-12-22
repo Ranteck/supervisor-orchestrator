@@ -17,7 +17,10 @@ CLI desde el worktree de la feature:
 Estado en la carpeta de control por repositorio:
 - frenos.jsonl: eventos habilitar (id, permiso), reservar (id, transaccion),
   gastar (id), abortar (id). Permiso: operacion, destino, version (mapa de
-  rutas a [anterior, nuevo], cada uno [modo, blob] o null; para gh, sha256 del comando).
+  rutas a [anterior, nuevo], cada uno [modo, blob] o null; para gh, sha256 del detalle canónico: destino, comando y
+  SHA256 de archivos y stdin, con nombre "-"). La pregunta lleva permiso, ese
+  detalle (solo gh sin mapa) y resumen; habilitar rechaza toda pregunta cuyo
+  asunto o cuerpo no sea exactamente el que genera pedir.
 - frenos.lock: lock exclusivo que abarca lectura, decisión y append.
   El hook prepared reserva, committed gasta y aborted libera; la identidad
   incluye el PID del proceso Git y las actualizaciones de refs. Un proceso
@@ -30,7 +33,7 @@ Estado en la carpeta de control por repositorio:
 - Publicación GH: pedir --operacion publicar --destino D -- gh ARGS.
   D es host/repositorio, host/endpoint para api, host/repositorio#número para
   PR. La versión incluye destino, argumentos resueltos y SHA256 de archivos
-  y stdin consumido; gh usa una copia temporal de los mismos bytes. PR usa
+  y stdin consumido (ver detalle); gh usa una copia temporal de los mismos bytes. PR usa
   la versión por blobs del resultado contra la base actual y fija PR y
   HEAD al merge (incluso sin cambio protegido para evitar cambiar de PR
   entre comprobación y ejecución). No se autoriza lo que no se resuelve. Sin callback de push, el permiso se gasta antes de publicar.
@@ -401,31 +404,89 @@ def plural(count, one, many):
     return f"{count} {one if count == 1 else many}"
 
 
-def request(permission, description=""):
+def compose(permission, description=""):
+    """Asunto y cuerpo de la pregunta: habilitar los regenera y exige que sean estos."""
     operation, dest, version = (permission[key] for key in ("operacion", "destino", "version"))
-    summary = f"{operation} a {dest}"
+    head = f"Permiso de una sola vez para {operation} en {dest}"
+    if operation == "activar":
+        head = f"Permiso para activar en {dest} hasta que cambien esas reglas"
+    tail = ". Sin tu OK no se hace" + SOLO_OPCION
+    detail = ""
     if isinstance(version, dict):
+        tail = ". Las rutas protegidas son reglas o permisos de los agentes" + tail
         old = {path: pair[0] for path, pair in version.items() if pair[0] is not None}
         new = {path: pair[1] for path, pair in version.items() if pair[1] is not None}
         paths = protected_paths(version, old, new, operation == "activar")
-        summary += f"; {plural(len(version), 'archivo cambia', 'archivos cambian')}"
-        summary += f"; {plural(len(paths), 'ruta protegida', 'rutas protegidas')}"
+        head += f": {plural(len(version), 'archivo cambia', 'archivos cambian')}"
+        head += f"; {plural(len(paths), 'ruta protegida', 'rutas protegidas')}"
         shown = []
         for path in paths:
-            if len(summary) + sum(len(item) + 2 for item in shown) + len(path) > 460 - len(SOLO_OPCION):
+            if len(head) + len(tail) + sum(len(item) + 2 for item in shown) + len(path) > 480:
                 break
             shown.append(path)
         if shown:
-            summary += ": " + ", ".join(shown)
+            head += ": " + ", ".join(shown)
         if len(shown) < len(paths):
-            summary += f" (+{len(paths) - len(shown)} más)"
-    elif description:
+            head += f" (+{len(paths) - len(shown)} más)"
+    else:
         details = json.loads(description)
-        summary += f"; {plural(len(details['archivos']), 'archivo adjunto', 'archivos adjuntos')}; {shlex.join(details['comando'])}"
-    summary = " ".join(summary.split()).replace(" · ", " / ")[:500 - len(SOLO_OPCION)] + SOLO_OPCION
-    print(f"pregunta: freno: {operation} {dest}")
-    print("opciones: a) Autorizar · b) Rechazar · permiso: " + canonical(permission)
-          + " · resumen: " + summary)
+        detail = " · detalle: " + canonical(details)
+        head += f": {plural(len(details['archivos']), 'archivo adjunto', 'archivos adjuntos')}"
+        head += "; comando: gh " + shlex.join(details["comando"])
+    head = " ".join(head.split()).replace(" · ", " / ")
+    cut = "… (cortado: falta el final)"
+    if len(head) + len(tail) > 500:
+        head = head[:500 - len(tail) - len(cut)] + cut
+    return (f"pregunta: freno: {operation} {dest}",
+            "opciones: a) Autorizar · b) Rechazar · permiso: " + canonical(permission)
+            + detail + " · resumen: " + head + tail)
+
+
+def request(permission, description=""):
+    print(*compose(permission, description), sep="\n")
+
+
+def valid_version(version):
+    def entry(value):
+        return value is None or (isinstance(value, list) and len(value) == 2
+                                 and all(isinstance(item, str) for item in value))
+    return all(Path(path).parts and isinstance(pair, list) and len(pair) == 2 and all(map(entry, pair))
+               for path, pair in version.items())
+
+
+def altered():
+    return Denied("La pregunta no es la que generó freno pedir: mandá su asunto y cuerpo sin cambios",
+                  "pregunta_alterada")
+
+
+def parse_question(body):
+    """Permiso y detalle de gh que trae el cuerpo, con su forma comprobada."""
+    head, _, _ = body.partition(" · resumen: ")
+    _, _, rest = head.partition(" · permiso: ")
+    payload, _, description = rest.partition(" · detalle: ")
+    try:
+        permission = json.loads(payload)
+        details = json.loads(description) if description else None
+    except (ValueError, RecursionError) as error:
+        raise altered() from error
+    if (not isinstance(permission, dict) or set(permission) != {"operacion", "destino", "version"}
+            or not isinstance(permission["operacion"], str) or permission["operacion"] not in OPERATIONS
+            or not isinstance(permission["destino"], str)):
+        raise altered()
+    version = permission["version"]
+    if isinstance(version, dict):
+        if not valid_version(version):
+            raise altered()
+        return permission, ""
+    # Sin mapa solo queda gh, y su versión es el sha256 del detalle que se muestra.
+    if (not isinstance(details, dict) or set(details) != {"destino", "comando", "archivos"}
+            or details["destino"] != permission["destino"]
+            or not isinstance(details["archivos"], list)
+            or not isinstance(details["comando"], list)
+            or not all(isinstance(arg, str) for arg in details["comando"])
+            or version != digest(description.encode())):
+        raise altered()
+    return permission, description
 
 
 def enable(id_):
@@ -441,17 +502,10 @@ def enable(id_):
                      and row["subject"].startswith("pregunta: freno: ")]
         if len(questions) != 1:
             raise Denied("No se encontró la pregunta del freno")
-        body = questions[0]["body"]
-        _, separator, rest = body.partition(" · permiso: ")
-        payload, end, _ = rest.partition(" · resumen: ")
-        if not separator or not end:
-            raise Denied("Pregunta sin versión")
-        permission = json.loads(payload)
-        if (set(permission) != {"operacion", "destino", "version"}
-                or permission["operacion"] not in OPERATIONS
-                or not isinstance(permission["destino"], str)
-                or not isinstance(permission["version"], (dict, str))):
-            raise Denied("Permiso inválido")
+        asked = (questions[0]["subject"].strip(), questions[0]["body"].strip())
+        permission, description = parse_question(asked[1])
+        if compose(permission, description) != asked:
+            raise altered()
         record(directory, "habilitar", id_, permiso=permission)
 
 
@@ -1225,10 +1279,9 @@ def resolve_gh(original, temp):
     executed, hashes, stdin = snapshot(args, files, temp)
     if kind == "api" and "--hostname" not in options:
         executed = gh_flag(executed, "--hostname", host)
-    payload = {"destino": destination, "args": args, "archivos": hashes,
-               "stdin": None if stdin is None else digest(stdin)}
+    # El hash de stdin ya va en hashes, con nombre "-".
     question = canonical({"destino": destination, "comando": args, "archivos": hashes})
-    return permit("publicar", destination, digest(canonical(payload).encode())), executed, stdin, question, env
+    return permit("publicar", destination, digest(question.encode())), executed, stdin, question, env
 
 
 def gh_main(args):

@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -49,8 +50,9 @@ class FrenoTests(unittest.TestCase):
         self.env.update(PATH=f"{fake}:{self.env['PATH']}", FAKE_INBOX=str(self.inbox))
 
     def run_command(self, cwd, *args, input=None):
-        return subprocess.run(args, cwd=cwd, env=self.env, capture_output=True,
-                              text=True, input=input)
+        # fake-gh lee stdin: heredado puede no dar EOF nunca.
+        return subprocess.run(args, cwd=cwd, env=self.env, capture_output=True, text=True, input=input,
+                              stdin=subprocess.DEVNULL if input is None else None)
 
     def git(self, cwd, *args, ok=True):
         result = self.run_command(cwd, "/usr/bin/git", *args)
@@ -76,9 +78,17 @@ class FrenoTests(unittest.TestCase):
 
     def approve(self, cwd, operation="integrar", destination="main", command=(), stdin=None,
                 id="msg_approval"):
+        subject, body = self.ask(cwd, operation, destination, command, stdin)
+        self.answered(cwd, subject, body, id)
+        self.freno(cwd, "habilitar", "--pregunta", id)
+        return id
+
+    def ask(self, cwd, operation="integrar", destination="main", command=(), stdin=None):
         request = self.freno(cwd, "pedir", "--operacion", operation, "--destino",
                              destination, *command, input=stdin)
-        subject, body = request.stdout.strip().split("\n", 1)
+        return request.stdout.strip().split("\n", 1)
+
+    def answered(self, cwd, subject, body, id):
         question = dict(id=id, created_at="2026-01-01T00:00:00Z", subject=subject,
                         body=body, from_handle="run:run_worker", to_handle="run:run_sup")
         answer = dict(id=id + "_answer", created_at="2026-01-01T00:01:00Z",
@@ -88,8 +98,98 @@ class FrenoTests(unittest.TestCase):
         self.inbox.write_text(json.dumps(messages + [question, answer]))
         with (self.state / "respuestas.jsonl").open("a") as output:
             output.write(json.dumps({"reply_id": answer["id"], "canal": "panel"}) + "\n")
-        self.freno(cwd, "habilitar", "--pregunta", id)
-        return id
+
+    def assert_rejected(self, cwd, subject, body, id):
+        self.answered(cwd, subject, body, id)
+        journal = self.control / "frenos.jsonl"
+        before = journal.read_bytes() if journal.exists() else None
+        result = self.freno(cwd, "habilitar", "--pregunta", id, ok=False)
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(journal.read_bytes() if journal.exists() else None, before)
+        return result
+
+    @staticmethod
+    def with_permission(body, **changes):
+        head, rest = body.split(" · permiso: ")
+        payload, separator, tail = rest.partition(" · ")
+        payload = json.dumps({**json.loads(payload), **changes}, sort_keys=True, separators=(",", ":"))
+        return head + " · permiso: " + payload + separator + tail
+
+    def test_habilitar_rechaza_una_pregunta_distinta_de_la_generada(self):
+        self.commit(self.wt, "skills/demo", "protected")
+        subject, body = self.ask(self.wt)
+        head = body.split(" · resumen: ")[0]
+        cases = {
+            "resumen": (subject, head + " · resumen: solo corrige un typo"),
+            "permiso_destino": (subject, self.with_permission(body, destino="otra")),
+            "permiso_operacion": (subject, self.with_permission(body, operacion="publicar")),
+            "permiso_version": (subject, self.with_permission(body, version={})),
+            "contexto": (subject, body.replace(" · resumen: ", " · contexto: nada.md · resumen: ")),
+            "asunto_operacion": (subject.replace("integrar", "activar"), body),
+            "asunto_destino": (subject + "-otra", body),
+        }
+        for name, (changed_subject, changed_body) in cases.items():
+            with self.subTest(name):
+                result = self.assert_rejected(self.wt, changed_subject, changed_body, "msg_" + name)
+                self.assertIn("freno pedir", result.stdout)
+        self.answered(self.wt, subject + "  ", "\n " + body + "\n", "msg_edges")
+        self.freno(self.wt, "habilitar", "--pregunta", "msg_edges")
+
+    def test_habilitar_rechaza_version_o_permiso_con_forma_invalida(self):
+        self.commit(self.wt, "skills/demo", "protected")
+        subject, body = self.ask(self.wt)
+        versions = [1, [], "abc", "A" * 64, "a" * 64, {"skills/demo": 1}, {"skills/demo": [None]},
+                    {"skills/demo": [None, ["100644"]]}, {"skills/demo": [None, ["100644", 1]]},
+                    {"": [None, None]}]
+        bodies = [self.with_permission(body, version=version) for version in versions]
+        bodies += [self.with_permission(body, operacion=[]), self.with_permission(body, destino=1)]
+        bodies += [f"opciones: a) x · permiso: {payload} · resumen: x"
+                   for payload in ("{roto", "5", "[]", "null", "[" * 100000)]
+        for index, changed in enumerate(bodies):
+            with self.subTest(index):
+                self.assert_rejected(self.wt, subject, changed, f"msg_shape_{index}")
+
+    def test_habilitar_la_pregunta_sin_tocar(self):
+        self.commit(self.wt, "CLAUDE.md", "rule")
+        for index, (operation, destination) in enumerate(
+                [("integrar", "main"), ("activar", str(self.wt)), ("publicar", "origin/main")]):
+            with self.subTest(operation):
+                self.approve(self.wt, operation, destination, id=f"msg_plain_{index}")
+                self.freno(self.wt, "comprobar", "--operacion", operation, "--destino", destination)
+
+    def test_habilitar_gh_exige_el_detalle_que_corresponde_a_la_version(self):
+        self.fake_gh()
+        payload = self.root / "payload"
+        payload.write_text("one")
+        destination = "github.com/repos/owner/repo"
+        for index, (source, stdin) in enumerate([(str(payload), None), ("-", "original")]):
+            command = ("--", "gh", "api", "repos/owner/repo", "--input", source)
+            with self.subTest(source):
+                subject, body = self.ask(self.repo, "publicar", destination, command, stdin)
+                self.assertIn(" · detalle: {", body)
+                fields = runpy.run_path(str(SCRIPTS / "estado"))["question_fields"](body)
+                self.assertEqual(fields[0], ["a) Autorizar", "b) Rechazar"])
+                self.assertEqual(fields[4], body.split(" · resumen: ")[1])
+                for name, changed in [("comando", body.replace('"--input"', '"-XDELETE","--input"', 1)),
+                                      ("sin_detalle", body.split(" · detalle: ")[0]
+                                       + " · resumen: " + body.split(" · resumen: ")[1])]:
+                    self.assertNotEqual(changed, body)
+                    self.assert_rejected(self.repo, subject, changed, f"msg_{name}_{index}")
+                self.answered(self.repo, subject, body, f"msg_gh_{index}")
+                self.freno(self.repo, "habilitar", "--pregunta", f"msg_gh_{index}")
+                result = self.run_command(self.repo, str(self.scripts / "gh"), *command[2:], input=stdin)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_resumen_de_gh_cortado_lo_dice(self):
+        self.fake_gh()
+        command = ("--", "gh", "api", "repos/owner/repo", "-f", "name=" + "x" * 600, "-XDELETE")
+        _, body = self.ask(self.repo, "publicar", "github.com/repos/owner/repo", command)
+        summary = body.split(" · resumen: ")[1]
+        self.assertLessEqual(len(summary), 500)
+        self.assertIn("cortado", summary)
+        self.assertIn("Sin tu OK no se hace", summary)
+        self.assertTrue(summary.endswith("con un comentario no autoriza."), summary)
 
     def test_protected_merge_commit_update_ref_and_push_block(self):
         initial = self.git(self.repo, "rev-parse", "HEAD").stdout
@@ -471,7 +571,6 @@ class FrenoTests(unittest.TestCase):
                 self.assertEqual(self.run_command(self.repo, str(scripts / "gh"), *args).returncode, 0)
 
     def test_question_summary_parsed_by_estado(self):
-        import runpy
         self.commit(self.wt, "skills/demo", "protected")
         self.commit(self.wt, "ordinary", "ordinary")
         request = self.freno(self.wt, "pedir")
