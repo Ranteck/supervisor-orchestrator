@@ -1190,6 +1190,105 @@ class GuardiaTest(unittest.TestCase):
         ev = self._evento(res.stderr)
         self.assertEqual(ev["outcome"], "error")
 
+    def test_e3_no_entregado_al_reconciliar_no_se_repite_si_la_pasada_muere(self):
+        self.assertEqual(self._run().returncode, 0)
+        self.claude_mode_file.write_text("not_sent\n", encoding="utf-8")
+        self._write_orca_state(
+            ok=True,
+            repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"}],
+            terminals=[],
+        )
+        for _ in range(2):
+            self._advance(3)
+            self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(len(self._notify_calls()), 1)
+        wrapper = (
+            "import importlib.machinery, importlib.util, sys\n"
+            "loader = importlib.machinery.SourceFileLoader('guardia_mod', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_loader('guardia_mod', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            "def die(*a, **kw):\n"
+            "    raise SystemExit(9)\n"
+            "mod._orca_json = die\n"
+            "sys.exit(mod.main(sys.argv[2:]))\n"
+        )
+        self._advance(3)
+        muerta = subprocess.run(
+            [sys.executable, "-c", wrapper, str(GUARDIA)],
+            env=self._env(), capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(muerta.returncode, 9, muerta.stderr)
+        self.assertEqual(len(self._notify_calls()), 2)
+
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        self.assertEqual(len(self._notify_calls()), 2)
+
+    def test_a5_clave_vieja_de_worktree_no_deja_supresion_huerfana(self):
+        self.assertEqual(self._run().returncode, 0)
+        estado_path = self.control_dir / "guardia.json"
+        data = json.loads(estado_path.read_text(encoding="utf-8"))
+        principal = str(self.alpha.resolve())
+        vieja = str(self.base / "repos" / "alpha-viejo")
+        data["inventario"]["proyectos"][vieja] = dict(data["inventario"]["proyectos"][principal])
+        data["reboot_suppressed"]["projects"][vieja] = {"supervisor": True, "runs": ["run_a1"]}
+        estado_path.write_text(json.dumps(data), encoding="utf-8")
+
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        data = json.loads(estado_path.read_text(encoding="utf-8"))
+        self.assertNotIn(vieja, data["inventario"]["proyectos"])
+        self.assertNotIn(vieja, data["reboot_suppressed"]["projects"])
+
+    def test_e1_falla_de_proyecto_sin_inventario_no_queda_contada(self):
+        delta = self._init_repo("delta", with_run=True, terminal="term_sup_delta")
+        run_file = delta / ".git" / "supervisar" / "run"
+        run_file.write_text("basura\n", encoding="utf-8")
+        self._write_orca_state(
+            ok=True,
+            repos=[{"id": "repo_delta", "path": str(delta), "displayName": "delta", "kind": "git"}],
+            terminals=[],
+        )
+        self.assertEqual(self._run().returncode, 0)
+        run_file.unlink()
+        self._advance(3)
+        self.assertEqual(self._run().returncode, 0)
+        data = json.loads((self.control_dir / "guardia.json").read_text(encoding="utf-8"))
+        self.assertNotIn(str(delta.resolve()), data["estado_failures"])
+
+    def test_e1_run_que_no_se_puede_abrir_conserva_inventario(self):
+        self.assertEqual(self._run().returncode, 0)
+        run_file = self.alpha / ".git" / "supervisar" / "run"
+        run_file.unlink()
+        run_file.mkdir()
+        self._advance(3)
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self._evento(res.stderr)["outcome"], "degraded")
+        data = json.loads((self.control_dir / "guardia.json").read_text(encoding="utf-8"))
+        self.assertIn(str(self.alpha.resolve()), data["inventario"]["proyectos"])
+
+    def test_e3_oserror_al_guardar_el_estado_sale_como_evento(self):
+        wrapper = (
+            "import importlib.machinery, importlib.util, sys\n"
+            "loader = importlib.machinery.SourceFileLoader('guardia_mod', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_loader('guardia_mod', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            "def lleno(*a, **kw):\n"
+            "    raise OSError(28, 'sin espacio')\n"
+            "mod._escribir_estado = lleno\n"
+            "sys.exit(mod.main(sys.argv[2:]))\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", wrapper, str(GUARDIA)],
+            env=self._env(), capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertEqual(self._evento(res.stderr)["outcome"], "error")
+
     def test_t8_aviso_guarda_project_paths_y_common_dirs(self):
         self.claude_mode_file.write_text("not_sent\n", encoding="utf-8")
         self._write_orca_state(

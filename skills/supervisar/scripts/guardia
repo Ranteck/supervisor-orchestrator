@@ -727,6 +727,9 @@ def _vigilar(args, unit_id: str) -> int:
     def _pasada():
         state, is_new = _leer_guardia_state(guardia_path, boot_id, now_iso)
         notify_failures = _reconciliar_envios(state, control_dir, now_ts, now_iso)
+        if not is_new:
+            # La reconciliación ya avisó y consumió los resultados: se guarda antes de consultar a Orca.
+            _escribir_estado(guardia_path, state)
         nuevos_episodios = 0
 
         # 1. Cambio de boot_id con trabajo abierto en el inventario guardado -> reinicio (agrupa los demás).
@@ -822,7 +825,6 @@ def _vigilar(args, unit_id: str) -> int:
             }
             proyectos, errores_lectura = _proyectos_supervisados(repos, state["inventario"]["proyectos"])
             claves_actuales = {p["key"] for p in proyectos}
-            commons_actuales = {p["common_dir"] for p in proyectos}
             common_to_inv_key = {
                 info.get("common_dir"): k for k, info in state["inventario"]["proyectos"].items()
                 if isinstance(info, dict) and info.get("common_dir")
@@ -852,17 +854,17 @@ def _vigilar(args, unit_id: str) -> int:
                     if ek.startswith(f"supervisor:{pkey}") or ek.startswith(f"orquestador:{pkey}:"):
                         detected.setdefault(ek, None)
 
-            # Limpiar solo proyectos que ya no existen en Orca sin error de lectura ni alias de common_dir.
-            for viejo in list(state["inventario"]["proyectos"]):
-                if viejo in claves_actuales or viejo in preserved_keys:
-                    continue
-                viejo_common = state["inventario"]["proyectos"][viejo].get("common_dir")
-                if viejo_common and viejo_common in commons_actuales:
-                    state["inventario"]["proyectos"].pop(viejo, None)
-                    continue
-                state["inventario"]["proyectos"].pop(viejo, None)
-                state["estado_failures"].pop(viejo, None)
-                state["reboot_suppressed"].get("projects", {}).pop(viejo, None)
+            # Limpiar lo que ya no se supervisa; un error de lectura lo conserva. Las fallas no contadas
+            # en esta pasada se olvidan para que "persiste" signifique pasadas seguidas.
+            vigentes = claves_actuales | preserved_keys
+            for mapa in (
+                state["inventario"]["proyectos"],
+                state["estado_failures"],
+                state["reboot_suppressed"].get("projects", {}),
+            ):
+                for viejo in list(mapa):
+                    if viejo not in vigentes:
+                        mapa.pop(viejo)
 
             # Ejecutar estado --json en paralelo por proyecto para cumplir < 60 s.
             reports = {}
