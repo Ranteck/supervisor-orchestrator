@@ -1121,6 +1121,9 @@ class CierreTests(unittest.TestCase):
             'nota: Restricciones · "X" → `no cumple` · la entrada → salida cambió',
             'Revisión: Restricciones · "X" → `no cumple` · pytest → exit 1',
             'Revisión: Restricciones · "X" → falla',
+            'Restricciones · "X" → `no cumple` · a → cumple · b',
+            'Revisión: Restricciones · "X" → `no cumple` · a → cumple · b',
+            'nota: Restricciones · "X" -> `no cumple` · a → cumple · b',
         ):
             with self.subTest(line=line):
                 texto = (
@@ -1130,6 +1133,15 @@ class CierreTests(unittest.TestCase):
                 )
                 parsed = cierre.parsear_ultima_prueba_final(texto)
                 self.assertTrue(parsed["errores"], f"debía ir a errores: {line!r} -> {parsed}")
+
+        # Una flecha dentro de la cita no es un veredicto.
+        parsed_cita = cierre.parsear_ultima_prueba_final(
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "de A → B" → cumple · app.py:1\n'
+        )
+        self.assertEqual(parsed_cita["errores"], [])
+        self.assertEqual(parsed_cita["revisiones"][0]["veredicto"], "cumple")
 
         # Con formato completo y prefijo Revisión:, no se descarta en silencio: se parsea como revisión bloqueante.
         parsed_rev = cierre.parsear_ultima_prueba_final(

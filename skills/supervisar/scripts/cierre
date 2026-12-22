@@ -278,6 +278,10 @@ def parsear_ultima_prueba_final(texto: str) -> dict:
         if not lhs or lhs[0] in ('"', "«", "·"):
             errores.append(f"línea de revisión sin sección: {linea}")
             continue
+        if re.search(r"→|->", _QUOTED_SPAN_RE.sub(" ", lhs)):
+            # El veredicto sigue a la primera flecha fuera de la cita; otra antes deja dudoso cuál vale.
+            errores.append(f"línea de revisión con más de un veredicto posible: {linea}")
+            continue
         if " · " in lhs:
             seccion, _, cita_raw = lhs.partition(" · ")
             seccion = seccion.strip()
