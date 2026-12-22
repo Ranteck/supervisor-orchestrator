@@ -128,16 +128,25 @@ PROFILE_TMPFS = {
 
 
 class Denied(Exception):
-    def __init__(self, message, code):
+    def __init__(self, message, code, operation='launch'):
         super().__init__(message)
         self.code = code
+        self.operation = operation
 
 
 def git(*args, cwd=None, allow=(0,)):
     result = subprocess.run(['/usr/bin/git', *args], cwd=cwd, capture_output=True, timeout=60)
     if result.returncode not in allow:
-        raise Denied('No se pudo comprobar Git', 'git_validation')
+        raise Denied('No se pudo comprobar Git', 'git_validation', 'git ' + args[0])
     return result
+
+
+def load(name):
+    """Importa un script sin extensión sin ejecutar su CLI."""
+    loader = importlib.machinery.SourceFileLoader(name, str(SCRIPTS / name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
 
 
 def inventory(home):
@@ -154,8 +163,10 @@ def inventory(home):
                 raise ValueError
             secrets[path] = owners
         return secrets
+    except FileNotFoundError:
+        raise Denied('Inventario de secretos ausente', 'missing_inventory', 'read_inventory') from None
     except (OSError, ValueError):
-        raise Denied('Inventario de secretos ausente o inválido', 'invalid_inventory') from None
+        raise Denied('Inventario de secretos ausente o inválido', 'invalid_inventory', 'read_inventory') from None
 
 
 def versioned(secrets, worktrees):
@@ -182,28 +193,28 @@ def fingerprints():
 
 
 def check_hooks(state):
-    manifest = json.loads((state / 'freno-hooks.json').read_text())
+    try:
+        manifest = json.loads((state / 'freno-hooks.json').read_text())
+    except FileNotFoundError:
+        raise Denied('Hooks de freno sin instalar', 'missing_hooks', 'read_hooks') from None
     hooks = Path(manifest['directorio'])
     installed = manifest['hooks']
     current = Path(os.fsdecode(git('rev-parse', '--path-format=absolute', '--git-path', 'hooks').stdout.strip())).resolve()
     if hooks != current or set(installed) != {'reference-transaction', 'pre-push'}:
-        raise Denied('Instalación de hooks inválida', 'invalid_hooks')
-    loader = importlib.machinery.SourceFileLoader('freno', str(SCRIPTS / 'freno'))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    freno = importlib.util.module_from_spec(spec)
-    loader.exec_module(freno)
+        raise Denied('Instalación de hooks inválida', 'invalid_hooks', 'read_hooks')
+    freno = load('freno')
     for name, content in installed.items():
         hook = hooks / name
         if not os.access(hook, os.X_OK) or hook.read_text() != content:
-            raise Denied('Un hook instalado cambió', 'changed_hook')
+            raise Denied('Un hook instalado cambió', 'changed_hook', 'read_hooks')
     tokens = shlex.split(installed['pre-push'].splitlines()[-1])
     if len(tokens) != 4 or tokens[0] != 'exec' or tokens[2] != 'pre-push':
-        raise Denied('Instalación de hooks inválida', 'invalid_hooks')
+        raise Denied('Instalación de hooks inválida', 'invalid_hooks', 'read_hooks')
     original = Path(tokens[1])
     freno.SCRIPT = original
     if not original.is_absolute() or original.name != 'freno' or any(
             content != freno.hook_text(name) for name, content in installed.items()):
-        raise Denied('Instalación de hooks inválida', 'invalid_hooks')
+        raise Denied('Instalación de hooks inválida', 'invalid_hooks', 'read_hooks')
     return hooks, original.parent
 
 
@@ -279,6 +290,15 @@ def run(args):
                  git('worktree', 'list', '--porcelain', '-z').stdout.split(b'\0') if row.startswith(b'worktree ')]
     common = state.parent
     control_dir = control.carpeta_control(common)
+    level, origin, level_code = load('nivel')._leer_nivel(state)
+    if origin == 'invalido':
+        raise Denied('Nivel ilegible o inválido', level_code, 'read_level')
+    # El inventario no admite líneas vacías ni rutas repetidas: la posición es el número de línea.
+    missing = [line for line, path in enumerate(secrets, 1) if not path.exists()]
+    if missing:
+        print(json.dumps({'event': 'aislado', 'operation': 'read_inventory', 'outcome': 'degraded',
+                          'code': 'missing_secret', 'level': 'WARNING', 'count': len(missing),
+                          'lines': missing}), file=sys.stderr)
     hooks, original = check_hooks(control_dir)
     branch = os.fsdecode(git('symbolic-ref', '--short', 'HEAD').stdout.strip())
     main_branch = os.fsdecode(git('config', '--get', 'supervisar.principal', allow=(0, 1)).stdout.strip())
@@ -306,7 +326,6 @@ def run(args):
             raise Denied('Ruta de credenciales inválida', 'invalid_inventory')
         if path.exists():
             secrets[path] = set()
-    level = subprocess.check_output([SCRIPTS / 'nivel'], text=True).strip()
     registry = control.control_base()
     executor = EXECUTORS[name]
     binary = shutil.which(executor[0])
@@ -318,11 +337,21 @@ def run(args):
         count = versioned(secrets, worktrees)
         if count:
             raise Denied(f'{count} secreto(s) versionado(s)', 'versioned_secret')
+        if missing:
+            raise Denied(f'{len(missing)} entrada(s) del inventario sin archivo', 'missing_secret',
+                         'read_inventory')
         version = subprocess.check_output([binary, '--version'], text=True, timeout=30).strip()
-        entries = json.loads((registry / 'ejecutores.json').read_text())
+        try:
+            entries = json.loads((registry / 'ejecutores.json').read_text())
+        except FileNotFoundError:
+            raise Denied('Registro de ejecutores ausente', 'missing_executor_registry',
+                         'read_executor_registry') from None
+        except ValueError:
+            raise Denied('Registro de ejecutores inválido', 'invalid_executor_registry',
+                         'read_executor_registry') from None
         entry = entries.get(name) if isinstance(entries, dict) else None
         if entry != {'version': version, 'huellas': fingerprints()}:
-            raise Denied('Ejecutor sin prueba vigente', 'stale_executor')
+            raise Denied('Ejecutor sin prueba vigente', 'stale_executor', 'check_executor')
         if not socket.is_socket():
             raise Denied('Falta el socket de freno en segundo plano', 'missing_freno_socket')
     activation = [SCRIPTS / 'freno', 'comprobar', '--operacion', 'activar', '--destino', worktree]
@@ -487,8 +516,13 @@ def main():
                      code='ok' if status == 0 else 'executor_exit', level='INFO' if status == 0 else 'ERROR')
     except Denied as error:
         status = 4
-        event.update(outcome='denied', code=error.code, level='INFO', detail=str(error))
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError) as error:
+        event.update(operation=error.operation, outcome='denied', code=error.code, level='INFO',
+                     detail=str(error))
+    except control.ControlError as error:
+        status = 1
+        event.update(operation=error.operation, outcome='error', code=error.code, level='ERROR',
+                     detail=str(error))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         status = 1
         event.update(outcome='error', code=type(error).__name__, level='ERROR')
     event.update(ts=datetime.now(timezone.utc).isoformat(), exit_code=status)

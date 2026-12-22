@@ -1,12 +1,17 @@
 import hashlib
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import test_freno
 from test_freno import SCRIPTS
@@ -163,7 +168,7 @@ class AisladoTests(unittest.TestCase):
         other = case.home / 'other'
         own.write_text('fake own')
         other.write_text('fake other')
-        case.inventory.write_text(f'{own}\tcodex\n{other}\tclaude\n{case.home / "missing"}\n')
+        case.inventory.write_text(f'{own}\tcodex\n{other}\tclaude\n')
         certify(case)
         result = launch(case, f'test -s {own} && test ! -s {other}')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -981,3 +986,91 @@ class AisladoTests(unittest.TestCase):
         orca_dir.symlink_to(outside_orca)
         orca_sym_res = launch(case, f'test ! -e {orca_dir / "appimage/secret"}')
         self.assertEqual(orca_sym_res.returncode, 0, orca_sym_res.stderr)
+
+    def _events(self, result):
+        return [json.loads(line) for line in result.stderr.splitlines() if line.startswith('{')]
+
+    def _denied(self, result, code, operation=None):
+        self.assertEqual(result.returncode, 4, result.stderr)
+        event = [row for row in self._events(result) if row['event'] == 'aislado'][-1]
+        self.assertEqual(event['code'], code, result.stderr)
+        if operation:
+            self.assertEqual(event['operation'], operation, result.stderr)
+
+    def test_invalid_level_refuses(self):
+        for kind in ('garbage', 'directory'):
+            with self.subTest(kind=kind):
+                case = self._make_case()
+                level = case.control / 'nivel'
+                if kind == 'garbage':
+                    level.write_text('cualquiera\n')
+                else:
+                    level.mkdir()
+                marker = case.wt / 'marker'
+                result = launch(case, f'touch {marker}')
+                self._denied(result, 'invalid_nivel' if kind == 'garbage' else 'IsADirectoryError', 'read_level')
+                self.assertFalse(marker.exists())
+
+    def test_missing_inventory_entry_warns_in_foco_without_path(self):
+        case = self.case
+        present = case.home / 'present'
+        present.write_text('fake')
+        gone = case.home / 'gone-fixture'
+        case.inventory.write_text(f'{present}\n{gone}\n{gone}-2\tcodex\n')
+        result = launch(case, f'test ! -s {present}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        warning = next(row for row in self._events(result) if row.get('code') == 'missing_secret')
+        self.assertEqual((warning['count'], warning['lines']), (2, [2, 3]))
+        self.assertNotIn('gone-fixture', result.stderr)
+
+    def test_missing_inventory_entry_refuses_in_segundo_plano(self):
+        case = self.case
+        case.inventory.write_text(f'{case.home / "gone-fixture"}\n')
+        certify(case)
+        result = launch(case)
+        self._denied(result, 'missing_secret', 'read_inventory')
+        self.assertNotIn('gone-fixture', result.stderr)
+
+    def test_missing_prerequisites_name_code_and_operation(self):
+        case = self._make_case()
+        case.freno(case.wt, 'desinstalar')
+        self._denied(launch(case), 'missing_hooks', 'read_hooks')
+        case = self._make_case()
+        case.inventory.unlink()
+        self._denied(launch(case), 'missing_inventory', 'read_inventory')
+        case = self._make_case()
+        certify(case)
+        case.registry.unlink()
+        self._denied(launch(case), 'missing_executor_registry', 'read_executor_registry')
+        case.registry.write_text('{')
+        self._denied(launch(case), 'invalid_executor_registry', 'read_executor_registry')
+
+    def test_control_error_keeps_its_code(self):
+        loader = importlib.machinery.SourceFileLoader('aislado_under_test', str(AISLADO))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        with mock.patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+            loader.exec_module(module)
+        error = module.control.ControlError('git rev-parse', 'not_a_git_repo', 'sin repo')
+        stderr = io.StringIO()
+        with mock.patch.object(module, 'run', side_effect=error), \
+                mock.patch('sys.argv', ['aislado', '--', 'codex']), mock.patch('sys.stderr', stderr):
+            self.assertEqual(module.main(), 1)
+        event = json.loads(stderr.getvalue())
+        self.assertEqual((event['code'], event['operation']), ('not_a_git_repo', 'git rev-parse'))
+
+    def test_stale_executor_never_launches(self):
+        for kind in ('version', 'fingerprint', 'absent'):
+            with self.subTest(kind=kind):
+                case = self._make_case()
+                certify(case)
+                entries = json.loads(case.registry.read_text())
+                if kind == 'version':
+                    entries['codex']['version'] = 'fake-v0'
+                elif kind == 'fingerprint':
+                    entries['codex']['huellas']['freno'] = '0' * 64
+                else:
+                    del entries['codex']
+                case.registry.write_text(json.dumps(entries))
+                marker = case.wt / 'marker'
+                self._denied(launch(case, f'touch {marker}'), 'stale_executor')
+                self.assertFalse(marker.exists())
