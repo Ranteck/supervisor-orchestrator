@@ -1288,3 +1288,41 @@ sys.exit(module.main())
         result = case.run_command(case.wt, sys.executable, '-c', driver)
         self.assertTrue(sub.is_symlink(), result.stderr)
         self.assertFalse((protected / 'forged').exists(), result.stderr)
+
+    def test_redirected_object_mount_cannot_cover_the_brakes(self):
+        self._require_bwrap()
+        hooks_probe = 'test -x {0}/pre-push && ! touch {0}/forged'
+        for name in ('hooks', 'control', 'scripts'):
+            with self.subTest(name=name):
+                case = self._make_case()
+                self._loose(case, 1)
+                target, check = {
+                    'hooks': (case.repo / '.git/hooks', hooks_probe),
+                    'control': (case.control, 'test -f {0}/freno-hooks.json && ! touch {0}/forged'),
+                    'scripts': (Path('/run/supervisar/scripts'), 'test -f {0}/freno && ! touch {0}/forged'),
+                }[name]
+                # Simula que otro agente ganó la carrera: bwrap monta una carpeta de objetos sobre el destino.
+                driver = f'''
+import importlib.machinery, importlib.util, os, subprocess, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, {str(SCRIPTS)!r})
+loader = importlib.machinery.SourceFileLoader('aislado', {str(AISLADO)!r})
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader('aislado', loader))
+loader.exec_module(module)
+run = subprocess.run
+def redirecting(command, *args, **kwargs):
+    if command[0] == '/usr/bin/bwrap':
+        fd = int(command[command.index('--args') + 1])
+        data = os.pread(fd, 1 << 20, 0).split(b'\\0')
+        data[data.index(b'--bind-fd') + 2] = {os.fsencode(target)!r}
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, b'\\0'.join(data), 0)
+        print('redirigido', file=sys.stderr)
+    return run(command, *args, **kwargs)
+subprocess.run = redirecting
+sys.argv = ['aislado', '--', 'codex', {check.format(target)!r}]
+sys.exit(module.main())
+'''
+                result = case.run_command(case.wt, sys.executable, '-c', driver)
+                self.assertIn('redirigido', result.stderr)
+                self.assertEqual(result.returncode, 0, result.stderr)

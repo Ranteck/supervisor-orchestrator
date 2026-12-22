@@ -476,6 +476,11 @@ def run(args):
     for path in later_writable:
         if path.is_dir():
             command += ['--bind', str(path), str(path)]
+    # Los montajes de objetos van acá: lo que sigue tapa al que otro agente logre desviar de destino.
+    objects_at = len(command)
+    for path in (hooks, control_dir, registry, home / '.local/state/supervisar-control', home / '.config/supervisar'):
+        if path.exists():
+            command += ['--ro-bind', str(path.resolve()), str(path.resolve())]
     command += ['--bind', str(hallazgos.resolve()), str(hallazgos.resolve())]
     for local_git_file in ('commondir', 'gitdir', 'config.worktree'):
         target = git_dir / local_git_file
@@ -533,7 +538,7 @@ def run(args):
             args_file.flush()
             args_file.seek(0)
             descriptors.append(args_file.fileno())
-            command += ['--args', str(args_file.fileno())]
+            command[objects_at:objects_at] = ['--args', str(args_file.fileno())]
         for path, owners in secrets.items():
             if name not in owners and path.exists():
                 if path.is_dir():
