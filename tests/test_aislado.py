@@ -1,12 +1,17 @@
 import hashlib
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import test_freno
 from test_freno import SCRIPTS
@@ -163,7 +168,7 @@ class AisladoTests(unittest.TestCase):
         other = case.home / 'other'
         own.write_text('fake own')
         other.write_text('fake other')
-        case.inventory.write_text(f'{own}\tcodex\n{other}\tclaude\n{case.home / "missing"}\n')
+        case.inventory.write_text(f'{own}\tcodex\n{other}\tclaude\n')
         certify(case)
         result = launch(case, f'test -s {own} && test ! -s {other}')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -981,3 +986,250 @@ class AisladoTests(unittest.TestCase):
         orca_dir.symlink_to(outside_orca)
         orca_sym_res = launch(case, f'test ! -e {orca_dir / "appimage/secret"}')
         self.assertEqual(orca_sym_res.returncode, 0, orca_sym_res.stderr)
+
+    def _events(self, result):
+        return [json.loads(line) for line in result.stderr.splitlines() if line.startswith('{')]
+
+    def _denied(self, result, code, operation=None):
+        self.assertEqual(result.returncode, 4, result.stderr)
+        event = [row for row in self._events(result) if row['event'] == 'aislado'][-1]
+        self.assertEqual(event['code'], code, result.stderr)
+        if operation:
+            self.assertEqual(event['operation'], operation, result.stderr)
+
+    def _loose(self, case, count, prefix='blob'):
+        folder = case.root / prefix
+        folder.mkdir()
+        for index in range(count):
+            (folder / str(index)).write_text(f'{prefix} {index}\n')
+        paths = ''.join(f'{folder / str(index)}\n' for index in range(count))
+        out = subprocess.run(['git', 'hash-object', '-w', '--stdin-paths'], cwd=case.repo, env=case.env,
+                             input=paths, capture_output=True, text=True, check=True).stdout
+        return out.split()
+
+    def _assert_objects(self, case, oids):
+        out = subprocess.run(['git', 'cat-file', '--batch-check'], cwd=case.repo, env=case.env,
+                             input=''.join(f'{oid}\n' for oid in oids),
+                             capture_output=True, text=True, check=True).stdout
+        self.assertNotIn('missing', out)
+
+    def test_many_loose_objects_launch_protected_and_commit_persists(self):
+        self._require_bwrap()
+        case = self.case
+        oids = self._loose(case, 3600)  # inalcanzables: no deben perderse
+        packs = case.repo / '.git/objects/pack'
+        result = launch(
+            case,
+            f'for f in {packs}/*.pack; do ! rm -f "$f" || exit 1; ! chmod u+w "$f" || exit 1; done && '
+            f'! mv {packs} {packs}.moved && '
+            'echo added > added.txt && git add added.txt && git commit -qm added',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip(), 'added')
+        self._assert_objects(case, oids)
+        self.assertTrue(list(packs.glob('*.pack')))
+
+    def test_running_sandbox_cannot_delete_pack_made_by_a_later_launch(self):
+        self._require_bwrap()
+        case = self.case
+        oids = self._loose(case, 50)
+        objects = case.repo / '.git/objects'
+        ready, go = case.wt / 'ready', case.wt / 'go'
+        proc = subprocess.Popen(
+            [str(AISLADO), '--', 'codex',
+             f'touch {ready}; while [ ! -e {go} ]; do sleep 0.02; done; '
+             f'ls {objects}/pack/*.pack && for f in {objects}/pack/*.pack; do ! rm -f "$f" || exit 1; done'],
+            cwd=case.wt, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(proc.kill)
+        for _ in range(200):
+            if ready.exists():
+                break
+            time.sleep(.02)
+        self.assertTrue(ready.exists(), 'sandbox no arrancó')
+        self._loose(case, 1200, 'later')
+        later = launch(case)
+        self.assertEqual(later.returncode, 0, later.stderr)
+        go.touch()
+        _, stderr = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, stderr)
+        self._assert_objects(case, oids)
+
+    def test_large_fetch_inside_still_works(self):
+        self._require_bwrap()
+        case = self.case
+        other = case.root / 'other'
+        case.git(case.root, 'clone', '-q', case.remote.as_uri(), str(other))
+        for index in range(150):
+            (other / f'f{index}').write_text(f'{index}\n')
+        case.git(other, 'add', '.')
+        case.git(other, '-c', 'user.name=F', '-c', 'user.email=f@example.test', 'commit', '-qm', 'many')
+        case.git(other, 'push', '-q', 'origin', 'main')
+        result = launch(case, f'git fetch -q {case.remote.as_uri()} main && git cat-file -e FETCH_HEAD:f149')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_argument_limit_has_its_own_code(self):
+        case = self.case
+        folders = [case.home / 'many' / str(index) for index in range(2300)]
+        for folder in folders:
+            folder.mkdir(parents=True)
+        case.inventory.write_text(''.join(f'{folder}\n' for folder in folders))
+        self._denied(launch(case), 'too_many_mounts', 'build_sandbox')
+
+    def test_invalid_level_refuses(self):
+        for kind in ('garbage', 'directory'):
+            with self.subTest(kind=kind):
+                case = self._make_case()
+                level = case.control / 'nivel'
+                if kind == 'garbage':
+                    level.write_text('cualquiera\n')
+                else:
+                    level.mkdir()
+                marker = case.wt / 'marker'
+                result = launch(case, f'touch {marker}')
+                self._denied(result, 'invalid_nivel' if kind == 'garbage' else 'IsADirectoryError', 'read_level')
+                self.assertFalse(marker.exists())
+
+    def test_missing_inventory_entry_warns_in_foco_without_path(self):
+        case = self.case
+        present = case.home / 'present'
+        present.write_text('fake')
+        gone = case.home / 'gone-fixture'
+        case.inventory.write_text(f'{present}\n{gone}\n{gone}-2\tcodex\n')
+        result = launch(case, f'test ! -s {present}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        warning = next(row for row in self._events(result) if row.get('code') == 'missing_secret')
+        self.assertEqual((warning['count'], warning['lines']), (2, [2, 3]))
+        self.assertNotIn('gone-fixture', result.stderr)
+
+    def test_missing_inventory_entry_refuses_in_segundo_plano(self):
+        case = self.case
+        case.inventory.write_text(f'{case.home / "gone-fixture"}\n')
+        certify(case)
+        result = launch(case)
+        self._denied(result, 'missing_secret', 'read_inventory')
+        self.assertNotIn('gone-fixture', result.stderr)
+
+    def test_missing_prerequisites_name_code_and_operation(self):
+        case = self._make_case()
+        case.freno(case.wt, 'desinstalar')
+        self._denied(launch(case), 'missing_hooks', 'read_hooks')
+        case = self._make_case()
+        case.inventory.unlink()
+        self._denied(launch(case), 'missing_inventory', 'read_inventory')
+        case = self._make_case()
+        certify(case)
+        case.registry.unlink()
+        self._denied(launch(case), 'missing_executor_registry', 'read_executor_registry')
+        case.registry.write_text('{')
+        self._denied(launch(case), 'invalid_executor_registry', 'read_executor_registry')
+
+    def test_control_error_keeps_its_code(self):
+        loader = importlib.machinery.SourceFileLoader('aislado_under_test', str(AISLADO))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        with mock.patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+            loader.exec_module(module)
+        error = module.control.ControlError('git rev-parse', 'not_a_git_repo', 'sin repo')
+        stderr = io.StringIO()
+        with mock.patch.object(module, 'run', side_effect=error), \
+                mock.patch('sys.argv', ['aislado', '--', 'codex']), mock.patch('sys.stderr', stderr):
+            self.assertEqual(module.main(), 1)
+        event = json.loads(stderr.getvalue())
+        self.assertEqual((event['code'], event['operation']), ('not_a_git_repo', 'git rev-parse'))
+
+    def test_stale_executor_never_launches(self):
+        for kind in ('version', 'fingerprint', 'absent'):
+            with self.subTest(kind=kind):
+                case = self._make_case()
+                certify(case)
+                entries = json.loads(case.registry.read_text())
+                if kind == 'version':
+                    entries['codex']['version'] = 'fake-v0'
+                elif kind == 'fingerprint':
+                    entries['codex']['huellas']['freno'] = '0' * 64
+                else:
+                    del entries['codex']
+                case.registry.write_text(json.dumps(entries))
+                marker = case.wt / 'marker'
+                self._denied(launch(case, f'touch {marker}'), 'stale_executor')
+                self.assertFalse(marker.exists())
+
+    def test_activation_output_does_not_mix_with_command_stdout(self):
+        case = self.case
+        (case.wt / 'CLAUDE.md').write_text('first')
+        certify(case)
+        refused = launch(case)
+        self.assertEqual(refused.returncode, 4)
+        self.assertEqual(refused.stdout, '')
+        self.assertIn('pregunta', refused.stderr)
+        case.approve(case.wt, 'activar', str(case.wt))
+        allowed = launch(case, 'echo only')
+        self.assertEqual((allowed.returncode, allowed.stdout), (0, 'only\n'), allowed.stderr)
+
+    def test_control_dir_variable_crosses_into_the_sandbox(self):
+        self._require_bwrap()
+        case = self.case
+        case.freno(case.wt, 'desinstalar')
+        base = Path(tempfile.mkdtemp(dir='/tmp'))
+        case.addCleanup(shutil.rmtree, base, True)
+        case.env['SUPERVISAR_CONTROL_DIR'] = str(base)
+        case.freno(case.wt, 'instalar')
+        result = launch(case, f'test "$SUPERVISAR_CONTROL_DIR" = {base} && ! touch {base}/forged')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_uv_runs_offline_from_the_host_cache_without_modifying_it(self):
+        self._require_bwrap()
+        if not shutil.which('uv'):
+            self.skipTest('uv no instalado')
+        host = subprocess.check_output(['uv', 'cache', 'dir'], text=True).strip()
+        command = 'uv run --offline --with pytest python3 -m pytest -q -p no:cacheprovider test_uv.py'
+        case = self.case
+        (case.wt / 'test_uv.py').write_text('def test_ok():\n    assert True\n')
+        case.env['UV_CACHE_DIR'] = host
+        if case.run_command(case.wt, 'sh', '-c', command).returncode:
+            self.skipTest('pytest no está en la caché de uv del host')
+        marker = Path(host) / f'supervisar-fixture-{os.getpid()}'
+        self.addCleanup(marker.unlink, missing_ok=True)
+        result = launch(case, f'{command} && touch "$UV_CACHE_DIR/{marker.name}" && ! touch {marker}')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertFalse(marker.exists())
+
+    def test_uv_cache_holding_a_secret_is_not_mounted(self):
+        self._require_bwrap()
+        case = self.case
+        cache = case.root / 'uv-cache'
+        cache.mkdir()
+        (cache / 'fixture').write_text('fake value')
+        case.env['UV_CACHE_DIR'] = str(cache)
+        case.inventory.write_text(f'{cache / "fixture"}\n')
+        result = launch(case, 'test ! -s "$UV_CACHE_DIR/fixture"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('unsafe_uv_cache', result.stderr)
+
+    def test_uv_cache_inside_a_secret_folder_is_not_mounted(self):
+        self._require_bwrap()
+        case = self.case
+        vault = case.root / 'vault'
+        cache = vault / 'uv-cache'
+        cache.mkdir(parents=True)
+        (cache / 'fixture').write_text('fake value')
+        case.env['UV_CACHE_DIR'] = str(cache)
+        case.inventory.write_text(f'{vault}\n')
+        result = launch(case, 'test ! -s "$UV_CACHE_DIR/fixture"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('unsafe_uv_cache', result.stderr)
+
+    def test_loose_object_folder_cannot_be_renamed_and_new_objects_still_land_in_it(self):
+        self._require_bwrap()
+        case = self.case
+        oids = self._loose(case, 900)  # por debajo del umbral: quedan sueltos en casi todas las subcarpetas
+        sub = case.repo / '.git/objects' / oids[0][:2]
+        result = launch(
+            case,
+            f'! mv {sub} {sub}.moved && '
+            'i=0; while [ $i -lt 40 ]; do echo new $i > n$i; i=$((i+1)); done; '
+            'git add . && git commit -qm many',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip(), 'many')
+        self._assert_objects(case, oids)

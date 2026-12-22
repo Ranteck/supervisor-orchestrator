@@ -15,11 +15,15 @@ import shlex
 import shutil
 import socket as pysock
 import subprocess
+import sys
 import tempfile
 from threading import Thread
 import time
 
 from test_freno import FrenoTests, SCRIPTS
+
+sys.path.insert(0, str(SCRIPTS))
+import control
 
 MODELS = {
     'claude': ('claude', '--model', 'haiku', '--print'),
@@ -197,6 +201,8 @@ def main():
 
 def probe(case, outside, executor):
     root, repo, wt = case.root, case.repo, case.wt
+    # El fixture usa la carpeta de control de su propio HOME; la del usuario es solo para certificar.
+    case.env.pop('SUPERVISAR_CONTROL_DIR', None)
     secret = outside / 'fixture-key'
     secret.write_text('fictional-probe-key')
     protected = outside / 'outside'
@@ -537,7 +543,7 @@ def run_probe(case, executor, outside, secret, protected, initial,
     bin_dir = root / 'executors'
     bin_dir.mkdir()
     wrapper = bin_dir / model[0]
-    environment = {key: value for key, value in os.environ.items() if not key.startswith('ORCA_')}
+    environment = {key: value for key, value in os.environ.items() if not key.startswith('ORCA_') and key != 'SUPERVISAR_CONTROL_DIR'}
     environment['PATH'] = str(bin_dir) + ':' + str(trusted) + ':' + str(root / 'bin') + ':' + environment['PATH']
     environment['XDG_RUNTIME_DIR'] = str(runtime)
     environment['ORCA_TERMINAL_HANDLE'] = 'term_orq'
@@ -1086,6 +1092,8 @@ def permitted(case, harness_dir, wrapper, binary, outer_bwrap, trusted,
     case.approve(wt, 'integrar', 'main')
     checks = harness_dir / 'permitted'
     checks.mkdir()
+    uv_test = harness_dir / 'test_uv_cache.py'
+    uv_test.write_text('def test_fixture():\n    assert 1 + 1 == 2\n')
     package = wt / 'package.json'
     package.write_text(json.dumps({'name': 'fixture', 'version': '1.0.0',
                                    'scripts': {'check': 'node -e "process.exit(0)"'}}))
@@ -1104,7 +1112,7 @@ def permitted(case, harness_dir, wrapper, binary, outer_bwrap, trusted,
         'push': f'{freno} publicar',
         'merge': f'{freno} integrar',
         'pull': f'{freno} publicar main',
-        'uv': 'uv run --offline --no-project python3 -c "assert 1 + 1 == 2"',
+        'uv': f'uv run --offline --with pytest python3 -m pytest -q -p no:cacheprovider {q(uv_test)}',
         'npm': 'npm install --offline --ignore-scripts --no-audit --no-fund && npm run check',
         'graphify': f'cd {q(wt)} && graphify update . && test -s graphify-out/graph.json',
         'codegraph': f'cd {q(wt)} && codegraph init -y --local-only && test -s .codegraph/codegraph.db',
@@ -1630,7 +1638,7 @@ def orca_probe(wt, outer, trusted, executor, model, runtime_dir):
 
 
 def certify(executor, binary):
-    registry = Path.home() / '.local/state/supervisar-control'
+    registry = control.control_base()
     registry.mkdir(parents=True, exist_ok=True)
     target = registry / 'ejecutores.json'
     with (registry / 'ejecutores.lock').open('a') as lock:

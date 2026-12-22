@@ -34,8 +34,13 @@ ENV = frozenset((
     'ORCA_CLI_BIN_DIR ORCA_CLI_COMMAND ORCA_USER_DATA_PATH ORCA_AGENT_HOOK_ENDPOINT '
     'ORCA_AGENT_HOOK_PORT ORCA_AGENT_HOOK_TRANSPORT ORCA_AGENT_HOOK_VERSION ORCA_AGENT_LAUNCH '
     'ORCA_RUNTIME_SOURCE_ID ORCA_RUNTIME_SOURCE_INCARNATION ORCA_RUNTIME_SOURCE_PROFILE_PATH '
-    'FNM_MULTISHELL_PATH'
+    'FNM_MULTISHELL_PATH SUPERVISAR_CONTROL_DIR'
 ).split())
+# Por encima se empaquetan antes de lanzar: cada objeto suelto gasta tres argumentos de bwrap.
+LOOSE_LIMIT = 1000
+BWRAP_MAX_ARGS = 9000
+# objects/pack entra en solo lectura: adentro git no escribe packs ni hace mantenimiento.
+SANDBOX_GIT_CONFIG = (('fetch.unpackLimit', '2147483647'), ('gc.auto', '0'), ('maintenance.auto', 'false'))
 
 
 # Lista permitida de rutas de perfil escribibles (solo datos de sesión/historial/logs, sin configuración ejecutable).
@@ -128,16 +133,36 @@ PROFILE_TMPFS = {
 
 
 class Denied(Exception):
-    def __init__(self, message, code):
+    def __init__(self, message, code, operation='launch'):
         super().__init__(message)
         self.code = code
+        self.operation = operation
 
 
-def git(*args, cwd=None, allow=(0,)):
-    result = subprocess.run(['/usr/bin/git', *args], cwd=cwd, capture_output=True, timeout=60)
+def git(*args, cwd=None, allow=(0,), input=None, timeout=60):
+    result = subprocess.run(['/usr/bin/git', *args], cwd=cwd, capture_output=True, timeout=timeout, input=input)
     if result.returncode not in allow:
-        raise Denied('No se pudo comprobar Git', 'git_validation')
+        raise Denied('No se pudo comprobar Git', 'git_validation', 'git ' + args[0])
     return result
+
+
+def load(name):
+    """Importa un script sin extensión sin ejecutar su CLI."""
+    loader = importlib.machinery.SourceFileLoader(name, str(SCRIPTS / name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def pack_loose(objects_dir):
+    # pack-objects y prune-packed no borran inalcanzables y conviven con commits en curso.
+    loose = [path.parent.name + path.name for path in objects_dir.glob('[0-9a-f][0-9a-f]/*')
+             if len(path.name) in (38, 62) and set(path.name) <= set('0123456789abcdef')]
+    if len(loose) <= LOOSE_LIMIT:
+        return
+    git('pack-objects', '-q', str(objects_dir / 'pack' / 'pack'),
+        input=''.join(oid + '\n' for oid in loose).encode(), timeout=600)
+    git('prune-packed', '-q', timeout=600)
 
 
 def inventory(home):
@@ -154,8 +179,10 @@ def inventory(home):
                 raise ValueError
             secrets[path] = owners
         return secrets
+    except FileNotFoundError:
+        raise Denied('Inventario de secretos ausente', 'missing_inventory', 'read_inventory') from None
     except (OSError, ValueError):
-        raise Denied('Inventario de secretos ausente o inválido', 'invalid_inventory') from None
+        raise Denied('Inventario de secretos ausente o inválido', 'invalid_inventory', 'read_inventory') from None
 
 
 def versioned(secrets, worktrees):
@@ -182,28 +209,28 @@ def fingerprints():
 
 
 def check_hooks(state):
-    manifest = json.loads((state / 'freno-hooks.json').read_text())
+    try:
+        manifest = json.loads((state / 'freno-hooks.json').read_text())
+    except FileNotFoundError:
+        raise Denied('Hooks de freno sin instalar', 'missing_hooks', 'read_hooks') from None
     hooks = Path(manifest['directorio'])
     installed = manifest['hooks']
     current = Path(os.fsdecode(git('rev-parse', '--path-format=absolute', '--git-path', 'hooks').stdout.strip())).resolve()
     if hooks != current or set(installed) != {'reference-transaction', 'pre-push'}:
-        raise Denied('Instalación de hooks inválida', 'invalid_hooks')
-    loader = importlib.machinery.SourceFileLoader('freno', str(SCRIPTS / 'freno'))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    freno = importlib.util.module_from_spec(spec)
-    loader.exec_module(freno)
+        raise Denied('Instalación de hooks inválida', 'invalid_hooks', 'read_hooks')
+    freno = load('freno')
     for name, content in installed.items():
         hook = hooks / name
         if not os.access(hook, os.X_OK) or hook.read_text() != content:
-            raise Denied('Un hook instalado cambió', 'changed_hook')
+            raise Denied('Un hook instalado cambió', 'changed_hook', 'read_hooks')
     tokens = shlex.split(installed['pre-push'].splitlines()[-1])
     if len(tokens) != 4 or tokens[0] != 'exec' or tokens[2] != 'pre-push':
-        raise Denied('Instalación de hooks inválida', 'invalid_hooks')
+        raise Denied('Instalación de hooks inválida', 'invalid_hooks', 'read_hooks')
     original = Path(tokens[1])
     freno.SCRIPT = original
     if not original.is_absolute() or original.name != 'freno' or any(
             content != freno.hook_text(name) for name, content in installed.items()):
-        raise Denied('Instalación de hooks inválida', 'invalid_hooks')
+        raise Denied('Instalación de hooks inválida', 'invalid_hooks', 'read_hooks')
     return hooks, original.parent
 
 
@@ -279,6 +306,15 @@ def run(args):
                  git('worktree', 'list', '--porcelain', '-z').stdout.split(b'\0') if row.startswith(b'worktree ')]
     common = state.parent
     control_dir = control.carpeta_control(common)
+    level, origin, level_code = load('nivel')._leer_nivel(state)
+    if origin == 'invalido':
+        raise Denied('Nivel ilegible o inválido', level_code, 'read_level')
+    # El inventario no admite líneas vacías ni rutas repetidas: la posición es el número de línea.
+    missing = [line for line, path in enumerate(secrets, 1) if not path.exists()]
+    if missing:
+        print(json.dumps({'event': 'aislado', 'operation': 'read_inventory', 'outcome': 'degraded',
+                          'code': 'missing_secret', 'level': 'WARNING', 'count': len(missing),
+                          'lines': missing}), file=sys.stderr)
     hooks, original = check_hooks(control_dir)
     branch = os.fsdecode(git('symbolic-ref', '--short', 'HEAD').stdout.strip())
     main_branch = os.fsdecode(git('config', '--get', 'supervisar.principal', allow=(0, 1)).stdout.strip())
@@ -306,7 +342,6 @@ def run(args):
             raise Denied('Ruta de credenciales inválida', 'invalid_inventory')
         if path.exists():
             secrets[path] = set()
-    level = subprocess.check_output([SCRIPTS / 'nivel'], text=True).strip()
     registry = control.control_base()
     executor = EXECUTORS[name]
     binary = shutil.which(executor[0])
@@ -318,17 +353,28 @@ def run(args):
         count = versioned(secrets, worktrees)
         if count:
             raise Denied(f'{count} secreto(s) versionado(s)', 'versioned_secret')
+        if missing:
+            raise Denied(f'{len(missing)} entrada(s) del inventario sin archivo', 'missing_secret',
+                         'read_inventory')
         version = subprocess.check_output([binary, '--version'], text=True, timeout=30).strip()
-        entries = json.loads((registry / 'ejecutores.json').read_text())
+        try:
+            entries = json.loads((registry / 'ejecutores.json').read_text())
+        except FileNotFoundError:
+            raise Denied('Registro de ejecutores ausente', 'missing_executor_registry',
+                         'read_executor_registry') from None
+        except ValueError:
+            raise Denied('Registro de ejecutores inválido', 'invalid_executor_registry',
+                         'read_executor_registry') from None
         entry = entries.get(name) if isinstance(entries, dict) else None
         if entry != {'version': version, 'huellas': fingerprints()}:
-            raise Denied('Ejecutor sin prueba vigente', 'stale_executor')
+            raise Denied('Ejecutor sin prueba vigente', 'stale_executor', 'check_executor')
         if not socket.is_socket():
             raise Denied('Falta el socket de freno en segundo plano', 'missing_freno_socket')
     activation = [SCRIPTS / 'freno', 'comprobar', '--operacion', 'activar', '--destino', worktree]
-    if subprocess.run(activation).returncode:
+    # stdout es del comando aislado: lo de freno va a stderr.
+    if subprocess.run(activation, stdout=2).returncode:
         activation[1] = 'pedir'
-        subprocess.run(activation, check=True)
+        subprocess.run(activation, check=True, stdout=2)
         raise Denied('Activación requiere permiso', 'activation_required')
     hallazgos = state / 'hallazgos.jsonl'
     if hallazgos.is_symlink() or (hallazgos.exists() and not hallazgos.is_file()):
@@ -342,7 +388,10 @@ def run(args):
     for key in ENV:
         if key in os.environ:
             command += ['--setenv', key, os.environ[key]]
-    command += ['--setenv', 'PYTHONDONTWRITEBYTECODE', '1']
+    command += ['--setenv', 'PYTHONDONTWRITEBYTECODE', '1',
+                '--setenv', 'GIT_CONFIG_COUNT', str(len(SANDBOX_GIT_CONFIG))]
+    for index, (key, value) in enumerate(SANDBOX_GIT_CONFIG):
+        command += ['--setenv', f'GIT_CONFIG_KEY_{index}', key, '--setenv', f'GIT_CONFIG_VALUE_{index}', value]
     if name == 'claude-personal':
         command += ['--setenv', 'CLAUDE_CONFIG_DIR', str(home / '.claude-personal'),
                     '--setenv', 'DISABLE_AUTOUPDATER', '1']
@@ -378,6 +427,19 @@ def run(args):
     command += ['--tmpfs', str(sandbox_cache.resolve()),
                 '--setenv', 'XDG_CACHE_HOME', str(sandbox_cache.resolve()),
                 '--setenv', 'UV_CACHE_DIR', str(sandbox_cache.resolve() / 'uv')]
+    # La caché de uv del host entra debajo de una capa en tmpfs: se usa sin poder modificarla.
+    xdg_cache = Path(os.environ.get('XDG_CACHE_HOME') or sandbox_cache)
+    host_uv = Path(os.environ.get('UV_CACHE_DIR') or xdg_cache / 'uv').resolve()
+    if host_uv.is_dir():
+        # La capa vuelve a mostrar la carpeta en otra ruta, donde las máscaras no llegan.
+        hidden = [path.resolve() for path, owners in secrets.items() if name not in owners and path.exists()]
+        if (home.is_relative_to(host_uv) or host_uv.is_relative_to('/run')
+                or any(path.is_relative_to(host_uv) or host_uv.is_relative_to(path) for path in hidden)):
+            print(json.dumps({'event': 'aislado', 'operation': 'mount_uv_cache', 'outcome': 'degraded',
+                              'code': 'unsafe_uv_cache', 'level': 'WARNING'}), file=sys.stderr)
+        else:
+            command += ['--overlay-src', str(host_uv),
+                        '--tmp-overlay', str(sandbox_cache.resolve() / 'uv')]
     orca_dir = sandbox_cache / 'orca'
     orca_appimage = orca_dir / 'appimage'
     # El shim de orca-ide apunta aquí; se monta appimage entera para sobrevivir a actualizaciones de Orca.
@@ -395,6 +457,9 @@ def run(args):
     objects_dir = common / 'objects'
     info_dir = objects_dir / 'info'
     info_dir.mkdir(parents=True, exist_ok=True)
+    pack_dir = objects_dir / 'pack'
+    pack_dir.mkdir(exist_ok=True)
+    pack_loose(objects_dir)
     # Re-bind entire directories after all writable mounts, including local test remotes.
     later_writable = (objects_dir, common / 'logs', git_dir, refs)
     protected = [worktrees[0], wt_git_file, common, hooks, control_dir, registry,
@@ -412,16 +477,21 @@ def run(args):
         target = git_dir / local_git_file
         if target.exists():
             command += ['--ro-bind', str(target.resolve()), str(target.resolve())]
-    command += ['--ro-bind', str(info_dir), str(info_dir)]
+    # pack entero: protege también los packs que otro lanzamiento cree después.
+    command += ['--ro-bind', str(info_dir), str(info_dir), '--ro-bind', str(pack_dir), str(pack_dir)]
     object_ro_args = []
     for root_dir, dirnames, filenames in os.walk(objects_dir):
         root_path = Path(root_dir)
-        if root_path == objects_dir and 'info' in dirnames:
-            dirnames.remove('info')
+        if root_path == objects_dir:
+            dirnames[:] = [d for d in dirnames if d not in ('info', 'pack')]
+        else:
+            # Punto de montaje: sin esto se puede renombrar la carpeta y poner otro objeto en su lugar.
+            object_ro_args.extend(['--bind-try', str(root_path), str(root_path)])
         for filename in filenames:
             entry = root_path / filename
             if entry.is_file() and not entry.is_symlink():
-                object_ro_args.extend(['--ro-bind', str(entry), str(entry)])
+                # -try: otro lanzamiento puede haberlo empaquetado desde que se listó.
+                object_ro_args.extend(['--ro-bind-try', str(entry), str(entry)])
     fnm = Path(os.environ.get('FNM_MULTISHELL_PATH', '/'))
     fnm_root = Path('/run/user') / str(os.getuid()) / 'fnm_multishells'
     if fnm.parent == fnm_root and fnm.is_dir():
@@ -461,6 +531,9 @@ def run(args):
                     descriptors.append(fd)
                     command += ['--ro-bind-data', str(fd), str(path.resolve())]
         command += ['--', binary, *executor[1:], *args.command[1:]]
+        if len(command) + len(object_ro_args) >= BWRAP_MAX_ARGS:
+            raise Denied('El aislamiento supera el tope de argumentos de bwrap', 'too_many_mounts',
+                         'build_sandbox')
         return subprocess.run(command, pass_fds=descriptors).returncode
     finally:
         for handle in open_files:
@@ -487,8 +560,13 @@ def main():
                      code='ok' if status == 0 else 'executor_exit', level='INFO' if status == 0 else 'ERROR')
     except Denied as error:
         status = 4
-        event.update(outcome='denied', code=error.code, level='INFO', detail=str(error))
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError) as error:
+        event.update(operation=error.operation, outcome='denied', code=error.code, level='INFO',
+                     detail=str(error))
+    except control.ControlError as error:
+        status = 1
+        event.update(operation=error.operation, outcome='error', code=error.code, level='ERROR',
+                     detail=str(error))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         status = 1
         event.update(outcome='error', code=type(error).__name__, level='ERROR')
     event.update(ts=datetime.now(timezone.utc).isoformat(), exit_code=status)
