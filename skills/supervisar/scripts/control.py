@@ -5,24 +5,31 @@ Formato del campo `tanda:` en el cuerpo de una `pregunta:`:
 - `<slug>` identifica la feature; `<huella12>` son los primeros 12 dígitos hexadecimales del SHA-256
   del `intent.md` al abrir la tanda y no cambia después; `1 <= k <= n` numera cada pregunta.
 - Una repregunta con `reemplaza a <msg_id>` conserva su `<k>` y reemplaza a la anterior sin duplicar.
-- La tanda está completa cuando los `n` números están presentes sin duplicados y contestados.
+- La tanda está completa cuando los `n` números están presentes sin duplicados y contestados, con un
+  mismo `n` y sin campos `tanda:` inválidos.
 
 Contratos públicos:
 - `carpeta(proyecto) -> Path`: devuelve `<git-common-dir>/supervisar/` resolviendo el repositorio git
   de `proyecto` (compartido entre worktrees y perfiles). Lanza `ControlError` si no es un repo git.
 - `agregar(carpeta, archivo, evento) -> None`: agrega una línea JSON compacta al archivo relativo
   `archivo` dentro de `carpeta`, creando el directorio si falta y serializando escrituras bajo
-  `fcntl.flock(LOCK_EX)` con escritura completa y `os.fsync`.
+  `fcntl.flock(LOCK_EX)` con escritura completa y `os.fsync`. Si falla, trunca al tamaño previo; si
+  el archivo no termina en salto de línea, agrega uno antes. Lanza `ControlError` si el evento,
+  el nombre o el destino no son válidos.
+- `control_base() -> Path` y `carpeta_control(common) -> Path`: carpeta de control fuera del repo y
+  la de un `<git-common-dir>`, según `estado`.
 - `respuesta_de_denis(proyecto, msg_id, *, mail=None, estricta=False) -> str | None`: lee el buzón del
   supervisor usando el lector de `estado` y `respuestas.jsonl`. Devuelve la respuesta normalizada
-  con `estado.answer_label` (`"a"`, `"a) texto"`, `"definitiva: a)"`) solo si el `reply` vigente
+  con `estado.answer_label` (la etiqueta, como `"a"`; el texto tal cual si la pregunta no tiene
+  opciones) solo si el `reply` vigente
   figura en `respuestas.jsonl` con canal `panel`, `bot` o `supervisor`. Con `estricta=True` exige
   la etiqueta sola (`a`, `a)`, `a.`), la etiqueta con el texto exacto de su opción (con o sin su
   marca «(recomendada)») o ese texto exacto solo; cualquier respuesta posterior de Denis que no elija
   la misma opción de forma estricta invalida la autorización. Una `definitiva:` resuelve conflictos
   como en `estado`. Ante cualquier duda (pregunta inexistente o de otro proyecto, conflicto sin
-  resolver, `reglas`, `decisión:`, `reemplaza a` o `anulada:` aunque haya `definitiva:`, archivo
-  faltante o registro a medias) devuelve `None`.
+  resolver, `reglas`, solo una `decisión:` sin `definitiva:`, `reemplaza a`, `anulada:` o
+  `ya resuelta (panel)` aunque haya `definitiva:`, archivo faltante o registro a medias) devuelve
+  `None`.
 - `respuesta_de_denis_con_fecha(proyecto, msg_id, *, mail=None, estricta=False) -> tuple[str, str] | None`:
   igual que `respuesta_de_denis`, pero devuelve `(etiqueta, created_at)` del mensaje ganador.
 """

@@ -6,18 +6,20 @@ Archivos de estado bajo `~/.local/state/supervisar-control/` (o `--estado-dir` /
 - `guardia.lock`: lock exclusivo (`fcntl.flock`) que serializa pasadas concurrentes.
 - `guardia.json`: JSON (UTF-8, escritura atómica con `os.replace`), contrato `version: 1`:
   - `boot_id` (str): último `boot_id` de `/proc/sys/kernel/random/boot_id`.
-  - `updated_at` (str ISO-8601 UTC): marca de la última pasada completada.
+  - `updated_at` (str ISO-8601 UTC): marca de la última pasada completada; `limpiar` no la cambia.
   - `orca_failures` (int): fallos consecutivos al consultar Orca.
-  - `estado_failures` (dict[str, int]): fallos consecutivos de `estado --json` por ruta de repo.
+  - `estado_failures` (dict[str, int]): fallos consecutivos al leer el proyecto o su `estado --json`, por
+    ruta de repo.
   - `reboot_suppressed` (dict): elementos cubiertos por el último `reinicio` hasta que recuperen
     (`{"orca": bool, "projects": {<repo>: {"supervisor": bool, "runs": [run_id, ...]}}}`).
   - `inventario` (dict): último inventario válido `{"proyectos": {<repo>: {"name": str,
     "common_dir": str, "supervisor_terminal": str, "open_runs": [{"run": str, "intent": str}]}}}`.
   - `episodios` (dict[str, dict]): episodios activos keyed por identidad de episodio; cada uno guarda
-    `kind`, `projects`, `message`, `opened_at` y `push` (`status` en `pending|sent|retry_needed|undelivered`,
-    `attempts` 1..2, `push_id`, `spawned_at`, `reason`).
+    `kind`, `projects`, `project_paths`, `common_dirs`, `message`, `opened_at` y `push` (`status` en
+    `pending|failed|sent|retry_needed|undelivered`, `attempts` 1..2, `push_id`, `spawned_at`, `reason`).
   - `avisos_sin_entregar` (list[dict]): avisos cuyo push falló tras el reintento (`id`, `episode`,
-    `kind`, `projects`, `message`, `created_at`, `failed_at`, `reason`). Lo lee `estado` directamente.
+    `kind`, `projects`, `project_paths`, `common_dirs`, `message`, `created_at`, `failed_at`, `reason`;
+    como máximo los 50 últimos). Lo lee `estado` directamente.
 - `guardia-envios/<push_id>.json`: resultado atómico escrito por `guardia enviar-push`
   (`{"id": str, "sent": bool, "reason": str, "finished_at": str}`).
 
@@ -25,10 +27,10 @@ Contrato del CLI:
 - `guardia [vigilar] [--estado-dir DIR] [--ahora TS] [--boot-id-file PATH] [--estado-bin PATH] [--json]`:
   ejecuta una pasada completa (< 60 s). Código 0 si completa (`outcome` `success` o `degraded`),
   1 ante error (por ejemplo, `guardia.json` corrupto: nunca se pisa ni repite avisos).
-- `guardia enviar-push --id ID --salida PATH --mensaje TXT [--workdir DIR] [--hook-sleep S]`:
+- `guardia enviar-push --id ID --salida PATH --mensaje TXT [--hook-sleep S]`:
   lanza sesión temporal de `claude` en una PTY con `--tools PushNotification` y hook `SessionStart`
   de `sleep 65`, y guarda el resultado. Código 0 si `Mobile push requested`, 4 si no se pidió, 1 error.
-- `guardia limpiar [--id ID] [--estado-dir DIR]`:
+- `guardia limpiar [--id ID] [--estado-dir DIR] [--ahora TS] [--boot-id-file PATH]`:
   limpia `avisos_sin_entregar` (todos o uno por `--id`). Código 0 ok, 4 si `--id` no existe, 1 error.
 
 Todas las operaciones imprimen resultado por stdout y un único evento JSON por stderr.
@@ -1163,7 +1165,6 @@ def _limpiar(args, unit_id: str) -> int:
             state["avisos_sin_entregar"] = restantes
         else:
             state["avisos_sin_entregar"] = []
-        state["updated_at"] = now_iso
         _escribir_atomico(guardia_path, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         return antes - len(state["avisos_sin_entregar"])
 

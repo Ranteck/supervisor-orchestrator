@@ -6,11 +6,13 @@ escrito con `control.agregar` bajo `fcntl.flock`):
 - Registro de firma (`"tipo": "firma"`):
   `{"tipo":"firma","fecha":"<UTC ISO8601Z>","slug":"<slug>","artefacto":"intent|spec|plan",`
   `"ruta":"<relpath>","huella":"<sha256-64>","huella12":"<sha256-12>","commit":"<head-sha40>",`
-  `"firmante":"Denis|orquestador","pregunta":"<msg_id>" | "revisor":"<ctx_...>","run":"<run_id>",`
-  `"veredicto":"aprobado","antecedentes":{"<relpath>":"<sha256-64>",...}}`.
+  `"firmante":"Denis|orquestador","antecedentes":{"<relpath>":"<sha256-64>",...}}`, más
+  `"pregunta":"<msg_id>","tanda":"<slug>@<huella12>"|null` en el intent, o
+  `"commit_revision":"<sha40>","revisor":"<ctx_...>","run":"<run_id>","veredicto":"aprobado"` en
+  spec y plan.
 - Registro de revisión no aprobada (`"tipo": "revision"`):
   `{"tipo":"revision","fecha":"<UTC ISO8601Z>","slug":"<slug>","artefacto":"spec|plan",`
-  `"ruta":"<relpath>","huella":"<sha256-64>","huella12":"<sha256-12>","commit":"<sha40>",`
+  `"ruta":"<relpath>","huella":"<sha256-64>","huella12":"<sha256-12>","commit":"<sha7-40>"|"",`
   `"revisor":"<ctx_...>","run":"<run_id>","veredicto":"con-cambios|rechazado|sin-veredicto"}`.
   Dos revisiones seguidas del mismo archivo sin `aprobado` salen con código 4 y motivo `preguntar`.
 
@@ -24,19 +26,27 @@ Cálculo de huella:
 Aprobación del intent (`firma intent`):
 - Exige nivel `segundo-plano`, archivo igual en `HEAD` y en disco, última tanda del slug
   (`batch` de `estado --json`) marcada `complete` con cada pregunta contestada según
-  `control.respuesta_de_denis`, y una `pregunta:` aparte (sin `tanda:`) con `versión: <huella12>`
-  cuya única opción que aprueba es `a)` (normalizada a `"a"` por `control.respuesta_de_denis`
-  sobre `opciones:` etiquetadas). Cualquier otra opción o formato se rechaza con código 4.
+  `control.respuesta_de_denis` (sin tanda, `## Preguntas abiertas` con una única línea del tipo
+  `Ninguna.`; un campo `tanda:` inválido rechaza), y una `pregunta:` aparte (sin `tanda:` y que no
+  sea `freno:`) con `versión: <huella12>` cuya única opción que aprueba es `a)` (respuesta exacta:
+  `control.respuesta_de_denis` con `estricta=True` sobre `opciones:` etiquetadas). Cualquier otra
+  opción o formato se rechaza con código 4.
 
 Contrato del CLI (`--proyecto <ruta>` opcional, por defecto `.`):
 - `firma huella <ruta>`: imprime los 12 primeros hex de la huella en `HEAD`.
 - `firma intent <slug> --pregunta <msg_id>`: firma `intent.md` si tanda y aprobación son válidas.
-- `firma spec|plan <slug> --revisor <ctx_…>`: firma `spec.md` o `plan.md` validando `worker_done`,
-  dispatch del run, tarea `revisión <ruta>`, autoría ajena, inicio >= commit, igualdad entre
-  commit/HEAD/disco y firma válida de antecedentes. Rechaza con `critical_regression_open` y el
-  id de la pregunta si hay una regresión crítica sin respuesta de Denis en el buzón del supervisor.
-- `firma verificar <slug> [--hasta intent|spec|plan]`: imprime `no-delegado` (en `foco`, con
-  `Estado: aceptado` y disco igual a `HEAD`) o `válida` (en `segundo-plano`, cadena válida en
+- `firma spec|plan <slug> --revisor <ctx_…> [--autor <handle>]`: firma `spec.md` o `plan.md` en
+  `segundo-plano`, validando `worker_done`, dispatch del run, tarea `revisión <ruta>`, autoría
+  ajena, inicio >= commit, igualdad entre commit/HEAD/disco y firma válida de antecedentes. Rechaza
+  con `critical_regression_open` y el id de la pregunta mientras haya una regresión crítica sin
+  respuesta exacta de Denis en el buzón del supervisor: `b`, o `a` seguida de `foco` y después
+  `segundo-plano`.
+- `--commit <sha>` en `intent`, `spec` y `plan` es de uso del servicio de freno: valida ese commit
+  sin leer ni escribir el disco. Dentro de `aislado`, sin `--commit`, el registro se pide por el
+  socket de freno.
+- `firma verificar <slug> [--hasta intent|spec|plan]` (por defecto, hasta el último artefacto
+  existente): imprime `no-delegado` (en `foco`, con `Estado: aceptado`, disco igual a `HEAD` y firma
+  vigente donde diga `Firmó: orquestador`) o `válida` (en `segundo-plano`, cadena válida en
   `firmas.jsonl` y disco igual a `HEAD`).
 
 Salidas: resultado por stdout; un único evento JSON por stderr; 0 ok, 4 rechazado con motivo, 1 error.

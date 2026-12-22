@@ -771,10 +771,13 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(bad.returncode, 4, bad.stderr)
 
         # limpiar --id válido borra el aviso sin entregar.
+        self._advance(60)
         ok = self._run("limpiar", "--id", notice_id)
         self.assertEqual(ok.returncode, 0, ok.stderr)
         data2 = json.loads((self.control_dir / "guardia.json").read_text(encoding="utf-8"))
         self.assertEqual(data2["avisos_sin_entregar"], [])
+        # limpiar no es una pasada: refrescar la marca escondería que la guardia dejó de correr.
+        self.assertEqual(data2["updated_at"], data["updated_at"])
 
         # boot_id ilegible sale 1 sin tocar guardia.json ni avisar.
         before = (self.control_dir / "guardia.json").read_bytes()
