@@ -241,7 +241,9 @@ A project runs in one of two levels, stored per repository and read with `script
 
 Only you change the level: tell the supervisor, which runs `scripts/nivel fijar foco|segundo-plano --proyecto <worktree>`. Agents in the background run inside `scripts/aislado`, and only the executors certified by `supervisar/tests/probar-frenos <executor>` may run there. `antigravity` cannot be certified: its login needs the session bus, which the isolation closes.
 
-If a merged background feature causes a critical regression, no spec or plan is signed in that project until you answer the question «regresión crítica» in the panel, the bot or the supervisor chat. If you answer `a`, signing also waits until the project has gone back to `foco`.
+If a merged background feature causes a critical regression, no spec or plan is signed in that project until you answer the question «regresión crítica» in the panel, the bot or the supervisor chat. If you answer `a`, signing also waits until the project has gone to `foco` and then back to `segundo-plano`, both after your answer.
+
+To authorize something (an intent, a brake, a closing exception or the end of a critical regression), pick the option as it is. An answer with a comment or a condition, such as `a, but not yet`, does not authorize; the orchestrator asks again.
 
 ### Setup
 

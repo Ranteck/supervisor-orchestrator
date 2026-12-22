@@ -46,6 +46,10 @@ y su respuesta registrada) contra el historial en
    son preguntas separadas. Las demás respuestas van por el protocolo habitual. Para firmas y
    frenos, las respuestas explícitas de Denis deben quedar registradas con canal panel, bot o
    supervisor (una respuesta por reglas o un mensaje `decisión:` no autoriza).
+   Para la aprobación del intent, los frenos, las excepciones de cierre y la regresión crítica, solo vale la opción exacta: `a`, o `a)`
+   con el texto de esa opción. Con un comentario o una condición, o si después llega otra respuesta distinta, no
+   autoriza. El supervisor manda la etiqueta sola si Denis la eligió sin condiciones; si agregó algo, manda su texto
+   tal cual y el orquestador lo atiende y repregunta con `reemplaza a <msg_id>`.
 3. Tras la tanda (o sin tanda si no hay dudas), incorporá las respuestas al intent y commitealo como borrador. Pedí a Denis el OK
    aparte, con `opciones: a) Aceptar · b) Rechazar · contexto: intent/<slug>/intent.md · versión: <huella12 vigente>`.
    Si cambia el texto, recalculá la huella y pedí nuevamente aprobación, sin otra tanda.
@@ -68,7 +72,8 @@ y su respuesta registrada) contra el historial en
    `python3 <scripts>/firma plan <slug> --revisor <ctx_…>` con cada veredicto para que registre las
    revisiones (adentro de `aislado`, la firma pasa por el socket de `freno servir`, y ante
    `missing_freno_socket` frená y avisá a Denis). Solo si acepta, commiteá la cabecera resultante. Dos rondas seguidas sin aprobado
-   (motivo `preguntar`) → pregunta a Denis y esperá. No firmes a mano.
+   (motivo `preguntar`) → pregunta a Denis y esperá. No firmes a mano. Cada revisor va en una terminal nueva: si
+   comparte la de un worker que tocó el archivo o no informó `filesModified`, `firma` lo rechaza.
 5. Salvo la excepción de foco de arriba, antes de crear pasos, lanzar cada worker de
    implementación/arreglo y prueba final,
    `python3 <scripts>/firma verificar <slug> --hasta plan`. Los revisores de intent/spec/plan previos al
@@ -102,7 +107,8 @@ y un cuerpo que pida reintentar la firma pendiente. Con a), quien recibe
 la respuesta avisa al supervisor con asunto `decisión: <msg_id>` y cuerpo `a) volver a foco`,
 aunque haya llegado por `reply` (excepción a `SKILL.md`); ante ese aviso o si la respuesta pasó
 por él, el supervisor corre `python3 <scripts>/nivel fijar foco --proyecto <worktree>`. Hasta entonces
-no se firma; en foco las aprobaciones pendientes son de Denis.
+no se firma; en foco las aprobaciones pendientes son de Denis. El orquestador vuelve a firmar cuando Denis, después
+de ese paso por foco, pone otra vez el proyecto en `segundo-plano`.
 
 ## Decisiones y frenos
 
