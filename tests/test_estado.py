@@ -1333,6 +1333,32 @@ class EstadoTest(unittest.TestCase):
         self.assertIn("run_legacy", fallen)
         self.assertNotIn("run_export", fallen)
 
+    def test_intent_pausado_y_sin_pestana_sale_en_suspendidos_sin_corte_de_dias(self):
+        self.env["FIXTURE_INBOX"] = "caidos"
+        report = json.loads(self.estado("--json").stdout)
+        self.assertEqual(report["suspendidos"], [])
+        fallen = next(row for row in report["caidos"] if row["run"] == "run_export")
+
+        (self.repo / ".git/supervisar/pausas").write_text("export\n", encoding="utf-8")
+        report = json.loads(self.estado("--json").stdout)
+        self.assertEqual(report["suspendidos"], [dict(fallen, questions=[])])
+        self.assertEqual([row["run"] for row in report["caidos"]], ["run_legacy"])
+        self.assertEqual([q["msg_id"] for q in report["questions"]], ["msg_oldest"])
+
+        self.env["FIXTURE_AGE_DAYS"] = "8"
+        report = json.loads(self.estado("--json").stdout)
+        self.assertEqual([row["run"] for row in report["suspendidos"]], ["run_export"])
+        self.assertEqual(report["caidos"], [])
+
+        self.archive("export")
+        self.assertEqual(json.loads(self.estado("--json").stdout)["suspendidos"], [])
+
+    def test_suspendidos_solo_el_alta_mas_nueva_de_un_intent(self):
+        self.env["FIXTURE_INBOX"] = "caidos_superseded_intent_latest_fallen"
+        (self.repo / ".git/supervisar/pausas").write_text("export\n", encoding="utf-8")
+        report = json.loads(self.estado("--json").stdout)
+        self.assertEqual([row["run"] for row in report["suspendidos"]], ["run_export_new"])
+
     def test_estado_pausas_ilegible_degrada_sin_fallar(self):
         (self.repo / ".git/supervisar/pausas").write_bytes(b"\xff\xfe\n")
         output = self.estado("--json")
