@@ -931,3 +931,53 @@ class AisladoTests(unittest.TestCase):
         self.assertIn('<DIR_ORCA>', service_unit)
         self.assertNotIn('linux-orca-cli-shim', service_unit)
         self.assertNotIn('/home/', service_unit)
+
+    def test_orca_appimage_readonly_inside_tmpfs_cache(self):
+        self._require_bwrap()
+        case = self.case
+        certify(case)
+        host_cache = case.home / '.cache/host-cache-file'
+        host_cache.parent.mkdir(parents=True, exist_ok=True)
+        host_cache.write_text('host-only', encoding='utf-8')
+        orca_dir = case.home / '.cache/orca'
+        orca_dir.mkdir(parents=True, exist_ok=True)
+        (orca_dir / 'other-orca-file').write_text('hidden', encoding='utf-8')
+        appimage = orca_dir / 'appimage'
+        launcher = appimage / 'launcher/orca-ide'
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_text('#!/bin/sh\necho orca-ok\n', encoding='utf-8')
+        launcher.chmod(0o755)
+        (appimage / 'leases').mkdir()
+        (appimage / 'leases/item').write_text('ro', encoding='utf-8')
+
+        checks = (
+            f'test "$({launcher})" = "orca-ok" && '
+            f'test ! -e {host_cache} && '
+            f'test ! -e {orca_dir / "other-orca-file"} && '
+            f'! touch {appimage / "launcher/new"} && '
+            f'! rm -f {launcher} && '
+            f'! sh -c "echo forged > {launcher}" && '
+            f'! touch {appimage / "leases/new"}'
+        )
+        result = launch(case, checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(launcher.read_text(encoding='utf-8'), '#!/bin/sh\necho orca-ok\n')
+        self.assertFalse((appimage / 'launcher/new').exists())
+
+        # Si appimage es un symlink, no se monta adentro.
+        shutil.rmtree(appimage)
+        outside_target = case.root / 'symlink-target'
+        outside_target.mkdir()
+        (outside_target / 'secret').write_text('nope', encoding='utf-8')
+        appimage.symlink_to(outside_target)
+        sym_res = launch(case, f'test ! -e {appimage / "secret"}')
+        self.assertEqual(sym_res.returncode, 0, sym_res.stderr)
+
+        # Si ~/.cache/orca es un symlink, tampoco se monta appimage adentro.
+        shutil.rmtree(orca_dir)
+        outside_orca = case.root / 'orca-symlink-target'
+        (outside_orca / 'appimage').mkdir(parents=True)
+        (outside_orca / 'appimage/secret').write_text('nope', encoding='utf-8')
+        orca_dir.symlink_to(outside_orca)
+        orca_sym_res = launch(case, f'test ! -e {orca_dir / "appimage/secret"}')
+        self.assertEqual(orca_sym_res.returncode, 0, orca_sym_res.stderr)

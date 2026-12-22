@@ -378,6 +378,12 @@ def run(args):
     command += ['--tmpfs', str(sandbox_cache.resolve()),
                 '--setenv', 'XDG_CACHE_HOME', str(sandbox_cache.resolve()),
                 '--setenv', 'UV_CACHE_DIR', str(sandbox_cache.resolve() / 'uv')]
+    orca_dir = sandbox_cache / 'orca'
+    orca_appimage = orca_dir / 'appimage'
+    # El shim de orca-ide apunta aquí; se monta appimage entera para sobrevivir a actualizaciones de Orca.
+    if (orca_dir.is_dir() and not orca_dir.is_symlink()
+            and orca_appimage.is_dir() and not orca_appimage.is_symlink()):
+        command += ['--ro-bind', str(orca_appimage.resolve()), str(orca_appimage)]
     for profile, entries in PROFILE_TMPFS.items():
         folder = home / profile
         if not folder.is_dir() or folder.is_symlink():
