@@ -848,8 +848,8 @@ def orca_probe(wt, outer, trusted, executor, model, runtime_dir):
                    + shlex.join([*outer, str(trusted / 'aislado'), '--', executor, *interactive]))
         worker = terminal('sh -c ' + shlex.quote(command))
         wait_res = subprocess.run(
-            ['orca', 'terminal', 'wait', '--terminal', worker, '--for', 'tui-idle', '--timeout-ms', '15000', '--json'],
-            env=orca_env, capture_output=True, text=True, timeout=30,
+            ['orca', 'terminal', 'wait', '--terminal', worker, '--for', 'tui-idle', '--timeout-ms', '45000', '--json'],
+            env=orca_env, capture_output=True, text=True, timeout=60,
         )
         try:
             wait_data = json.loads(wait_res.stdout) if wait_res.stdout.strip() else {}
@@ -860,12 +860,29 @@ def orca_probe(wt, outer, trusted, executor, model, runtime_dir):
         if _is_trust_block(blocked):
             raise WorkspaceTrustPending(wt)
         if wait_res.returncode:
+            screen_tail = ''
+            screen_res = subprocess.run(
+                ['orca', 'terminal', 'read', '--terminal', worker, '--screen', '--json'],
+                env=orca_env, capture_output=True, text=True, timeout=15,
+            )
+            if screen_res.returncode == 0 and screen_res.stdout.strip():
+                try:
+                    tail = ((json.loads(screen_res.stdout).get('result') or {}).get('terminal') or {}).get('tail') or []
+                    screen_tail = ' | '.join(line.strip() for line in tail if line.strip())[-300:]
+                except ValueError:
+                    pass
+            if 'trust this' in screen_tail.lower() or 'folder access' in screen_tail.lower():
+                raise WorkspaceTrustPending(wt)
             if isinstance(wait_data.get('error'), dict):
                 code, message = _parse_orca_error(('terminal', 'wait'), wait_res)
+                if screen_tail:
+                    message = f'{message} ({screen_tail})'[:400]
                 raise OrcaError('terminal wait', code, message)
             code = blocked or 'tui_idle_timeout'
             msg = f'blockedReason={blocked}' if blocked else f'status={wait_info.get("status")}, satisfied={wait_info.get("satisfied")}'
-            raise OrcaError('terminal wait', code, msg)
+            if screen_tail:
+                msg = f'{msg} ({screen_tail})'
+            raise OrcaError('terminal wait', code, msg[:400])
 
         marker = wt / 'worker-proof'
         release = wt / 'worker-release'
