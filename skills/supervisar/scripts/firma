@@ -51,6 +51,7 @@ import json
 import logging
 import os
 from pathlib import Path, PurePosixPath
+import posixpath
 import re
 import socket
 import stat
@@ -675,6 +676,18 @@ def _cmd_intent(
         m for m in sup_messages
         if m["subject"].startswith("pregunta: ") and senders.get(m["id"]) == run_id
     ]
+    reemplazadas_intent = estado._replaced_ids(sup_messages)
+    for m in tanda_msgs:
+        if m["id"].casefold() in reemplazadas_intent:
+            continue
+        batch_info = estado.question_batch(m["body"])
+        if batch_info is not None and not batch_info.get("valid"):
+            raise FirmaError(
+                "verificar tanda", "invalid_batch",
+                f"la pregunta {m['id']} tiene un campo tanda: inválido",
+                exit_code=4, level=logging.WARNING, outcome="rejected",
+                slug=slug, pregunta=m["id"],
+            )
     batches = estado.batches(tanda_msgs, opened, conflicts, {}, closed_questions)
     candidatos = [
         b for b in batches.values()
@@ -745,7 +758,7 @@ def _cmd_intent(
                          "la pregunta de aprobación debe tener opciones etiquetadas con a)",
                          exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, pregunta=msg_id)
 
-    respuesta = control.respuesta_de_denis(root, msg_id, mail=mail)
+    respuesta = control.respuesta_de_denis(root, msg_id, mail=mail, estricta=True)
     if respuesta is None:
         raise FirmaError("verificar aprobación", "invalid_approval_answer",
                          "la aprobación no tiene respuesta vigente de Denis",
@@ -986,16 +999,22 @@ def _es_regresion_critica(subject: str) -> bool:
     return re.match(r"regresion critica\b", " ".join(texto.split())) is not None
 
 
-def _paso_por_foco(sup_dir: Path, created_at: str) -> bool:
+def _toca(files: list, objetivos: set[str]) -> bool:
+    # Por sufijo: un worktree ya borrado no permite relativizar la ruta absoluta, y ante la duda es autor.
+    rutas = (posixpath.normpath(f.strip()) for f in files if isinstance(f, str))
+    return any(r == o or r.endswith("/" + o) for r in rutas for o in objetivos)
+
+
+def _paso_por_foco(sup_dir: Path, respuesta_created_at: str) -> bool:
     try:
-        pregunta_dt, _ = medidas.parsear_fecha(created_at)
-        if pregunta_dt is None:
+        respuesta_dt, _ = medidas.parsear_fecha(respuesta_created_at)
+        if respuesta_dt is None:
             return False
         raw, error = control._leer_archivo_regular(
             control.carpeta_control(sup_dir.parent) / "niveles.jsonl", _MAX_BYTES_ARCHIVO)
         if error is not None:
             return False
-        posterior = False
+        cambios: list[tuple[datetime, str]] = []
         for linea in raw.decode("utf-8").splitlines():
             if not linea.strip():
                 continue
@@ -1005,11 +1024,20 @@ def _paso_por_foco(sup_dir: Path, created_at: str) -> bool:
             fecha, _ = medidas.parsear_fecha(cambio.get("fecha"))
             if fecha is None:
                 return False
-            posterior |= fecha > pregunta_dt
+            cambios.append((fecha, cambio["nuevo"]))
     except (ValueError, OverflowError):
         # Sin historial legible no hay evidencia de que se haya cumplido la orden de Denis.
         return False
-    return posterior
+    foco_dt: datetime | None = None
+    for fecha, nuevo in sorted(cambios, key=lambda item: item[0]):
+        if fecha <= respuesta_dt:
+            continue
+        if foco_dt is None:
+            if nuevo == "foco":
+                foco_dt = fecha
+        elif nuevo == "segundo-plano" and fecha > foco_dt:
+            return True
+    return False
 
 
 def _cmd_spec_o_plan(
@@ -1050,8 +1078,9 @@ def _cmd_spec_o_plan(
         msg_id = msg["id"]
         if msg_id.casefold() in reemplazadas:
             continue
-        respuesta = control.respuesta_de_denis(root, msg_id, mail=mail)
-        if respuesta == "b" or (respuesta == "a" and _paso_por_foco(sup_dir, msg["created_at"])):
+        detalle = control.respuesta_de_denis_con_fecha(root, msg_id, mail=mail, estricta=True)
+        respuesta, respuesta_ts = detalle if detalle is not None else (None, "")
+        if respuesta == "b" or (respuesta == "a" and _paso_por_foco(sup_dir, respuesta_ts)):
             continue
         motivo = "falta fijar foco" if respuesta == "a" else "pendiente de Denis"
         raise FirmaError(f"firmar {artefacto}", "critical_regression_open",
@@ -1116,7 +1145,14 @@ def _cmd_spec_o_plan(
         if isinstance(did, str) and did:
             wd_por_dispatch[did] = msg
         files_mod = pl.get("filesModified")
-        if isinstance(files_mod, list) and any(f in objetivos_autor for f in files_mod):
+        if not isinstance(files_mod, list) or not all(isinstance(f, str) for f in files_mod):
+            if did != ctx_id:
+                raise FirmaError("validar revisor", "missing_files_modified",
+                                 f"el worker_done previo {did or msg.get('id', '')} no informa filesModified",
+                                 exit_code=4, level=logging.WARNING, outcome="rejected",
+                                 slug=slug, artefacto=artefacto, revisor=ctx_id)
+            continue
+        if _toca(files_mod, objetivos_autor):
             if isinstance(did, str) and did:
                 autor_dispatches.add(did)
             for h in (msg.get("from_handle"), pl.get("reportedBy"), pl.get("completedBy")):
@@ -1126,7 +1162,7 @@ def _cmd_spec_o_plan(
     for t in tasks:
         res_d = _payload_dict(t.get("result"))
         files_mod = res_d.get("filesModified")
-        if isinstance(files_mod, list) and any(f in objetivos_autor for f in files_mod):
+        if isinstance(files_mod, list) and _toca(files_mod, objetivos_autor):
             if isinstance(t.get("dispatch_id"), str) and t.get("dispatch_id"):
                 autor_dispatches.add(t["dispatch_id"])
             for h in (t.get("assignee_handle"), res_d.get("reportedBy"), res_d.get("completedBy")):
@@ -1135,8 +1171,19 @@ def _cmd_spec_o_plan(
 
     res_worker = worker.get("resource") if isinstance(worker.get("resource"), dict) else {}
     rev_handle = worker.get("agentTerminalHandle") or res_worker.get("terminalHandle") or ""
+    if not isinstance(rev_handle, str) or not rev_handle.strip():
+        raise FirmaError("validar revisor", "missing_reviewer_handle",
+                         f"falta el handle de terminal del revisor {ctx_id}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, revisor=ctx_id)
+    rev_handle = rev_handle.strip()
+    wd_rev = wd_por_dispatch.get(ctx_id)
+    wd_rev_handle = (wd_rev.get("from_handle") or "").strip() if wd_rev else ""
     prior_owners = set(res_worker.get("priorOwnerDispatchIds") or [])
-    if ctx_id in autor_dispatches or rev_handle in autor_handles or bool(prior_owners & autor_dispatches):
+    if (ctx_id in autor_dispatches
+            or rev_handle in autor_handles
+            or (wd_rev_handle and wd_rev_handle in autor_handles)
+            or bool(prior_owners & autor_dispatches)):
         raise FirmaError("validar revisor", "reviewer_is_author",
                          f"el dispatch {ctx_id} comparte autoría con {relpath}",
                          exit_code=4, level=logging.WARNING, outcome="rejected",
@@ -1181,11 +1228,15 @@ def _cmd_spec_o_plan(
             rev_prev, firmas_prev, tasks, wd_por_dispatch, slug, artefacto, relpath, run_id, ctx_id, "sin-veredicto"
         )
         if not any(r.get("revisor") == ctx_id and r.get("ruta") == relpath for r in rev_prev):
-            control.agregar(sup_dir, "firmas.jsonl", {
-                "tipo": "revision", "fecha": _ahora(), "slug": slug, "artefacto": artefacto,
-                "ruta": relpath, "huella": huella, "huella12": huella12, "commit": "",
-                "revisor": ctx_id, "run": run_id, "veredicto": "sin-veredicto",
-            })
+            try:
+                control.agregar(sup_dir, "firmas.jsonl", {
+                    "tipo": "revision", "fecha": _ahora(), "slug": slug, "artefacto": artefacto,
+                    "ruta": relpath, "huella": huella, "huella12": huella12, "commit": "",
+                    "revisor": ctx_id, "run": run_id, "veredicto": "sin-veredicto",
+                })
+            except (control.ControlError, OSError) as error:
+                err_code = error.code if isinstance(error, control.ControlError) else type(error).__name__
+                raise FirmaError("escribir firmas.jsonl", err_code, "no se pudo registrar la revisión") from error
         code_fail = "preguntar" if seguidas >= 2 else "missing_verdict"
         raise FirmaError("leer veredicto", code_fail,
                          "falta la línea `revisión: <ruta> · commit <sha> · <veredicto>` en worker_done",
@@ -1215,11 +1266,15 @@ def _cmd_spec_o_plan(
             rev_prev, firmas_prev, tasks, wd_por_dispatch, slug, artefacto, relpath, run_id, ctx_id, veredicto
         )
         if not any(r.get("revisor") == ctx_id and r.get("ruta") == relpath for r in rev_prev):
-            control.agregar(sup_dir, "firmas.jsonl", {
-                "tipo": "revision", "fecha": _ahora(), "slug": slug, "artefacto": artefacto,
-                "ruta": relpath, "huella": huella, "huella12": huella12, "commit": sha_wd,
-                "revisor": ctx_id, "run": run_id, "veredicto": veredicto,
-            })
+            try:
+                control.agregar(sup_dir, "firmas.jsonl", {
+                    "tipo": "revision", "fecha": _ahora(), "slug": slug, "artefacto": artefacto,
+                    "ruta": relpath, "huella": huella, "huella12": huella12, "commit": sha_wd,
+                    "revisor": ctx_id, "run": run_id, "veredicto": veredicto,
+                })
+            except (control.ControlError, OSError) as error:
+                err_code = error.code if isinstance(error, control.ControlError) else type(error).__name__
+                raise FirmaError("escribir firmas.jsonl", err_code, "no se pudo registrar la revisión") from error
         code_fail = "preguntar" if seguidas >= 2 else veredicto
         raise FirmaError("leer veredicto", code_fail,
                          f"revisión {veredicto} para {relpath}" + (" (dos seguidas sin aprobar)" if code_fail == "preguntar" else ""),
@@ -1334,30 +1389,56 @@ def _cmd_verificar(root: Path, sup_dir: Path, raw_slug: str, hasta: str | None, 
     slug = _validar_slug(raw_slug)
     rutas = _rutas_slug(root, sup_dir, slug)
     etapas = _etapas_verificar(root, rutas, hasta)
-    nivel_actual = _leer_nivel_actual(sup_dir)
+    nivel_actual, nivel_origen, nivel_code = nivel_mod._leer_nivel(sup_dir)
+    extra_nivel = {"aviso_nivel": nivel_code} if nivel_code is not None else {}
 
     if nivel_actual == "foco":
         firmas, _ = _leer_firmas(sup_dir)
-        for art in etapas:
+        huellas: dict[str, str] = {}
+        for idx, art in enumerate(etapas):
             rel = rutas[art]
             head_bytes, huella = _exigir_head_igual_disco(root, rel, art)
+            huellas[rel] = huella
             campos = _cabecera_campos(head_bytes, rel)
             estado_val = campos.get("Estado", "").casefold() if campos else ""
             if not estado_val.startswith("aceptad"):
                 raise FirmaError("verificar firma", "not_accepted",
                                  f"{rel} todavía no está aceptado por Denis",
                                  exit_code=4, level=logging.WARNING, outcome="rejected",
-                                 slug=slug, artefacto=art, ruta=rel)
+                                 slug=slug, artefacto=art, ruta=rel, **extra_nivel)
             if campos and campos.get("Firmó") == "orquestador":
                 reg = firmas.get((slug, art, rel))
                 if reg is None or reg.get("huella") != huella:
                     raise FirmaError("verificar firma", "stale_orchestrator_header",
                                      f"{rel} dice Firmó: orquestador sin firma vigente",
                                      exit_code=4, level=logging.WARNING, outcome="rejected",
-                                     slug=slug, artefacto=art, ruta=rel)
+                                     slug=slug, artefacto=art, ruta=rel, **extra_nivel)
+                antecedentes_reg = reg.get("antecedentes")
+                if not isinstance(antecedentes_reg, dict):
+                    raise FirmaError("verificar firma", "invalid_signature_record",
+                                     f"registro de firma inválido para {rel}",
+                                     exit_code=4, level=logging.WARNING, outcome="rejected",
+                                     slug=slug, artefacto=art, ruta=rel, **extra_nivel)
+                for prev_art in etapas[:idx]:
+                    prev_rel = rutas[prev_art]
+                    if antecedentes_reg.get(prev_rel) != huellas[prev_rel]:
+                        raise FirmaError("verificar firma", "stale_antecedent",
+                                         f"la firma de {rel} quedó inválida porque cambió {prev_rel}",
+                                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                                         slug=slug, artefacto=art, ruta=rel, antecedente=prev_rel, **extra_nivel)
         print("no-delegado")
-        _log(logging.INFO, unit_id, "verificar", "success", "ok",
-             slug=slug, nivel="foco", resultado="no-delegado", etapas=list(etapas))
+        if extra_nivel:
+            detail = (
+                "sin archivo de nivel; rige foco"
+                if nivel_code == "missing_nivel"
+                else "nivel inválido o ilegible; rige foco"
+            )
+            _log(logging.WARNING, unit_id, "verificar", "degraded", nivel_code,
+                 slug=slug, nivel="foco", origen=nivel_origen, resultado="no-delegado",
+                 etapas=list(etapas), detail=detail)
+        else:
+            _log(logging.INFO, unit_id, "verificar", "success", "ok",
+                 slug=slug, nivel="foco", resultado="no-delegado", etapas=list(etapas))
         return 0
 
     _verificar_cadena_firmas(root, sup_dir, slug, rutas, etapas)

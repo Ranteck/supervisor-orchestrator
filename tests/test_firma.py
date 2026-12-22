@@ -527,6 +527,15 @@ class FirmaTests(unittest.TestCase):
                                    nuevo=nuevo, pestaña="term_sup")) + "\n"
 
         posterior = cambio("2026-12-20T11:30:00Z", "foco") + cambio("2026-12-20T12:00:00Z")
+        # T3: posterior ocurre en 11:30/12:00, ANTES de reply (14:00), así que no libera.
+        despues_reply = cambio("2026-12-20T14:01:00Z", "foco") + cambio("2026-12-20T14:02:00Z")
+        despues_reply_ms = cambio("2026-12-20T14:00:00.500Z", "foco") + cambio("2026-12-20T14:00:00.800Z")
+        foco_antes_ms = cambio("2026-12-20T14:00:00.100Z", "foco") + cambio("2026-12-20T14:00:00.800Z")
+        despues_segundos_viejos = cambio("2026-12-20T14:00:01Z", "foco") + cambio("2026-12-20T14:00:02Z")
+        despues_offset = cambio("2026-12-20T16:01:00+02:00", "foco") + cambio("2026-12-20T16:02:00+02:00")
+        solo_foco_despues = cambio("2026-12-20T14:01:00Z", "foco")
+        solo_sp_despues = cambio("2026-12-20T14:01:00Z", "segundo-plano")
+        orden_inverso = cambio("2026-12-20T14:01:00Z", "segundo-plano") + cambio("2026-12-20T14:02:00Z", "foco")
         aviso = dict(anulada, id="msg_aviso", created_at="2026-12-20T15:00:00Z",
                      body="a) volver a foco")
         segunda = dict(nueva, subject=pregunta["subject"])
@@ -537,12 +546,27 @@ class FirmaTests(unittest.TestCase):
             ("cadena", [pregunta, nueva, tercera, reply(tercera, "b")], None, None),
             ("anulada repreguntada", [pregunta, anulada, nueva, reply(nueva, "b")], None, None),
             ("a sin nivel", [pregunta, reply(pregunta, "a")], None, pregunta["id"]),
-            ("a tras foco", [pregunta, reply(pregunta, "a")], posterior, None),
-            ("aviso posterior", [pregunta, reply(pregunta, "a"), aviso], posterior, None),
+            # Cambiado por T3: antes bastaba foco tras la pregunta; ahora foco y segundo-plano deben ser tras la respuesta.
+            ("a foco previo a respuesta", [pregunta, reply(pregunta, "a")], posterior, pregunta["id"]),
+            ("a tras foco despues de respuesta", [pregunta, reply(pregunta, "a")], despues_reply, None),
+            ("a solo foco despues", [pregunta, reply(pregunta, "a")], solo_foco_despues, pregunta["id"]),
+            ("a solo sp despues", [pregunta, reply(pregunta, "a")], solo_sp_despues, pregunta["id"]),
+            ("a orden inverso", [pregunta, reply(pregunta, "a")], orden_inverso, pregunta["id"]),
+            ("a foco mismo segundo ms posterior", [pregunta, dict(reply(pregunta, "a"), created_at="2026-12-20T14:00:00.200Z")], despues_reply_ms, None),
+            ("a foco mismo segundo ms anterior", [pregunta, dict(reply(pregunta, "a"), created_at="2026-12-20T14:00:00.200Z")], foco_antes_ms, pregunta["id"]),
+            ("a foco en el mismo instante", [pregunta, reply(pregunta, "a")], cambio("2026-12-20T14:00:00Z", "foco") + cambio("2026-12-20T14:00:02Z"), pregunta["id"]),
+            ("a dos segundo-plano sin foco", [pregunta, reply(pregunta, "a")], cambio("2026-12-20T14:01:00Z") + cambio("2026-12-20T14:02:00Z"), pregunta["id"]),
+            ("a dos foco sin volver", [pregunta, reply(pregunta, "a")], cambio("2026-12-20T14:01:00Z", "foco") + cambio("2026-12-20T14:02:00Z", "foco"), pregunta["id"]),
+            ("a registro viejo en segundos", [pregunta, reply(pregunta, "a")], despues_segundos_viejos, None),
+            ("aviso posterior", [pregunta, reply(pregunta, "a"), aviso], despues_reply, None),
             ("a cambio anterior", [pregunta, reply(pregunta, "a")], cambio("2026-12-20T10:00:00Z"), pregunta["id"]),
             ("a cambio igual", [pregunta, reply(pregunta, "a")], cambio(pregunta["created_at"]), pregunta["id"]),
             ("a offset anterior", [pregunta, reply(pregunta, "a")], cambio("2026-12-20T12:00:00+02:00"), pregunta["id"]),
-            ("a offset posterior", [pregunta, reply(pregunta, "a")], cambio("2026-12-20T09:30:00-02:00"), None),
+            ("a offset posterior", [pregunta, reply(pregunta, "a")], despues_offset, None),
+            ("con matiz a", [pregunta, reply(pregunta, "a, pero todavía no")], despues_reply, pregunta["id"]),
+            ("b con matiz", [pregunta, reply(pregunta, "b, pero mejor no")], None, pregunta["id"]),
+            ("b definitiva con matiz", [pregunta, reply(pregunta, "definitiva: b, pero no")], None, pregunta["id"]),
+            ("b seguida de no para", [pregunta, reply(pregunta, "b"), dict(reply(pregunta, "no, pará"), id="msg_r_late", created_at="2026-12-20T14:05:00Z")], None, pregunta["id"]),
             ("a sin cambios", [pregunta, reply(pregunta, "a")], "", pregunta["id"]),
             ("a bytes ilegibles", [pregunta, reply(pregunta, "a")], b"\xff", pregunta["id"]),
             ("a historia truncada", [pregunta, reply(pregunta, "a")], posterior + "no json", pregunta["id"]),
@@ -638,6 +662,7 @@ class FirmaTests(unittest.TestCase):
         # Tanda incompleta (1/2) -> sale 4.
         r_inc = self._run("intent", "td", "--pregunta", "msg_ap")
         self.assertEqual(r_inc.returncode, 4, r_inc.stderr)
+        self.assertEqual(self._evento(r_inc.stderr)["code"], "incomplete_batch")
 
         # La segunda pregunta contestada por reglas (estado la da complete, pero respuesta_de_denis no) -> sale 4.
         msgs_reglas = [
@@ -656,6 +681,7 @@ class FirmaTests(unittest.TestCase):
         ])
         r_reg = self._run("intent", "td", "--pregunta", "msg_ap")
         self.assertEqual(r_reg.returncode, 4, r_reg.stderr)
+        self.assertEqual(self._evento(r_reg.stderr)["code"], "invalid_batch_answer")
 
         # Contestada por Denis pero aprobación con opción b) -> sale 4.
         self._write_respuestas([
@@ -667,6 +693,7 @@ class FirmaTests(unittest.TestCase):
         self._set_inbox(msgs_b)
         r_b = self._run("intent", "td", "--pregunta", "msg_ap")
         self.assertEqual(r_b.returncode, 4, r_b.stderr)
+        self.assertEqual(self._evento(r_b.stderr)["code"], "approval_rejected")
 
         # Si una respuesta cambia el intent, la aprobación vieja (versión vieja) sale 4, y nueva aprobación sin otra tanda pasa.
         self._commit_file(self.wt, rel, "# Intención: td\nAutor: Denis · Estado: borrador · Fecha: 2026-12-20\n\nCambio.\n")
@@ -676,6 +703,7 @@ class FirmaTests(unittest.TestCase):
         self._set_inbox(msgs_v1_ap)
         r_old_v = self._run("intent", "td", "--pregunta", "msg_ap")
         self.assertEqual(r_old_v.returncode, 4, r_old_v.stderr)
+        self.assertEqual(self._evento(r_old_v.stderr)["code"], "version_mismatch")
 
         # Pregunta de aprobación con tanda: adentro -> rechazada aunque versión coincida.
         msgs_con_tanda = [
@@ -701,6 +729,7 @@ class FirmaTests(unittest.TestCase):
         ])
         r_in_tanda = self._run("intent", "td", "--pregunta", "msg_ap_tanda")
         self.assertEqual(r_in_tanda.returncode, 4, r_in_tanda.stderr)
+        self.assertEqual(self._evento(r_in_tanda.stderr)["code"], "approval_in_batch")
 
         # Nueva aprobación sin tanda y versión nueva -> pasa sin abrir otra tanda.
         msgs_v2_ok = [
@@ -736,6 +765,7 @@ class FirmaTests(unittest.TestCase):
         self._add_review(msgs, "run_f1", spec_rel, "ctx_s0", "task_s0", "term_r0", sha1, first_line="revisión incompleta")
         r_nv = self._run("spec", "f1", "--revisor", "ctx_s0", handle="term_orq")
         self.assertEqual(r_nv.returncode, 4, r_nv.stderr)
+        self.assertEqual(self._evento(r_nv.stderr)["code"], "missing_verdict")
 
         # 2) Otra ruta
         self._add_review(
@@ -744,11 +774,13 @@ class FirmaTests(unittest.TestCase):
         )
         r_ruta = self._run("spec", "f1", "--revisor", "ctx_otra", handle="term_orq")
         self.assertEqual(r_ruta.returncode, 4, r_ruta.stderr)
+        self.assertEqual(self._evento(r_ruta.stderr)["code"], "wrong_path")
 
         # 3) Revisor que es el autor (misma terminal del orquestador, o terminal que modificó el archivo)
         self._add_review(msgs, "run_f1", spec_rel, "ctx_orq_self", "task_self", "term_orq", sha1)
         r_self = self._run("spec", "f1", "--revisor", "ctx_orq_self", handle="term_orq")
         self.assertEqual(r_self.returncode, 4, r_self.stderr)
+        self.assertEqual(self._evento(r_self.stderr)["code"], "reviewer_is_author")
 
         self._add_review(
             msgs, "run_f1", spec_rel, "ctx_autor_w", "task_aw", "term_autor", sha1,
@@ -757,6 +789,7 @@ class FirmaTests(unittest.TestCase):
         self._add_review(msgs, "run_f1", spec_rel, "ctx_autor_rev", "task_ar", "term_autor", sha1)
         r_auth = self._run("spec", "f1", "--revisor", "ctx_autor_rev", handle="term_orq")
         self.assertEqual(r_auth.returncode, 4, r_auth.stderr)
+        self.assertEqual(self._evento(r_auth.stderr)["code"], "reviewer_is_author")
 
         # 4) Revisor anterior al commit
         self._add_review(
@@ -765,18 +798,21 @@ class FirmaTests(unittest.TestCase):
         )
         r_old_t = self._run("spec", "f1", "--revisor", "ctx_old_t", handle="term_orq")
         self.assertEqual(r_old_t.returncode, 4, r_old_t.stderr)
+        self.assertEqual(self._evento(r_old_t.stderr)["code"], "reviewer_before_commit")
 
         # 5) Commit viejo
         sha2 = self._commit_file(self.wt, spec_rel, "# Spec: f1\nEstado: borrador\n\n- REQ-1 MUST: v2.\n")
         self._add_review(msgs, "run_f1", spec_rel, "ctx_old_c", "task_old_c", "term_old_c", sha1)
         r_old_c = self._run("spec", "f1", "--revisor", "ctx_old_c", handle="term_orq")
         self.assertEqual(r_old_c.returncode, 4, r_old_c.stderr)
+        self.assertEqual(self._evento(r_old_c.stderr)["code"], "stale_commit")
 
         # 6) Borrador sin commitear (editado en disco)
         (self.wt / spec_rel).write_text("# Spec: f1\nEstado: borrador\n\n- REQ-1 MUST: sucio.\n", encoding="utf-8")
         self._add_review(msgs, "run_f1", spec_rel, "ctx_dirty", "task_dirty", "term_dirty", sha2)
         r_dirty = self._run("spec", "f1", "--revisor", "ctx_dirty", handle="term_orq")
         self.assertEqual(r_dirty.returncode, 4, r_dirty.stderr)
+        self.assertEqual(self._evento(r_dirty.stderr)["code"], "uncommitted_changes")
         self._git(self.wt, "checkout", "--", spec_rel)
 
         # 7) Dos revisiones seguidas sin aprobado -> primera con-cambios, segunda preguntar
@@ -794,7 +830,7 @@ class FirmaTests(unittest.TestCase):
         res1 = self._run("spec", "f1", "--revisor", "ctx_r1", handle="term_orq")
         self.assertEqual(res1.returncode, 4, res1.stderr)
         ev1 = self._evento(res1.stderr)
-        self.assertNotEqual(ev1["code"], "preguntar")
+        self.assertEqual(ev1["code"], "con-cambios")
 
         self._add_review(msgs_fresh, "run_f1", spec_rel, "ctx_r2", "task_r2", "term_r2", sha2, verdict="rechazado")
         res2 = self._run("spec", "f1", "--revisor", "ctx_r2", handle="term_orq")
@@ -1493,6 +1529,436 @@ class FirmaTests(unittest.TestCase):
         self.assertIn("Firmó: Denis", ev["detail"])
         firmas_txt = (self.sup_dir / "firmas.jsonl").read_text(encoding="utf-8")
         self.assertIn('"slug":"hdrfail"', firmas_txt)
+
+    def test_t1_aprobacion_estricta_pero_tanda_acepta_matiz(self):
+        rel = "intent/estricto/intent.md"
+        self._commit_file(self.wt, rel, "# Intención: estricto\nAutor: Denis · Estado: borrador · Fecha: 2026-12-20\n")
+        h12 = self._run("huella", rel).stdout.strip()
+        tanda = f"estricto@{h12}"
+
+        def setup(r_tanda, r_ap_list):
+            msgs = [
+                {"id": "msg_alta_e", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {rel}",
+                 "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_e", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+                {"id": "msg_qt", "created_at": "2026-12-20T10:01:00Z", "subject": "pregunta: ¿Formato?",
+                 "body": f"tanda: {tanda} 1/1 · opciones: a) CSV (recomendada) · b) JSON", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+                {"id": "msg_rt", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: ¿Formato?",
+                 "body": r_tanda, "from_handle": "term_sup", "to_handle": "run:run_e", "thread_id": "msg_qt"},
+                {"id": "msg_ap_e", "created_at": "2026-12-20T10:03:00Z", "subject": f"pregunta: ¿Aprobás {rel}?",
+                 "body": f"versión: {h12} · opciones: a) aprobar (recomendada) · b) corregir", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            ]
+            reg = [{"reply_id": "msg_rt", "canal": "panel"}]
+            for i, body in enumerate(r_ap_list, start=1):
+                rid = f"msg_rap_e_{i}"
+                msgs.append({
+                    "id": rid, "created_at": f"2026-12-20T10:0{3 + i}:00Z", "subject": "Re: aprobación",
+                    "body": body, "from_handle": "term_sup", "to_handle": "run:run_e", "thread_id": "msg_ap_e",
+                })
+                reg.append({"reply_id": rid, "canal": "panel"})
+            self._set_inbox(msgs)
+            self._write_respuestas(reg)
+
+        for bad in (["a, pero todavía no"], ["a - no, mejor no"], ["definitiva: a, pero no"], ["a", "no, pará"]):
+            with self.subTest(aprobacion=bad):
+                setup("a", bad)
+                res = self._run("intent", "estricto", "--pregunta", "msg_ap_e")
+                self.assertEqual(res.returncode, 4, res.stderr)
+                self.assertEqual(self._evento(res.stderr)["code"], "invalid_approval_answer")
+
+        # La pregunta de la tanda sigue aceptando matiz, y con aprobación estricta firma.
+        setup("a, pero con UTF-8", ["a) aprobar (recomendada)"])
+        ok = self._run("intent", "estricto", "--pregunta", "msg_ap_e")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+    def test_t2_intent_rechaza_tanda_invalida(self):
+        rel = "intent/tinv/intent.md"
+        self._commit_file(
+            self.wt, rel,
+            "# Intención: tinv\nAutor: Denis · Estado: borrador · Fecha: 2026-12-20\n\n## Preguntas abiertas\nNinguna.\n",
+        )
+        h12 = self._run("huella", rel).stdout.strip()
+        for idx, campo in enumerate((
+            "tanda: ",
+            "tanda: tinv",
+            "tanda: tinv@zzzzzzzzzzzz 1/1",
+            f"tanda: tinv@{h12} 2/1",
+        ), start=1):
+            qid = f"msg_tinv_{idx}"
+            with self.subTest(campo=campo):
+                self._set_inbox([
+                    {"id": "msg_alta_ti", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {rel}",
+                     "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_ti", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+                    {"id": qid, "created_at": "2026-12-20T10:01:00Z", "subject": "pregunta: ¿Duda?",
+                     "body": f"{campo} · opciones: a) sí · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+                    {"id": "msg_ap_ti", "created_at": "2026-12-20T10:02:00Z", "subject": f"pregunta: ¿Aprobás {rel}?",
+                     "body": f"versión: {h12} · opciones: a) aprobar · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+                    {"id": "msg_rap_ti", "created_at": "2026-12-20T10:03:00Z", "subject": "Re: aprobación",
+                     "body": "a", "from_handle": "term_sup", "to_handle": "run:run_ti", "thread_id": "msg_ap_ti"},
+                ])
+                self._write_respuestas([{"reply_id": "msg_rap_ti", "canal": "panel"}])
+                res = self._run("intent", "tinv", "--pregunta", "msg_ap_ti")
+                self.assertEqual(res.returncode, 4, res.stderr)
+                ev = self._evento(res.stderr)
+                self.assertEqual(ev["code"], "invalid_batch")
+                self.assertEqual(ev["pregunta"], qid)
+
+    def test_t6_verificar_foco_comprueba_antecedentes_si_firmo_orquestador(self):
+        _, _, msgs = self._setup_signed_intent("t6", "run_t6", "term_orq")
+        spec_rel = "intent/t6/spec.md"
+        plan_rel = "intent/t6/plan.md"
+        sha_s = self._commit_file(self.wt, spec_rel, "# Spec: t6\nEstado: borrador\n\n- REQ-1 MUST: uno.\n")
+        self._add_review(msgs, "run_t6", spec_rel, "ctx_t6s", "task_t6s", "term_t6s", sha_s)
+        self.assertEqual(self._run("spec", "t6", "--revisor", "ctx_t6s", handle="term_orq").returncode, 0)
+        self._git(self.wt, "add", spec_rel)
+        self._git(self.wt, "commit", "-q", "-m", "spec t6")
+
+        sha_p = self._commit_file(self.wt, plan_rel, "# Plan: t6\nEstado: borrador\n\n1. Paso.\n")
+        self._add_review(msgs, "run_t6", plan_rel, "ctx_t6p", "task_t6p", "term_t6p", sha_p)
+        self.assertEqual(self._run("plan", "t6", "--revisor", "ctx_t6p", handle="term_orq").returncode, 0)
+        self._git(self.wt, "add", plan_rel)
+        self._git(self.wt, "commit", "-q", "-m", "plan t6")
+
+        self._set_nivel("foco")
+        ok = self._run("verificar", "t6", "--hasta", "plan")
+        self.assertEqual((ok.returncode, ok.stdout.strip()), (0, "no-delegado"), ok.stderr)
+
+        # Cambiar intent (aceptado por Denis en foco): spec/plan con Firmó: orquestador quedan vencidos.
+        self._commit_file(
+            self.wt, "intent/t6/intent.md",
+            "# Intención: t6\nAutor: Denis · Estado: aceptado · Fecha: 2026-12-20\n\n## Cambio\nNuevo alcance.\n",
+        )
+        res = self._run("verificar", "t6", "--hasta", "spec")
+        self.assertEqual(res.returncode, 4, res.stderr)
+        self.assertEqual(self._evento(res.stderr)["code"], "stale_antecedent")
+
+    def test_revisor_e5_handle_ausente_from_handle_files_modified_y_rutas_absolutas(self):
+        _, _, msgs_base = self._setup_signed_intent("e5", "run_e5", "term_orq")
+        spec_rel = "intent/e5/spec.md"
+        sha = self._commit_file(self.wt, spec_rel, "# Spec: e5\nEstado: borrador\n\n- REQ-1 MUST: uno.\n")
+
+        def reset_run():
+            self._set_workers("run_e5", [])
+            self._set_tasks("run_e5", [])
+            return list(msgs_base)
+
+        # 1) Falta el handle del revisor
+        msgs = reset_run()
+        self._add_review(msgs, "run_e5", spec_rel, "ctx_nohandle", "t_nh", "", sha)
+        r_nh = self._run("spec", "e5", "--revisor", "ctx_nohandle", handle="term_orq")
+        self.assertEqual(r_nh.returncode, 4, r_nh.stderr)
+        self.assertEqual(self._evento(r_nh.stderr)["code"], "missing_reviewer_handle")
+
+        # 2) wd_msg.from_handle coincide con el from_handle de un autor
+        msgs = reset_run()
+        self._add_review(msgs, "run_e5", spec_rel, "ctx_aw_fh", "t_aw_fh", "term_autor_fh", sha,
+                         task_title="escribir spec", files_modified=[spec_rel], first_line="listo")
+        self._add_review(msgs, "run_e5", spec_rel, "ctx_rev_fh", "t_rev_fh", "term_rev_aparente", sha)
+        for m in msgs:
+            if m["id"] == "msg_wd_ctx_rev_fh":
+                m["from_handle"] = "term_autor_fh"
+        self._set_inbox(msgs)
+        r_fh = self._run("spec", "e5", "--revisor", "ctx_rev_fh", handle="term_orq")
+        self.assertEqual(r_fh.returncode, 4, r_fh.stderr)
+        self.assertEqual(self._evento(r_fh.stderr)["code"], "reviewer_is_author")
+
+        # 3) filesModified con ruta absoluta o ./ se normaliza
+        for label, mod_path in (("abs", f"{self.wt.resolve()}/{spec_rel}"), ("dot", f"./{spec_rel}"),
+                                ("punto intermedio", spec_rel.replace("/", "/./", 1)),
+                                ("worktree borrado", f"/no/existe/wt/{spec_rel}")):
+            with self.subTest(ruta=label):
+                msgs = reset_run()
+                self._add_review(msgs, "run_e5", spec_rel, "ctx_aw_p", "t_aw_p", "term_autor_p", sha,
+                                 task_title="escribir spec", files_modified=[mod_path], first_line="listo")
+                self._add_review(msgs, "run_e5", spec_rel, "ctx_rev_p", "t_rev_p", "term_autor_p", sha)
+                r_p = self._run("spec", "e5", "--revisor", "ctx_rev_p", handle="term_orq")
+                self.assertEqual(r_p.returncode, 4, r_p.stderr)
+                self.assertEqual(self._evento(r_p.stderr)["code"], "reviewer_is_author")
+
+        # 4) worker_done previo sin filesModified -> rechaza
+        msgs = reset_run()
+        self._add_review(msgs, "run_e5", spec_rel, "ctx_nofm", "t_nofm", "term_otro", sha,
+                         task_title="preparar algo", first_line="listo")
+        for m in msgs:
+            if m["id"] == "msg_wd_ctx_nofm":
+                pl = json.loads(m["payload"])
+                pl.pop("filesModified", None)
+                m["payload"] = json.dumps(pl)
+        self._add_review(msgs, "run_e5", spec_rel, "ctx_rev_ok", "t_rev_ok", "term_rev_ok", sha)
+        r_nfm = self._run("spec", "e5", "--revisor", "ctx_rev_ok", handle="term_orq")
+        self.assertEqual(r_nfm.returncode, 4, r_nfm.stderr)
+        self.assertEqual(self._evento(r_nfm.stderr)["code"], "missing_files_modified")
+
+        # 5) worker_done previo con filesModified: [] (ej. otro revisor) NO bloquea
+        msgs = reset_run()
+        self._add_review(msgs, "run_e5", spec_rel, "ctx_prev_empty", "t_prev_e", "term_rev_prev", sha,
+                         verdict="con-cambios", files_modified=[])
+        self._add_review(msgs, "run_e5", spec_rel, "ctx_rev_final", "t_rev_f", "term_rev_final", sha)
+        r_ok = self._run("spec", "e5", "--revisor", "ctx_rev_final", handle="term_orq")
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+
+    def test_e6_verificar_avisa_por_stderr_si_nivel_invalido_o_ilegible(self):
+        self._commit_file(
+            self.wt, "intent/e6/intent.md",
+            "# Intención: e6\nAutor: Denis · Estado: aceptado · Fecha: 2026-12-20\n",
+        )
+        nivel_file = self.control / "nivel"
+        for caso, esperado_code in (("invalido", "invalid_nivel"), ("directorio", "IsADirectoryError"), ("ausente", "missing_nivel")):
+            with self.subTest(caso=caso):
+                if nivel_file.is_dir():
+                    nivel_file.rmdir()
+                else:
+                    nivel_file.unlink(missing_ok=True)
+                if caso == "invalido":
+                    nivel_file.write_text("basura\n", encoding="utf-8")
+                elif caso == "directorio":
+                    nivel_file.mkdir()
+                res = self._run("verificar", "e6", "--hasta", "intent")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(res.stdout.strip(), "no-delegado")
+                ev = self._evento(res.stderr)
+                self.assertEqual(ev["level"], "WARNING")
+                self.assertEqual(ev["outcome"], "degraded")
+                self.assertEqual(ev["code"], esperado_code)
+
+    def test_e12_error_sin_traceback_al_registrar_revision_no_aprobada(self):
+        _, _, msgs = self._setup_signed_intent("e12", "run_e12", "term_orq")
+        spec_rel = "intent/e12/spec.md"
+        sha = self._commit_file(self.wt, spec_rel, "# Spec: e12\nEstado: borrador\n\n- REQ-1 MUST: uno.\n")
+        firmas_file = self.sup_dir / "firmas.jsonl"
+        firmas_file.chmod(0o444)
+        self.addCleanup(lambda: firmas_file.exists() and firmas_file.chmod(0o644))
+        for ctx, first_line in (
+            ("ctx_e12_nv", "sin formato de veredicto"),
+            ("ctx_e12_cc", f"revisión: {spec_rel} · commit {sha} · con-cambios"),
+        ):
+            with self.subTest(ctx=ctx):
+                self._add_review(msgs, "run_e12", spec_rel, ctx, f"task_{ctx}", f"term_{ctx}", sha, first_line=first_line)
+                res = self._run("spec", "e12", "--revisor", ctx, handle="term_orq")
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertNotIn("Traceback", res.stderr)
+                self.assertNotIn("Traceback", res.stdout)
+                ev = self._evento(res.stderr)
+                self.assertEqual(ev["outcome"], "error")
+                self.assertEqual(ev["operation"], "escribir firmas.jsonl")
+
+        # También ControlError (no solo OSError) al registrar revisión no aprobada.
+        import importlib.machinery, importlib.util
+        from unittest import mock
+        firmas_file.chmod(0o644)
+        loader = importlib.machinery.SourceFileLoader("firma_e12_test", str(FIRMA))
+        spec_m = importlib.util.spec_from_loader("firma_e12_test", loader)
+        firma_mod = importlib.util.module_from_spec(spec_m)
+        loader.exec_module(firma_mod)
+        old_env = {k: os.environ.get(k) for k in ("HOME", "PATH", "FIRMA_INBOX", "FIRMA_WORKERS", "FIRMA_TASKS")}
+        os.environ.update({k: self.env[k] for k in old_env})
+        try:
+            self._add_review(msgs, "run_e12", spec_rel, "ctx_e12_ce", "task_e12_ce", "term_e12_ce", sha,
+                             first_line=f"revisión: {spec_rel} · commit {sha} · con-cambios")
+            with mock.patch.object(
+                firma_mod.control, "agregar",
+                side_effect=firma_mod.control.ControlError("agregar", "disk_full", "sin espacio"),
+            ):
+                with self.assertRaises(firma_mod.FirmaError) as ctx_err:
+                    firma_mod._cmd_spec_o_plan(self.wt, self.sup_dir, "spec", "e12", "ctx_e12_ce", "uid_e12")
+            self.assertEqual(ctx_err.exception.exit_code, 1)
+            self.assertEqual(ctx_err.exception.code, "disk_full")
+            self.assertEqual(ctx_err.exception.operation, "escribir firmas.jsonl")
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_p6_p10_tabla_rechazos_revisor_y_mutantes(self):
+        # 1) Pregunta freno: no aprueba el intent (firma:720)
+        rel_fr = "intent/fr/intent.md"
+        self._commit_file(
+            self.wt, rel_fr,
+            "# Intención: fr\nAutor: Denis · Estado: borrador\n\n## Preguntas abiertas\nNinguna.\n",
+        )
+        h_fr = self._run("huella", rel_fr).stdout.strip()
+        self._set_inbox([
+            {"id": "msg_alta_fr", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {rel_fr}",
+             "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_fr", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_ap_fr", "created_at": "2026-12-20T10:01:00Z", "subject": "pregunta: freno: integrar main",
+             "body": f"versión: {h_fr} · opciones: a) Autorizar · b) Rechazar", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_rap_fr", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: freno",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_fr", "thread_id": "msg_ap_fr"},
+        ])
+        self._write_respuestas([{"reply_id": "msg_rap_fr", "canal": "panel"}])
+        r_fr = self._run("intent", "fr", "--pregunta", "msg_ap_fr")
+        self.assertEqual(r_fr.returncode, 4, r_fr.stderr)
+        self.assertEqual(self._evento(r_fr.stderr)["code"], "freno_not_approval")
+
+        # 2) Tanda sin su última pregunta (1/2 enviada, 2/2 ausente) -> incomplete_batch
+        rel_tp = "intent/tp/intent.md"
+        self._commit_file(self.wt, rel_tp, "# Intención: tp\nAutor: Denis · Estado: borrador\n")
+        h_tp = self._run("huella", rel_tp).stdout.strip()
+        self._set_inbox([
+            {"id": "msg_alta_tp", "created_at": "2026-12-20T10:00:00Z", "subject": f"alta: {rel_tp}",
+             "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_tp", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_t1_tp", "created_at": "2026-12-20T10:01:00Z", "subject": "pregunta: ¿1?",
+             "body": f"tanda: tp@{h_tp} 1/2 · opciones: a) sí · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_rt1_tp", "created_at": "2026-12-20T10:02:00Z", "subject": "Re: 1",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_tp", "thread_id": "msg_t1_tp"},
+            {"id": "msg_ap_tp", "created_at": "2026-12-20T10:03:00Z", "subject": f"pregunta: ¿Aprobás {rel_tp}?",
+             "body": f"versión: {h_tp} · opciones: a) aprobar · b) no", "from_handle": "term_orq", "to_handle": "run:run_sup"},
+            {"id": "msg_rap_tp", "created_at": "2026-12-20T10:04:00Z", "subject": "Re: ap",
+             "body": "a", "from_handle": "term_sup", "to_handle": "run:run_tp", "thread_id": "msg_ap_tp"},
+        ])
+        self._write_respuestas([
+            {"reply_id": "msg_rt1_tp", "canal": "panel"},
+            {"reply_id": "msg_rap_tp", "canal": "panel"},
+        ])
+        r_tp = self._run("intent", "tp", "--pregunta", "msg_ap_tp")
+        self.assertEqual(r_tp.returncode, 4, r_tp.stderr)
+        self.assertEqual(self._evento(r_tp.stderr)["code"], "incomplete_batch")
+
+        # 3) Tabla de rechazos del revisor (P6) + dos sin-veredicto + firmante esperado + empate de fechas
+        intent_rel, _, msgs_base = self._setup_signed_intent("p6", "run_p6", "term_orq_viejo")
+        spec_rel = "intent/p6/spec.md"
+        sha_main = self._commit_file(self.wt, spec_rel, "# Spec: p6\nEstado: borrador\n\n- REQ-1 MUST: uno.\n")
+
+        # Commit en otra rama que no es ancestro de HEAD (con el mismo contenido)
+        self._git(self.repo, "checkout", "-q", "-b", "rama-ajena")
+        sha_ajeno = self._commit_file(self.repo, spec_rel, "# Spec: p6\nEstado: borrador\n\n- REQ-1 MUST: uno.\n")
+        self._git(self.repo, "checkout", "-q", "main")
+
+        # Otro repo para wrong_project_alta
+        other_repo = self.base / "other_repo_p6"
+        other_repo.mkdir()
+        self._git(other_repo, "init", "-q", "-b", "main")
+        self._git(other_repo, "config", "user.name", "Fixture")
+        self._git(other_repo, "config", "user.email", "fixture@example.test")
+        self._git(other_repo, "commit", "-q", "--allow-empty", "-m", "other")
+
+        def reset_p6():
+            self._set_workers("run_p6", [])
+            self._set_tasks("run_p6", [])
+            return list(msgs_base)
+
+        # 3a) Título incorrecto
+        msgs = reset_p6()
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_t", "t_t", "term_r", sha_main, task_title="revisar spec")
+        r = self._run("spec", "p6", "--revisor", "ctx_t", handle="term_orq_nuevo")
+        self.assertEqual((r.returncode, self._evento(r.stderr)["code"]), (4, "wrong_task_title"))
+
+        # 3b) Worker fallido (outcome failed con workerState ok, y workerState failed con outcome succeeded)
+        msgs = reset_p6()
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_f1", "t_f1", "term_r", sha_main, worker_outcome="failed")
+        wpath = self.workers_dir / "run_p6.json"
+        wdata = json.loads(wpath.read_text(encoding="utf-8"))
+        wdata[0]["workerState"] = "completed"
+        wpath.write_text(json.dumps(wdata), encoding="utf-8")
+        r = self._run("spec", "p6", "--revisor", "ctx_f1", handle="term_orq_nuevo")
+        self.assertEqual((r.returncode, self._evento(r.stderr)["code"]), (4, "worker_failed"))
+
+        msgs = reset_p6()
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_f2", "t_f2", "term_r", sha_main, worker_outcome="succeeded")
+        wdata = json.loads(wpath.read_text(encoding="utf-8"))
+        wdata[0]["workerState"] = "failed"
+        wpath.write_text(json.dumps(wdata), encoding="utf-8")
+        r = self._run("spec", "p6", "--revisor", "ctx_f2", handle="term_orq_nuevo")
+        self.assertEqual((r.returncode, self._evento(r.stderr)["code"]), (4, "worker_failed"))
+
+        # 3c) Commit revisado que no es ancestro
+        msgs = reset_p6()
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_na", "t_na", "term_r", sha_ajeno)
+        r = self._run("spec", "p6", "--revisor", "ctx_na", handle="term_orq_nuevo")
+        self.assertEqual((r.returncode, self._evento(r.stderr)["code"]), (4, "commit_not_ancestor"))
+
+        # 3d) Alta de otro proyecto
+        msgs = reset_p6()
+        msgs_other = [
+            {**m, "body": f"proyecto: {other_repo} · rama: feat/demo · run: run_p6"}
+            if m["id"] == "msg_alta_p6" else m
+            for m in msgs
+        ]
+        self._add_review(msgs_other, "run_p6", spec_rel, "ctx_wp", "t_wp", "term_r", sha_main)
+        r = self._run("spec", "p6", "--revisor", "ctx_wp", handle="term_orq_nuevo")
+        self.assertEqual((r.returncode, self._evento(r.stderr)["code"]), (4, "wrong_project_alta"))
+
+        # 3e) Terminal del alta como autora (handle CLI distinto del del alta)
+        msgs = reset_p6()
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_ta", "t_ta", "term_orq_viejo", sha_main)
+        r = self._run("spec", "p6", "--revisor", "ctx_ta", handle="term_orq_nuevo")
+        self.assertEqual((r.returncode, self._evento(r.stderr)["code"]), (4, "reviewer_is_author"))
+
+        # 3f) Autor del antecedente (modificó intent.md)
+        msgs = reset_p6()
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_ai", "t_ai", "term_autor_i", sha_main,
+                         task_title="redactar intent", files_modified=[intent_rel], first_line="listo")
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_ri", "t_ri", "term_autor_i", sha_main)
+        r = self._run("spec", "p6", "--revisor", "ctx_ri", handle="term_orq_nuevo")
+        self.assertEqual((r.returncode, self._evento(r.stderr)["code"]), (4, "reviewer_is_author"))
+
+        # 3g) priorOwnerDispatchIds comparte autoría
+        msgs = reset_p6()
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_au", "t_au", "term_au", sha_main,
+                         task_title="escribir spec", files_modified=[spec_rel], first_line="listo")
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_po", "t_po", "term_po", sha_main)
+        wpath = self.workers_dir / "run_p6.json"
+        wdata = json.loads(wpath.read_text(encoding="utf-8"))
+        for w in wdata:
+            if w["dispatchId"] == "ctx_po":
+                w["resource"]["priorOwnerDispatchIds"] = ["ctx_au"]
+        wpath.write_text(json.dumps(wdata), encoding="utf-8")
+        r = self._run("spec", "p6", "--revisor", "ctx_po", handle="term_orq_nuevo")
+        self.assertEqual((r.returncode, self._evento(r.stderr)["code"]), (4, "reviewer_is_author"))
+
+        # 3h) Orquestador anterior tras un traspaso
+        msgs = reset_p6()
+        msgs.append({
+            "id": "msg_alta_p6_traspaso", "created_at": "2026-12-20T10:05:00Z",
+            "subject": f"alta: {intent_rel}",
+            "body": f"proyecto: {self.wt} · rama: feat/demo · run: run_p6",
+            "from_handle": "term_orq_nuevo", "to_handle": "run:run_sup",
+        })
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_tr", "t_tr", "term_orq_viejo", sha_main)
+        r = self._run("spec", "p6", "--revisor", "ctx_tr", handle="term_orq_nuevo")
+        self.assertEqual((r.returncode, self._evento(r.stderr)["code"]), (4, "reviewer_is_author"))
+
+        # 3i) Dos sin-veredicto seguidos -> primero missing_verdict, segundo preguntar
+        msgs = reset_p6()
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_sv1", "t_sv1", "term_sv1", sha_main, first_line="nada 1")
+        r1 = self._run("spec", "p6", "--revisor", "ctx_sv1", handle="term_orq_nuevo")
+        self.assertEqual((r1.returncode, self._evento(r1.stderr)["code"]), (4, "missing_verdict"))
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_sv2", "t_sv2", "term_sv2", sha_main, first_line="nada 2")
+        r2 = self._run("spec", "p6", "--revisor", "ctx_sv2", handle="term_orq_nuevo")
+        self.assertEqual((r2.returncode, self._evento(r2.stderr)["code"]), (4, "preguntar"))
+
+        # 3j) Empate de fechas task_dt == commit_dt acepta (firma:1253)
+        from datetime import datetime, timezone
+        ct_epoch = int(self._git(self.wt, "show", "-s", "--format=%ct", sha_main))
+        ct_iso = datetime.fromtimestamp(ct_epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        msgs = reset_p6()
+        self._add_review(msgs, "run_p6", spec_rel, "ctx_eq", "t_eq", "term_eq", sha_main, task_created_at=ct_iso)
+        r_eq = self._run("spec", "p6", "--revisor", "ctx_eq", handle="term_orq_nuevo")
+        self.assertEqual(r_eq.returncode, 0, r_eq.stderr)
+
+        # 3k) Firmante esperado inválido en firmas.jsonl (firma:827)
+        firmas_path = self.sup_dir / "firmas.jsonl"
+        regs = [json.loads(l) for l in firmas_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        for reg in regs:
+            if reg.get("tipo") == "firma" and reg.get("slug") == "p6" and reg.get("artefacto") == "intent":
+                reg["firmante"] = "orquestador"
+        firmas_path.write_text("".join(json.dumps(x) + "\n" for x in regs), encoding="utf-8")
+        r_sig = self._run("verificar", "p6", "--hasta", "intent")
+        self.assertEqual((r_sig.returncode, self._evento(r_sig.stderr)["code"]), (4, "invalid_signer"))
+
+        # 3l) Cabecera de orquestador vencida en foco -> stale_orchestrator_header
+        self._set_nivel("foco")
+        self._commit_file(
+            self.wt, "intent/hdr_foco/intent.md",
+            "# Intención: hdr_foco\nAutor: Denis · Estado: aceptado · Fecha: 2026-12-20\n",
+        )
+        self._commit_file(
+            self.wt, "intent/hdr_foco/spec.md",
+            "# Spec: hdr_foco\nEstado: aceptado · Firmó: orquestador · Revisión: ctx_fake\n",
+        )
+        r_hf = self._run("verificar", "hdr_foco", "--hasta", "spec")
+        self.assertEqual((r_hf.returncode, self._evento(r_hf.stderr)["code"]), (4, "stale_orchestrator_header"))
 
 
 

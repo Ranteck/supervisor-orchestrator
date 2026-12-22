@@ -168,7 +168,7 @@ class NivelTests(unittest.TestCase):
         self.assertEqual(len(entradas), 2)
         for entrada in entradas:
             self.assertEqual(set(entrada), {"fecha", "anterior", "nuevo", "pestaña"})
-            self.assertRegex(entrada["fecha"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+            self.assertRegex(entrada["fecha"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
             self.assertEqual(entrada["pestaña"], "term_sup")
         self.assertEqual((entradas[0]["anterior"], entradas[0]["nuevo"]), ("foco", "segundo-plano"))
         self.assertEqual((entradas[1]["anterior"], entradas[1]["nuevo"]), ("segundo-plano", "foco"))
