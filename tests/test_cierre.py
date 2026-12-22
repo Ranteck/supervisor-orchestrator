@@ -1,3 +1,4 @@
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -45,7 +46,11 @@ class CierreTests(unittest.TestCase):
         self.sup_dir.mkdir(parents=True, exist_ok=True)
         (self.sup_dir / "run").write_text("run_sup\n", encoding="utf-8")
         (self.sup_dir / "terminal").write_text("term_sup\n", encoding="utf-8")
-        (self.sup_dir / "nivel").write_text("segundo-plano\n", encoding="utf-8")
+        self.home = self.base / "home"
+        self.control = self.home / ".local/state/supervisar-control/repos" / hashlib.sha256(
+            os.fsencode((self.repo / ".git").resolve())).hexdigest()
+        self.control.mkdir(parents=True)
+        (self.control / "nivel").write_text("segundo-plano\n", encoding="utf-8")
 
         self.orca_dir = self.base / "orca_bin"
         self.orca_dir.mkdir()
@@ -104,6 +109,7 @@ class CierreTests(unittest.TestCase):
 
         self.env = dict(
             os.environ,
+            HOME=str(self.home),
             PATH=f"{self.orca_dir}:{os.environ['PATH']}",
             CIERRE_INBOX=str(self.inbox_file),
             CIERRE_WORKERS=str(self.workers_dir),
@@ -113,6 +119,7 @@ class CierreTests(unittest.TestCase):
         self.env.pop("ORCA_TERMINAL_HANDLE", None)
         self.env.pop("CIERRE_FAIL_ORCA", None)
         self.env.pop("SUPERVISAR_AHORA", None)
+        self.env.pop("SUPERVISAR_CONTROL_DIR", None)
 
     @staticmethod
     def _git(cwd, *args):
@@ -200,7 +207,7 @@ class CierreTests(unittest.TestCase):
         return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
 
     def _crear_feature_firmada(self, slug="demo", *, nivel="segundo-plano", archivar=False):
-        (self.sup_dir / "nivel").write_text(f"{nivel}\n", encoding="utf-8")
+        (self.control / "nivel").write_text(f"{nivel}\n", encoding="utf-8")
         base = self.wt / "intent" / slug
         base.mkdir(parents=True, exist_ok=True)
         (base / "intent.md").write_text(
@@ -325,6 +332,7 @@ class CierreTests(unittest.TestCase):
         self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
         ev = self._evento(res.stderr)
         self.assertEqual(ev["outcome"], "rejected")
+        self.assertEqual(ev["code"], "signature_mismatch")
 
     def test_frena_manda_ultima_prueba_final_aunque_anterior_aprobara(self):
         base, sha1 = self._crear_feature_firmada("demo")
@@ -422,6 +430,7 @@ class CierreTests(unittest.TestCase):
         self.assertIn("Punto B", res.stdout)
         ev = self._evento(res.stderr)
         self.assertGreaterEqual(len(ev.get("motivos", [])), 3)
+        self.assertTrue(any(m.get("code") == "signature_mismatch" for m in ev["motivos"]), ev["motivos"])
 
     def test_frena_excepcion_de_denis_vale_solo_para_su_punto_y_sha(self):
         base, sha = self._crear_feature_firmada("demo")
