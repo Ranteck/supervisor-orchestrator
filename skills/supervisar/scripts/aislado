@@ -484,6 +484,9 @@ def run(args):
         root_path = Path(root_dir)
         if root_path == objects_dir:
             dirnames[:] = [d for d in dirnames if d not in ('info', 'pack')]
+        else:
+            # Punto de montaje: sin esto se puede renombrar la carpeta y poner otro objeto en su lugar.
+            object_ro_args.extend(['--bind-try', str(root_path), str(root_path)])
         for filename in filenames:
             entry = root_path / filename
             if entry.is_file() and not entry.is_symlink():

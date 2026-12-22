@@ -1218,3 +1218,18 @@ class AisladoTests(unittest.TestCase):
         result = launch(case, 'test ! -s "$UV_CACHE_DIR/fixture"')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('unsafe_uv_cache', result.stderr)
+
+    def test_loose_object_folder_cannot_be_renamed_and_new_objects_still_land_in_it(self):
+        self._require_bwrap()
+        case = self.case
+        oids = self._loose(case, 900)  # por debajo del umbral: quedan sueltos en casi todas las subcarpetas
+        sub = case.repo / '.git/objects' / oids[0][:2]
+        result = launch(
+            case,
+            f'! mv {sub} {sub}.moved && '
+            'i=0; while [ $i -lt 40 ]; do echo new $i > n$i; i=$((i+1)); done; '
+            'git add . && git commit -qm many',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip(), 'many')
+        self._assert_objects(case, oids)
