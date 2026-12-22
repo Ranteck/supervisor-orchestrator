@@ -249,6 +249,8 @@ def parsear_ultima_prueba_final(texto: str) -> dict:
             continue
         if linea.startswith(("deuda ·", "causa:", "Verificación previa:", "Deuda:")):
             continue
+        if linea.startswith(("nota:", "Revisión:")) and not _has_unquoted_blocking_verdict(linea):
+            continue
 
         es_candidata = (
             "→" in linea
@@ -743,36 +745,32 @@ def _medir_costo_feature(root: Path, sup_dir: Path, intent_rel: str, hallazgos_p
     ahora = _ahora_dt()
 
     reportes = []
-    try:
-        for rid in run_ids:
-            primera_msg = runs_info["primera_alta"][rid][0]
-            t_min, _ = medidas.parsear_fecha(primera_msg.get("created_at"))
-            cierre_msg = runs_info["cierres"].get(rid)
-            t_max, _ = (medidas.parsear_fecha(cierre_msg.get("created_at")) if cierre_msg else (None, None))
-            rep = medidas.medir_run(
-                rid,
-                mensajes_globales=mensajes_globales,
-                tasks=tasks_por_run.get(rid),
-                workers=workers_por_run.get(rid),
-                tasks_por_run=tasks_por_run,
-                workers_por_run=workers_por_run,
-                otel_dir=otel_dir,
-                repo_worktrees=repo_worktrees,
-                root_path=root,
-                sup_terminal=sup_terminal,
-                supervisor_run=sup_run,
-                terminals_list=terminals_list,
-                registro_path=sup_dir / "respuestas.jsonl",
-                hallazgos_path=hallazgos_path,
-                agy_dir=agy_dir,
-                ahora=ahora,
-                t_min=t_min,
-                t_max=t_max or ahora,
-            )
-            reportes.append(rep)
-    except (medidas.MedidasError, OSError, ValueError, KeyError, TypeError) as error:
-        code = error.code if isinstance(error, medidas.MedidasError) else type(error).__name__
-        return {}, f"sin datos: no se pudo medir el costo ({code})"
+    for rid in run_ids:
+        primera_msg = runs_info["primera_alta"][rid][0]
+        t_min, _ = medidas.parsear_fecha(primera_msg.get("created_at"))
+        cierre_msg = runs_info["cierres"].get(rid)
+        t_max, _ = (medidas.parsear_fecha(cierre_msg.get("created_at")) if cierre_msg else (None, None))
+        rep = medidas.medir_run(
+            rid,
+            mensajes_globales=mensajes_globales,
+            tasks=tasks_por_run.get(rid),
+            workers=workers_por_run.get(rid),
+            tasks_por_run=tasks_por_run,
+            workers_por_run=workers_por_run,
+            otel_dir=otel_dir,
+            repo_worktrees=repo_worktrees,
+            root_path=root,
+            sup_terminal=sup_terminal,
+            supervisor_run=sup_run,
+            terminals_list=terminals_list,
+            registro_path=sup_dir / "respuestas.jsonl",
+            hallazgos_path=hallazgos_path,
+            agy_dir=agy_dir,
+            ahora=ahora,
+            t_min=t_min,
+            t_max=t_max or ahora,
+        )
+        reportes.append(rep)
 
     agr = medidas._sumar_consumos([
         {

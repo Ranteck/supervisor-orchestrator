@@ -1097,7 +1097,8 @@ class CierreTests(unittest.TestCase):
             f"causa: el test marcó no cumple por fixture vieja\n"
             f"deuda · pruebas · impacto 2 · riesgo 1 · esfuerzo 1 · no verificable sin red\n"
             f"Deuda: dos puntos no verificable ya registrados\n"
-            f"nota: todo bien por acá\n",
+            f"nota: todo bien por acá\n"
+            f"nota: el flujo entrada → salida quedó igual\n",
         )
         res = self._run("frena", "demo")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -1193,6 +1194,58 @@ class CierreTests(unittest.TestCase):
         self.assertIn("sin datos", res.stdout.casefold())
         ev = self._evento(res.stderr)
         self.assertEqual(ev["outcome"], "degraded")
+
+    def test_resumen_medidas_error_al_medir_un_run_sale_como_sin_datos(self):
+        base, sha = self._crear_feature_firmada("demo", archivar=True)
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {sha}\n"
+            f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        self._set_inbox([self._alta_msg("demo", "run_1")])
+        self._set_tasks("run_1", [])
+        self._set_workers("run_1", [])
+        wrapper = (
+            "import importlib.machinery, importlib.util, sys\n"
+            "loader = importlib.machinery.SourceFileLoader('cierre_mod', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_loader('cierre_mod', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            "def boom(*a, **kw):\n"
+            "    raise mod.medidas.MedidasError('medir run', 'boom_medir', 'falló')\n"
+            "mod.medidas.medir_run = boom\n"
+            "sys.exit(mod.main(sys.argv[2:]))\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", wrapper, str(CIERRE), "--proyecto", str(self.wt), "resumen", "demo"],
+            env=self.env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertIn("sin datos: boom_medir", res.stdout)
+        self.assertEqual(self._evento(res.stderr)["outcome"], "degraded")
+
+    def test_resumen_hallazgos_que_no_se_pueden_leer_salen_como_sin_datos(self):
+        self._crear_feature_firmada("demo", archivar=True)
+        wrapper = (
+            "import importlib.machinery, importlib.util, sys\n"
+            "loader = importlib.machinery.SourceFileLoader('cierre_mod', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_loader('cierre_mod', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            "def boom(*a, **kw):\n"
+            "    raise PermissionError('denegado')\n"
+            "mod.medidas.leer_hallazgos = boom\n"
+            "sys.exit(mod.main(sys.argv[2:]))\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", wrapper, str(CIERRE), "--proyecto", str(self.wt), "resumen", "demo"],
+            env=self.env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Hallazgos: sin datos: PermissionError", res.stdout)
+        self.assertEqual(self._evento(res.stderr)["outcome"], "degraded")
 
     def test_main_cierra_con_evento_ante_medidas_error_inesperado(self):
         self._crear_feature_firmada("demo")
