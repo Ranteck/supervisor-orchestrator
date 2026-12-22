@@ -346,7 +346,9 @@ def run(args):
     # Claude crea una clave por sesión: un inventario escrito a mano no las sigue.
     for profile in ('.claude', '.claude-personal'):
         for path in (home / profile / 'sessions').glob('*.key'):
-            secrets[path] = set()
+            # sessions es escribible adentro: un enlace plantado taparía los hooks u otro destino.
+            if path.is_file() and not path.is_symlink():
+                secrets[path] = set()
     registry = control.control_base()
     executor = EXECUTORS[name]
     binary = shutil.which(executor[0])

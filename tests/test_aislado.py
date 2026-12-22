@@ -1112,6 +1112,17 @@ class AisladoTests(unittest.TestCase):
         self.assertIn('missing_secret', result.stderr)
         self.assertNotIn('gone-fixture', result.stderr)
 
+    def test_planted_session_key_link_cannot_hide_the_brakes(self):
+        self._require_bwrap()
+        case = self.case
+        sessions = case.home / '.claude/sessions'
+        sessions.mkdir(parents=True)
+        hooks = case.repo / '.git/hooks'
+        (sessions / 'dir.key').symlink_to(hooks)
+        (sessions / 'file.key').symlink_to(hooks / 'pre-push')
+        result = launch(case, f'test -s {hooks}/pre-push && test -s {hooks}/reference-transaction')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_session_keys_outside_the_inventory_are_masked(self):
         self._require_bwrap()
         case = self.case
