@@ -541,6 +541,7 @@ Verificación: `uv run --offline --with pytest python3 -m pytest supervisar/test
 ## 2026-12-19 · reglas de traspaso e índices (r_e17b816894ec)
 
 Tope aprobado para `supervisar/skills/supervisar/SKILL.md`: 34.000 bytes (antes, 33.000).
+Desde el 2026-12-23 el tope es 40.000 bytes (Denis, «a) Subir el tope a 40.000», `msg_ddbe1743fa78`).
 La versión inicial de esta medición pesa 33.738 bytes y la definitiva, 33.923 bytes.
 Se restauró la precisión de cinco reglas: pasos antes del traspaso en medium aun con
 ≥30 %, lectura por índice, selector explícito de rama en mudanza, OK de Denis para ambos
