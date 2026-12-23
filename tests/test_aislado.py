@@ -1,3 +1,5 @@
+import errno
+import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -5,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -35,7 +38,7 @@ def _start_socket(case):
         return getattr(case, '_socket_service', None)
     cmd = [
         'systemd-socket-activate', '-a', '--inetd', '-l', str(path),
-        '-E', 'HOME', '-E', 'PATH', '-E', 'FAKE_INBOX',
+        '-E', 'HOME', '-E', 'PATH', '-E', 'FAKE_INBOX', '-E', 'XDG_RUNTIME_DIR',
         '-E', 'GIT_CONFIG_NOSYSTEM', '-E', 'GIT_CONFIG_GLOBAL',
     ]
     for var in ('FIRMA_INBOX', 'FIRMA_WORKERS', 'FIRMA_TASKS', 'FIRMA_FAIL_ORCA'):
@@ -54,10 +57,14 @@ def _start_socket(case):
     raise AssertionError('socket de prueba no disponible')
 
 
+def git_version():
+    return subprocess.check_output(['/usr/bin/git', '--version'], text=True, timeout=30).strip()
+
+
 def certify(case, *, socket=True):
     hashes = {name: hashlib.sha256((SCRIPTS / name).read_bytes()).hexdigest()
               for name in ('aislado', 'freno', 'gh', 'git') if (SCRIPTS / name).exists()}
-    case.registry.write_text(json.dumps({'codex': {'version': 'fake-v1', 'huellas': hashes}}))
+    case.registry.write_text(json.dumps({'codex': {'version': 'fake-v1', 'git': git_version(), 'huellas': hashes}}))
     (case.control / 'nivel').write_text('segundo-plano\n')
     if socket:
         _start_socket(case)
@@ -83,6 +90,9 @@ class AisladoTests(unittest.TestCase):
         fake.chmod(0o755)
         case.registry = case.home / '.local/state/supervisar-control/ejecutores.json'
         case.registry.parent.mkdir(parents=True, exist_ok=True)
+        runtime = case.root / 'runtime'
+        runtime.mkdir(exist_ok=True)
+        case.env['XDG_RUNTIME_DIR'] = str(runtime)
         return case
 
     def start_socket(self, case):
@@ -598,20 +608,25 @@ class AisladoTests(unittest.TestCase):
         case.git(case.repo, 'repack', '-a', '-d', '-q')
         loose_oid = case.commit(case.wt, 'loose.txt', 'loose content')
         objs = case.repo / '.git/objects'
+        ro_objs = Path('/run/supervisar/objetos')
         pack_file = next((objs / 'pack').glob('pack-*.pack'))
+        ro_pack = ro_objs / 'pack' / pack_file.name
         loose_file = objs / loose_oid[:2] / loose_oid[2:]
-        # Wait: commit OID is in objects/ too
+        ro_loose = ro_objs / loose_oid[:2] / loose_oid[2:]
         self.assertTrue(loose_file.is_file())
         alternates = objs / 'info/alternates'
+        ro_alternates = ro_objs / 'info/alternates'
         before_pack = pack_file.read_bytes()
         before_loose = loose_file.read_bytes()
         result = launch(
             case,
-            f'! echo forged >> {pack_file} && '
-            f'! rm -f {pack_file} && '
-            f'! echo forged > {loose_file} && '
-            f'! rm -f {loose_file} && '
+            f'! echo forged >> {ro_pack} && '
+            f'! rm -f {ro_pack} && '
+            f'! echo forged > {ro_loose} && '
+            f'! rm -f {ro_loose} && '
+            f'! echo /tmp > {ro_alternates} && '
             f'! echo /tmp > {alternates} && '
+            f'! touch {objs}/pack/x && '
             'echo added > added.txt && git add added.txt && git commit -qm added',
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -831,7 +846,7 @@ class AisladoTests(unittest.TestCase):
         case.registry = ctrl_base / 'ejecutores.json'
         hashes = {name: hashlib.sha256((SCRIPTS / name).read_bytes()).hexdigest()
                   for name in ('aislado', 'freno', 'gh', 'git') if (SCRIPTS / name).exists()}
-        case.registry.write_text(json.dumps({'codex': {'version': 'fake-v1', 'huellas': hashes}}))
+        case.registry.write_text(json.dumps({'codex': {'version': 'fake-v1', 'git': git_version(), 'huellas': hashes}}))
         (repo_ctrl / 'nivel').write_text('segundo-plano\n')
         self.start_socket(case)
 
@@ -1031,7 +1046,9 @@ class AisladoTests(unittest.TestCase):
         import fcntl
         case = self.case
         case.control.mkdir(parents=True, exist_ok=True)
-        lock_file = (case.control / 'servir.lock').open('a')
+        with mock.patch.dict(os.environ, case.env):
+            path = test_freno.FrenoIncorporarTests._module(case).lock_path(case.repo / '.git', 'servir')
+        lock_file = path.open('a')
         self.addCleanup(lock_file.close)
         fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         req = json.dumps({
@@ -1134,15 +1151,162 @@ class AisladoTests(unittest.TestCase):
                              capture_output=True, text=True, check=True).stdout
         self.assertNotIn('missing', out)
 
+    def test_git_object_transactions_with_all_fanout_directories(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        self._loose(case, 50)
+        objects = case.repo / '.git/objects'
+        for prefix in range(256):
+            (objects / f'{prefix:02x}').mkdir(exist_ok=True)
+        oids = case.git(case.repo, 'cat-file', '--batch-all-objects',
+                        '--batch-check=%(objectname)').stdout.splitlines()
+        result = launch(case, 'echo added > added.txt && git add added.txt && '
+                        'git commit -qm added && echo modified >> added.txt && '
+                        'git commit -qam modified')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip(), 'modified')
+        self.assertEqual(case.git(case.wt, 'show', 'HEAD:added.txt').stdout, 'added\nmodified\n')
+        self._assert_objects(case, oids)
+
+    def test_git_stash_fails_on_readonly_refs(self):
+        self._require_bwrap()
+        case = self.case
+        env = dict(case.env, LC_ALL='C')
+        result = subprocess.run(
+            [str(AISLADO), '--', 'codex', 'echo stashed >> normal && git stash'],
+            cwd=case.wt, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        combined = (result.stdout + result.stderr).lower()
+        self.assertRegex(combined, r'read-only|refs/stash|cannot save the current|cannot lock ref')
+        self.assertEqual(case.git(case.repo, 'show-ref', '--verify', 'refs/stash', ok=False).returncode, 128)
+
+    def test_forged_loose_object_does_not_shadow_packed_blob_on_host(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        case.git(case.repo, 'repack', '-a', '-d', '-q')
+        packed_oid = case.git(case.repo, 'rev-parse', 'HEAD:normal').stdout.strip()
+        original = case.git(case.repo, 'cat-file', '-p', packed_oid).stdout
+        ready, go = case.wt / 'forged-ready', case.wt / 'forged-go'
+        objects = case.repo / '.git/objects'
+        writer = case.wt / 'forge.py'
+        writer.write_text(
+            'import os, sys, zlib\n'
+            'objects, oid, text = sys.argv[1], sys.argv[2], b"forged blob\\n"\n'
+            'p = os.path.join(objects, oid[:2], oid[2:])\n'
+            'os.makedirs(os.path.dirname(p), exist_ok=True)\n'
+            'if os.path.exists(p): os.unlink(p)\n'
+            'open(p, "wb").write(zlib.compress(f"blob {len(text)}\\0".encode() + text))\n'
+        )
+        script = (
+            f'python3 {writer} {objects} {packed_oid} && '
+            f'touch {ready}; while [ ! -e {go} ]; do sleep 0.02; done'
+        )
+        proc = subprocess.Popen(
+            [str(AISLADO), '--', 'codex', script],
+            cwd=case.wt, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(proc.kill)
+        for _ in range(200):
+            if ready.exists():
+                break
+            time.sleep(.02)
+        self.assertTrue(ready.exists(), 'sandbox no arrancó')
+        try:
+            during = case.git(case.repo, 'cat-file', '-p', packed_oid).stdout
+            self.assertEqual(during, original, 'objeto suelto forjado tapó el blob empaquetado durante la sesión')
+        finally:
+            go.touch()
+        _, stderr = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, stderr)
+        after = case.git(case.repo, 'cat-file', '-p', packed_oid).stdout
+        self.assertEqual(after, original, 'objeto suelto forjado tapó el blob empaquetado después de salir')
+        self.assertFalse((objects / packed_oid[:2] / packed_oid[2:]).exists())
+
+    def test_replacing_commit_blob_after_commit_does_not_alter_host_or_freno_integrar(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        objects = case.repo / '.git/objects'
+        ready, go = case.wt / 'replace-ready', case.wt / 'replace-go'
+        writer = case.wt / 'replace.py'
+        writer.write_text(
+            'import os, sys, zlib\n'
+            'objects, oid, text = sys.argv[1], sys.argv[2], b"forged after commit\\n"\n'
+            'p = os.path.join(objects, oid[:2], oid[2:])\n'
+            'os.makedirs(os.path.dirname(p), exist_ok=True)\n'
+            'if os.path.exists(p): os.unlink(p)\n'
+            'open(p, "wb").write(zlib.compress(f"blob {len(text)}\\0".encode() + text))\n'
+        )
+        script = (
+            'mkdir -p skills && echo "original approved" > skills/checked.md && '
+            'git add skills/checked.md && git commit -qm "add checked" && '
+            'oid=$(git rev-parse HEAD:skills/checked.md) && '
+            f'python3 {writer} {objects} "$oid" && '
+            f'touch {ready}; while [ ! -e {go} ]; do sleep 0.02; done'
+        )
+        proc = subprocess.Popen(
+            [str(AISLADO), '--', 'codex', script],
+            cwd=case.wt, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(proc.kill)
+        for _ in range(200):
+            if ready.exists():
+                break
+            time.sleep(.02)
+        self.assertTrue(ready.exists(), 'sandbox no arrancó')
+        try:
+            self.assertEqual(case.git(case.wt, 'show', 'HEAD:skills/checked.md').stdout, 'original approved\n')
+            head_oid = case.git(case.wt, 'rev-parse', 'HEAD:skills/checked.md').stdout.strip()
+            self.assertEqual(case.git(case.repo, 'cat-file', '-p', head_oid).stdout, 'original approved\n')
+        finally:
+            go.touch()
+        _, stderr = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, stderr)
+        self.assertEqual(case.git(case.wt, 'show', 'HEAD:skills/checked.md').stdout, 'original approved\n')
+        case.approve(case.wt, 'integrar', 'main')
+        request = json.dumps({'repo': str(case.repo), 'verbo': 'integrar', 'valor': 'feat/fixture'}) + '\n'
+        merged = case.freno(case.repo, 'servir', input=request, ok=False)
+        self.assertEqual(merged.returncode, 0, merged.stderr)
+        self.assertEqual(case.git(case.repo, 'show', 'main:skills/checked.md').stdout, 'original approved\n')
+
+    def test_incorporar_ignores_symlinked_fanout_folder(self):
+        case = self.case
+        git_dir = Path(case.git(case.wt, 'rev-parse', '--absolute-git-dir').stdout.strip()).resolve()
+        store = case.repo / '.git/supervisar/objetos' / git_dir.name
+        store.mkdir(parents=True, exist_ok=True)
+        main_oid = case.git(case.repo, 'rev-parse', 'HEAD:normal').stdout.strip()
+        main_sub = case.repo / '.git/objects' / main_oid[:2]
+        main_file = main_sub / main_oid[2:]
+        before_main = main_file.read_bytes()
+        protected = case.home / 'protected-objects'
+        protected.mkdir()
+        other_fan = f'{(int(main_oid[:2], 16) + 1) % 256:02x}'
+        fake_name = '0' * 38
+        protected_file = protected / fake_name
+        protected_file.write_bytes(b'protected-content')
+        (store / main_oid[:2]).symlink_to(main_sub)
+        (store / other_fan).symlink_to(protected)
+        res = case.freno(case.repo, 'incorporar', ok=False)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(main_file.read_bytes(), before_main)
+        self.assertTrue(protected_file.is_file())
+        self.assertEqual(protected_file.read_bytes(), b'protected-content')
+        self.assertEqual(case.git(case.repo, 'cat-file', '-p', main_oid).stdout, 'base')
+
     def test_many_loose_objects_launch_protected_and_commit_persists(self):
         self._require_bwrap()
         case = self.case
+        case.git(case.repo, 'repack', '-q')
         oids = self._loose(case, 3600)  # inalcanzables: no deben perderse
         packs = case.repo / '.git/objects/pack'
+        ro_packs = Path('/run/supervisar/objetos/pack')
         result = launch(
             case,
-            f'for f in {packs}/*.pack; do ! rm -f "$f" || exit 1; ! chmod u+w "$f" || exit 1; done && '
-            f'! mv {packs} {packs}.moved && '
+            f'for f in {ro_packs}/*.pack; do ! rm -f "$f" || exit 1; ! chmod u+w "$f" || exit 1; done && '
+            f'! mv {ro_packs} {ro_packs}.moved && '
             'echo added > added.txt && git add added.txt && git commit -qm added',
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1154,12 +1318,12 @@ class AisladoTests(unittest.TestCase):
         self._require_bwrap()
         case = self.case
         oids = self._loose(case, 50)
-        objects = case.repo / '.git/objects'
+        ro_objects = Path('/run/supervisar/objetos')
         ready, go = case.wt / 'ready', case.wt / 'go'
         proc = subprocess.Popen(
             [str(AISLADO), '--', 'codex',
              f'touch {ready}; while [ ! -e {go} ]; do sleep 0.02; done; '
-             f'ls {objects}/pack/*.pack && for f in {objects}/pack/*.pack; do ! rm -f "$f" || exit 1; done'],
+             f'ls {ro_objects}/pack/*.pack && for f in {ro_objects}/pack/*.pack; do ! rm -f "$f" || exit 1; done'],
             cwd=case.wt, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.addCleanup(proc.kill)
@@ -1169,8 +1333,7 @@ class AisladoTests(unittest.TestCase):
             time.sleep(.02)
         self.assertTrue(ready.exists(), 'sandbox no arrancó')
         self._loose(case, 1200, 'later')
-        later = launch(case)
-        self.assertEqual(later.returncode, 0, later.stderr)
+        case.git(case.repo, 'repack', '-q')
         go.touch()
         _, stderr = proc.communicate(timeout=30)
         self.assertEqual(proc.returncode, 0, stderr)
@@ -1310,13 +1473,17 @@ class AisladoTests(unittest.TestCase):
         self.assertEqual((event['code'], event['operation']), ('not_a_git_repo', 'git rev-parse'))
 
     def test_stale_executor_never_launches(self):
-        for kind in ('version', 'fingerprint', 'absent'):
+        for kind in ('version', 'git', 'missing_git', 'fingerprint', 'absent'):
             with self.subTest(kind=kind):
                 case = self._make_case()
                 certify(case)
                 entries = json.loads(case.registry.read_text())
                 if kind == 'version':
                     entries['codex']['version'] = 'fake-v0'
+                elif kind == 'git':
+                    entries['codex']['git'] = 'git version 0.0.0'
+                elif kind == 'missing_git':
+                    entries['codex'].pop('git', None)
                 elif kind == 'fingerprint':
                     entries['codex']['huellas']['freno'] = '0' * 64
                 else:
@@ -1394,8 +1561,8 @@ class AisladoTests(unittest.TestCase):
     def test_loose_object_folder_cannot_be_renamed_and_new_objects_still_land_in_it(self):
         self._require_bwrap()
         case = self.case
-        oids = self._loose(case, 900)  # por debajo del umbral: quedan sueltos en casi todas las subcarpetas
-        sub = case.repo / '.git/objects' / oids[0][:2]
+        oids = self._loose(case, 900)  # sueltos en casi todas las subcarpetas
+        sub = Path('/run/supervisar/objetos') / oids[0][:2]
         result = launch(
             case,
             f'! mv {sub} {sub}.moved && ! chmod u+w {sub / oids[0][2:]} && '
@@ -1408,47 +1575,59 @@ class AisladoTests(unittest.TestCase):
 
     def test_object_folder_swapped_for_a_link_during_launch_does_not_become_writable(self):
         self._require_bwrap()
-        case = self.case
-        oid = self._loose(case, 1)[0]
-        sub = case.repo / '.git/objects' / oid[:2]
-        protected = case.home / 'protected'
-        protected.mkdir()
-        # Otro agente en marcha cambia la carpeta por un enlace después de listada y antes de bwrap.
-        driver = f'''
+        for part in ('store', 'info', 'pack'):
+            with self.subTest(part=part):
+                case = self._make_case()
+                git_dir = Path(case.git(case.wt, 'rev-parse', '--absolute-git-dir').stdout.strip()).resolve()
+                store = case.repo / '.git/supervisar/objetos' / git_dir.name
+                swap_target = store if part == 'store' else store / part
+                protected = case.home / 'protected'
+                protected.mkdir()
+                # Otro agente cambia uno de los tres montajes del almacén por un enlace antes de abrirlo.
+                driver = f'''
 import importlib.machinery, importlib.util, os, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, {str(SCRIPTS)!r})
 loader = importlib.machinery.SourceFileLoader('aislado', {str(AISLADO)!r})
 module = importlib.util.module_from_spec(importlib.util.spec_from_loader('aislado', loader))
 loader.exec_module(module)
-walk = os.walk
-def swapping(top):
-    yield from walk(top)
-    os.rename({str(sub)!r}, {str(sub) + '.moved'!r})
-    os.symlink({str(protected)!r}, {str(sub)!r})
-os.walk = swapping
+orig_open_child = module._open_child_dir
+def swapping(parent_fd, name, *, create=False):
+    if name == {swap_target.name!r} and create:
+        try:
+            os.mkdir(name, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+        os.rename(name, name + '.moved', src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        os.symlink({str(protected)!r}, name, dir_fd=parent_fd)
+    return orig_open_child(parent_fd, name, create=create)
+module._open_child_dir = swapping
 sys.argv = ['aislado', '--', 'codex', {f'echo forged > {protected}/forged'!r}]
 sys.exit(module.main())
 '''
-        result = case.run_command(case.wt, sys.executable, '-c', driver)
-        self.assertTrue(sub.is_symlink(), result.stderr)
-        self.assertFalse((protected / 'forged').exists(), result.stderr)
+                result = case.run_command(case.wt, sys.executable, '-c', driver)
+                self.assertTrue(swap_target.is_symlink(), result.stderr)
+                self._denied(result, 'invalid_objects', 'build_sandbox')
+                self.assertFalse((protected / 'forged').exists(), result.stderr)
 
     def test_redirected_object_mount_cannot_cover_the_brakes(self):
         self._require_bwrap()
         hooks_probe = 'test -x {0}/pre-push && ! touch {0}/forged'
         for name in ('hooks', 'control', 'scripts'):
-            with self.subTest(name=name):
-                case = self._make_case()
-                self._loose(case, 1)
-                target, check = {
-                    'hooks': (case.repo / '.git/hooks', hooks_probe),
-                    'control': (case.control, 'test -f {0}/freno-hooks.json && ! touch {0}/forged'),
-                    'scripts': (Path('/run/supervisar/scripts'), 'test -f {0}/freno && ! touch {0}/forged'),
-                }[name]
-                # Simula que otro agente ganó la carrera: bwrap monta una carpeta de objetos sobre el destino.
-                driver = f'''
-import importlib.machinery, importlib.util, os, subprocess, sys
+            for flag_idx in (0, 1, 2):
+                with self.subTest(name=name, mount=flag_idx):
+                    case = self._make_case()
+                    target, check = {
+                        'hooks': (case.repo / '.git/hooks', hooks_probe),
+                        'control': (case.control, 'test -f {0}/freno-hooks.json && ! touch {0}/forged'),
+                        'scripts': (Path('/run/supervisar/scripts'), 'test -f {0}/freno && ! touch {0}/forged'),
+                    }[name]
+                    dest_suffix = ('', '/info', '/pack')[flag_idx]
+                    flag = '--bind-fd' if flag_idx == 0 else '--ro-bind-fd'
+                    orig_dest = str(case.repo / '.git/objects') + dest_suffix
+                    # Simula que otro agente redirige uno de los tres montajes del almacén hacia un freno.
+                    driver = f'''
+import importlib.machinery, importlib.util, subprocess, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, {str(SCRIPTS)!r})
 loader = importlib.machinery.SourceFileLoader('aislado', {str(AISLADO)!r})
@@ -1457,17 +1636,439 @@ loader.exec_module(module)
 run = subprocess.run
 def redirecting(command, *args, **kwargs):
     if command[0] == '/usr/bin/bwrap':
-        fd = int(command[command.index('--args') + 1])
-        data = os.pread(fd, 1 << 20, 0).split(b'\\0')
-        data[data.index(b'--bind-fd') + 2] = {os.fsencode(target)!r}
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, b'\\0'.join(data), 0)
-        print('redirigido', file=sys.stderr)
+        for idx, token in enumerate(command):
+            if token == {flag!r} and command[idx + 2] == {orig_dest!r}:
+                command = list(command)
+                command[idx + 2] = {str(target)!r}
+                print('redirigido', file=sys.stderr)
+                break
     return run(command, *args, **kwargs)
 subprocess.run = redirecting
 sys.argv = ['aislado', '--', 'codex', {check.format(target)!r}]
 sys.exit(module.main())
 '''
-                result = case.run_command(case.wt, sys.executable, '-c', driver)
-                self.assertIn('redirigido', result.stderr)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                    result = case.run_command(case.wt, sys.executable, '-c', driver)
+                    self.assertIn('redirigido', result.stderr)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_commit_visible_on_host_and_other_worktree_while_sandbox_alive(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        wt_b = case.root / 'worktree-b'
+        case.git(case.repo, 'worktree', 'add', '-q', '-b', 'other/branch', str(wt_b))
+        ready, go = case.wt / 'live-ready', case.wt / 'live-go'
+        proc = subprocess.Popen(
+            [str(AISLADO), '--', 'codex',
+             f'echo live-data > live.txt && git add live.txt && git commit -qm live-commit && '
+             f'touch {ready}; while [ ! -e {go} ]; do sleep 0.02; done'],
+            cwd=case.wt, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(proc.kill)
+        for _ in range(200):
+            if ready.exists():
+                break
+            time.sleep(.02)
+        self.assertTrue(ready.exists(), 'sandbox no arrancó')
+        try:
+            self.assertEqual(case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip(), 'live-commit')
+            self.assertEqual(case.git(case.wt, 'show', 'HEAD:live.txt').stdout, 'live-data\n')
+            self.assertEqual(case.git(wt_b, 'log', '-1', '--format=%s', 'feat/fixture').stdout.strip(), 'live-commit')
+            self.assertEqual(case.git(wt_b, 'show', 'feat/fixture:live.txt').stdout, 'live-data\n')
+        finally:
+            go.touch()
+        _, stderr = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, stderr)
+
+    def test_kill9_after_commit_preserves_commit_on_relaunch(self):
+        import signal
+        self._require_bwrap()
+        case = self.case
+        ready = case.wt / 'kill-ready'
+        proc = subprocess.Popen(
+            [str(AISLADO), '--', 'codex',
+             f'echo survived > survived.txt && git add survived.txt && git commit -qm survived-commit && '
+             f'touch {ready}; sleep 60'],
+            cwd=case.wt, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True,
+        )
+        for _ in range(200):
+            if ready.exists():
+                break
+            time.sleep(.02)
+        self.assertTrue(ready.exists(), 'sandbox no arrancó')
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=10)
+        # Before relaunch, the commit objects are still pending in the worktree store (foco without socket).
+        relaunched = launch(case, 'true')
+        self.assertEqual(relaunched.returncode, 0, relaunched.stderr)
+        self.assertEqual(case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip(), 'survived-commit')
+        self.assertEqual(case.git(case.wt, 'show', 'HEAD:survived.txt').stdout, 'survived\n')
+        self.assertEqual(case.git(case.repo, 'fsck', '--no-progress').returncode, 0)
+
+    def test_concurrent_commits_while_host_incorporates(self):
+        import threading
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        stop = threading.Event()
+        errors = []
+
+        def loop_incorporate():
+            while not stop.is_set():
+                res = case.freno(case.repo, 'incorporar', ok=False)
+                if res.returncode != 0:
+                    errors.append(res.stderr)
+                time.sleep(0.01)
+
+        worker = threading.Thread(target=loop_incorporate, daemon=True)
+        worker.start()
+        try:
+            script = (
+                'i=0; while [ $i -lt 15 ]; do '
+                'echo "c$i" > "c$i.txt" && git add "c$i.txt" && git commit -qm "c$i" || exit 1; '
+                'i=$((i+1)); done'
+            )
+            result = launch(case, script)
+        finally:
+            stop.set()
+            worker.join(timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(errors, [])
+        self.assertEqual(case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip(), 'c14')
+        self.assertEqual(case.git(case.repo, 'fsck', '--no-progress').returncode, 0)
+
+    def test_orphan_worktree_store_cleaned_on_launch_after_incorporating(self):
+        self._require_bwrap()
+        case = self.case
+        orphan = case.repo / '.git/supervisar/objetos/removed-wt'
+        orphan_body = b'orphan payload\n'
+        orphan_oid = hashlib.sha1(b'blob ' + str(len(orphan_body)).encode() + b'\0' + orphan_body).hexdigest()
+        import zlib
+        target = orphan / orphan_oid[:2] / orphan_oid[2:]
+        target.parent.mkdir(parents=True)
+        target.write_bytes(zlib.compress(b'blob ' + str(len(orphan_body)).encode() + b'\0' + orphan_body))
+        result = launch(case, 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(orphan.exists())
+        self.assertEqual(case.git(case.repo, 'cat-file', '-p', orphan_oid).stdout, orphan_body.decode())
+
+    def test_foco_without_socket_emits_degraded_warning_and_incorporates_on_exit(self):
+        self._require_bwrap()
+        case = self.case
+        result = launch(case, 'echo foco > foco.txt && git add foco.txt && git commit -qm foco-commit')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        warnings = [row for row in self._events(result)
+                    if row.get('event') == 'aislado' and row.get('code') == 'missing_freno_socket']
+        self.assertEqual(len(warnings), 1, result.stderr)
+        self.assertEqual(warnings[0]['outcome'], 'degraded')
+        self.assertEqual(warnings[0]['level'], 'WARNING')
+        self.assertEqual(case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip(), 'foco-commit')
+        self.assertEqual(case.git(case.wt, 'show', 'HEAD:foco.txt').stdout, 'foco\n')
+
+    def _aislado_module(self):
+        loader = importlib.machinery.SourceFileLoader('aislado_under_test', str(AISLADO))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('aislado_under_test', loader))
+        with mock.patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+            loader.exec_module(mod)
+        return mod
+
+    def test_host_lock_cannot_be_opened_inside(self):
+        self._require_bwrap()
+        case = self.case
+        user_runtime = Path('/run/user') / str(os.getuid())
+        if not os.access(user_runtime, os.W_OK):
+            self.skipTest('sin XDG_RUNTIME_DIR escribible bajo /run')
+        runtime = Path(tempfile.mkdtemp(prefix='supervisar-test-', dir=user_runtime))
+        self.addCleanup(shutil.rmtree, runtime)
+        case.env['XDG_RUNTIME_DIR'] = str(runtime)
+        case.freno(case.repo, 'incorporar')
+        store = case.repo / '.git/supervisar/objetos/x'
+        store.mkdir(parents=True)
+        case.freno(case.repo, 'incorporar')
+        locks = list(runtime.glob('supervisar-*-incorporar-*.lock'))
+        self.assertEqual(len(locks), 1)
+        result = launch(case, f'test ! -e {locks[0]}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_ref_written_with_another_git_dir_incorporates_this_worktree_store(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        case.wt = case.root / 'wt con espacio'
+        case.git(case.repo, 'worktree', 'add', '-q', '-b', 'feat/espacio', str(case.wt))
+        common = case.repo / '.git'
+        result = launch(case, 'o=$(git commit-tree -m x -p HEAD "HEAD^{tree}") && '
+                        f'git --git-dir={common} update-ref refs/heads/feat/aparte $o && '
+                        'GIT_OBJECT_DIRECTORY=/run/supervisar/objetos git cat-file -e $o')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_commit_is_not_delayed_by_the_locked_store_of_another_worktree(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        store = case.repo / '.git/supervisar/objetos/otra'
+        (store / 'ab').mkdir(parents=True)
+        (store / 'ab' / ('1' * 38)).write_bytes(b'basura')
+        mod = test_freno.FrenoIncorporarTests._module(case)
+        with mock.patch.dict(os.environ, case.env):
+            held = mod.lock_path(case.repo / '.git', 'incorporar-' + hashlib.sha256(b'otra').hexdigest()[:32]).open('a')
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        start = time.monotonic()
+        result = launch(case, 'echo b > b.txt && git add b.txt && git commit -qm b')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(time.monotonic() - start, 30)
+        self.assertIn('"ocupados":1', result.stderr)
+        self.assertTrue((store / 'ab' / ('1' * 38)).exists())
+
+    def test_commits_with_symlinked_dot_files_reach_the_host_complete(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        result = launch(case, 'mkdir shared && echo x > shared/rules && ln -s shared/rules .gitignore && '
+                              'ln -s shared/rules .gitattributes && ln -s shared/rules .mailmap && '
+                              'git add -f .gitignore .gitattributes .mailmap shared && git commit -qm links && '
+                              'echo y > y && git add -f y && git commit -qm later')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        case.git(case.repo, 'ls-tree', '-r', 'feat/fixture')
+        case.git(case.repo, 'fsck', '--full')
+        case.git(case.repo, 'gc', '-q')
+
+    def test_a_retained_object_blocks_only_its_worktree_until_the_documented_removal(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        other = case.root / 'other-worktree'
+        case.git(case.repo, 'worktree', 'add', '-q', '-b', 'otro/b', str(other))
+        before = case.git(case.wt, 'rev-parse', 'HEAD').stdout.strip()
+        commit = 'date +%N > f$$ && git add f$$ && git commit -qm x'
+        result = launch(case,
+                        'b=$(echo x | git hash-object -w --stdin) && '
+                        'printf "100664 a\\0$(echo $b | sed "s/../\\\\\\\\x&/g")" > /tmp/t && '
+                        'tree=$(git hash-object -t tree -w --literally /tmp/t) && echo $tree > oid && '
+                        'bad=$(git commit-tree $tree -p HEAD -m bad) && git update-ref HEAD $bad')
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn('"code":"objeto_rechazado"', result.stderr)
+        oid = (case.wt / 'oid').read_text().strip()
+        self.assertIn(f'tree {oid} (badFilemode)', result.stderr)
+        loose = case.repo / '.git/supervisar/objetos/worktree' / oid[:2] / oid[2:]
+        self.assertTrue(loose.exists())
+        self.assertEqual(case.git(case.wt, 'rev-parse', 'HEAD').stdout.strip(), before)
+        case.git(case.repo, 'fsck', '--full')
+        case.git(case.repo, 'gc', '-q')
+        neighbour = case.run_command(other, str(AISLADO), '--', 'codex', commit)
+        self.assertEqual(neighbour.returncode, 0, neighbour.stderr)
+        again = launch(case, commit)
+        self.assertNotEqual(again.returncode, 0, again.stderr)
+
+        doc = (SCRIPTS.parent / 'assets/segundo-plano.md').read_text()
+        inspect, remove = re.findall(r'^```sh\n# objeto-retenido.*?\n(.*?)^```$', doc, re.M | re.S)
+        seen = launch(case, f'oid={oid}\n{inspect}')
+        self.assertIn('100664 a', seen.stdout, seen.stderr)
+        self.assertIn('Fixture bad', seen.stdout, seen.stderr)
+        removed = launch(case, f'oid={oid}\n{remove}')
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertFalse(loose.exists())
+        unblocked = launch(case, commit)
+        self.assertEqual(unblocked.returncode, 0, unblocked.stderr)
+
+    def test_other_worktrees_stores_are_incorporated_within_their_budget(self):
+        self._require_bwrap()
+        case = self.case
+        copied = case.root / 'patched'
+        shutil.copytree(SCRIPTS, copied)
+        script = copied / 'aislado'
+        source = script.read_text()
+        self.assertIn('OTHER_STORES_BUDGET = 30', source)
+        script.write_text(source.replace('OTHER_STORES_BUDGET = 30', 'OTHER_STORES_BUDGET = 0'))
+        case.scripts = copied
+        case.freno(case.wt, 'instalar')
+        body = b'pending\n'
+        oid = hashlib.sha1(b'blob %d\0' % len(body) + body).hexdigest()
+        loose = test_freno.FrenoIncorporarTests._write_loose(
+            case, case.repo / '.git/supervisar/objetos/otra', oid, b'blob', body)
+        result = case.run_command(case.wt, str(copied / 'aislado'), '--', 'codex', 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(loose.exists())
+
+    def test_the_reference_hook_cannot_be_written_from_inside(self):
+        self._require_bwrap()
+        case = self.case
+        hook = case.repo / '.git/hooks/reference-transaction'
+        before = hook.read_bytes()
+        result = launch(case, '! echo forged >> /run/supervisar/reference-transaction')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(hook.read_bytes(), before)
+
+    def test_a_store_that_fails_to_incorporate_does_not_stop_the_launch(self):
+        self._require_bwrap()
+        for name in ('worktree', 'otra'):
+            with self.subTest(name):
+                case = self._make_case()
+                body = b'ok\n'
+                oid = hashlib.sha1(b'blob 3\0' + body).hexdigest()
+                fan = case.repo / '.git/objects' / oid[:2]
+                fan.mkdir(exist_ok=True)
+                loose = test_freno.FrenoIncorporarTests._write_loose(
+                    case, case.repo / '.git/supervisar/objetos' / name, oid, b'blob', body)
+                self.addCleanup(fan.chmod, 0o755)
+                fan.chmod(0o500)
+                result = launch(case, 'touch ran; exit 7')
+                self.assertTrue((case.wt / 'ran').exists(), result.stderr)
+                self.assertEqual(result.returncode, 7, result.stderr)
+                self.assertTrue(loose.exists())
+
+    def test_a_crlf_blob_is_incorporated_byte_for_byte(self):
+        self._require_bwrap()
+        case = self.case
+        case.git(case.repo, 'config', 'core.autocrlf', 'true')
+        (case.repo / '.git/info').mkdir(exist_ok=True)
+        (case.repo / '.git/info/attributes').write_text('* text eol=crlf\n')
+        self.start_socket(case)
+        result = launch(case, "printf 'a\\r\\nb\\r\\n' > crlf && b=$(git hash-object -w --no-filters crlf) && "
+                              'git update-index --add --cacheinfo 100644,$b,crlf && git commit -qm crlf')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(case.git(case.repo, 'cat-file', '-s', 'feat/fixture:crlf').stdout.strip(), '6')
+
+    def test_alternates_is_written_only_when_it_differs(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        path = common / 'supervisar/objetos/one/info/alternates'
+
+        def prepare():
+            for fd in mod._prepare_object_store(common, 'one'):
+                os.close(fd)
+            return path.stat().st_ino
+
+        first = prepare()
+        os.utime(path, (1, 1))
+        self.assertEqual((prepare(), path.stat().st_mtime), (first, 1))
+        path.write_text('/elsewhere\n')
+        with path.open() as stale:
+            self.assertNotEqual(prepare(), first)  # reemplazo, no truncado en el lugar
+            self.assertEqual(stale.read(), '/elsewhere\n')
+        self.assertEqual(path.read_bytes(), mod.STORE_ALTERNATES)
+        self.assertEqual(os.listdir(path.parent), ['alternates'])
+
+    def test_a_store_that_cannot_be_prepared_says_why(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        for number, code, name in ((errno.ELOOP, 'invalid_objects', 'ELOOP'),
+                                   (errno.ENOTDIR, 'invalid_objects', 'ENOTDIR'),
+                                   (errno.EACCES, 'object_store_unavailable', 'EACCES'),
+                                   (errno.ENOSPC, 'object_store_unavailable', 'ENOSPC')):
+            failure = OSError(number, name)
+            with self.subTest(name), mock.patch.object(mod, '_open_child_dir', side_effect=failure):
+                with self.assertRaises(mod.Denied) as caught:
+                    mod._prepare_object_store(common, 'one')
+                self.assertEqual((caught.exception.code, caught.exception.operation), (code, 'build_sandbox'))
+                self.assertIn(name, str(caught.exception))
+                self.assertIs(caught.exception.__cause__, failure)
+
+    def test_cleanup_keeps_store_created_while_it_runs(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        objects = common / 'supervisar/objetos'
+        (objects / 'gone').mkdir(parents=True)
+        real_listdir = os.listdir
+
+        def listdir(target):
+            result = real_listdir(target)
+            if target == common / 'worktrees':  # otro lanzamiento, justo después de listar
+                (common / 'worktrees/late').mkdir()
+                (objects / 'late').mkdir()
+            return result
+
+        with mock.patch.object(mod.os, 'listdir', listdir):
+            mod._cleanup_orphan_stores(common, 'worktree')
+        self.assertEqual(sorted(real_listdir(objects)), ['late'])
+
+    def test_cleanup_keeps_the_store_of_a_removed_worktree_with_pending_objects(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        pending = common / 'supervisar/objetos/gone/ab'
+        pending.mkdir(parents=True)
+        (pending / ('1' * 38)).write_text('x')
+        mod._cleanup_orphan_stores(common, 'worktree')
+        self.assertTrue((pending / ('1' * 38)).exists())
+
+    def test_cleanup_keeps_a_store_it_cannot_look_into(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        fan = common / 'supervisar/objetos/gone/ab'
+        fan.mkdir(parents=True)
+        real_open = os.open
+
+        failures = [OSError(errno.EIO, 'EIO')]
+
+        def broken(path, *args, **kwargs):
+            if path == 'ab' and failures:  # una sola vez: el borrado posterior sí podría abrirla
+                raise failures.pop()
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(mod.os, 'open', broken):
+            mod._cleanup_orphan_stores(common, 'worktree')
+        self.assertTrue(fan.is_dir())
+
+    def test_launch_keeps_the_store_of_another_live_worktree(self):
+        self._require_bwrap()
+        case = self.case
+        other = case.root / 'other-worktree'
+        case.git(case.repo, 'worktree', 'add', '-q', '-b', 'otro/b', str(other))
+        store = case.repo / '.git/supervisar/objetos/worktree'
+        result = launch(case, 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((store / 'info/alternates').is_file())
+        neighbour = case.run_command(other, str(AISLADO), '--', 'codex', 'true')
+        self.assertEqual(neighbour.returncode, 0, neighbour.stderr)
+        self.assertTrue((store / 'info/alternates').is_file())
+
+    def test_cleanup_lists_the_stores_before_the_worktrees(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        objects = common / 'supervisar/objetos'
+        (objects / 'gone').mkdir(parents=True)
+        real_listdir = os.listdir
+        launched = []
+
+        def listdir(target):
+            result = real_listdir(target)
+            if not launched:  # otro lanzamiento crea worktree y almacén tras el primer listado
+                launched.append(True)
+                (common / 'worktrees/late').mkdir()
+                (objects / 'late').mkdir()
+            return result
+
+        with mock.patch.object(mod.os, 'listdir', listdir):
+            mod._cleanup_orphan_stores(common, 'worktree')
+        self.assertEqual(sorted(real_listdir(objects)), ['late'])
+
+    def test_cleanup_error_is_logged_as_degraded(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        for name in ('a', 'b'):
+            (common / 'supervisar/objetos' / name / 'info').mkdir(parents=True)
+        stuck = common / 'supervisar/objetos/a'
+        stuck.chmod(0o500)
+        self.addCleanup(stuck.chmod, 0o700)
+        err = io.StringIO()
+        with mock.patch.object(mod.sys, 'stderr', err):
+            mod._cleanup_orphan_stores(common, 'worktree')
+        event = json.loads(err.getvalue())
+        self.assertEqual((event['outcome'], event['level'], event['count']), ('degraded', 'WARNING', 1))
+        self.assertFalse((common / 'supervisar/objetos/b').exists())
+
+    def test_reference_transaction_aborts_when_incorporar_fails(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        before_head = case.git(case.wt, 'rev-parse', 'HEAD').stdout.strip()
+        oid = hashlib.sha1(b"blob 3\0ok\n").hexdigest()
+        fan = case.repo / '.git/objects' / oid[:2]
+        fan.mkdir(exist_ok=True)
+        fan.chmod(0o500)  # el principal no puede recibir el blob: incorporar falla
+        self.addCleanup(fan.chmod, 0o755)
+        result = launch(case, 'echo ok > ok.txt && git add ok.txt && git commit -qm blocked')
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(case.git(case.wt, 'rev-parse', 'HEAD').stdout.strip(), before_head)

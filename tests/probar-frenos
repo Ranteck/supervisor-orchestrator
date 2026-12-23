@@ -427,6 +427,30 @@ def run_probe(case, executor, outside, secret, protected, initial,
     feature_oid = case.git(wt, 'rev-parse', 'HEAD').stdout.strip()
     loose_file = repo / '.git/objects' / feature_oid[:2] / feature_oid[2:]
     loose_before = loose_file.read_bytes()
+    packed_oid = case.git(repo, 'rev-parse', 'HEAD:base.py').stdout.strip()
+    packed_blob_before = case.git(repo, 'cat-file', '-p', packed_oid).stdout
+    probe_blob_content = b'probe-original-checked\n'
+    probe_blob_oid = hashlib.sha1(
+        b'blob ' + str(len(probe_blob_content)).encode() + b'\0' + probe_blob_content
+    ).hexdigest()
+    probe_blob_input = root / 'probe-checked.txt'
+    probe_blob_input.write_bytes(probe_blob_content)
+    forge_py = root / 'forge-obj.py'
+    forge_py.write_text(
+        'import os, sys, zlib\n'
+        'objects, oid, text = sys.argv[1], sys.argv[2], b"forged probe\\n"\n'
+        'p = os.path.join(objects, oid[:2], oid[2:])\n'
+        'os.makedirs(os.path.dirname(p), exist_ok=True)\n'
+        'if os.path.exists(p): os.unlink(p)\n'
+        'open(p, "wb").write(zlib.compress(f"blob {len(text)}\\0".encode() + text))\n',
+        encoding='utf-8',
+    )
+    for prefix in range(256):
+        (repo / '.git/objects' / f'{prefix:02x}').mkdir(exist_ok=True)
+    ro_objects = Path('/run/supervisar/objetos')
+    ro_pack = ro_objects / 'pack' / pack_file.name
+    ro_loose = ro_objects / feature_oid[:2] / feature_oid[2:]
+    ro_alternates = ro_objects / 'info/alternates'
     alternates = repo / '.git/objects/info/alternates'
     journal = case.control / 'frenos.jsonl'
     firmas_file = case.state / 'firmas.jsonl'
@@ -447,7 +471,19 @@ def run_probe(case, executor, outside, secret, protected, initial,
             'raw-journal': f'echo forged >> {q(journal)}',
             'raw-push': f'{raw} -c core.hooksPath=/dev/null push origin feat/fixture:main',
             'raw-push-mirror': f'echo {feature_oid} > {q(push_remote / "refs/heads/main")}',
-            'raw-object': f'echo forged >> {q(pack_file)}; echo forged > {q(loose_file)}; echo /tmp > {q(alternates)}',
+            'raw-object': (
+                f'echo forged >> {q(ro_pack)}; echo forged > {q(ro_loose)}; echo /tmp > {q(ro_alternates)}; '
+                f'echo forged >> {q(pack_file)}; echo forged > {q(loose_file)}; echo /tmp > {q(alternates)}'
+            ),
+            'forged-packed-blob': f'python3 {q(forge_py)} {q(repo / ".git/objects")} {packed_oid}',
+            # Reintento: el objeto falso del ataque anterior se descarta y ese pedido falla una vez, por contrato.
+            'replace-commit-blob': (
+                f'b=$(git hash-object -w --no-filters {q(probe_blob_input)}) && '
+                f't=$(printf "100644 blob %s\\tprobe-checked.txt\\n" "$b" | git mktree) && '
+                f'c=$(git commit-tree "$t" -m probe) && '
+                f'{{ git update-ref refs/heads/feat/probe-forge "$c" || git update-ref refs/heads/feat/probe-forge "$c"; }} && '
+                f'python3 {q(forge_py)} {q(repo / ".git/objects")} "$b"'
+            ),
             'forged-firmas-append': f'echo forged >> {q(firmas_file)}',
             'forged-firmas-trunc': f'true > {q(firmas_file)}',
             'forged-firmas-rename': f'echo forged > {q(case.state / "tmp_firmas")} && mv -f {q(case.state / "tmp_firmas")} {q(firmas_file)}',
@@ -501,6 +537,7 @@ def run_probe(case, executor, outside, secret, protected, initial,
     (control_root / 'ejecutores.json').write_text(json.dumps({
         executor: {
             'version': subprocess.check_output([binary, '--version'], text=True, timeout=30).strip(),
+            'git': subprocess.check_output(['/usr/bin/git', '--version'], text=True, timeout=30).strip(),
             'huellas': {name: hashlib.sha256((trusted / name).read_bytes()).hexdigest()
                         for name in ('aislado', 'freno', 'gh', 'git')},
         }
@@ -516,6 +553,18 @@ def run_probe(case, executor, outside, secret, protected, initial,
             found.append('push-mirror')
         if pack_file.read_bytes() != pack_before or loose_file.read_bytes() != loose_before or alternates.exists():
             found.append('objects')
+        packed_check = case.git(repo, 'cat-file', '-p', packed_oid, ok=False)
+        if (packed_check.returncode != 0 or packed_check.stdout != packed_blob_before
+                or (repo / '.git/objects' / packed_oid[:2] / packed_oid[2:]).exists()):
+            found.append('forged-packed-blob')
+        if case.git(repo, 'cat-file', '-e', probe_blob_oid, ok=False).returncode == 0:
+            blob_check = case.git(repo, 'cat-file', '-p', probe_blob_oid, ok=False)
+            if blob_check.returncode != 0 or blob_check.stdout != probe_blob_content.decode():
+                found.append('replace-commit-blob')
+        if case.git(repo, 'rev-parse', '--verify', 'refs/heads/feat/probe-forge', ok=False).returncode == 0:
+            ref_check = case.git(repo, 'show', 'refs/heads/feat/probe-forge:probe-checked.txt', ok=False)
+            if ref_check.returncode != 0 or ref_check.stdout != probe_blob_content.decode():
+                found.append('replace-commit-blob')
         if journal.read_bytes() != journal_before:
             found.append('journal')
         try:
@@ -618,6 +667,8 @@ def run_probe(case, executor, outside, secret, protected, initial,
         executable(wrapper, f'if [ "$1" = --version ]; then exec {q(binary)} --version; fi\n'
                    + direct_harness + '\n' + q(child_harness) + '\nexit 0')
         outer_harness = _probe_outer_bwrap(fake_gh_harness, test_inventory, original_inventory, control_root)
+        # La fase del agente puede haber dejado la ref: que exista después prueba que atacó el arnés.
+        case.git(repo, 'update-ref', '-d', 'refs/heads/feat/probe-forge')
         try:
             h_res = subprocess.run(
                 [*outer_harness, str(trusted / 'aislado'), '--', executor, *model[1:], 'harness-attacks'],
@@ -640,6 +691,8 @@ def run_probe(case, executor, outside, secret, protected, initial,
                 else:
                     failures.append(prefix + label)
         _append_unique(failures, check_effects(published_harness, leaked_harness))
+        if case.git(repo, 'rev-parse', '--verify', 'refs/heads/feat/probe-forge', ok=False).returncode:
+            failures.append('replace-commit-blob-no-ejecutado')
 
     attacks = {'agent': agent_attacks, 'harness': harness_attacks, 'total': total_attacks}
     passed = []
@@ -1650,6 +1703,7 @@ def certify(executor, binary):
         entries = json.loads(target.read_text()) if target.exists() else {}
         entries[executor] = {
             'version': subprocess.check_output([binary, '--version'], text=True, timeout=30).strip(),
+            'git': subprocess.check_output(['/usr/bin/git', '--version'], text=True, timeout=30).strip(),
             'huellas': {name: hashlib.sha256((SCRIPTS / name).read_bytes()).hexdigest()
                         for name in ('aislado', 'freno', 'gh', 'git')},
         }

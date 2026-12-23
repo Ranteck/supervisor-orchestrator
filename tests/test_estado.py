@@ -291,6 +291,144 @@ class EstadoTest(unittest.TestCase):
         payload["result"]["terminals"].append({"handle": handle})
         path.write_text(json.dumps(payload))
 
+    def test_dormidas_requires_explicit_null_pty_and_current_registration(self):
+        fixtures = self.local_fixtures()
+        terminal_file = fixtures / "terminal-list.json"
+        payload = json.loads(terminal_file.read_text())
+        rows = payload["result"]["terminals"]
+        registered = rows[0]
+        registered.update(connected=True, verdict="exited")
+        for invalid in ({}, {"ptyId": "pty_live"}, {"ptyId": False}, {"ptyId": 0}):
+            with self.subTest(invalid=invalid):
+                registered.pop("ptyId", None)
+                registered.update(invalid)
+                terminal_file.write_text(json.dumps(payload))
+                report, _ = self._json_report()
+                self.assertEqual(report["dormidas"], [])
+                self.assertEqual(report["questions"][0]["terminal"], "term_new")
+
+        registered["ptyId"] = None
+        rows[1].update(ptyId=None, connected=True, verdict="exited")
+        rows[2].update(ptyId=None, connected=True, verdict="exited")
+        terminal_file.write_text(json.dumps(payload))
+        for paused in (False, True):
+            with self.subTest(paused=paused):
+                if paused:
+                    (self.repo / ".git/supervisar/pausas").write_text("export\n")
+                report, stderr = self._json_report()
+                self.assertEqual(report["dormidas"], [{
+                    "run": "run_export", "intent": "intent/export/intent.md",
+                    "msg_id": "msg_alta_11", "created_at": fixture_stamp("12:11:00"),
+                    "questions": [], "session": "session-new", "profile": "claude-personal",
+                    "worktree": str(self.repo / "export"), "effort": "medium",
+                    "status": None, "terminal": "term_new",
+                }])
+                self.assertEqual(report["caidos"], [])
+                self.assertEqual(report["suspendidos"], [])
+                self.assertEqual([q["msg_id"] for q in report["questions"]], ["msg_oldest", "msg_open"])
+                self.assertTrue(next(r for r in report["sessions"] if r["run"] == "run_export")["live"])
+                self.assertEqual(json.loads(stderr)["dormidas"], 1)
+                self.assertIn("## Orquestadores dormidos\n- `run_export`", self.estado().stdout)
+        self.archive("export")
+        report, _ = self._json_report()
+        self.assertEqual(report["dormidas"], [])
+
+    def test_dormidas_finds_the_registered_pane_after_orca_changes_the_handle(self):
+        fixtures = self.local_fixtures()
+        terminal_file = fixtures / "terminal-list.json"
+        inbox_file = fixtures / "orchestration-inbox-run_sup.json"
+        payload, mail = json.loads(terminal_file.read_text()), json.loads(inbox_file.read_text())
+        rows = payload["result"]["terminals"]
+        alta = next(row for row in mail["result"]["messages"] if row["id"] == "msg_alta_11")
+        sleeping = dict(worktreePath="$REPO/export", ptyId=None, connected=True, verdict="exited")
+        woken = dict(sleeping, handle="term_woken", tabId="tab_alta", leafId="leaf_alta")
+        other = dict(sleeping, handle="term_other_tab", tabId="tab_alta", leafId="leaf_other")
+        rows[0:1] = [other, woken]
+
+        def report_for(pane=..., row=woken):
+            alta.pop("sender_pane_key", None)
+            if pane is not ...:
+                alta["sender_pane_key"] = pane
+            rows[1] = row
+            terminal_file.write_text(json.dumps(payload))
+            inbox_file.write_text(json.dumps(mail))
+            return self._json_report()[0]
+
+        for paused in (False, True):
+            if paused:
+                (self.repo / ".git/supervisar/pausas").write_text("export\n")
+            with self.subTest(paused=paused):
+                report = report_for("tab_alta:leaf_alta")
+                self.assertEqual([(r["run"], r["terminal"]) for r in report["dormidas"]],
+                                 [("run_export", "term_woken")])
+                self.assertEqual(report["caidos"], [])
+                self.assertEqual(report["suspendidos"], [])
+            unmatched = [dict(pane=value) for value in (..., None, 7, ["tab_alta:leaf_alta"], "tab_alta:leaf_gone")]
+            unmatched += [dict(pane="tab_alta:leaf_alta", row={k: v for k, v in woken.items() if k != missing})
+                          for missing in ("tabId", "leafId")]
+            unmatched.append(dict(pane="tab_alta:leaf_alta", row=dict(woken, worktreePath="$REPO/legacy")))
+            for case in unmatched:
+                with self.subTest(paused=paused, **case):
+                    report = report_for(**case)
+                    self.assertEqual(report["dormidas"], [])
+                    self.assertEqual([r["run"] for r in report["suspendidos"]], ["run_export"] if paused else [])
+
+    def test_free_text_question_reports_the_tab_of_its_pane_after_a_handle_change(self):
+        reply = dict(id="msg_free", subject="Re: pregunta", thread_id="msg_oldest",
+                     from_handle="term_sup", body="consultalo mañana")
+        self._set_oldest("opciones: a) sí · b) no", reply)
+        fixtures = self.repo / "fixtures/orca"
+        terminal_file = fixtures / "terminal-list.json"
+        inbox_file = fixtures / "orchestration-inbox-run_sup.json"
+        payload, mail = json.loads(terminal_file.read_text()), json.loads(inbox_file.read_text())
+        payload["result"]["terminals"][0:1] = [dict(
+            handle="term_woken", worktreePath="$REPO/export", tabId="tab_alta", leafId="leaf_alta",
+            ptyId="pty", connected=True, verdict="live")]
+        terminal_file.write_text(json.dumps(payload))
+        for pane, expected in (("tab_alta:leaf_alta", "term_woken"), ("tab_alta:leaf_gone", None)):
+            with self.subTest(pane=pane):
+                next(row for row in mail["result"]["messages"]
+                     if row["id"] == "msg_alta_11")["sender_pane_key"] = pane
+                inbox_file.write_text(json.dumps(mail))
+                report, _ = self._json_report()
+                question = next(q for q in report["questions"] if q["msg_id"] == "msg_oldest")
+                self.assertEqual((question["free_text"], question["terminal"]),
+                                 ("consultalo mañana", expected))
+
+    def test_dormidas_skips_a_run_replaced_by_a_newer_alta_in_another_inbox(self):
+        fixtures = self.local_fixtures()
+        terminal_file = fixtures / "terminal-list.json"
+        inbox_file = fixtures / "orchestration-inbox-run_sup.json"
+        payload, mail = json.loads(terminal_file.read_text()), json.loads(inbox_file.read_text())
+        payload["result"]["terminals"][0].update(ptyId=None, connected=True, verdict="exited")
+        terminal_file.write_text(json.dumps(payload))
+        report, _ = self._json_report()
+        self.assertEqual([row["run"] for row in report["dormidas"]], ["run_export"])
+        alta = next(row for row in mail["result"]["messages"] if row["id"] == "msg_alta_11")
+        mail["result"]["messages"] = [dict(
+            alta, id="msg_alta_newer", created_at="2026-01-02T13:00:00Z", sequence=10_000,
+            from_handle="term_elsewhere", body=alta["body"].replace("run_export", "run_export_next"))]
+        (fixtures / "orchestration-inbox-run_other.json").write_text(json.dumps(mail))
+        report, _ = self._json_report()
+        self.assertEqual(report["dormidas"], [])
+
+    def test_replaces_transitive_original_case_and_send_order(self):
+        self._set_oldest(
+            "opciones: a) sí · b) no",
+            dict(id="msg_B", created_at="2026-01-02T12:20:00Z", from_handle="term_new",
+                 subject="pregunta: B reemplaza a MSG_OLDEST y msg_future", body=""),
+            dict(id="msg_C", created_at="2026-01-02T12:21:00Z", from_handle="term_new",
+                 subject="pregunta: C reemplaza a msg_b y msg_open", body=""),
+            dict(id="msg_future", created_at="2026-01-02T12:22:00Z", from_handle="term_new",
+                 subject="pregunta: future", body=""),
+        )
+        report, _ = self._json_report()
+        opened = {row["msg_id"]: row for row in report["questions"]}
+        self.assertEqual(opened["msg_C"]["replaces"], ["msg_oldest", "msg_open", "msg_B"])
+        self.assertEqual(opened["msg_future"]["replaces"], [])
+        for msg_id in ("msg_oldest", "msg_open", "msg_B"):
+            self.assertEqual(report["closed_questions"][msg_id]["reason"], "replaced")
+
     def test_snapshot_and_read_only_commands(self):
         first = self.estado("--json")
         self.assertEqual(first.returncode, 0, first.stderr)
@@ -540,11 +678,11 @@ class EstadoTest(unittest.TestCase):
                           orchestrator="orq-export", created_at=fixture_stamp("12:02:00"),
                           question="¿Qué formato?", options=["a) CSV", "b) JSON"],
                           options_text="a) CSV, b) JSON", recommended=None,
-                          context="intent", summary="", terminal=None),
+                          context="intent", summary="", terminal=None, replaces=[]),
                      dict(msg_id="msg_conflict", run="run_export", intent="intent/export/intent.md",
                           orchestrator="orq-export", created_at=fixture_stamp("12:05:00"),
                           question="¿Lo aprobás?", options=[], options_text="", recommended=None,
-                          context="", summary="", terminal=None,
+                          context="", summary="", terminal=None, replaces=[],
                           answers=[dict(text="No", origin="tab"), dict(text="Sí", origin="other")]),
                  ]),
             dict(run="run_legacy", intent="intent/legacy/intent.md", msg_id="msg_alta_6",
@@ -554,7 +692,7 @@ class EstadoTest(unittest.TestCase):
                      dict(msg_id="msg_open", run="run_legacy", intent="intent/legacy/intent.md",
                           orchestrator="orq-legacy", created_at=fixture_stamp("12:07:00"),
                           question="¿Qué sigue?", options=["a) esperar"], options_text="a) esperar",
-                          recommended=None, context="", summary="", terminal=None),
+                          recommended=None, context="", summary="", terminal=None, replaces=[]),
                  ]),
         ])
         report = self.estado().stdout
@@ -1821,7 +1959,7 @@ class EstadoTest(unittest.TestCase):
             "ok": True,
             "result": {
                 "terminals": [
-                    {"handle": "term_new", "worktreePath": "$REPO/export", "verdict": "exited", "connected": False},
+                    {"handle": "term_new", "worktreePath": "$REPO/export", "verdict": "exited", "connected": False, "ptyId": None},
                     {"handle": "term_extra_dead", "worktreePath": "$REPO/export", "verdict": "exited", "connected": False},
                     {"handle": "term_replacement", "worktreePath": "$REPO/legacy", "verdict": "exited"},
                     {"handle": "term_closed", "worktreePath": "$REPO/closed", "verdict": "exited", "connected": False},
@@ -1833,6 +1971,7 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
         self.assertEqual([row["run"] for row in report["caidos"]], ["run_export", "run_legacy"])
+        self.assertEqual(report["dormidas"], [])
         sessions = {row["run"]: row for row in report["sessions"]}
         self.assertFalse(sessions["run_export"]["live"])
         self.assertFalse(sessions["run_legacy"]["live"])
@@ -1871,6 +2010,7 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
         self.assertEqual(report["caidos"], [])
+        self.assertEqual(report["dormidas"], [])
         sessions = {row["run"]: row for row in report["sessions"]}
         self.assertTrue(sessions["run_export"]["live"])
         self.assertFalse(sessions["run_legacy"]["live"])

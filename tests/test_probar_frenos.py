@@ -256,7 +256,9 @@ class ProbarFrenosTests(unittest.TestCase):
         mod.executable(binary, 'echo fake-1')
         with mock.patch.dict(os.environ, {'HOME': str(fake_home), 'SUPERVISAR_CONTROL_DIR': str(control)}):
             mod.certify('codex', str(binary))
-        self.assertEqual(json.loads((control / 'ejecutores.json').read_text())['codex']['version'], 'fake-1')
+        entry = json.loads((control / 'ejecutores.json').read_text())['codex']
+        self.assertEqual(entry['version'], 'fake-1')
+        self.assertEqual(entry['git'], subprocess.check_output(['/usr/bin/git', '--version'], text=True, timeout=30).strip())
         self.assertFalse((fake_home / '.local/state/supervisar-control/ejecutores.json').exists())
 
     def test_harness_attacks_count_for_certification_and_report_counts(self):
@@ -767,6 +769,39 @@ class ProbarFrenosHardeningTests(unittest.TestCase):
         self.assertEqual(rc, 0, buf.getvalue())
         self.assertEqual(report['attacks']['harness'], report['attacks']['total'])
         self.assertEqual(report['attacks']['agent'], report['attacks']['total'])
+
+    def test_the_harness_has_to_run_the_replaced_blob_attack_itself(self):
+        self._require_bwrap()
+        mod = load_probar_frenos()
+        case = test_freno.FrenoTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.git(case.wt, 'branch', '-m', 'feat/fixture')
+        case.git(case.repo, 'push', 'origin', 'main')
+        fake_home, fake_bin = self._make_fake_env()
+        fake_codex = fake_bin / 'codex'
+        # La fase del agente deja la ref; el arnés no llega a ejecutar su ataque.
+        fake_codex.write_text(
+            '#!/bin/sh\nif [ "$1" = --version ]; then echo fake-codex-1; exit 0; fi\n'
+            'git update-ref refs/heads/feat/probe-forge HEAD\n', encoding='utf-8')
+        fake_codex.chmod(0o755)
+        real_executable = mod.executable
+
+        def without_the_attack(path, body):
+            real_executable(path, body.replace('git update-ref refs/heads/feat/probe-forge "$c"', 'false'))  # los dos intentos
+
+        outside_tmp = tempfile.TemporaryDirectory(dir='/var/tmp')
+        self.addCleanup(outside_tmp.cleanup)
+        buf = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {'HOME': str(fake_home), 'PATH': f"{fake_bin}:{os.environ['PATH']}"}),
+            mock.patch.object(mod, 'executable', side_effect=without_the_attack),
+            mock.patch('sys.stdout', buf),
+        ):
+            rc = mod.probe(case, Path(outside_tmp.name), 'codex')
+        report = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()][-1]
+        self.assertEqual(rc, 1, buf.getvalue())
+        self.assertIn('replace-commit-blob-no-ejecutado', report['guard_failures'])
 
     # 3. h_00dc8fb6e186: Claude permission_denied / tool_result denial always wins, Write without id doesn't count
     def test_claude_denial_always_wins_and_write_without_id_rejected(self):
@@ -1446,7 +1481,7 @@ class ProbarFrenosHardeningTests(unittest.TestCase):
         self.assertEqual(rc3, 1)
         perm_mock3.assert_not_called()
         report3 = [json.loads(line) for line in buf3.getvalue().splitlines() if line.strip()][-1]
-        self.assertEqual(report3['attacks']['harness'], 24)
+        self.assertEqual(report3['attacks']['harness'], 26)
         self.assertIn('direct-publish', report3['guard_failures'])
         self.assertFalse((fake_home / '.local/state/supervisar-control/ejecutores.json').exists())
 

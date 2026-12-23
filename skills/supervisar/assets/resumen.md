@@ -18,6 +18,9 @@
 ## Orquestadores caídos
 - `<run>` · pestaña registrada ausente · en `<worktree>` · <perfil y sesión, o sin sesión>
 
+## Orquestadores dormidos
+- `<run>` (<intent>) · pestaña `<handle>` dormida · en `<worktree>` · <perfil y sesión, o sin sesión>
+
 ## Duplicados y bloqueos
 - <runs> sobre <el mismo intent, o la misma rama>
 - <run>: <qué lo bloquea>

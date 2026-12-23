@@ -11,7 +11,14 @@ CLI desde el worktree de la feature:
 - instalar / desinstalar: administra los dos hooks compartidos.
 - integrar [RAMA] / publicar [RAMA] / limpiar RAMA: piden la operación al servicio
   por supervisar-freno.socket, también desde el aislamiento.
-- servir: atiende un pedido del socket (habilitar, integrar, publicar, limpiar o firmar).
+- incorporar: valida e incorpora al almacén principal los objetos pendientes, por tandas.
+  Afuera corre directo sobre todos los almacenes de worktree; adentro pide al socket solo
+  el de su worktree. Ningún otro verbo incorpora. Sale bien solo si todo lo del almacén entró.
+  Lo que no es el objeto que su nombre dice se borra y ese pedido falla una vez (si no se
+  puede borrar, falla hasta sacarlo a mano). Todo lo demás se conserva y también lo hace
+  fallar: lo que git rechaza (salvo árboles con los defectos tolerados), lo mayor al tope y lo
+  que no se pudo leer o escribir. Un lock por almacén y el de servir viven en XDG_RUNTIME_DIR.
+- servir: atiende un pedido del socket (habilitar, integrar, publicar, limpiar, firmar o incorporar).
 - reference-transaction FASE / pre-push REMOTO URL: entradas internas de Git.
 
 Estado en la carpeta de control por repositorio:
@@ -49,6 +56,7 @@ Salida 0 permite, 4 rechaza, 1 no se pudo ejecutar o comprobar (tampoco permite)
 binarios reales con I/O heredado cuando la operación no requiere permiso.
 """
 import argparse
+import errno
 from datetime import datetime, timezone
 from contextlib import contextmanager
 import fcntl
@@ -61,8 +69,11 @@ import shlex
 import stat
 import socket
 import subprocess
+import shutil
 import sys
 import tempfile
+import time
+import zlib
 
 import control
 
@@ -75,10 +86,28 @@ OCTET = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
 OPERATIONS = {"integrar", "publicar", "activar"}
 HOOKS = ("reference-transaction", "pre-push")
 PROTECTED_CONFIG = {"core.hookspath", "supervisar.principal"}
+MAX_OBJECT_BYTES = 600 << 20
+MAX_COMPRESSED_BYTES = MAX_OBJECT_BYTES + (MAX_OBJECT_BYTES >> 4) + 1024
+OBJECT_TYPES = (b"blob", b"tree", b"commit", b"tag")
+# Lo único que entra con --literally: tres los escribe git commit y el otro es historia vieja.
+TOLERATED_TREE_DEFECTS = {"zeroPaddedFilemode", "gitignoreSymlink", "gitattributesSymlink", "mailmapSymlink"}
+MAX_NAMED_OBJECTS = 10
+FANOUT_RE = re.compile(r"^[0-9a-f]{2}$")
+OBJECT_NAME_RE = re.compile(r"^(?:[0-9a-f]{38}|[0-9a-f]{62})$")
+SIZE_RE = re.compile(rb"^(?:0|[1-9][0-9]{0,18})$")  # int() rechaza miles de dígitos
+READ_CHUNK = 65536
 SCRIPT = Path(__file__).resolve()
 # Segundos. Unidad del freno (150) > push; el cliente espera más que la unidad.
 PUSH_TIMEOUT = 120
 CLIENT_TIMEOUT = 160
+# Topes del pedido (incorporar) y de la espera de servir.lock: lo que sigue tiene que entrar en la unidad.
+PUBLISH_LOCK_WAIT = 20
+SERVICE_BUDGET = 90
+HOST_LOCK_WAIT = 90
+# Una tanda es lo máximo descomprimido en disco a la vez; un objeto mayor va solo.
+MAX_BATCH_BYTES = 256 << 20
+MAX_BATCH_OBJECTS = 500
+TEMP_PREFIX = "supervisar-incorporar-"
 CREDENTIALS = r"(?i)((?:authorization|cookie)\s*:|bearer\s+|(?:token|password|secret|credential|api[_-]?key)\s*[=:]|gh[pousr]_[A-Za-z0-9]+|github_pat_|https?://[^/\s]+@)"
 
 
@@ -192,7 +221,11 @@ def tree(ref, cwd=None):
         if row:
             meta, path = row.split(b"\t", 1)
             mode, _, oid = meta.decode().split()
-            result[os.fsdecode(path)] = [mode, oid]
+            name = os.fsdecode(path)
+            if name in result:
+                # git lee la primera entrada y un dict se quedaría con la última: no se aprueba a ciegas.
+                raise Denied("El árbol repite una ruta", "arbol_con_ruta_repetida")
+            result[name] = [mode, oid]
     return result
 
 
@@ -1337,6 +1370,547 @@ def gh_main(args):
 SOCKET = Path("/run/supervisar/freno.sock")
 
 
+def _clean_object_env():
+    blocked = {
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+    }
+    return {k: v for k, v in os.environ.items() if k not in blocked}
+
+
+def _errno_name(error):
+    return errno.errorcode.get(getattr(error, "errno", None), type(error).__name__)
+
+
+def _unlink_if_same(dir_fd, name, expected_id, why=None):
+    """False si el archivo sigue ahí porque no se pudo borrar; el motivo se agrega a why."""
+    def remove():
+        st = os.lstat(name, dir_fd=dir_fd)
+        if expected_id is not None and (st.st_dev, st.st_ino) != expected_id:
+            return
+        # rmdir solo saca una carpeta vacía.
+        (os.rmdir if stat.S_ISDIR(st.st_mode) else os.unlink)(name, dir_fd=dir_fd)
+
+    try:
+        remove()
+    except (FileNotFoundError, IsADirectoryError):
+        return True
+    except OSError:
+        # El agente puede quitarle permisos a su carpeta; es del mismo usuario y se los devolvemos.
+        try:
+            os.fchmod(dir_fd, 0o700)
+            remove()
+        except FileNotFoundError:
+            return True
+        except OSError as error:
+            if why is not None:
+                why.append(_errno_name(error))
+            return False
+    return True
+
+
+def _declared_size(fd):
+    """Tamaño que declara un encabezado válido, sin descomprimir más que él; si no hay, None."""
+    inflater = zlib.decompressobj()
+    head, compressed = b"", 0
+    while len(head) < 32 and b"\0" not in head and not inflater.eof and compressed <= MAX_COMPRESSED_BYTES:
+        data = inflater.unconsumed_tail
+        if not data:
+            data = os.read(fd, READ_CHUNK)
+            compressed += len(data)
+            if not data:
+                break
+        try:
+            head += inflater.decompress(data, 32 - len(head))
+        except zlib.error:
+            return None
+    header, zero, _ = head.partition(b"\0")
+    kind, space, size = header.partition(b" ")
+    if not zero or not space or kind not in OBJECT_TYPES or not SIZE_RE.fullmatch(size):
+        return None
+    return int(size)
+
+
+def _read_loose_object(dir_fd, name, expected_hex_len):
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return "missing", None
+    except OSError:
+        try:
+            st = os.lstat(name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return "missing", None
+        if stat.S_ISDIR(st.st_mode):
+            return "skip", None
+        if stat.S_ISREG(st.st_mode):
+            raise  # sin permiso u otra falla al abrir: puede ser el objeto y se conserva
+        return "invalid", (st.st_dev, st.st_ino)
+    try:
+        st = os.fstat(fd)
+        file_id = (st.st_dev, st.st_ino)
+        if not stat.S_ISREG(st.st_mode):
+            return "invalid", file_id
+        if len(name) != expected_hex_len - 2:
+            return "invalid", file_id
+        declared = _declared_size(fd)
+        if (declared or 0) > MAX_OBJECT_BYTES:
+            return "exceeded", file_id
+        # El tope es sobre el cuerpo: se lee lo declarado más el encabezado (hasta 32 bytes).
+        limit = MAX_OBJECT_BYTES if declared is None else declared + 32
+        os.lseek(fd, 0, os.SEEK_SET)
+        inflater = zlib.decompressobj()
+        chunks = []
+        compressed_read = 0
+        decompressed_read = 0
+        while True:
+            data = os.read(fd, READ_CHUNK)
+            if not data:
+                break
+            compressed_read += len(data)
+            if compressed_read > MAX_COMPRESSED_BYTES:
+                return "exceeded", file_id
+            if inflater.eof:
+                return "invalid", file_id
+            remaining = limit - decompressed_read
+            try:
+                part = inflater.decompress(data, remaining + 1)
+            except zlib.error:
+                return "invalid", file_id
+            decompressed_read += len(part)
+            if decompressed_read > limit or inflater.unconsumed_tail:
+                return "invalid", file_id
+            if part:
+                chunks.append(part)
+            if inflater.eof and inflater.unused_data:
+                return "invalid", file_id
+        if not inflater.eof:
+            return "invalid", file_id
+        try:
+            tail = inflater.flush()
+        except zlib.error:
+            return "invalid", file_id
+        decompressed_read += len(tail)
+        if decompressed_read > limit:
+            return "invalid", file_id
+        if tail:
+            chunks.append(tail)
+        raw = b"".join(chunks)
+    finally:
+        os.close(fd)
+    header, zero, body = raw.partition(b"\0")
+    kind, space, size = header.partition(b" ")
+    if not zero or not space or kind not in OBJECT_TYPES or not SIZE_RE.fullmatch(size) or int(size) != len(body):
+        return "invalid", file_id
+    return "ok", (kind, body, raw, file_id)
+
+
+def _open_objects_root(common):
+    common_fd = os.open(common, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        sup_fd = _open_dir("supervisar", common_fd)
+    except OSError as error:
+        os.close(common_fd)
+        if isinstance(error, FileNotFoundError):
+            return None, ()
+        raise  # hay algo que no se pudo mirar: puede haber pendientes
+    try:
+        objs_fd = _open_dir("objetos", sup_fd)
+    except OSError as error:
+        os.close(sup_fd)
+        os.close(common_fd)
+        if isinstance(error, FileNotFoundError):
+            return None, ()
+        raise
+    return objs_fd, (sup_fd, common_fd)
+
+
+def lock_path(common, name):
+    # Fuera de lo que ve el agente: adentro XDG_RUNTIME_DIR es un tmpfs propio.
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/run/user/" + str(os.getuid())))
+    return runtime / f"supervisar-{digest(os.fsencode(Path(common).resolve()))[:32]}-{name}.lock"
+
+
+@contextmanager
+def host_lock(common, name, deadline, label=None):
+    with lock_path(common, name).open("a") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Failed("Otro proceso retiene el lock del freno", (label or name) + "_ocupado")
+                time.sleep(0.05)
+        yield
+
+
+def _open_dir(name, dir_fd):
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+
+
+@contextmanager
+def _fan(objs_fd, store, fan):
+    store_fd = _open_dir(store, objs_fd)
+    try:
+        fan_fd = _open_dir(fan, store_fd)
+        try:
+            yield fan_fd
+        finally:
+            os.close(fan_fd)
+    finally:
+        os.close(store_fd)
+
+
+def _peek_kind(dir_fd, name):
+    """Tipo declarado, solo para ordenar las tandas; la validación es de _read_loose_object."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            return zlib.decompressobj().decompress(os.read(fd, 512), 16).partition(b" ")[0]
+        finally:
+            os.close(fd)
+    except (OSError, zlib.error):
+        return None
+
+
+def _pending_objects(objs_fd, store, extra, remaining, keep):
+    """(carpeta, nombre) de un almacén por tipo, en el orden en que tienen que entrar."""
+    pending = {kind: [] for kind in OBJECT_TYPES}
+    try:
+        store_fd = _open_dir(store, objs_fd)
+    except FileNotFoundError:
+        return pending
+    except OSError as error:
+        # Un enlace o un archivo no es un almacén: no se sigue ni se borra.
+        if error.errno not in (errno.ENOTDIR, errno.ELOOP):
+            keep("sin_leer", carpeta=store, motivo=_errno_name(error))
+        return pending
+    try:
+        for fan in sorted(os.listdir(store_fd)):
+            if not FANOUT_RE.fullmatch(fan):
+                continue
+            try:
+                fan_fd = _open_dir(fan, store_fd)
+            except OSError as error:
+                if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                    keep("sin_leer", carpeta=f"{store}/{fan}", motivo=_errno_name(error))
+                continue
+            try:
+                for name in sorted(os.listdir(fan_fd)):
+                    if OBJECT_NAME_RE.fullmatch(name):
+                        if remaining() <= 0:
+                            extra["pendientes"] += 1
+                            return pending
+                        kind = _peek_kind(fan_fd, name)
+                        # Sin tipo a la vista va con los blobs; qué se hace con él lo decide _read_loose_object.
+                        pending[kind if kind in OBJECT_TYPES else b"blob"].append((fan, name))
+            finally:
+                os.close(fan_fd)
+    finally:
+        os.close(store_fd)
+    return pending
+
+
+def _remove_leftover_temps(common, prefix):
+    """Con el lock del almacén tomado, toda carpeta temporal suya es de una corrida cortada."""
+    for entry in os.scandir(common):
+        if entry.name.startswith(prefix) and entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path)
+
+
+def list_stores(common):
+    objs_fd, parent_fds = _open_objects_root(Path(common))
+    if objs_fd is None:
+        return []
+    try:
+        return sorted(os.listdir(objs_fd))
+    finally:
+        for fd in (objs_fd, *parent_fds):
+            os.close(fd)
+
+
+def incorporar_objetos(common, store, deadline=None, *, wait=True):
+    counts = {"incorporados": 0, "suplantados": 0, "invalidos": 0}
+    extra = {"sin_borrar": 0, "sin_escribir": 0, "sin_leer": 0, "pendientes": 0, "excedidos": 0, "rechazados": 0,
+             "descartes_sin_borrar": 0}
+    named = []
+    names = {"excedidos": [], "sin_leer": [], "descartes_sin_borrar": []}
+    failed_write = None
+    common = Path(common)
+    clean_env = dict(_clean_object_env(), LC_ALL="C")  # se lee un mensaje de git
+    fmt_res = subprocess.run(
+        [real("git"), "--git-dir", str(common), "rev-parse", "--show-object-format"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, env=clean_env, timeout=30,
+    )
+    if fmt_res.returncode != 0:
+        raise Failed("No se pudo leer el formato del repositorio", "git_object_format")
+    obj_format = fmt_res.stdout.strip()
+    if obj_format == "sha1":
+        expected_hex_len = 40
+    elif obj_format == "sha256":
+        expected_hex_len = 64
+    else:
+        raise Failed("Formato de objetos de Git no soportado", "git_object_format")
+
+    def remaining():
+        if deadline is None:
+            return 120
+        return deadline - time.monotonic()
+
+    def keep(counter, **what):
+        extra[counter] += 1
+        names[counter].append(what)
+
+    def discard(fan_fd, oid, name, file_id, reason):
+        counts[reason] += 1
+        why = []
+        if not _unlink_if_same(fan_fd, name, file_id, why):
+            extra["sin_borrar"] += 1
+            keep("descartes_sin_borrar", oid=oid, motivo=why[0] if why else "desconocido")
+
+    def write(kind, paths):
+        """Por ruta: el oid escrito, la lista de defectos si git no la acepta o, si falló, el proceso de git."""
+        command = [real("git"), "-c", "core.fsync=loose-object", "--git-dir", str(common), "hash-object",
+                   "-t", kind.decode(), "--no-filters"]
+
+        def run(*args, input=None):
+            source = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
+            # errors: git repite bytes del objeto en su mensaje.
+            return subprocess.run(command + list(args), capture_output=True, text=True, errors="replace", env=clean_env,
+                                  timeout=max(remaining(), 1), **source)
+
+        def defects(path):
+            """Sin -w: los que nombra git, o el proceso si murió por otra causa (también sale 128)."""
+            checked = run(path)
+            if checked.returncode == 0:
+                return set()
+            if "refusing to create malformed object" not in checked.stderr:
+                return checked
+            return set(re.findall(r"^error: object fails fsck: (\w+):", checked.stderr, re.M)) or {"desconocido"}
+
+        def one(path):
+            found = defects(path)
+            if not isinstance(found, set):
+                return found
+            if found and not (kind == b"tree" and found <= TOLERATED_TREE_DEFECTS):
+                return sorted(found)
+            written = run("-w", *(("--literally",) if found else ()), path)
+            return written.stdout.strip() if written.returncode == 0 else written
+
+        batch = run("-w", "--stdin-paths", input="\n".join(paths) + "\n")
+        results = batch.stdout.split()
+        if batch.returncode == 0 and len(results) == len(paths):
+            return results
+        # Un objeto que falla corta la tanda: se reintenta de a uno.
+        return [one(path) for path in paths]
+
+    def flush(objs_fd, kind, rows, temp):
+        nonlocal failed_write
+        try:
+            results = write(kind, [row[3] for row in rows])
+        except subprocess.TimeoutExpired:
+            if deadline is None:
+                raise
+            extra["pendientes"] += len(rows)
+            return
+        for (fan, name, file_id, path), oid in zip(rows, results):
+            os.unlink(path)
+            if isinstance(oid, list):
+                extra["rechazados"] += 1  # se conserva: puede ser parte de un commit
+                named.append({"oid": fan + name, "tipo": kind.decode(), "defectos": oid})
+                continue
+            if oid != fan + name:
+                # El hash ya se verificó: la falla es del principal y el objeto se conserva.
+                extra["sin_escribir"] += 1
+                if failed_write is None:
+                    result = oid if isinstance(oid, subprocess.CompletedProcess) else None
+                    failed_write = {"oid": fan + name, "salida": result.returncode if result else 0,
+                                    "detalle": safe_output(result.stderr.encode()) if result else ""}
+                continue
+            # Primero se escribe en el principal; recién después se borra del almacén.
+            counts["incorporados"] += 1
+            try:
+                with _fan(objs_fd, store, fan) as fan_fd:
+                    extra["sin_borrar"] += not _unlink_if_same(fan_fd, name, file_id)
+            except OSError:
+                extra["sin_borrar"] += 1
+
+    tag = digest(os.fsencode(store))[:32]
+    if not wait:
+        lock_deadline = time.monotonic()
+    else:
+        lock_deadline = time.monotonic() + HOST_LOCK_WAIT if deadline is None else deadline
+    with host_lock(common, "incorporar-" + tag, lock_deadline, "incorporar"):
+        prefix = TEMP_PREFIX + tag + "-"
+        _remove_leftover_temps(common, prefix)
+        objs_fd, parent_fds = _open_objects_root(common)
+        if objs_fd is None:
+            return counts
+        try:
+            with tempfile.TemporaryDirectory(dir=common, prefix=prefix) as temp:
+                pending = _pending_objects(objs_fd, store, extra, remaining, keep)
+                for kind, items in pending.items():
+                    rows, size = [], 0
+                    for index, (fan, name) in enumerate(items):
+                        if remaining() <= 0:
+                            extra["pendientes"] += len(items) - index
+                            break
+                        try:
+                            with _fan(objs_fd, store, fan) as fan_fd:
+                                status, payload = _read_loose_object(fan_fd, name, expected_hex_len)
+                                if status == "exceeded":
+                                    # Puede ser legítimo: se conserva y lo dice el pedido de su worktree.
+                                    keep("excedidos", oid=fan + name, motivo="excede_tope")
+                                if status == "invalid":
+                                    discard(fan_fd, fan + name, name, payload, "invalidos")
+                                if status != "ok":
+                                    continue
+                                real_kind, body, raw, file_id = payload
+                                if hashlib.new(obj_format, raw).hexdigest() != fan + name:
+                                    discard(fan_fd, fan + name, name, file_id, "suplantados")
+                                    continue
+                                if real_kind != kind:
+                                    # La mirada previa solo ordena: entra con el tipo validado, en su turno.
+                                    if OBJECT_TYPES.index(real_kind) > OBJECT_TYPES.index(kind):
+                                        pending[real_kind].append((fan, name))
+                                    else:
+                                        extra["pendientes"] += 1
+                                    continue
+                        except (OSError, ValueError, OverflowError, MemoryError) as error:
+                            # Solo afecta a este objeto, que se conserva: la falla puede ser pasajera.
+                            keep("sin_leer", oid=fan + name, motivo=_errno_name(error))
+                            continue
+                        if rows and (len(rows) >= MAX_BATCH_OBJECTS or size + len(body) > MAX_BATCH_BYTES):
+                            flush(objs_fd, kind, rows, temp)
+                            rows, size = [], 0
+                        path = os.path.join(temp, str(len(rows)))
+                        with open(path, "wb") as out:
+                            out.write(body)
+                        rows.append((fan, name, file_id, path))
+                        size += len(body)
+                        payload = body = raw = None  # no retener un objeto grande mientras se lee el siguiente
+                    if rows:
+                        flush(objs_fd, kind, rows, temp)
+        finally:
+            for fd in (objs_fd, *parent_fds):
+                os.close(fd)
+    result = {**counts, **{key: value for key, value in extra.items() if value}}
+    if named:
+        result["detalle"] = named[:MAX_NAMED_OBJECTS]
+    for counter, rows in names.items():
+        if rows:
+            result[counter + "_objetos"] = rows[:MAX_NAMED_OBJECTS]
+    if failed_write:
+        result["fallo_escritura"] = failed_write
+    return result
+
+
+def incorporate(common=None, stores=None, *, deadline=None, wait=True):
+    """Cuenta lo de cada almacén; quien exige que haya entrado todo es exigir_completo.
+
+    Falla si no se puede escribir un objeto correcto o si un almacén corta, después de seguir con los demás.
+    """
+    if common is None:
+        common = control.carpeta(Path.cwd()).parent
+    common = Path(common).resolve()
+    counts = {"incorporados": 0, "suplantados": 0, "invalidos": 0}
+    broken = None
+    for store in list_stores(common) if stores is None else stores:
+        try:
+            result = incorporar_objetos(common, store, deadline, wait=wait)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
+                control.ControlError, Denied) as error:
+            if not wait and getattr(error, "code", None) == "incorporar_ocupado":
+                result = {"ocupados": 1}
+            else:
+                broken = broken or error
+                result = {"fallidos": 1, "fallos": [{"almacen": store,
+                                                     "code": getattr(error, "code", type(error).__name__),
+                                                     "errno": errno.errorcode.get(getattr(error, "errno", None))}]}
+        for key, value in result.items():
+            if key == "fallo_escritura":
+                counts.setdefault(key, value)  # el primero
+            else:
+                counts[key] = counts[key] + value if key in counts else value
+    for key, value in counts.items():
+        if isinstance(value, list):
+            counts[key] = value[:MAX_NAMED_OBJECTS]
+    if counts.get("sin_escribir"):
+        code, level = "git_hash_object", "ERROR"
+    elif broken:
+        code, level = getattr(broken, "code", type(broken).__name__), "ERROR"
+    elif counts.get("rechazados"):
+        code, level = "objeto_rechazado", "WARNING"
+    elif counts.get("excedidos"):
+        code, level = "objeto_excede_tope", "WARNING"
+    elif counts["suplantados"] or counts["invalidos"]:
+        code, level = "objetos_descartados", "WARNING"
+    elif counts.get("pendientes") or counts.get("ocupados") or counts.get("sin_leer"):
+        code, level = "incorporar_parcial", "WARNING"
+    elif counts.get("sin_borrar"):
+        code, level = "objetos_sin_borrar", "WARNING"
+    else:
+        code, level = "ok", "INFO"
+    print(canonical({
+        "event": "freno",
+        "operation": "incorporar",
+        "outcome": {"INFO": "ok", "WARNING": "degraded", "ERROR": "error"}[level],
+        "code": code,
+        "pid": os.getpid(),
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "level": level,
+        **counts,
+    }), file=sys.stderr)
+    if counts.get("sin_escribir"):
+        first = counts["fallo_escritura"]
+        raise Failed(f"No se pudieron escribir objetos en el almacén principal; el primero, {first['oid']}",
+                     code, first["salida"], first["detalle"])
+    if broken:
+        raise broken
+    return counts
+
+
+def exigir_completo(counts):
+    """Sale bien solo si todo lo que había entró: un contador nuevo hace fallar sin tocar esto."""
+    left = {key for key, value in counts.items() if value} - {"incorporados", "sin_borrar", "detalle"}
+    def names(counter):
+        return "; ".join(f"{d.get('oid') or d['carpeta']} ({d['motivo']})" for d in counts[counter + "_objetos"])
+
+    failures = []  # (código, mensaje): todo lo que se conserva se nombra, aunque haya varias causas
+    if "rechazados" in left:
+        named = "; ".join(f"{d['tipo']} {d['oid']} ({', '.join(d['defectos'])})" for d in counts["detalle"])
+        failures.append(("objeto_rechazado",
+                         f"git no acepta {counts['rechazados']} objeto(s), que quedan en el almacén y frenan la "
+                         f"referencia: {named}. Antes de sacar nada, averiguá qué lo creó y si lo usa algún commit "
+                         "tuyo; borralo solo si no hace falta (segundo-plano.md)"))
+    if "excedidos" in left:
+        failures.append(("objeto_excede_tope",
+                         f"Hay objetos mayores al tope de {MAX_OBJECT_BYTES >> 20} MiB, que no se incorporan: "
+                         + names("excedidos")))
+    if "descartes_sin_borrar" in left:
+        failures.append(("objetos_descartados",
+                         "Hay archivos que no son el objeto de su nombre y no se pudieron borrar; repetir no alcanza: "
+                         "sacalos a mano del almacén (<common>/supervisar/objetos/<worktree>): "
+                         + names("descartes_sin_borrar")))
+    if "sin_leer" in left:
+        failures.append(("incorporar_parcial",
+                         f"No se pudo leer: {names('sin_leer')}. Repetí el pedido; si no alcanza, "
+                         "mirá permisos o disco"))
+    if failures:
+        raise Failed(". ".join(message for _, message in failures), failures[0][0])
+    if left & {"suplantados", "invalidos"}:
+        raise Failed("Se descartaron archivos que no eran el objeto de su nombre; repetí el pedido",
+                     "objetos_descartados")
+    if left:
+        raise Failed("Quedaron objetos sin incorporar; repetí el pedido", "incorporar_parcial")
+
+
 def service_request(request):
     if (not isinstance(request, dict) or set(request) != {"repo", "verbo", "valor"}
             or any(not isinstance(v, str) or not v or len(v) > 4096 or "\x00" in v
@@ -1366,6 +1940,13 @@ def service_request(request):
         if not os.access(hook, os.X_OK) or hook.read_text() != hook_text(name):
             raise Denied("Freno no instalado")
     verbo, valor = request["verbo"], request["valor"]
+    common = control.carpeta(main).parent
+    if verbo == "incorporar":
+        if "/" in valor or valor in (".", ".."):
+            raise Denied("Pedido inválido")
+        # La referencia que espera adentro no debe cambiar con objetos todavía sin pasar.
+        exigir_completo(incorporate(common, [valor], deadline=time.monotonic() + SERVICE_BUDGET))
+        return
     if verbo == "firmar":
         try:
             payload = json.loads(valor)
@@ -1429,8 +2010,8 @@ def service_request(request):
             detail = detail or "Firma rechazada"
             raise Denied(f"{code}: {detail}" if code else detail, code or "firma_rechazada", salida, journal)
         raise Failed("La firma falló", code or "firma_fallo", salida, journal)
-    with (directory / "servir.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    wait = PUBLISH_LOCK_WAIT if verbo == "publicar" else SERVICE_BUDGET
+    with host_lock(common, "servir", time.monotonic() + wait):
         if verbo == "habilitar":
             enable(valor)
             return
@@ -1467,7 +2048,7 @@ def serve():
             raise Denied("Pedido inválido")
         request = json.loads(line)
         verbo = request.get("verbo") if isinstance(request, dict) else None
-        if verbo in ("habilitar", "integrar", "publicar", "limpiar", "firmar"):
+        if verbo in ("habilitar", "integrar", "publicar", "limpiar", "firmar", "incorporar"):
             fields["verbo"] = verbo
         service_request(request)
         response = {"status": 0, "message": ""}
@@ -1524,6 +2105,7 @@ def main():
         command.add_argument("--destino")
         command.add_argument("gh", nargs=argparse.REMAINDER)
     commands.add_parser("habilitar").add_argument("--pregunta", required=True)
+    commands.add_parser("incorporar")
     commands.add_parser("servir")
     for name in ("integrar", "publicar", "limpiar"):
         commands.add_parser(name).add_argument("rama", nargs="?" if name != "limpiar" else None)
@@ -1541,12 +2123,29 @@ def main():
     if args.accion == "servir":
         return serve()
 
+    if args.accion == "incorporar" and not Path("/run/supervisar/scripts").is_dir():
+        try:
+            counts = incorporate()
+            try:
+                exigir_completo(counts)
+            except Failed as error:
+                print(error)  # el evento de la corrida ya lleva el código y los contadores
+                return error.status
+            return 0
+        except Denied as error:
+            return report("freno", "incorporar", error.code, str(error), error.status, **error.fields)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError) as error:
+            return report("freno", "incorporar", type(error).__name__, "No se pudo comprobar el freno", 1)
+
     def action():
         if args.accion == "habilitar":
             if Path("/run/supervisar/scripts").is_dir():
                 socket_client("habilitar", args.pregunta)
             else:
                 enable(args.pregunta)
+        elif args.accion == "incorporar":
+            socket_client("incorporar", Path(git("rev-parse", "--absolute-git-dir")).name)
+            return False
         elif args.accion in ("integrar", "publicar", "limpiar"):
             rama = args.rama or git("symbolic-ref", "--short", "HEAD")
             socket_client(args.accion, rama)

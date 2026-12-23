@@ -157,7 +157,67 @@ certificar: no lo uses en segundo plano, aunque la tabla del `CLAUDE.md` global 
 Al brief de `codex` agregale: «si el sandbox de tu herramienta bloquea una operación, pedí la aprobación
 por la vía normal y reintentá»: se certificó con esa frase.
 `aislado` fija los modos permitidos; el perfil sale del nombre: `claude-personal` o `claude`. Los subagentes internos de orquestar
-heredan el aislamiento. Si hay error al abrir o esperar, frená; no despaches a otra pestaña.
+heredan el aislamiento. Adentro, cada worktree escribe en su propio almacén de objetos
+(`<common>/supervisar/objetos/<worktree>`) y el host incorpora los objetos tras recalcular su hash:
+los commits se ven afuera antes de que cambie la referencia cuando hay socket de `freno`, y lo
+pendiente al lanzar (primero lo propio; lo de otras worktrees con tope de 30 s y sin esperar), al
+salir (solo lo propio) y con `freno incorporar` afuera (todo). Los demás pedidos a `freno` no
+incorporan. Lo que queda solo en el índice sin commitear no llega al host
+hasta la próxima incorporación (mientras tanto `git diff --cached` afuera falla en ese worktree y
+`git gc` falla en el repo, sin perder nada); sin socket (solo en foco), los commits se ven afuera
+recién al salir, y ahí recién se descubre un objeto que git rechaza: el aviso sale en la pestaña y
+afuera la rama queda incompleta hasta arreglarlo. Una sesión puede alterar su propia
+vista dentro del mismo worktree (quien no confíe lee con `GIT_OBJECT_DIRECTORY=/run/supervisar/objetos`
+o corre en otra worktree).
+
+El pedido `incorporar` (y `freno incorporar` a mano) sale bien solo si todo lo del almacén entró; si
+no, la referencia no cambia. Lo que no es el objeto que su nombre dice se borra y ese pedido falla una
+vez (`objetos_descartados`), salvo que no se pueda borrar: ahí falla hasta sacarlo a mano. Todo lo demás se conserva y frena las referencias de esa worktree hasta
+que entre o se saque: un objeto que git rechaza (`objeto_rechazado`; solo se toleran árboles con
+`zeroPaddedFilemode`, `gitignoreSymlink`, `gitattributesSymlink` y `mailmapSymlink`), uno de más de
+600 MiB (`objeto_excede_tope`) o uno que no se pudo leer o escribir. El mensaje nombra con su oid lo
+que se conserva, hasta 10 por causa (una carpeta ilegible, por su nombre; de lo que no se pudo
+escribir, solo el primero; lo que quedó pendiente por plazo no se nombra). Sumar un defecto a la lista pide
+el OK de Denis. El certificado de cada ejecutor también guarda la versión de `git`, así
+que una actualización de `git` lo vence y pide repetir `probar-frenos`. Si hay error al abrir o esperar, frená; no despaches a otra pestaña.
+
+El almacén se llama como la worktree: una nueva con el nombre de una borrada hereda su objeto
+retenido. Se reconoce porque el mensaje nombra un oid que ella no creó y su archivo en
+`<common>/supervisar/objetos/<worktree>/<2 primeros>/<resto>` es anterior a
+`<common>/worktrees/<worktree>/gitdir`. Si ningún commit lo necesita, se borra ese archivo.
+
+Con `objeto_rechazado`, el agente de esa worktree averigua la causa antes de sacar nada. Adentro, con
+el oid del mensaje (mirar y buscar qué commit lo usa recorre todos los del repo):
+
+```sh
+# objeto-retenido: mirar
+git cat-file "$(git cat-file -t "$oid")" "$oid" | cat -v    # crudo: con -p git corrige los modos al mostrar
+lista=$(git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectname)') ||
+  echo "no se pudo comprobar la lista de commits"
+printf '%s\n' "$lista" | sed -n 's/^commit //p; s/ missing$//p' |   # missing: no se pudo abrir
+  while read -r c; do
+    # Sin tubo: `grep -q` cortaba a git y con pipefail el commit se perdía.
+    contenido=$(git cat-file commit "$c" 2>/dev/null && git ls-tree -r -t "$c" 2>/dev/null) ||
+      echo "no se pudo comprobar $c"
+    case $contenido in *"$oid"*) git log -1 --format='usado por %h %an %s' "$c" || echo "usado por $c" ;; esac
+  done
+```
+
+Borralo solo si no hace falta: ningún commit tuyo lo usa (p. ej. historia ajena traída con `fetch`,
+o el commit que se frenó se puede rehacer sin él). Si salió «no se pudo comprobar», no lo borres.
+
+```sh
+# objeto-retenido: sacar
+rm "$(git rev-parse --git-common-dir)/objects/$(printf %.2s "$oid")/${oid#??}"
+```
+
+`cherry-pick` y `rebase` copian la línea de autor de un commit viejo y git puede rechazarla (p. ej.
+`badTimezone`). Si corresponde rehacerlo con otro autor o fecha, sacá el objeto y después:
+`git commit -C <viejo> --reset-author` (tras `cherry-pick`), o `git rebase --abort` y repetí el rebase
+con `--reset-author-date` (cambia la fecha, no el autor). Si no corresponde, `pregunta:`.
+
+Si el commit lo necesita, frená y mandá `pregunta:` con la causa: qué lo creó, con el comando y la
+salida que lo muestran, separando lo medido de lo deducido.
 
 Si se agota la cuota de un ejecutor, seguí con otro modelo certificado del mismo nivel o más bajo
 (según la tabla del `CLAUDE.md` global, sin modelos tope ni salir de `aislado`). Si no queda cuota
