@@ -1,4 +1,6 @@
 """Tests para el hook supervisar/skills/supervisar/scripts/traspaso (Tarea 2)."""
+import ast
+from datetime import date, timedelta
 import importlib.machinery
 import importlib.util
 import json
@@ -156,6 +158,7 @@ class TraspasoTestBase(unittest.TestCase):
         env.pop("SUPERVISAR_TRASPASO_UMBRAL", None)
         env.pop("SUPERVISAR_TRASPASO_AHORA", None)
         env.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        env["ORCA_TERMINAL_HANDLE"] = "term_test_propio"
         if env_extra:
             env.update(env_extra)
         raw = payload if isinstance(payload, str) else json.dumps(payload)
@@ -797,8 +800,8 @@ class RevisionArreglosTest(TraspasoTestBase):
         for _ in range(2000):
             largo = rng.randint(0, 40)
             cmd = "".join(rng.choices(piezas, k=largo))
-            res = mod._analizar_lanzamientos(cmd)
-            self.assertTrue(res is None or isinstance(res, list))
+            res = mod._analizar_comandos_orca(cmd)
+            self.assertTrue(res is None or isinstance(res, tuple))
         duracion = time.monotonic() - inicio
         self.assertLess(duracion, 2.0, f"El fuzz tardó {duracion:.2f}s")
 
@@ -1837,6 +1840,410 @@ class Tarea3Test(TraspasoTestBase):
         self._stop(1010)
         self._assert_aviso_claro(self._contexto_unico(), "30 %", "no va a traspasar sola")
 
+
+    # --- Revisión final: 13 puntos y tests que faltaban ---
+
+    def _over(self, turnos: int = 1, **kw) -> None:
+        _escribir_transcript(self.transcript, [300_000] * turnos, **kw)
+
+    def _under(self, **kw) -> None:
+        _escribir_transcript(self.transcript, [100_000], **kw)
+
+    def _hook(self, payload: dict, ahora: float = 1000, **env) -> dict:
+        res = self._correr_hook(payload, env_extra=self._env(ahora, **env))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout) if res.stdout.strip() else {}
+
+    def _cmd(self, comando: str, ahora: float = 1000, tid: str = "toolu_1") -> dict:
+        return self._hook(self._pre_tool_use("Bash", {"command": comando}, tool_use_id=tid), ahora)
+
+    def _batch(self, comando: str, respuesta: object, ahora: float = 1000, tid: str = "toolu_1") -> dict:
+        return self._hook(self._base_payload("PostToolBatch", tool_calls=[
+            {"tool_name": "Bash", "tool_input": {"command": comando}, "tool_use_id": tid, "tool_response": respuesta}]), ahora)
+
+    def _fin(self, ahora: float = 1000, **extra) -> dict:
+        extra.setdefault("prompt_id", "p1")
+        return self._hook(self._base_payload("Stop", **extra), ahora)
+
+    def _denegado(self, salida: dict) -> bool:
+        return salida.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+
+    def _contexto(self, salida: dict) -> str:
+        return salida.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    def _vivos(self, *handles: str) -> None:
+        self._configurar_orca(terminals=[self.handle_viejo, *handles])
+
+    def _abrir(self, handle: str = "term_nueva-A", ahora: float = 1000, comando: str | None = None,
+               previo: str = "", tid: str = "toolu_1") -> None:
+        comando = comando or self.CMD_PROPIO
+        self.assertFalse(self._denegado(self._cmd(comando, ahora, tid)))
+        self._vivos(handle)
+        self._batch(comando, previo + json.dumps({"ok": True, "result": {"terminal": {"handle": handle}}}, indent=2), ahora, tid)
+
+    def _cuota(self, ahora: float) -> None:
+        self._hook(self._base_payload("StopFailure", session_id="ses-hermana", error="rate_limit"), ahora)
+
+    def _preguntas(self) -> list[str]:
+        asuntos = [self._extraer_flag_argv(c, "--subject") or "" for c in self._llamadas_send()]
+        return [a for a in asuntos if a.startswith("pregunta:")]
+
+    def _modulo(self):
+        loader = importlib.machinery.SourceFileLoader("traspaso_mod", str(SCRIPT))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+
+    # 1
+    def test_p1_handle_ni_propio_ni_cerrado(self) -> None:
+        nueva = json.dumps({"ok": True, "result": {"terminal": {"handle": "term_nueva-B"}}}, indent=2)
+        casos = [
+            f"{self.handle_viejo}\n{nueva}",
+            "Closed terminal tab tab1 (term_worker-9).\n" + nueva,
+            f"{self.handle_viejo}\nCreated terminal term_nueva-B",
+            f"{self.handle_viejo} term_worker-9\nterm_nueva-B",
+        ]
+        cmd = "orca terminal close --terminal term_worker-9 --tab; " + self.CMD_PROPIO
+        self._over()
+        for respuesta in casos:
+            with self.subTest(respuesta=respuesta):
+                self.state_path.unlink(missing_ok=True)
+                self.assertFalse(self._denegado(self._cmd(cmd)))
+                self._batch(cmd, respuesta)
+                self.assertEqual(self._estado()["handle_nuevo"], "term_nueva-B")
+        self.state_path.unlink()
+        self._cmd(cmd)
+        self._batch(cmd, f"{self.handle_viejo}\nClosed (term_worker-9).")
+        self.assertIsNone(self._estado()["handle_nuevo"])
+
+    # 2
+    def test_p2_cuota_en_stop_con_prompt_ya_visto_no_falla(self) -> None:
+        for extra in ({"prompt_id": "p1", "stop_hook_active": True}, {"prompt_id": "", "stop_hook_active": True}):
+            with self.subTest(extra=extra):
+                self.state_path.unlink(missing_ok=True)
+                self._over()
+                self._vivos()
+                self.assertEqual(self._fin(1000)["decision"], "block")
+                self._abrir(ahora=1010)
+                self._cuota(1100)
+                salida = self._fin(1400, **extra)
+                self.assertIn("cerrá term_nueva-A y abrí otra", salida["reason"])
+                self.assertEqual(self._estado()["estado"], "pendiente")
+                self.assertEqual(self._preguntas(), [])
+                self.assertTrue(self._denegado(self._cmd(self.CMD_CIERRE, 1410, "toolu_3")))
+
+    def test_p2_cuota_vista_en_otro_evento_no_deja_el_prompt_viejo(self) -> None:
+        self._over()
+        self._fin(1000)
+        self._abrir(ahora=1010)
+        self._cuota(1100)
+        self._batch("echo ok", "ok", 1400, "toolu_9")
+        self.assertEqual(self._fin(1410)["decision"], "block")
+        self.assertEqual(self._preguntas(), [])
+
+    # 3
+    def test_p3_here_string_no_es_heredoc(self) -> None:
+        self._over(6)
+        self.assertTrue(self._denegado(self._cmd('grep -q x <<< "$out"; ' + self.CMD_WORKER)))
+        self.assertTrue(self._denegado(self._cmd('grep -q x <<<"$out"\n' + self.CMD_WORKER)))
+
+    # 4
+    def test_p4_handle_confiable_vale_aunque_otro_comando_falle(self) -> None:
+        self._over()
+        for salida_create in ('Exit code 1\n{"ok": true, "result": {"terminal": {"handle": "term_nueva-A"}}}',
+                              "Exit code 1\nCreated terminal term_nueva-A"):
+            with self.subTest(salida=salida_create):
+                self.state_path.unlink(missing_ok=True)
+                self._cmd(self.CMD_PROPIO)
+                self._batch(self.CMD_PROPIO, salida_create)
+                self.assertEqual((self._estado()["estado"], self._estado()["handle_nuevo"]), ("esperando", "term_nueva-A"))
+        for rechazo in ("Exit code 1\nterm_citado-1", "Permission for this action was denied: term_citado-1",
+                        "PreToolUse:Bash hook error: cerrá term_citado-1"):
+            with self.subTest(rechazo=rechazo):
+                self.state_path.unlink()
+                self._cmd(self.CMD_PROPIO)
+                self._batch(self.CMD_PROPIO, rechazo)
+                self.assertEqual((self._estado()["estado"], self._estado()["handle_nuevo"]), ("pendiente", None))
+
+    # 5
+    def test_p5_hecho_se_deja_solo_si_recupera_un_run(self) -> None:
+        self._over()
+        self._batch("echo ok", "ok")
+        self._configurar_orca(run_current=json.loads(FIXTURE_SIN_RUN))
+        self.assertEqual(self._batch("echo ok", "ok", 1010), {})
+        self.assertEqual(self._batch("echo ok", "ok", 1015), {})
+        self.assertEqual(self._estado()["estado"], "hecho")
+        self._configurar_orca(run_current=json.loads(FIXTURE_CON_RUN))
+        self.assertIn("handoff-clear", self._contexto(self._batch("echo ok", "ok", 1020)))
+        self.assertEqual(self._estado()["estado"], "pendiente")
+
+    def test_p5_otro_run_empieza_de_cero(self) -> None:
+        self._over(2)
+        self._fin(1000)
+        self._fin(1005)
+        self.assertEqual(self._estado()["motivo_falla"], "traspaso")
+        self._configurar_orca(run_current={"ok": True, "result": {"runId": "run_otro", "objective": "intent/otro/intent.md"}})
+        self.assertFalse(self._denegado(self._cmd(self.CMD_WORKER, 1010)))
+        self.assertIn("orq-otro", self._contexto(self._batch("echo ok", "ok", 1020)))
+        self.assertEqual((self._estado()["estado"], self._estado()["motivo_falla"]), ("pendiente", None))
+
+    # 6
+    def test_p6_nacio_sobre_una_sola_pestana_y_no_se_cierra_con_ella_viva(self) -> None:
+        _escribir_transcript(self.transcript, [350_000], nacio_sobre=True)
+        self.assertFalse(self._denegado(self._cmd(self.CMD_PROPIO, 1000)))
+        self.assertTrue(self._denegado(self._cmd(self.CMD_PROPIO, 1001, "toolu_2")))  # en curso
+        self.assertTrue(self._denegado(self._cmd(self.CMD_CIERRE, 1002, "toolu_3")))
+        self._vivos("term_nueva-A")
+        self._batch(self.CMD_PROPIO, "Created terminal term_nueva-A", 1003)
+        self.assertTrue(self._denegado(self._cmd(self.CMD_PROPIO, 1010, "toolu_2")))  # viva
+        self.assertTrue(self._denegado(self._cmd(self.CMD_CIERRE, 1011, "toolu_3")))
+        self.assertFalse(self._denegado(self._cmd(self.CMD_WORKER, 1012, "toolu_4")))
+        self.assertEqual(self._estado()["motivo_falla"], "nacio_sobre")
+        self._vivos()
+        self.assertFalse(self._denegado(self._cmd(self.CMD_PROPIO, 1020, "toolu_5")))
+
+    def test_p6_nacio_sobre_sin_apertura_puede_cerrar_y_anula_el_aviso(self) -> None:
+        _escribir_transcript(self.transcript, [350_000], nacio_sobre=True)
+        self._batch("echo ok", "ok")
+        self.assertFalse(self._denegado(self._cmd(self.CMD_CIERRE, 1010)))
+        self.assertEqual(self._extraer_flag_argv(self._llamadas_send()[-1], "--body"), "anulada: traspaso resuelto")
+
+    # 7
+    def test_p7_reintento_fallido_tras_falla_sigue_bloqueando(self) -> None:
+        self._over(2)
+        self._fin(1000)
+        self._fin(1005)
+        self._cmd(self.CMD_PROPIO, 1010)
+        self._batch(self.CMD_PROPIO, "Exit code 1\nboom", 1011)
+        self.assertEqual(self._estado()["estado"], "pendiente")
+        self.assertTrue(self._denegado(self._cmd(self.CMD_WORKER, 1012, "toolu_2")))
+
+    # 8 y apertura bajo el umbral
+    def test_p8_apertura_bajo_el_umbral_se_recuerda_sin_llamar_a_orca(self) -> None:
+        self._under(titulo="orq-demo")
+        self.assertEqual(self._cmd(self.CMD_PROPIO), {})
+        self.assertEqual(self._batch(self.CMD_PROPIO, "Created terminal term_nueva-A"), {})
+        self.assertEqual(self._llamadas_orca(), [])
+        self._vivos("term_nueva-A")
+        self._over(titulo="orq-demo")
+        self.assertIn("term_nueva-A", self._contexto(self._batch("echo ok", "ok", 1010, "toolu_9")))
+        self.assertEqual((self._estado()["estado"], self._estado()["apertura_ts"]), ("esperando", 1000))
+        self.assertTrue(self._denegado(self._cmd(self.CMD_PROPIO, 1020, "toolu_2")))
+
+    def test_p8_apertura_vieja_muerta_o_de_otro_nombre_no_frena(self) -> None:
+        for titulo, handle_guardado in (("orq-demo", "term_nueva-A"), ("otro-titulo", None)):
+            with self.subTest(titulo=titulo):
+                self.state_path.unlink(missing_ok=True)
+                self._under(titulo=titulo)
+                self._cmd(self.CMD_PROPIO)
+                self._batch(self.CMD_PROPIO, "Created terminal term_nueva-A")
+                self.assertEqual(self._estado().get("handle_nuevo") if self.state_path.exists() else None, handle_guardado)
+                self._vivos()
+                self._over(titulo="orq-demo")
+                self.assertIn("handoff-clear", self._contexto(self._batch("echo ok", "ok", 2000, "toolu_9")))
+                self.assertEqual(self._estado()["estado"], "pendiente")
+                self.assertFalse(self._denegado(self._cmd(self.CMD_PROPIO, 2010, "toolu_2")))
+
+    def test_p8_resumen_conserva_handle_hora_y_avisado(self) -> None:
+        for en_curso in (False, True):
+            with self.subTest(en_curso=en_curso):
+                self.state_path.unlink(missing_ok=True)
+                self._vivos("term_nueva-A")
+                self._over()
+                self._cmd(self.CMD_PROPIO)
+                if not en_curso:
+                    self._batch(self.CMD_PROPIO, "Created terminal term_nueva-A")
+                self._under()
+                self._batch(self.CMD_PROPIO if en_curso else "echo ok",
+                            "Created terminal term_nueva-A" if en_curso else "ok", 1010,
+                            "toolu_1" if en_curso else "toolu_8")
+                self._over()
+                self._batch("echo ok", "ok", 1020, "toolu_9")
+                self.assertEqual((self._estado()["handle_nuevo"], self._estado()["apertura_ts"]), ("term_nueva-A", 1000))
+                self.assertTrue(self._denegado(self._cmd(self.CMD_PROPIO, 1030, "toolu_2")))
+
+    def test_p8_un_solo_aviso_tras_resumen(self) -> None:
+        for base in (1000, 3000):
+            self._over()
+            self._fin(base, prompt_id=f"a{base}")
+            self._fin(base + 1, prompt_id=f"a{base}")
+            self._under()
+            self._batch("echo ok", "ok", base + 2)
+        self.assertEqual(len(self._preguntas()), 1)
+
+    # 9
+    def test_p9_stop_en_abriendo_vuelve_a_pendiente_y_el_aviso_dice_que_fallo_la_apertura(self) -> None:
+        self._over(2)
+        self._cmd(self.CMD_PROPIO)
+        salida = self._fin(1005)
+        self.assertIn("orca terminal list", salida["reason"])
+        self.assertEqual(self._estado()["estado"], "pendiente")
+        self._fin(1006)
+        self.assertIn("pestaña nueva", self._contexto_unico())
+
+        self.state_path.unlink()
+        self._cmd(self.CMD_PROPIO)
+        self._batch(self.CMD_PROPIO, "Exit code 1\nboom")
+        self._fin(1010)
+        self._fin(1011)
+        self.assertIn("el comando que abre la pestaña nueva dio error", self._contexto_unico())
+        self.assertNotIn("boom", self._contexto_unico())
+
+    # 10
+    def test_p10_informe_o_ficha_no_utf8_no_pierde_el_aviso(self) -> None:
+        tn = self.home / "Documentos" / "turno-noche"
+        tn.mkdir(parents=True)
+        hoy = date.fromtimestamp(1000).isoformat()
+        (tn / f"{hoy}-otro.ficha.md").write_bytes(b"\xff\xfe mal")
+        (tn / f"{hoy}-mi-repo.ficha.md").write_text("# Ficha\n", encoding="utf-8")
+        (tn / f"{hoy}-mi-repo.md").write_bytes(b"\xff\xfe mal")
+        self._over(2)
+        self._fin(1000)
+        self._fin(1005)
+        self.assertEqual(len(self._preguntas()), 1)
+
+    def test_p10_anulacion_que_no_sale_se_reintenta(self) -> None:
+        self._over(2)
+        self._fin(1000)
+        self._fin(1005)
+        self._configurar_orca(send_ok=False, send_rc=1)
+        self._under()
+        self._batch("echo ok", "ok", 1010)
+        self.assertEqual(self._estado()["aviso_msg_id"], "msg_aviso_1")
+        self._configurar_orca()
+        self._batch("echo ok", "ok", 1020)
+        self.assertIsNone(self._estado()["aviso_msg_id"])
+        self.assertEqual(self._extraer_flag_argv(self._llamadas_send()[-1], "--body"), "anulada: traspaso resuelto")
+
+    # 11
+    def test_p11_error_interno_dice_tipo_archivo_linea_sesion_y_evento_sin_mensaje(self) -> None:
+        self._over()
+        self._configurar_orca(run_current={"ok": True, "result": {"runId": "run_x", "objective": "intent/demo/intent.md"}})
+        self.transcript.write_text(json.dumps({"type": "assistant", "message": {
+            "id": "m", "model": "claude-opus-5", "usage": {"input_tokens": "secreto"}}}) + "\n", encoding="utf-8")
+        self._batch("echo ok", "ok")
+        error = [e for e in self._leer_log() if e["codigo"] == "error_interno"][-1]
+        self.assertRegex(error["detalle"], r"^TypeError@medida\.py:\d+$")
+        self.assertEqual((error["session_id"], error["hook"]), (self.session_id, "PostToolBatch"))
+
+    def test_p11_stop_sin_turnos_es_sin_medida(self) -> None:
+        self.transcript.write_text('{"type": "user", "entrypoint": "cli"}\n', encoding="utf-8")
+        self._fin(1000)
+        self.assertEqual(self._estado()["motivo_falla"], "sin_medida")
+        self.assertIn("sin_turnos", {e["codigo"] for e in self._leer_log()})
+        self.assertEqual(len(self._preguntas()), 1)
+
+    # 12
+    def test_p12_nombre_desde_el_objective(self) -> None:
+        mod = self._modulo()
+        for objective in ("Orquestar intent/x/intent.md.", "Orquestar intent/x.", "Implementar intent/x/plan.md",
+                          "Ver intent/x/spec.md, y seguir"):
+            with self.subTest(objective=objective):
+                self.assertEqual(mod._nombre_orquestador(objective, "repo", ""), "orq-x")
+        self.assertEqual(mod._nombre_orquestador("Implementar intent/plan.md", "repo", ""), "orq-repo")
+
+    # 13
+    def test_p13_cierre_sin_terminal_es_propio(self) -> None:
+        self._over()
+        self._abrir()
+        for comando in ("orca terminal close --tab", "orca terminal close", "orca terminal close --worktree active --all"):
+            with self.subTest(comando=comando):
+                self.assertTrue(self._denegado(self._cmd(comando, 1010, "toolu_2")))
+        self.assertFalse(self._denegado(self._cmd("orca terminal close --worktree branch:otra --all", 1011, "toolu_2")))
+
+    def test_p13_fstrings_sin_barras_para_python_310(self) -> None:
+        fuente = SCRIPT.read_text(encoding="utf-8")
+        arbol = ast.parse(fuente, feature_version=(3, 10))
+        for nodo in ast.walk(arbol):
+            if isinstance(nodo, ast.FormattedValue):
+                self.assertNotIn("\\", ast.get_source_segment(fuente, nodo.value), f"línea {nodo.lineno}")
+
+    def test_p13_fuera_de_orca_no_registra_error(self) -> None:
+        self._over(6)
+        self._configurar_orca(run_current=json.loads(FIXTURE_SIN_PANEL))
+        self._hook(self._pre_tool_use("Bash", {"command": self.CMD_WORKER}), ORCA_TERMINAL_HANDLE="")
+        self.assertNotIn("stable_pane_required", {e["codigo"] for e in self._leer_log()})
+        self._configurar_orca(run_current=json.loads(FIXTURE_SIN_RUN))
+        self._over(6, titulo="orq-suelto")
+        salida = self._hook(self._pre_tool_use("Bash", {"command": self.CMD_WORKER}), ORCA_TERMINAL_HANDLE="")
+        self.assertTrue(self._denegado(salida))  # el rol por título no cambia
+
+    # Tests que faltaban y mutantes
+    def test_m1_turno_5_deja_abrir_pestana_ajena_y_6_no(self) -> None:
+        ajena = "orca terminal create --command 'codex' --json"
+        for turnos, niega in ((5, False), (6, True)):
+            _escribir_transcript(self.transcript, [300_000] * turnos, tool_use_ids_ultimo=["toolu_1"])
+            self.assertEqual(self._denegado(self._cmd(ajena)), niega, turnos)
+
+    def test_abriendo_y_esperando_bloquean_en_turnos_1_a_5(self) -> None:
+        for turnos in range(1, 6):
+            with self.subTest(turnos=turnos):
+                self.state_path.unlink(missing_ok=True)
+                _escribir_transcript(self.transcript, [300_000] * turnos, tool_use_ids_ultimo=["toolu_1", "toolu_2"])
+                self._cmd(self.CMD_PROPIO)
+                self.assertTrue(self._denegado(self._cmd(self.CMD_WORKER, 1001, "toolu_2")))  # abriendo
+                self._batch(self.CMD_PROPIO, "Created terminal term_nueva-A", 1002)
+                self.assertEqual(self._estado()["estado"], "esperando")
+                self.assertTrue(self._denegado(self._cmd(self.CMD_WORKER, 1003, "toolu_2")))
+
+    def test_m17_sin_medida_deja_lanzar_aunque_no_pueda_reiniciar(self) -> None:
+        import fcntl
+        self._over(6)
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(json.dumps({"estado": "falla", "motivo_falla": "sin_medida",
+                                               "tuvo_run": True, "run_id": json.loads(FIXTURE_CON_RUN)["result"]["runId"]}))
+        with open(self.state_path.with_suffix(".lock"), "w") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            self.assertFalse(self._denegado(self._cmd(self.CMD_WORKER)))
+
+    def test_m19_bajar_del_30_reinicia_la_falla(self) -> None:
+        (self.sup_dir / "run").unlink()  # sin panel no queda aviso que anular
+        self._over(2)
+        self._fin(1000)
+        self._fin(1005)
+        self._under()
+        self._batch("echo ok", "ok", 1010)
+        self.assertEqual((self._estado()["estado"], self._estado()["motivo_falla"]), (None, None))
+
+    def test_m20_stop_sin_prompt_id_falla_con_stop_hook_active(self) -> None:
+        self._over(2)
+        self._fin(1000, prompt_id="")
+        self._fin(1005, prompt_id="", stop_hook_active=True)
+        self.assertEqual(self._estado()["estado"], "falla")
+
+    def test_corre_igual_desde_un_worktree(self) -> None:
+        arbol = self.root / "wt"
+        git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        subprocess.run([*git, "worktree", "add", "-q", str(arbol)], check=True)
+        self._configurar_orca(run_current={"ok": True, "result": {"runId": self.sup_run_id, "objective": "s"}})
+        self._over(6)
+        salida = self._hook({**self._pre_tool_use("Bash", {"command": self.CMD_WORKER}), "cwd": str(arbol)})
+        self.assertTrue(self._denegado(salida))
+        self.assertIn("sup-mi-repo", salida["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_ficha_de_ayer_y_por_ruta(self) -> None:
+        tn = self.home / "Documentos" / "turno-noche"
+        tn.mkdir(parents=True)
+        ayer = (date.fromtimestamp(100_000) - timedelta(days=1)).isoformat()
+        (tn / f"{ayer}-otro-nombre.ficha.md").write_text(f"- **Ruta:** `{self.repo}`\n", encoding="utf-8")
+        informe = tn / f"{ayer}-otro-nombre.md"
+        informe.write_text("# Informe\n", encoding="utf-8")
+        self._over(2)
+        self._fin(100_000)
+        self._fin(100_005)
+        self.assertIn("## Para el usuario\n- La sesión orq-demo", informe.read_text(encoding="utf-8"))
+        self.assertEqual(self._llamadas_send(), [])
+
+    def test_terminal_list_argv_y_su_falla_deja_pasar(self) -> None:
+        self._over(2)
+        self._abrir()
+        self._cmd(self.CMD_PROPIO, 1010, "toolu_2")
+        self.assertIn(["terminal", "list", "--limit", "10000", "--json"], self._llamadas_orca())
+        self._configurar_orca(terminal_list_ok=False)
+        self.assertEqual(self._cmd(self.CMD_PROPIO, 1020, "toolu_3"), {})
+        self.assertIn("terminal_list_failed", {e["codigo"] for e in self._leer_log()})
 
 if __name__ == "__main__":
     unittest.main()
