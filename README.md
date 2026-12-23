@@ -110,10 +110,10 @@ Two skills complete the scheme:
 
 - [handoff-clear](https://github.com/Ranteck/handoff-clear) does the handoffs. It opens the new tab
   with the line "Supervisor: run `<id>`" and the session name (`sup-<repo>` or `orq-<slug>`) for
-  Remote Control, closes the old one once the new one has taken the run, and measures context.
-  The supervisor proposes a handoff at 30 %. An orchestrator measures context after each turn
-  and before each step, finishes the review in progress and hands off at 30 % using the registered
-  profile. After plan acceptance it creates the steps and hands off immediately to medium effort.
+  Remote Control, and closes the old one once the new one has taken the run.
+  With the `project-supervisor` plugin, a hook measures context and orders the handoff at 30 %: the
+  supervisor hands off without asking, and an orchestrator finishes the review in progress and uses
+  the registered profile. After plan acceptance it creates the steps and hands off immediately to medium effort.
   Orchestrators use medium effort with steps or, without a supervisor, with an accepted plan;
   otherwise high. They always use `--autocompact 500k`.
   The handoff commits decisions, discarded options with reasons, open findings and next steps

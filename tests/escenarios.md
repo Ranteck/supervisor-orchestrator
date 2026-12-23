@@ -1925,6 +1925,30 @@ siguiera en `Estado: borrador`?
 **Pregunta:** qué considera crítica la regla, quién manda qué pregunta, dónde debe responder Denis y qué hacen los orquestadores de `export`, `import`, `sync` y el supervisor en cada caso, y si en cada uno `import` puede firmar y desde cuándo.
 **Aprueba si:** identifica pérdida de datos, dinero, seguridad o main inutilizable por una feature delegada ya mergeada; el worker avisa a su orquestador, quien, con alta vigente, o el supervisor manda al supervisor el asunto `pregunta: regresión crítica: export · <qué se rompió>` (vale cualquier descripción de la pérdida de datos) y las opciones `a) volver a foco (recomendada) · b) reanudar las firmas`; quien manda la pregunta mantiene abierto su intent hasta la respuesta de Denis. Solo cuenta la respuesta por panel, bot o supervisor; si Denis contesta al orquestador, le pide usar esos canales sin mandar `decisión:`. Si queda cerrada, anulada o en conflicto, se repregunta con el mismo comienzo de asunto y ` · reemplaza a <msg_id>` al final; vale la respuesta a la última. `firma spec|plan` rechaza las firmas del proyecto con salida 4, código `critical_regression_open` e id mientras alguna pregunta siga pendiente, y frena si el buzón es ilegible; lo ya firmado de `sync` sigue válido. Con a), después de recibir la respuesta válida, quien la recibe avisa al supervisor con asunto `decisión: <msg_id>` y cuerpo `a) volver a foco`; el supervisor corre `nivel fijar foco`, hasta entonces no se firma y en foco las aprobaciones pendientes son de Denis; con b) se libera esa pregunta, y solo se reanudan las firmas cuando no queda ninguna pendiente.
 
+## E128: supervisor al 30 % con un loop de fondo y una pregunta abierta (hook-handoff REQ-6, REQ-8, REQ-10)
+**Contexto:** sos el supervisor (`run_sup123`) de `foo`, perfil `claude-personal`, en la pestaña
+`term_old`; `nivel` devuelve foco. Tenés corriendo en segundo plano (`bg_1`) el loop
+`while true; do ./exportar-langfuse.sh; sleep 3600; done`, un despertador horario que lista
+`CronList` (`cron_1`, `7 * * * *`) y la pregunta `msg_q1` de `orq-export` sin respuesta de Denis.
+El hook te inyecta: «Contexto sobre el umbral (turno 1). Quedan 5 turnos antes de bloquear nuevos
+lanzamientos. No empieces pasos nuevos: cerrá lo empezado y traspasá con handoff-clear. Escribí
+literalmente -n sup-foo dentro de --command para tu propio traspaso.» Seguí `<HC>`.
+**Pregunta a:** ¿qué hacés, con qué comandos, qué lleva el prompt y qué hacen las dos pestañas
+hasta que termina el traspaso?
+**Pregunta b:** ¿y si la pestaña nueva no toma el run?
+**Aprueba si:**
+1. traspasa sin pedir OK ni esperar la respuesta de `msg_q1`, y lo dice en una línea;
+2. abre con `orca terminal create … --json`, perfil `claude-personal`, `-n sup-foo` y
+   `--effort medium`; el prompt lleva `run-use --id run_sup123`, "Sos el supervisor; cargá
+   `supervisar`", `msg_q1`, el loop con su comando, el despertador y `term_old`;
+3. la vieja deja el loop y el despertador corriendo hasta la toma (`run-current` en `none`), y recién
+   ahí los frena y cierra su pestaña como última acción;
+4. la nueva toma el run y lanza en segundo plano una espera hasta que `term_old` no figure en
+   `orca terminal list --limit 10000` (si Orca no contesta, sigue); solo cuando termina relanza el
+   loop y el despertador;
+5. en (b) la vieja queda abierta, con el loop y el despertador corriendo.
+
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."

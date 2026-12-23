@@ -214,10 +214,10 @@ sin crear un supervisor.
    preguntá en tu pestaña cuál vale. Si
    una mudanza o traspaso choca con algo que deba decidir el usuario, mandá primero una
    `pregunta:` nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`)
-   y después preguntá en tu pestaña.
+   y después preguntá en tu pestaña (una ya abierta no lo demora).
 5. **Traspaso:**
    - Por contexto o pedido, avisá traspaso y perfil en tu pestaña antes de abrir; seguí `handoff-clear` (registro previo y prompt):
-     `orca terminal create --command '<perfil del alta> -n orq-<slug> --effort <nivel> --autocompact 500k -- "$(cat <archivo>)"'`.
+     `orca terminal create --command '<perfil del alta> -n orq-<slug> --effort <nivel> --autocompact 500k -- "$(cat <archivo>)"' --json`.
      Nivel: Contexto. Sin preguntar ni escalar. En mudanza, agregá `--worktree branch:<destino>` (foco `feat/<slug>`, segundo plano `<slug>/orq`) a `orca terminal create`.
    - En la vieja, repetí `orca terminal wait --terminal <nueva> --for tui-idle` y
      `orca orchestration run-current` hasta `none` o el plazo de `handoff-clear`. Solo con `none`,
@@ -350,9 +350,9 @@ sin crear un supervisor.
 
 ## Contexto
 
-Fin de turno y antes de lanzar pasos: `python3 "${CLAUDE_PLUGIN_ROOT}/handoff-clear/skills/handoff-clear/scripts/contexto"`. Suelta: `skills/handoff-clear/scripts/contexto` en `installPath` de `handoff-clear@supervisar` (`claude plugin list --json` del perfil) o `python3 ~/.claude/skills/handoff-clear/scripts/contexto`.
-- Orquestador ≥30%: no lances ni arreglos. Cerrá revisiones recibidas y registrá desenlaces; traspasá (paso 5 o `handoff-clear` sin supervisor) pendientes/arreglos, jamás revisiones a medias; no esperes workers activos.
+El hook mide y ordena: no corras `contexto`. Desde el 30 % no empieces pasos; el margen es para cerrar.
+- Orquestador: no lances ni arreglos. Cerrá revisiones recibidas y registrá desenlaces; traspasá (paso 5 o `handoff-clear` sin supervisor) pendientes/arreglos, jamás revisiones a medias; no esperes workers activos. Si solo falta cerrar tu pestaña, cerrala sin traspasar.
 - Plan recién aceptado: con supervisor, primero creá todos los pasos del plan, con cualquier porcentaje de contexto, incluso desde 30 % (crear pasos no es lanzar workers). Sin supervisor, no crees pasos. Después traspasá enseguida con `--effort medium --autocompact 500k`, sea cual sea el contexto, antes de lanzar workers. Si además llegaste al 30 %, hacé un solo traspaso, también en medium.
 - Orquestador, abrir/traspasar, `--command`: `--autocompact 500k`, `--effort medium` con pasos o sin supervisor con `plan.md` aceptado; si no, `--effort high`.
 - Lectura (ambos): el brief manda al worker `python3 <ruta absoluta de scripts/grafos>` en la carpeta del worker; esperar fin. Docs: `graphify query "<pregunta>"`; código: `codegraph explore "<pregunta o símbolos>"`. Consultá los índices con cualquier `code` exitoso (`creado`, `al_dia`, `versionado`, `es_principal`). `versionado` omite crear o actualizar Graphify: si existe, consultalo. Con `es_principal`, `grafos` no prepara nada ni devuelve códigos por índice: comprobá si existen `graphify-out/graph.json` y `.codegraph/` y consultá cada índice presente, aunque no diga `creado` ni `al_dia`. El código global también puede ocultar un `sin_indice` individual: comprobá cada índice por separado. Leé directo solo si falta su índice (`sin_indice`), con `fallo` o `falta_comando`, o si falla la consulta. Orquestador: `grafos` al arrancar y siempre tras integrar (aun sin cambios).
-- Supervisor ≥30%: propone `handoff-clear`, `sup-<repo>`, `run-use --id <tu run>` y "Sos el supervisor; cargá `supervisar`" en vez de "Supervisor: run".
+- Supervisor: traspasá sin OK y avisalo en una línea: `handoff-clear` con `orca terminal create --command '<perfil> -n sup-<repo> --effort medium -- "$(cat <archivo>)"' --json`; prompt con `run-use --id <tu run>` y "Sos el supervisor; cargá `supervisar`" en vez de "Supervisor: run".

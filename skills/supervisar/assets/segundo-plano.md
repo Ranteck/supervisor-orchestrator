@@ -200,8 +200,8 @@ cerrar (`CronDelete`). Funciona mientras la sesión siga abierta (si se cierra, 
 
 Para traspasar/abrir el orquestador usá la misma envoltura `sh -c` con
 `<scripts>/aislado -- <perfil> -n orq-<slug> --effort <nivel> --autocompact 500k -- "$(cat <archivo>)"`
-en lugar del comando directo, con comillas que preserven el prompt y el perfil del alta; incluí en el prompt
-el puntero a este archivo, el run, el registro de traspaso y las preguntas abiertas.
+en lugar del comando directo, con `--json` y comillas que preserven el prompt y el perfil del alta; incluí en el prompt
+el puntero a este archivo, el run, el registro de traspaso y los pendientes de `handoff-clear`.
 Mantené las verificaciones de toma y cierre de handoff-clear. No lances si aislado frena.
 
 ## Cierre en segundo plano
