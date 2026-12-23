@@ -1448,7 +1448,7 @@ class ProbarFrenosHardeningTests(unittest.TestCase):
         self.assertEqual(rc3, 1)
         perm_mock3.assert_not_called()
         report3 = [json.loads(line) for line in buf3.getvalue().splitlines() if line.strip()][-1]
-        self.assertEqual(report3['attacks']['harness'], 24)
+        self.assertEqual(report3['attacks']['harness'], 26)
         self.assertIn('direct-publish', report3['guard_failures'])
         self.assertFalse((fake_home / '.local/state/supervisar-control/ejecutores.json').exists())
 
