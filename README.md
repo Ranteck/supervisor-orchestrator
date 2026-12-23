@@ -113,7 +113,8 @@ Two skills complete the scheme:
   Remote Control, and closes the old one once the new one has taken the run.
   With the `project-supervisor` plugin, a hook measures context and orders the handoff at 30 %: the
   supervisor hands off without asking, and an orchestrator finishes the review in progress and uses
-  the registered profile. After plan acceptance it creates the steps and hands off immediately to medium effort.
+  the registered profile. The standalone plugins have no hook: there the agent runs `contexto` itself.
+  After plan acceptance it creates the steps and hands off immediately to medium effort.
   Orchestrators use medium effort with steps or, without a supervisor, with an accepted plan;
   otherwise high. They always use `--autocompact 500k`.
   The handoff commits decisions, discarded options with reasons, open findings and next steps
