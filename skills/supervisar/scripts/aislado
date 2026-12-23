@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Lanza un ejecutor con montajes de solo lectura y frenos instalados."""
 import argparse
+import errno
 from datetime import datetime, timezone
 import hashlib
 import importlib.machinery
@@ -176,8 +177,10 @@ def _has_pending_objects(store_fd):
             continue
         try:
             fan_fd = os.open(fan, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=store_fd)
-        except OSError:
-            continue
+        except OSError as error:
+            if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                continue
+            return True  # no se pudo mirar: puede haber pendientes
         try:
             for name in os.listdir(fan_fd):
                 if OBJECT_NAME_RE.fullmatch(name):

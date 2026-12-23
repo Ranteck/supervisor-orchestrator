@@ -1,3 +1,4 @@
+import errno
 import fcntl
 import hashlib
 import importlib.machinery
@@ -1934,6 +1935,24 @@ sys.exit(module.main())
         (pending / ('1' * 38)).write_text('x')
         mod._cleanup_orphan_stores(common, 'worktree')
         self.assertTrue((pending / ('1' * 38)).exists())
+
+    def test_cleanup_keeps_a_store_it_cannot_look_into(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        fan = common / 'supervisar/objetos/gone/ab'
+        fan.mkdir(parents=True)
+        real_open = os.open
+
+        failures = [OSError(errno.EIO, 'EIO')]
+
+        def broken(path, *args, **kwargs):
+            if path == 'ab' and failures:  # una sola vez: el borrado posterior sí podría abrirla
+                raise failures.pop()
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(mod.os, 'open', broken):
+            mod._cleanup_orphan_stores(common, 'worktree')
+        self.assertTrue(fan.is_dir())
 
     def test_cleanup_lists_the_stores_before_the_worktrees(self):
         mod = self._aislado_module()
