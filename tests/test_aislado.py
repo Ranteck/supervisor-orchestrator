@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -1816,6 +1817,55 @@ sys.exit(module.main())
         self.assertLess(time.monotonic() - start, 30)
         self.assertIn('"ocupados":1', result.stderr)
         self.assertTrue((store / 'ab' / ('1' * 38)).exists())
+
+    def test_commits_with_symlinked_dot_files_reach_the_host_complete(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        result = launch(case, 'mkdir shared && echo x > shared/rules && ln -s shared/rules .gitignore && '
+                              'ln -s shared/rules .gitattributes && ln -s shared/rules .mailmap && '
+                              'git add -f .gitignore .gitattributes .mailmap shared && git commit -qm links && '
+                              'echo y > y && git add -f y && git commit -qm later')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        case.git(case.repo, 'ls-tree', '-r', 'feat/fixture')
+        case.git(case.repo, 'fsck', '--full')
+        case.git(case.repo, 'gc', '-q')
+
+    def test_a_retained_object_blocks_only_its_worktree_until_the_documented_removal(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        other = case.root / 'other-worktree'
+        case.git(case.repo, 'worktree', 'add', '-q', '-b', 'otro/b', str(other))
+        before = case.git(case.wt, 'rev-parse', 'HEAD').stdout.strip()
+        commit = 'date +%N > f$$ && git add f$$ && git commit -qm x'
+        result = launch(case,
+                        'b=$(echo x | git hash-object -w --stdin) && '
+                        'printf "100664 a\\0$(echo $b | sed "s/../\\\\\\\\x&/g")" > /tmp/t && '
+                        'tree=$(git hash-object -t tree -w --literally /tmp/t) && echo $tree > oid && '
+                        'bad=$(git commit-tree $tree -p HEAD -m bad) && git update-ref HEAD $bad')
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn('"code":"objeto_rechazado"', result.stderr)
+        oid = (case.wt / 'oid').read_text().strip()
+        self.assertIn(f'tree {oid} (badFilemode)', result.stderr)
+        loose = case.repo / '.git/supervisar/objetos/worktree' / oid[:2] / oid[2:]
+        self.assertTrue(loose.exists())
+        self.assertEqual(case.git(case.wt, 'rev-parse', 'HEAD').stdout.strip(), before)
+        case.git(case.repo, 'fsck', '--full')
+        case.git(case.repo, 'gc', '-q')
+        neighbour = case.run_command(other, str(AISLADO), '--', 'codex', commit)
+        self.assertEqual(neighbour.returncode, 0, neighbour.stderr)
+        again = launch(case, commit)
+        self.assertNotEqual(again.returncode, 0, again.stderr)
+
+        doc = (SCRIPTS.parent / 'assets/segundo-plano.md').read_text()
+        inspect, remove = re.findall(r'^```sh\n# objeto-retenido.*?\n(.*?)^```$', doc, re.M | re.S)
+        seen = launch(case, f'oid={oid}\n{inspect}')
+        self.assertIn('100664 a', seen.stdout, seen.stderr)
+        self.assertIn('Fixture bad', seen.stdout, seen.stderr)
+        removed = launch(case, f'oid={oid}\n{remove}{commit}')
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertFalse(loose.exists())
 
     def test_alternates_is_written_only_when_it_differs(self):
         mod = self._aislado_module()

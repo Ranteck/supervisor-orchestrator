@@ -166,12 +166,41 @@ incorporan. Lo que queda solo en el índice sin commitear no llega al host
 hasta la próxima incorporación (mientras tanto `git diff --cached` afuera falla en ese worktree); sin
 socket (solo en foco), los commits se ven afuera recién al salir. Una sesión puede alterar su propia
 vista dentro del mismo worktree (quien no confíe lee con `GIT_OBJECT_DIRECTORY=/run/supervisar/objetos`
-o corre en otra worktree). Un objeto suplantado o inválido (formato que
-`git hash-object` rechaza, salvo árboles con modos como `040000`) se descarta y queda como `WARNING`
-sin frenar el pedido; una referencia a él rompe solo esa rama. Uno que declara más de 600 MiB se
-conserva y hace fallar el pedido `incorporar` de su worktree (`objeto_excede_tope`): sus commits no
-avanzan hasta sacarlo del almacén. El certificado de cada ejecutor también guarda la versión de `git`, así
+o corre en otra worktree).
+
+El pedido `incorporar` (y `freno incorporar` a mano) sale bien solo si todo lo del almacén entró; si
+no, la referencia no cambia. Lo que no es el objeto que su nombre dice se borra y ese pedido falla una
+vez (`objetos_descartados`). Todo lo demás se conserva y frena las referencias de esa worktree hasta
+que entre o se saque: un objeto que git rechaza (`objeto_rechazado`; solo se toleran árboles con
+`zeroPaddedFilemode`, `gitignoreSymlink`, `gitattributesSymlink` y `mailmapSymlink`), uno de más de
+600 MiB (`objeto_excede_tope`) o uno que no se pudo leer o escribir. Sumar un defecto a la lista pide
+el OK de Denis. El certificado de cada ejecutor también guarda la versión de `git`, así
 que una actualización de `git` lo vence y pide repetir `probar-frenos`. Si hay error al abrir o esperar, frená; no despaches a otra pestaña.
+
+Con `objeto_rechazado`, el agente de esa worktree averigua la causa antes de sacar nada. Adentro, con
+el oid del mensaje (mirar y buscar qué commit lo usa recorre todos los del repo):
+
+```sh
+# objeto-retenido: mirar
+git cat-file "$(git cat-file -t "$oid")" "$oid" | cat -v    # crudo: con -p git corrige los modos al mostrar
+git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectname)' | sed -n 's/^commit //p' |
+  while read -r c; do
+    if { git cat-file commit "$c"; git ls-tree -r -t "$c"; } 2>/dev/null | grep -q "$oid"; then
+      git log -1 --format='usado por %h %an %s' "$c"
+    fi
+  done
+```
+
+Borralo solo si no hace falta: ningún commit tuyo lo usa (p. ej. historia ajena traída con `fetch`,
+o el commit que se frenó se puede rehacer sin él).
+
+```sh
+# objeto-retenido: sacar
+rm "$(git rev-parse --git-common-dir)/objects/$(printf %.2s "$oid")/${oid#??}" &&
+```
+
+Si el commit lo necesita, frená y mandá `pregunta:` con la causa: qué lo creó, con el comando y la
+salida que lo muestran, separando lo medido de lo deducido.
 
 Si se agota la cuota de un ejecutor, seguí con otro modelo certificado del mismo nivel o más bajo
 (según la tabla del `CLAUDE.md` global, sin modelos tope ni salir de `aislado`). Si no queda cuota

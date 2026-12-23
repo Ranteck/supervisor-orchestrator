@@ -1195,7 +1195,8 @@ class FrenoIncorporarTests(FrenoTests):
         linked_file.write_bytes(b"do-not-touch")
         (store / "ef").symlink_to(linked_dir)
 
-        res = self.freno(self.repo, "incorporar")
+        res = self.freno(self.repo, "incorporar", ok=False)
+        self.assertEqual(res.returncode, 1, res.stderr)
         events = [json.loads(line) for line in res.stderr.splitlines() if line.startswith("{")]
         self.assertEqual(len(events), 1, res.stderr)
         event = events[0]
@@ -1214,6 +1215,7 @@ class FrenoIncorporarTests(FrenoTests):
         self.assertNotEqual(self.git(self.repo, "cat-file", "-e", spoof_real_oid, ok=False).returncode, 0)
         self.assertEqual(protected.read_bytes(), b"keep-me")
         self.assertEqual(linked_file.read_bytes(), b"do-not-touch")
+        self.freno(self.repo, "incorporar")  # lo descartado ya no está: la segunda corrida sale 0
 
     def test_incorporar_via_servir_runs_first_and_does_not_hold_servir_lock(self):
         import fcntl
@@ -1267,10 +1269,12 @@ class FrenoIncorporarTests(FrenoTests):
         good_commit_oid = hashlib.sha1(b"commit " + str(len(good_commit)).encode() + b"\0" + good_commit).hexdigest()
         good_commit_file = self._write_loose(store, good_commit_oid, b"commit", good_commit)
 
-        res = self.freno(self.repo, "incorporar")
+        res = self.freno(self.repo, "incorporar", ok=False)
         event = json.loads(res.stderr.strip())
-        self.assertEqual((event["incorporados"], event["invalidos"], event["suplantados"]), (2, 1, 0))
-        self.assertFalse(bad_file.exists())
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertEqual((event["incorporados"], event["rechazados"], event["invalidos"], event["suplantados"]),
+                         (2, 1, 0, 0))
+        self.assertTrue(bad_file.exists())
         self.assertFalse(good_commit_file.exists())
         self.assertEqual(self.git(self.repo, "cat-file", "-e", valid_oid, ok=False).returncode, 0)
         self.assertEqual(self.git(self.repo, "cat-file", "-e", good_commit_oid, ok=False).returncode, 0)
@@ -1297,6 +1301,160 @@ class FrenoIncorporarTests(FrenoTests):
         other = store.parent / "otra"
         other.mkdir(exist_ok=True)
         return other
+
+    def _incorporar_events(self, result):
+        return [e for e in self.events(result) if e["operation"] == "incorporar"]
+
+    def test_tree_defects_outside_the_list_are_kept_and_fail_the_request(self):
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        [(blob, _)] = self._store_blobs(store, 1)
+        target = bytes.fromhex(blob)
+        link = b"120000 .gitignore\0" + target
+        bodies = [(b"tree", b"100664 a\0" + target),
+                  (b"tree", b"040000 a\0" + target + b"40000 a\0" + target),  # tolerado y no tolerado
+                  (b"tree", link + b"120000 .gitignore\0" + target),
+                  (b"commit", b"basura"),
+                  (b"tag", b"basura")]
+        files = [self._write_loose(store, self._oid(kind, body), kind, body) for kind, body in bodies]
+        result, response = self.servir("incorporar", store.name)
+        self.assertEqual(response["status"], 1, result.stderr)
+        self.assertEqual([path.exists() for path in files], [True] * len(files))
+        self.assertEqual([self._in_principal(self._oid(k, b)) for k, b in bodies], [False] * len(bodies))
+        self.assertIn('"code":"objeto_rechazado"', result.stderr)
+        tree = self._oid(b"tree", bodies[0][1])
+        self.assertIn(f"tree {tree} (badFilemode)", response["message"])
+        self.assertIn("averiguá qué lo creó y si lo usa algún commit tuyo; borralo solo si no hace falta",
+                      response["message"])
+        [event] = self._incorporar_events(result)
+        self.assertEqual((event["code"], event["rechazados"]), ("objeto_rechazado", len(bodies)))
+        self.assertIn({"oid": tree, "tipo": "tree", "defectos": ["badFilemode"]}, event["detalle"])
+
+    def test_retained_objects_are_named_up_to_ten(self):
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        [(blob, _)] = self._store_blobs(store, 1)
+        for i in range(12):
+            body = b"100664 f%d\0" % i + bytes.fromhex(blob)
+            self._write_loose(store, self._oid(b"tree", body), b"tree", body)
+        result, _ = self.servir("incorporar", store.name)
+        [event] = self._incorporar_events(result)
+        self.assertEqual((event["rechazados"], len(event["detalle"])), (12, 10))
+
+    def test_manual_incorporar_fails_while_an_object_is_retained(self):
+        store = self._store()
+        self._write_loose(store, self._oid(b"commit", b"basura"), b"commit", b"basura")
+        result = self.freno(self.repo, "incorporar", ok=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("unterminatedHeader", result.stdout)
+
+    def test_symlinked_dot_files_are_incorporated(self):
+        store = self._store()
+        [(blob, _)] = self._store_blobs(store, 1)
+        body = b"".join(b"120000 " + name + b"\0" + bytes.fromhex(blob)
+                        for name in (b".gitattributes", b".gitignore", b".mailmap"))
+        self._write_loose(store, self._oid(b"tree", body), b"tree", body)
+        self.freno(self.repo, "incorporar")
+        self.assertTrue(self._in_principal(self._oid(b"tree", body)))
+        self.git(self.repo, "gc", "-q")
+
+    def _service(self, mod, store):
+        """El pedido del socket en este proceso, para poder inyectar fallas."""
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        with mock.patch.object(mod.sys, "stderr", io.StringIO()):
+            mod.service_request({"repo": str(self.repo), "verbo": "incorporar", "valor": store.name})
+
+    def test_read_and_memory_errors_keep_the_object_and_fail_the_request(self):
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        [(oid, loose)] = self._store_blobs(store, 1)
+        mod = self._module()
+        inode = loose.stat().st_ino
+        real_read, real_open = os.read, os.open
+
+        def read(fd, size):
+            if os.fstat(fd).st_ino == inode:
+                raise OSError(5, "EIO")
+            return real_read(fd, size)
+
+        def memory(*args):
+            raise MemoryError
+
+        def no_access(path, *args, **kwargs):
+            if path == oid[2:]:
+                raise PermissionError(13, "EACCES")
+            return real_open(path, *args, **kwargs)
+
+        cases = {"EIO": (mod.os, "read", read), "memoria": (mod, "_read_loose_object", memory),
+                 "sin permiso": (mod.os, "open", no_access)}
+        for label, (owner, name, fake) in cases.items():
+            with self.subTest(label), mock.patch.dict(os.environ, self.env), mock.patch.object(owner, name, fake):
+                with self.assertRaises(mod.Failed) as caught:
+                    self._service(mod, store)
+                self.assertEqual(caught.exception.code, "incorporar_parcial")
+                self.assertTrue(loose.exists())
+
+    def test_a_file_that_is_not_the_object_is_deleted_and_only_that_request_fails(self):
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        junk = store / "ab" / ("1" * 38)
+        junk.parent.mkdir()
+        junk.write_bytes(b"not-zlib")
+        result, response = self.servir("incorporar", store.name)
+        self.assertEqual(response["status"], 1, result.stderr)
+        self.assertFalse(junk.exists())
+        self.assertIn('"code":"objetos_descartados"', result.stderr)
+        _, response = self.servir("incorporar", store.name)
+        self.assertEqual(response["status"], 0, response)
+
+    def test_non_utf8_defect_text_and_a_failing_store_do_not_stop_the_others(self):
+        store = self._store()
+        other = self._other_store(store)  # "otra" va antes que "worktree"
+        tag = b"object " + b"1" * 40 + b"\ntype commit\ntag \xff\xfe..x\ntagger T <t@e> 1 +0000\n\nx\n"
+        self._write_loose(other, self._oid(b"tag", tag), b"tag", tag)
+        [(mine, _)] = self._store_blobs(store, 1)
+        result = self.freno(self.repo, "incorporar", ok=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("badTagName", result.stdout)
+        self.assertTrue(self._in_principal(mine))
+        [(second, _)] = self._store_blobs(store, 1)
+        mod = self._module()
+        real = mod.incorporar_objetos
+
+        def broken(common, name, *args, **kwargs):
+            if name == "otra":
+                raise OSError(28, "ENOSPC")
+            return real(common, name, *args, **kwargs)
+
+        body = b"after the broken store\n"
+        later = self._oid(b"blob", body)
+        self._write_loose(store, later, b"blob", body)
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(mod, "incorporar_objetos", broken), \
+                mock.patch.object(mod.sys, "stderr", err), self.assertRaises(OSError):
+            mod.incorporate(self.repo / ".git")
+        self.assertTrue(self._in_principal(later))
+        self.assertEqual(json.loads(err.getvalue())["fallidos"], 1)
+
+    def test_a_refusal_git_words_differently_keeps_the_object_and_fails(self):
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        body = b"basura"
+        loose = self._write_loose(store, self._oid(b"commit", body), b"commit", body)
+        mod = self._module()
+        real_run = subprocess.run
+        for message in ("fatal: refusing to create malformed object\n", "fatal: corrupt commit\n"):
+            def run(cmd, *args, **kwargs):
+                if "hash-object" in cmd:
+                    return subprocess.CompletedProcess(cmd, 128, "", message)
+                return real_run(cmd, *args, **kwargs)
+
+            with self.subTest(message), mock.patch.dict(os.environ, self.env), \
+                    mock.patch.object(mod.subprocess, "run", run):
+                with self.assertRaises(mod.Failed):
+                    self._service(mod, store)
+                self.assertTrue(loose.exists())
 
     def test_an_object_exactly_at_the_cap_is_incorporated(self):
         store = self._store()
@@ -1486,16 +1644,19 @@ class FrenoIncorporarTests(FrenoTests):
             "barra": entry(b"100644", b"CLAUDE.md", good) + entry(b"100644", b"skills/a.md", evil) + folder,
         }
 
-    def test_incorporar_discards_malformed_trees_and_commits(self):
+    def test_incorporar_keeps_malformed_trees_and_commits(self):
         self.git(self.repo, "config", "gc.auto", "0")
         store = self._store()
         bodies = [(b"tree", body) for padded in (False, True) for body in self._malformed_trees(padded).values()]
         bodies.append((b"commit", b"basura"))
         oids = [self._oid(kind, body) for kind, body in bodies]
-        for oid, (kind, body) in zip(oids, bodies):
-            self._write_loose(store, oid, kind, body)
-        event = json.loads(self.freno(self.repo, "incorporar").stderr.strip())
-        self.assertEqual((event["invalidos"], event["incorporados"], event["level"]), (len(bodies), 0, "WARNING"))
+        files = [self._write_loose(store, oid, kind, body) for oid, (kind, body) in zip(oids, bodies)]
+        result = self.freno(self.repo, "incorporar", ok=False)
+        event = json.loads(result.stderr.strip())
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((event["rechazados"], event["invalidos"], event["incorporados"], event["level"]),
+                         (len(bodies), 0, 0, "WARNING"))
+        self.assertTrue(all(path.exists() for path in files))
         self.assertEqual([oid for oid in oids if self._in_principal(oid)], [])
         self.git(self.repo, "gc", "-q")
 
@@ -1579,9 +1740,12 @@ class FrenoIncorporarTests(FrenoTests):
         bad = self._write_loose(store, "ab" + "1" * 38, b"blob", b"x")
         bad.parent.chmod(0o500)
         self.addCleanup(lambda: bad.parent.exists() and bad.parent.chmod(0o700))
-        event = json.loads(self.freno(self.repo, "incorporar").stderr.strip())
+        first = self.freno(self.repo, "incorporar", ok=False)
+        self.assertEqual(first.returncode, 1, first.stderr)
+        event = json.loads(first.stderr.strip())
         self.assertNotIn("sin_borrar", event)
         self.assertFalse(bad.exists())
+        self.freno(self.repo, "incorporar")  # lo descartado ya no está: la segunda corrida sale 0
 
     def test_incorporar_huge_size_header_affects_only_that_object(self):
         import zlib
@@ -1590,9 +1754,11 @@ class FrenoIncorporarTests(FrenoTests):
         bad = store / "ab" / ("1" * 38)
         bad.parent.mkdir(exist_ok=True)
         bad.write_bytes(zlib.compress(b"blob " + b"9" * 5000 + b"\0x"))
-        self.freno(self.repo, "incorporar")
+        first = self.freno(self.repo, "incorporar", ok=False)
+        self.assertEqual(first.returncode, 1, first.stderr)
         self.assertTrue(self._in_principal(oid))
         self.assertFalse(bad.exists())
+        self.freno(self.repo, "incorporar")  # lo descartado ya no está: la segunda corrida sale 0
 
     def test_incorporar_read_error_affects_only_that_object(self):
         store = self._store()
@@ -1611,7 +1777,7 @@ class FrenoIncorporarTests(FrenoTests):
         self.assertEqual(counts["incorporados"], 2)
         self.assertTrue(objects[0][1].exists())
 
-    def test_incorporar_undeletable_rejected_object_does_not_fail_requests(self):
+    def test_incorporar_undeletable_discarded_object_fails_the_request(self):
         self.freno(self.wt, "instalar")
         store = self._store()
         self._write_loose(store, "ab" + "1" * 38, b"blob", b"x")
@@ -1633,7 +1799,7 @@ class FrenoIncorporarTests(FrenoTests):
                     event = json.loads(err.getvalue())
                     self.assertEqual((event["level"], event["suplantados"], event["sin_borrar"]), ("WARNING", 1, 1))
         _, response = self.servir("incorporar", store.name)
-        self.assertEqual(response["status"], 0, response)
+        self.assertEqual(response["status"], 1, response)
 
     def test_integrar_branch_with_missing_objects_fails_without_moving_principal(self):
         self.freno(self.repo, "instalar")
@@ -1746,7 +1912,7 @@ class FrenoIncorporarTests(FrenoTests):
         real_run = subprocess.run
 
         def run(cmd, *args, **kwargs):
-            padded = "hash-object" in cmd and str(cmd[-1]).endswith(".sin-ceros")
+            padded = "--literally" in cmd
             if "hash-object" in cmd and "tree" in cmd and (padded or not dying_only_padded):
                 return subprocess.CompletedProcess(cmd, 128, "", "fatal: mmap failed: Cannot allocate memory\n")
             return real_run(cmd, *args, **kwargs)
