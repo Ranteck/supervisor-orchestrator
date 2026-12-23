@@ -1504,19 +1504,20 @@ def _read_loose_object(dir_fd, name, expected_hex_len):
 def _open_objects_root(common):
     common_fd = os.open(common, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        sup_fd = os.open("supervisar", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=common_fd)
-    except FileNotFoundError:
+        sup_fd = _open_dir("supervisar", common_fd)
+    except OSError as error:
         os.close(common_fd)
-        return None, ()
-    except OSError:
-        os.close(common_fd)
-        return None, ()
+        if isinstance(error, FileNotFoundError):
+            return None, ()
+        raise  # hay algo que no se pudo mirar: puede haber pendientes
     try:
-        objs_fd = os.open("objetos", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=sup_fd)
-    except (FileNotFoundError, OSError):
+        objs_fd = _open_dir("objetos", sup_fd)
+    except OSError as error:
         os.close(sup_fd)
         os.close(common_fd)
-        return None, ()
+        if isinstance(error, FileNotFoundError):
+            return None, ()
+        raise
     return objs_fd, (sup_fd, common_fd)
 
 

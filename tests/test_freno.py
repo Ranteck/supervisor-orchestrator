@@ -1946,6 +1946,23 @@ class FrenoIncorporarTests(FrenoTests):
         _, response = self.servir("incorporar", store.name)
         self.assertEqual(response["status"], 1, response)
 
+    def test_an_unreadable_objects_root_fails_by_hand_and_through_the_socket(self):
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        [(_, loose)] = self._store_blobs(store, 1)
+        for folder in (store.parent, store.parent.parent):
+            with self.subTest(folder.name):
+                self.addCleanup(folder.chmod, 0o755)
+                folder.chmod(0)
+                manual = self.freno(self.repo, "incorporar", ok=False)
+                result, response = self.servir("incorporar", store.name)
+                folder.chmod(0o755)
+                self.assertNotEqual(manual.returncode, 0, manual.stderr)
+                self.assertIn('"code":"PermissionError"', manual.stderr)
+                self.assertEqual(response["status"], 1, result.stderr)
+                self.assertIn('"code":"PermissionError"', result.stderr)
+                self.assertTrue(loose.exists())
+
     def test_integrar_branch_with_missing_objects_fails_without_moving_principal(self):
         self.freno(self.repo, "instalar")
         before = self.git(self.repo, "rev-parse", "main").stdout.strip()
