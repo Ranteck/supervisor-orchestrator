@@ -32,12 +32,28 @@ def _escribir_transcript(
     titulo: str = "",
     compact_al_final: bool = False,
     tool_use_ids_ultimo: list[str] | None = None,
+    modelo: str = "claude-opus-5",
+    nacio_sobre: bool = False,
 ) -> None:
     lineas: list[str] = []
     if entrypoint:
         lineas.append(json.dumps({"type": "user", "entrypoint": entrypoint, "message": {"role": "user", "content": "hola"}}))
     if titulo:
         lineas.append(json.dumps({"type": "custom-title", "customTitle": titulo}))
+    if not nacio_sobre and turnos_tokens:
+        lineas.append(
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "msg_0",
+                        "model": modelo,
+                        "usage": {"input_tokens": 10_000},
+                        "content": [{"type": "text", "text": "ok"}],
+                    },
+                }
+            )
+        )
     for idx, tokens in enumerate(turnos_tokens, start=1):
         contenido: list[dict] = [{"type": "text", "text": "ok"}]
         if idx == len(turnos_tokens) and tool_use_ids_ultimo:
@@ -49,7 +65,7 @@ def _escribir_transcript(
                     "type": "assistant",
                     "message": {
                         "id": f"msg_{idx}",
-                        "model": "claude-opus-5",
+                        "model": modelo,
                         "usage": {"input_tokens": tokens},
                         "content": contenido,
                     },
@@ -137,6 +153,8 @@ class TraspasoTestBase(unittest.TestCase):
         path_parts.extend(p for p in env.get("PATH", "").split(os.pathsep) if p and not (sin_orca and (Path(p) / "orca").exists()))
         env["PATH"] = os.pathsep.join(path_parts)
         env.pop("SUPERVISAR_TRASPASO_UMBRAL", None)
+        env.pop("SUPERVISAR_TRASPASO_AHORA", None)
+        env.pop("CLAUDE_CODE_ENTRYPOINT", None)
         if env_extra:
             env.update(env_extra)
         raw = payload if isinstance(payload, str) else json.dumps(payload)
@@ -300,6 +318,7 @@ class PreToolUseTest(TraspasoTestBase):
         ]
         for cmd in permitidos:
             with self.subTest(permitido=cmd):
+                self.state_path.unlink(missing_ok=True)
                 self._assert_permitido(self._pre_bash(cmd), cmd)
 
         # Herramientas bloqueadas directamente
@@ -343,6 +362,7 @@ class PreToolUseTest(TraspasoTestBase):
             'orca terminal create --command \'claude -n orq-demo --effort medium -- "$(< /tmp/prompt.md)"\'',
         ):
             with self.subTest(cmd=cmd):
+                self.state_path.unlink(missing_ok=True)
                 self._assert_permitido(self._pre_bash(cmd), cmd)
 
         # -n de otro intent
@@ -512,14 +532,17 @@ class StopYErroresTest(TraspasoTestBase):
         self.assertIn("loop langfuse", data["reason"])
         self.assertIn("handoff-clear", data["reason"])
 
-        # Mismo prompt_id: no vuelve a frenar
+        # Mismo prompt_id: pasa a falla, avisa por systemMessage (sin archivo run) y deja terminar
         payload_dup = dict(payload, stop_hook_active=True)
-        self._assert_permitido(self._correr_hook(payload_dup))
+        res_dup = self._correr_hook(payload_dup)
+        self.assertEqual(res_dup.returncode, 0, res_dup.stderr)
+        data_dup = json.loads(res_dup.stdout)
+        self.assertNotIn("decision", data_dup)
+        self.assertIn("systemMessage", data_dup)
 
-        # Otro prompt_id: vuelve a frenar una vez
+        # Otro prompt_id ya en falla: deja terminar
         payload2 = dict(payload, prompt_id="prompt-2", stop_hook_active=False)
-        res2 = self._correr_hook(payload2)
-        self.assertEqual(json.loads(res2.stdout)["decision"], "block")
+        self._assert_permitido(self._correr_hook(payload2))
 
     def test_stop_failure_sale_0_sin_hacer_nada(self) -> None:
         self._instalar_orca_falso()
@@ -640,6 +663,7 @@ class RevisionArreglosTest(TraspasoTestBase):
         for prefijo in ("", "rtk ", "rtk bypass "):
             for cmd in traspasos_propios:
                 with self.subTest(prefijo=prefijo, propio=cmd):
+                    self.state_path.unlink(missing_ok=True)
                     self._assert_permitido(self._pre_bash(prefijo + cmd), prefijo + cmd)
 
     def test_falsos_positivos_heredoc_en_cmdsub_help_y_aritmetica(self) -> None:
@@ -776,6 +800,843 @@ class RevisionArreglosTest(TraspasoTestBase):
             self.assertTrue(res is None or isinstance(res, list))
         duracion = time.monotonic() - inicio
         self.assertLess(duracion, 2.0, f"El fuzz tardó {duracion:.2f}s")
+
+
+def _escribir_transcript_nacio_sobre(ruta: Path, tokens_primero: int = 350_000) -> None:
+    _escribir_transcript(ruta, [tokens_primero], nacio_sobre=True)
+
+
+def _escribir_transcript_bajo_umbral_tras_compact(ruta: Path) -> None:
+    lineas = [
+        json.dumps({"type": "user", "entrypoint": "cli", "message": {"role": "user", "content": "hola"}}),
+        json.dumps({
+            "type": "assistant",
+            "message": {"id": "msg_1", "model": "claude-opus-5", "usage": {"input_tokens": 350_000}, "content": [{"type": "text", "text": "ok"}]},
+        }),
+        json.dumps({"type": "system", "subtype": "compact_boundary"}),
+        json.dumps({
+            "type": "assistant",
+            "message": {"id": "msg_2", "model": "claude-opus-5", "usage": {"input_tokens": 100_000}, "content": [{"type": "text", "text": "ok"}]},
+        }),
+    ]
+    ruta.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+
+
+class Tarea3Test(TraspasoTestBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.orca_state_path = self.root / "orca_state.json"
+        self.sup_run_id = "run_sup_panel"
+        (self.sup_dir / "run").write_text(self.sup_run_id + "\n", encoding="utf-8")
+        self.handle_viejo = "term_vieja_1"
+        self.handle_nuevo = "term_00000000-0000-4000-8000-000000000003"
+        self._configurar_orca(
+            run_current=json.loads(FIXTURE_CON_RUN),
+            terminals=[self.handle_viejo],
+        )
+        self._instalar_orca_dinamico()
+
+    def _configurar_orca(
+        self,
+        *,
+        run_current: dict | None = None,
+        terminals: list[str] | None = None,
+        send_ok: bool = True,
+        send_rc: int = 0,
+        send_sleep: float = 0.0,
+        terminal_list_ok: bool = True,
+    ) -> None:
+        actual: dict = {}
+        if self.orca_state_path.exists():
+            actual = json.loads(self.orca_state_path.read_text(encoding="utf-8"))
+        if run_current is not None:
+            actual["run_current"] = run_current
+        if terminals is not None:
+            actual["terminals"] = terminals
+        actual["send_ok"] = send_ok
+        actual["send_rc"] = send_rc
+        actual["send_sleep"] = send_sleep
+        actual["terminal_list_ok"] = terminal_list_ok
+        actual.setdefault("send_seq", 0)
+        self.orca_state_path.write_text(json.dumps(actual), encoding="utf-8")
+
+    def _instalar_orca_dinamico(self) -> None:
+        script = self.bin_dir / "orca"
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, time\n"
+            f"STATE = {json.dumps(str(self.orca_state_path))}\n"
+            f"CALLS = {json.dumps(str(self.orca_calls))}\n"
+            "with open(CALLS, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "with open(STATE, encoding='utf-8') as f:\n"
+            "    st = json.load(f)\n"
+            "args = sys.argv[1:]\n"
+            "if args[:2] == ['orchestration', 'run-current']:\n"
+            "    sys.stdout.write(json.dumps(st['run_current']))\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['terminal', 'list']:\n"
+            "    if not st.get('terminal_list_ok', True):\n"
+            "        sys.stdout.write(json.dumps({'ok': False, 'error': {'code': 'terminal_list_failed'}}))\n"
+            "        sys.exit(1)\n"
+            "    rows = [{'handle': h, 'worktreePath': '/tmp'} for h in st.get('terminals', [])]\n"
+            "    sys.stdout.write(json.dumps({'ok': True, 'result': {'terminals': rows}}))\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['orchestration', 'send']:\n"
+            "    if st.get('send_sleep'):\n"
+            "        time.sleep(st['send_sleep'])\n"
+            "    if not st.get('send_ok', True):\n"
+            "        sys.stdout.write(json.dumps({'ok': False, 'error': {'code': 'send_failed'}}))\n"
+            "        sys.exit(st.get('send_rc', 1))\n"
+            "    st['send_seq'] = st.get('send_seq', 0) + 1\n"
+            "    with open(STATE, 'w', encoding='utf-8') as f:\n"
+            "        json.dump(st, f)\n"
+            "    mid = f'msg_aviso_{st[\"send_seq\"]}'\n"
+            "    sys.stdout.write(json.dumps({'ok': True, 'result': {'messageId': mid}}))\n"
+            "    sys.exit(0)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+    def _llamadas_orca(self) -> list[list[str]]:
+        if not self.orca_calls.exists():
+            return []
+        return [json.loads(line) for line in self.orca_calls.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def _llamadas_send(self) -> list[list[str]]:
+        return [c for c in self._llamadas_orca() if c[:2] == ["orchestration", "send"]]
+
+    def _extraer_flag_argv(self, argv: list[str], flag: str) -> str | None:
+        for i, tok in enumerate(argv):
+            if tok == flag and i + 1 < len(argv):
+                return argv[i + 1]
+        return None
+
+    def _env(self, ahora: float | None = None, **extra: str) -> dict[str, str]:
+        e = {"ORCA_TERMINAL_HANDLE": self.handle_viejo}
+        if ahora is not None:
+            e["SUPERVISAR_TRASPASO_AHORA"] = str(ahora)
+        e.update(extra)
+        return e
+
+    def _abrir_propio(self, ahora: float, tool_use_id: str = "toolu_create", cmd: str | None = None) -> subprocess.CompletedProcess[str]:
+        comando = cmd or 'orca terminal create --command \'claude -n orq-demo --effort medium -- "$(cat /tmp/p.txt)"\' --json'
+        return self._correr_hook(
+            self._pre_tool_use("Bash", {"command": comando}, tool_use_id=tool_use_id),
+            env_extra=self._env(ahora),
+        )
+
+    def _preparar_dos_turnos(self) -> None:
+        _escribir_transcript(self.transcript, [200_000, 300_000])
+
+    def _preparar_seis_turnos_desde_bajo(self) -> None:
+        _escribir_transcript(self.transcript, [200_000] + [300_000] * 6)
+
+    def test_stop_prompt_2_tras_interrupcion_en_pendiente_frena_una_vez(self) -> None:
+        self._preparar_dos_turnos()
+        res1 = self._correr_hook(
+            self._base_payload("Stop", prompt_id="prompt-1", stop_hook_active=False),
+            env_extra=self._env(1000),
+        )
+        self.assertEqual(json.loads(res1.stdout)["decision"], "block")
+        # Sin segundo Stop de prompt-1: el usuario interrumpió y mandó prompt-2
+        res2 = self._correr_hook(
+            self._base_payload("Stop", prompt_id="prompt-2", stop_hook_active=False),
+            env_extra=self._env(1010),
+        )
+        self.assertEqual(json.loads(res2.stdout)["decision"], "block")
+
+    def test_abriendo_esperando_handle_de_la_llamada_correcta_y_texto_plano_y_sin_handle(self) -> None:
+        self._preparar_dos_turnos()
+        # Turno 1 (dentro del margen): PreToolUse reconoce la apertura propia -> abriendo
+        self._assert_permitido(self._abrir_propio(1000, tool_use_id="toolu_create"))
+
+        # Stop en abriendo frena
+        res_stop = self._correr_hook(
+            self._base_payload("Stop", prompt_id="prompt-a", stop_hook_active=False),
+            env_extra=self._env(1005),
+        )
+        self.assertEqual(json.loads(res_stop.stdout)["decision"], "block")
+
+        # PostToolBatch con otra llamada que trae otro term_ y la llamada real con terminal-create.json
+        batch = self._base_payload(
+            "PostToolBatch",
+            tool_calls=[
+                {
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "orca terminal list"},
+                    "tool_use_id": "toolu_otra",
+                    "tool_response": {"stdout": "term_equivocado_999"},
+                },
+                {
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "orca terminal create ..."},
+                    "tool_use_id": "toolu_create",
+                    "tool_response": {"stdout": FIXTURE_TERMINAL_CREATE},
+                },
+            ],
+        )
+        res_post = self._correr_hook(batch, env_extra=self._env(1010))
+        ctx = json.loads(res_post.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(self.handle_nuevo, ctx)
+        self.assertNotIn("term_equivocado_999", ctx)
+        estado = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(estado["estado"], "esperando")
+        self.assertEqual(estado["handle_nuevo"], self.handle_nuevo)
+
+        # Variante texto plano sin --json: toma el primer term_
+        self.state_path.unlink()
+        self._assert_permitido(self._abrir_propio(1000, tool_use_id="toolu_plano"))
+        batch_plano = self._base_payload(
+            "PostToolBatch",
+            tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "orca terminal create ..."},
+                "tool_use_id": "toolu_plano",
+                "tool_response": "Created terminal term_primero_1 (after term_segundo_2)",
+            }],
+        )
+        self._correr_hook(batch_plano, env_extra=self._env(1005))
+        estado = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(estado["estado"], "esperando")
+        self.assertEqual(estado["handle_nuevo"], "term_primero_1")
+
+        # Variante H=$(...): sin term_ en tool_response -> esperando sin handle hasta el plazo
+        self.state_path.unlink()
+        self._assert_permitido(self._abrir_propio(1000, tool_use_id="toolu_sub"))
+        batch_sin = self._base_payload(
+            "PostToolBatch",
+            tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "H=$(orca terminal create ...)"},
+                "tool_use_id": "toolu_sub",
+                "tool_response": {"stdout": ""},
+            }],
+        )
+        res_sin = self._correr_hook(batch_sin, env_extra=self._env(1005))
+        self.assertIn("esperá", json.loads(res_sin.stdout)["hookSpecificOutput"]["additionalContext"].lower())
+        estado = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(estado["estado"], "esperando")
+        self.assertIsNone(estado.get("handle_nuevo"))
+
+    def test_abriendo_falla_terminal_create_y_cancelada_vuelven_a_pendiente(self) -> None:
+        self._preparar_dos_turnos()
+        # Caso 1: terminal create falló
+        self._assert_permitido(self._abrir_propio(1000, tool_use_id="toolu_fail"))
+        batch_fail = self._base_payload(
+            "PostToolBatch",
+            tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "orca terminal create ..."},
+                "tool_use_id": "toolu_fail",
+                "is_error": True,
+                "tool_response": {"stdout": "", "stderr": "boom", "exit_code": 1},
+            }],
+        )
+        res_fail = self._correr_hook(batch_fail, env_extra=self._env(1005))
+        ctx_fail = json.loads(res_fail.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("handoff-clear", ctx_fail)
+        self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8"))["estado"], "pendiente")
+
+        # Caso 2: llamada cancelada (PostToolBatch sin resultado de esa llamada)
+        self._assert_permitido(self._abrir_propio(1010, tool_use_id="toolu_cancel"))
+        batch_cancel = self._base_payload(
+            "PostToolBatch",
+            tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "echo hola"},
+                "tool_use_id": "toolu_otra",
+                "tool_response": "hola",
+            }],
+        )
+        res_cancel = self._correr_hook(batch_cancel, env_extra=self._env(1015))
+        ctx_cancel = json.loads(res_cancel.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("orca terminal list", ctx_cancel)
+        self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8"))["estado"], "pendiente")
+
+    def test_esperando_frena_hasta_5_min_y_pasa_a_falla_con_un_aviso_y_bloqueo(self) -> None:
+        self._preparar_dos_turnos()
+        self._assert_permitido(self._abrir_propio(1000, tool_use_id="toolu_c"))
+        batch = self._base_payload(
+            "PostToolBatch",
+            tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "orca terminal create ..."},
+                "tool_use_id": "toolu_c",
+                "tool_response": {"stdout": FIXTURE_TERMINAL_CREATE},
+            }],
+        )
+        self._correr_hook(batch, env_extra=self._env(1005))
+
+        # En esperando, Stop frena más de una vez (mismo prompt_id) y menciona terminal wait / run-current
+        for ts in (1010, 1100, 1299):
+            res_s = self._correr_hook(
+                self._base_payload("Stop", prompt_id="prompt-same", stop_hook_active=True),
+                env_extra=self._env(ts),
+            )
+            data = json.loads(res_s.stdout)
+            self.assertEqual(data["decision"], "block")
+            self.assertTrue("orca terminal wait" in data["reason"] or "run-current" in data["reason"])
+
+        # A los 5 minutos exactos (1300): pasa a falla, avisa una vez y deja terminar
+        res_fin = self._correr_hook(
+            self._base_payload("Stop", prompt_id="prompt-same", stop_hook_active=True),
+            env_extra=self._env(1300),
+        )
+        self._assert_permitido(res_fin)
+        estado = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(estado["estado"], "falla")
+        self.assertEqual(estado["motivo_falla"], "traspaso")
+        self.assertEqual(estado["aviso_msg_id"], "msg_aviso_1")
+
+        sends = self._llamadas_send()
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(self._extraer_flag_argv(sends[0], "--to"), f"run:{self.sup_run_id}")
+        self.assertEqual(self._extraer_flag_argv(sends[0], "--subject"), "pregunta: el traspaso de orq-demo no se completó")
+        body = self._extraer_flag_argv(sends[0], "--body") or ""
+        self.assertIn("opciones: a) Reintentar · b) Dejarla así · contexto: ", body)
+        contexto_val = body.split("contexto: ", 1)[1]
+        self.assertNotIn(" · ", contexto_val)
+        self.assertNotIn("--run", sends[0])
+
+        # PostToolBatch en falla: sin orden
+        self._assert_permitido(self._correr_hook(self._post_tool_batch(), env_extra=self._env(1310)))
+
+        # Tras falla por traspaso, worker-start se rechaza (incluso en turno 2)
+        self._assert_denegado(
+            self._correr_hook(
+                self._pre_tool_use("Bash", {"command": 'orca orchestration worker-start --spec "x"'}),
+                env_extra=self._env(1315),
+            )
+        )
+        # Traspaso propio pasa (el handle nuevo no está en terminal list)
+        self._assert_permitido(self._abrir_propio(1320, tool_use_id="toolu_retry"))
+
+    def test_esperando_sin_run_pide_tres_lineas_y_permite_cierre_propio(self) -> None:
+        self._configurar_orca(run_current=json.loads(FIXTURE_SIN_RUN))
+        _escribir_transcript(self.transcript, [200_000, 300_000], titulo="orq-sin-run")
+        self._assert_permitido(
+            self._abrir_propio(
+                1000,
+                tool_use_id="toolu_sr",
+                cmd='orca terminal create --command \'claude -n orq-sin-run -- "$(cat /tmp/p)"\' --json',
+            )
+        )
+        batch = self._base_payload(
+            "PostToolBatch",
+            tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "orca terminal create ..."},
+                "tool_use_id": "toolu_sr",
+                "tool_response": {"stdout": FIXTURE_TERMINAL_CREATE},
+            }],
+        )
+        res = self._correr_hook(batch, env_extra=self._env(1005))
+        ctx = json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"].lower()
+        self.assertIn("tres líneas", ctx)
+        self.assertIn("handoff-clear", ctx)
+
+        # Cierre propio permitido sin run
+        self._assert_permitido(
+            self._correr_hook(
+                self._pre_tool_use("Bash", {"command": 'orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab'}),
+                env_extra=self._env(1010),
+            )
+        )
+
+    def test_cierre_propio_con_run_rechazado_en_abriendo_esperando_y_falla(self) -> None:
+        self._preparar_dos_turnos()
+        cierres_propios = [
+            'orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab',
+            f'orca terminal close --terminal {self.handle_viejo} --tab',
+            f'bash -c \'orca terminal close --terminal {self.handle_viejo} --tab\'',
+        ]
+        # En abriendo
+        self._assert_permitido(self._abrir_propio(1000, tool_use_id="toolu_cl"))
+        for cmd in cierres_propios:
+            with self.subTest(estado="abriendo", cmd=cmd):
+                self._assert_denegado(
+                    self._correr_hook(self._pre_tool_use("Bash", {"command": cmd}), env_extra=self._env(1005))
+                )
+        # En esperando
+        batch = self._base_payload(
+            "PostToolBatch",
+            tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "orca terminal create ..."},
+                "tool_use_id": "toolu_cl",
+                "tool_response": {"stdout": FIXTURE_TERMINAL_CREATE},
+            }],
+        )
+        self._correr_hook(batch, env_extra=self._env(1010))
+        for cmd in cierres_propios:
+            with self.subTest(estado="esperando", cmd=cmd):
+                self._assert_denegado(
+                    self._correr_hook(self._pre_tool_use("Bash", {"command": cmd}), env_extra=self._env(1015))
+                )
+        # En falla
+        self._correr_hook(
+            self._base_payload("Stop", prompt_id="p1", stop_hook_active=True),
+            env_extra=self._env(1300),
+        )
+        for cmd in cierres_propios:
+            with self.subTest(estado="falla", cmd=cmd):
+                self._assert_denegado(
+                    self._correr_hook(self._pre_tool_use("Bash", {"command": cmd}), env_extra=self._env(1305))
+                )
+        # Cerrar la pestaña nueva siempre se permite
+        self._assert_permitido(
+            self._correr_hook(
+                self._pre_tool_use("Bash", {"command": f"orca terminal close --terminal {self.handle_nuevo} --tab"}),
+                env_extra=self._env(1310),
+            )
+        )
+
+    def test_segunda_apertura_rechazada_mientras_handle_vivo_y_en_paralelo(self) -> None:
+        self._preparar_dos_turnos()
+        self._configurar_orca(terminals=[self.handle_viejo, self.handle_nuevo])
+        self._assert_permitido(self._abrir_propio(1000, tool_use_id="toolu_1"))
+        batch = self._base_payload(
+            "PostToolBatch",
+            tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "orca terminal create ..."},
+                "tool_use_id": "toolu_1",
+                "tool_response": {"stdout": FIXTURE_TERMINAL_CREATE},
+            }],
+        )
+        self._correr_hook(batch, env_extra=self._env(1005))
+        # Pasa a falla al vencer con handle_nuevo vivo
+        self._correr_hook(
+            self._base_payload("Stop", prompt_id="p1", stop_hook_active=True),
+            env_extra=self._env(1300),
+        )
+        # Segunda apertura rechazada mientras handle_nuevo siga en terminal list
+        motivo = self._assert_denegado(self._abrir_propio(1310, tool_use_id="toolu_2"))
+        self.assertIn(self.handle_nuevo, motivo)
+        # Cerrarla siempre se permite
+        self._assert_permitido(
+            self._correr_hook(
+                self._pre_tool_use("Bash", {"command": f"orca terminal close --terminal {self.handle_nuevo} --tab"}),
+                env_extra=self._env(1312),
+            )
+        )
+        # Una vez cerrada (ya no está en terminal list), la segunda apertura pasa
+        self._configurar_orca(terminals=[self.handle_viejo])
+        self._assert_permitido(self._abrir_propio(1315, tool_use_id="toolu_3"))
+
+        # Dos PreToolUse simultáneos dejan pasar una sola apertura
+        self.state_path.unlink()
+        env = os.environ.copy()
+        env["HOME"] = str(self.home)
+        env["CLAUDE_CONFIG_DIR"] = str(self.config)
+        env["PATH"] = os.pathsep.join([str(self.bin_dir), env.get("PATH", "")])
+        env.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        env["ORCA_TERMINAL_HANDLE"] = self.handle_viejo
+        env["SUPERVISAR_TRASPASO_AHORA"] = "2000"
+        payload = json.dumps(
+            self._pre_tool_use(
+                "Bash",
+                {"command": 'orca terminal create --command \'claude -n orq-demo -- "$(cat /tmp/p)"\' --json'},
+                tool_use_id="toolu_par",
+            )
+        )
+        p1 = subprocess.Popen([sys.executable, "-B", str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        p2 = subprocess.Popen([sys.executable, "-B", str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        out1, err1 = p1.communicate(payload, timeout=10)
+        out2, err2 = p2.communicate(payload, timeout=10)
+        self.assertEqual(p1.returncode, 0, err1)
+        self.assertEqual(p2.returncode, 0, err2)
+        salidas = [out1.strip(), out2.strip()]
+        permitidas = sum(1 for s in salidas if s == "")
+        denegadas = sum(1 for s in salidas if s and json.loads(s)["hookSpecificOutput"]["permissionDecision"] == "deny")
+        self.assertEqual((permitidas, denegadas), (1, 1), salidas)
+
+    def test_apertura_propia_envuelta_en_turno_1_y_sin_nombre_valido(self) -> None:
+        self._preparar_dos_turnos()
+        for cmd in (
+            'H=$(orca terminal create --command \'claude -n orq-demo -- "$(cat /tmp/p)"\' --json)',
+            'for i in 1; do orca terminal create --command \'claude -n orq-demo -- "$(cat /tmp/p)"\' --json; done',
+            'bash -c \'orca terminal create --command "claude -n orq-demo" --json\'',
+        ):
+            with self.subTest(cmd=cmd):
+                self.state_path.unlink(missing_ok=True)
+                self._assert_permitido(self._abrir_propio(1000, tool_use_id="toolu_w", cmd=cmd))
+                self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8"))["estado"], "abriendo")
+
+        # Sin nombre propio válido: terminal create pasa y cuenta como apertura; worker-start sigue bloqueado
+        self.state_path.unlink(missing_ok=True)
+        self._configurar_orca(run_current={"ok": True, "result": {"runId": "run_bad", "objective": "intent/demo;malo/intent.md"}})
+        self._preparar_seis_turnos_desde_bajo()
+        self._assert_denegado(
+            self._correr_hook(
+                self._pre_tool_use("Bash", {"command": 'orca orchestration worker-start --spec "x"'}),
+                env_extra=self._env(1000),
+            )
+        )
+        self._assert_permitido(
+            self._abrir_propio(1005, tool_use_id="toolu_noname", cmd='orca terminal create --command "claude" --json')
+        )
+        self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8"))["estado"], "abriendo")
+
+    def test_dos_fallas_misma_sesion_un_solo_send_y_supervisor_y_envio_dudoso(self) -> None:
+        self._preparar_dos_turnos()
+        # Primera falla: Stop dos veces en pendiente
+        res1 = self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(1000))
+        self.assertEqual(json.loads(res1.stdout)["decision"], "block")
+        self._assert_permitido(
+            self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=True), env_extra=self._env(1005))
+        )
+        self.assertEqual(len(self._llamadas_send()), 1)
+
+        # Segunda falla: reintenta y vence el plazo
+        self._assert_permitido(self._abrir_propio(1010, tool_use_id="toolu_r"))
+        self._correr_hook(
+            self._base_payload("PostToolBatch", tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "orca terminal create ..."},
+                "tool_use_id": "toolu_r",
+                "tool_response": {"stdout": FIXTURE_TERMINAL_CREATE},
+            }]),
+            env_extra=self._env(1015),
+        )
+        self._assert_permitido(
+            self._correr_hook(self._base_payload("Stop", prompt_id="p2", stop_hook_active=True), env_extra=self._env(1320))
+        )
+        self.assertEqual(len(self._llamadas_send()), 1)
+
+        # Envío dudoso (falla) no se repite en la segunda falla
+        self.state_path.unlink()
+        self.orca_calls.unlink(missing_ok=True)
+        self._configurar_orca(send_ok=False, send_rc=1)
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(1000))
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=True), env_extra=self._env(1005))
+        self.assertEqual(len(self._llamadas_send()), 1)
+        self._assert_permitido(self._abrir_propio(1010, tool_use_id="toolu_r2"))
+        self._correr_hook(
+            self._base_payload("PostToolBatch", tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "orca terminal create ..."},
+                "tool_use_id": "toolu_r2",
+                "tool_response": {"stdout": FIXTURE_TERMINAL_CREATE},
+            }]),
+            env_extra=self._env(1015),
+        )
+        self._correr_hook(self._base_payload("Stop", prompt_id="p2", stop_hook_active=True), env_extra=self._env(1320))
+        self.assertEqual(len(self._llamadas_send()), 1)
+
+        # Supervisor sin nombre propio válido usa session_id y avisa al run propio
+        bad_repo = self.root / "repo malo"
+        bad_repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(bad_repo)], check=True)
+        (bad_repo / ".git" / "supervisar").mkdir(parents=True)
+        (bad_repo / ".git" / "supervisar" / "run").write_text("run_sup_bad\n", encoding="utf-8")
+        self.state_path.unlink()
+        self.orca_calls.unlink(missing_ok=True)
+        self._configurar_orca(
+            run_current={"ok": True, "result": {"runId": "run_sup_bad", "objective": "supervisor"}},
+            send_ok=True,
+        )
+        self._correr_hook(self._base_payload("Stop", cwd=str(bad_repo), prompt_id="ps1", stop_hook_active=False), env_extra=self._env(1000))
+        self._correr_hook(self._base_payload("Stop", cwd=str(bad_repo), prompt_id="ps1", stop_hook_active=True), env_extra=self._env(1005))
+        sends_sup = self._llamadas_send()
+        self.assertEqual(len(sends_sup), 1)
+        self.assertEqual(self._extraer_flag_argv(sends_sup[0], "--to"), "run:run_sup_bad")
+        self.assertEqual(
+            self._extraer_flag_argv(sends_sup[0], "--subject"),
+            f"pregunta: el traspaso de {self.session_id} no se completó",
+        )
+
+    def test_anula_aviso_al_pasar_a_hecho_bajar_del_30_y_en_cierre_propio(self) -> None:
+        self._preparar_dos_turnos()
+
+        # Caso A: pierde el run -> hecho + decisión anulada
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(1000))
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=True), env_extra=self._env(1005))
+        self._configurar_orca(run_current=json.loads(FIXTURE_SIN_RUN))
+        self._assert_permitido(self._correr_hook(self._post_tool_batch(), env_extra=self._env(1010)))
+        self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8"))["estado"], "hecho")
+        sends = self._llamadas_send()
+        self.assertEqual(len(sends), 2)
+        self.assertEqual(self._extraer_flag_argv(sends[1], "--subject"), "decisión: msg_aviso_1")
+        self.assertEqual(self._extraer_flag_argv(sends[1], "--body"), "anulada: traspaso resuelto")
+
+        # Caso B: baja del 30 % -> inicio + decisión anulada
+        self.state_path.unlink()
+        self.orca_calls.unlink(missing_ok=True)
+        self._configurar_orca(run_current=json.loads(FIXTURE_CON_RUN))
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(1000))
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=True), env_extra=self._env(1005))
+        _escribir_transcript_bajo_umbral_tras_compact(self.transcript)
+        self._assert_permitido(self._correr_hook(self._post_tool_batch(), env_extra=self._env(1010)))
+        sends_b = self._llamadas_send()
+        self.assertEqual(len(sends_b), 2)
+        self.assertEqual(self._extraer_flag_argv(sends_b[1], "--body"), "anulada: traspaso resuelto")
+
+        # Caso C: PreToolUse de su propio terminal close (permitido) anula aviso abierto
+        self.state_path.unlink()
+        self.orca_calls.unlink(missing_ok=True)
+        self._preparar_dos_turnos()
+        self._configurar_orca(run_current=json.loads(FIXTURE_SIN_RUN))
+        _escribir_transcript(self.transcript, [200_000, 300_000], titulo="orq-close")
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(1000))
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=True), env_extra=self._env(1005))
+        # En pendiente (o si tuviera aviso abierto sin run), cerrar propio manda anulada
+        st = json.loads(self.state_path.read_text(encoding="utf-8"))
+        msg_id_c = st["aviso_msg_id"]
+        self._assert_permitido(
+            self._correr_hook(
+                self._pre_tool_use("Bash", {"command": 'orca terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab'}),
+                env_extra=self._env(1010),
+            )
+        )
+        sends_c = self._llamadas_send()
+        self.assertEqual(len(sends_c), 2)
+        self.assertEqual(self._extraer_flag_argv(sends_c[1], "--subject"), f"decisión: {msg_id_c}")
+        self.assertEqual(self._extraer_flag_argv(sends_c[1], "--body"), "anulada: traspaso resuelto")
+
+    def test_nacio_sobre_avisa_una_vez_y_deja_lanzar(self) -> None:
+        _escribir_transcript_nacio_sobre(self.transcript, 350_000)
+        # No da orden ni bloquea Stop ni lanzamientos; avisa una sola vez
+        self._assert_permitido(self._correr_hook(self._post_tool_batch(), env_extra=self._env(1000)))
+        self._assert_permitido(self._correr_hook(self._post_tool_batch(), env_extra=self._env(1010)))
+        self._assert_permitido(
+            self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(1020))
+        )
+        self._assert_permitido(
+            self._correr_hook(
+                self._pre_tool_use("Bash", {"command": 'orca orchestration worker-start --spec "x"'}),
+                env_extra=self._env(1030),
+            )
+        )
+        self.assertEqual(len(self._llamadas_send()), 1)
+        estado = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(estado["estado"], "falla")
+        self.assertEqual(estado["motivo_falla"], "nacio_sobre")
+
+    def test_sin_medida_solo_avisa_en_stop_no_worker_ni_sdk_y_recupera_bajo_umbral(self) -> None:
+        # sin_ventana en PostToolBatch y PreToolUse: solo registra, no avisa
+        (self.config / "context-window" / self.session_id).unlink()
+        _escribir_transcript(self.transcript, [300_000], modelo="claude-desconocido")
+        self._assert_permitido(self._correr_hook(self._post_tool_batch(), env_extra=self._env(1000)))
+        self._assert_permitido(
+            self._correr_hook(
+                self._pre_tool_use("Bash", {"command": 'orca orchestration worker-start --spec "x"'}),
+                env_extra=self._env(1005),
+            )
+        )
+        self.assertEqual(len(self._llamadas_send()), 0)
+
+        # sin_ventana en Stop: pasa a falla y avisa una vez al panel, deja terminar y lanzar
+        self._assert_permitido(
+            self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(1010))
+        )
+        self._assert_permitido(
+            self._correr_hook(self._base_payload("Stop", prompt_id="p2", stop_hook_active=False), env_extra=self._env(1015))
+        )
+        self.assertEqual(len(self._llamadas_send()), 1)
+        estado = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(estado["estado"], "falla")
+        self.assertEqual(estado["motivo_falla"], "sin_medida")
+
+        # Si después se puede medir bajo el umbral, vuelve al inicio y anula el aviso
+        (self.config / "context-window" / self.session_id).write_text("1000000", encoding="utf-8")
+        _escribir_transcript(self.transcript, [100_000])
+        self._assert_permitido(self._correr_hook(self._post_tool_batch(), env_extra=self._env(1020)))
+        sends = self._llamadas_send()
+        self.assertEqual(len(sends), 2)
+        self.assertEqual(self._extraer_flag_argv(sends[1], "--body"), "anulada: traspaso resuelto")
+
+        # Worker sin transcript en Stop: NO avisa ni guarda estado
+        self.state_path.unlink(missing_ok=True)
+        self.orca_calls.unlink(missing_ok=True)
+        self.transcript.unlink(missing_ok=True)
+        self._configurar_orca(run_current=json.loads(FIXTURE_SIN_RUN))
+        self._assert_permitido(
+            self._correr_hook(self._base_payload("Stop", prompt_id="pw", stop_hook_active=False), env_extra=self._env(1030))
+        )
+        self.assertEqual(len(self._llamadas_send()), 0)
+        self.assertFalse(self.state_path.exists())
+
+        # CLAUDE_CODE_ENTRYPOINT=sdk-cli: salida temprana en todos los eventos, sin Orca ni estado
+        self.orca_calls.unlink(missing_ok=True)
+        self._configurar_orca(run_current=json.loads(FIXTURE_CON_RUN))
+        for ev in (
+            self._post_tool_batch(),
+            self._pre_tool_use("Bash", {"command": 'orca orchestration worker-start --spec "x"'}),
+            self._base_payload("Stop", prompt_id="psdk", stop_hook_active=False),
+        ):
+            self._assert_permitido(
+                self._correr_hook(ev, env_extra=self._env(1040, CLAUDE_CODE_ENTRYPOINT="sdk-cli"))
+            )
+        self.assertEqual(self._llamadas_orca(), [])
+        self.assertFalse(self.state_path.exists())
+
+    def test_cuota_vuelve_a_pendiente_sin_aviso_y_recupera_y_marca_vieja_no_tapa_falla(self) -> None:
+        self._preparar_dos_turnos()
+        self._configurar_orca(terminals=[self.handle_viejo, self.handle_nuevo])
+
+        # Apertura a t=1000, esperando con handle_nuevo vivo
+        self._assert_permitido(self._abrir_propio(1000, tool_use_id="toolu_q1"))
+        self._correr_hook(
+            self._base_payload("PostToolBatch", tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "orca terminal create ..."},
+                "tool_use_id": "toolu_q1",
+                "tool_response": {"stdout": FIXTURE_TERMINAL_CREATE},
+            }]),
+            env_extra=self._env(1005),
+        )
+        # Otra sesión del mismo perfil golpea rate_limit a t=1050
+        self._assert_permitido(
+            self._correr_hook(
+                self._base_payload("StopFailure", session_id="ses-hermana", error="rate_limit"),
+                env_extra=self._env(1050),
+            )
+        )
+        # Vence plazo a t=1300: NO pasa a falla ni avisa; vuelve a pendiente y conserva handle_nuevo
+        res = self._correr_hook(self._post_tool_batch(), env_extra=self._env(1300))
+        ctx = json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(self.handle_nuevo, ctx)
+        self.assertEqual(len(self._llamadas_send()), 0)
+        estado = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(estado["estado"], "pendiente")
+        self.assertEqual(estado["handle_nuevo"], self.handle_nuevo)
+
+        # Segunda apertura rechazada mientras handle_nuevo viva; cerrarla se permite
+        self._assert_denegado(self._abrir_propio(1310, tool_use_id="toolu_q2"))
+        self._assert_permitido(
+            self._correr_hook(
+                self._pre_tool_use("Bash", {"command": f"orca terminal close --terminal {self.handle_nuevo} --tab"}),
+                env_extra=self._env(1312),
+            )
+        )
+        self._configurar_orca(terminals=[self.handle_viejo])
+        self._assert_permitido(self._abrir_propio(1320, tool_use_id="toolu_q3"))
+        self._correr_hook(
+            self._base_payload("PostToolBatch", tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "orca terminal create ..."},
+                "tool_use_id": "toolu_q3",
+                "tool_response": {"stdout": FIXTURE_TERMINAL_CREATE},
+            }]),
+            env_extra=self._env(1325),
+        )
+        # Ahora la nueva toma el run -> hecho sin avisos
+        self._configurar_orca(run_current=json.loads(FIXTURE_SIN_RUN))
+        self._assert_permitido(self._correr_hook(self._post_tool_batch(), env_extra=self._env(1330)))
+        self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8"))["estado"], "hecho")
+        self.assertEqual(len(self._llamadas_send()), 0)
+
+        # Marca de cuota vieja (t=1050) NO tapa una falla real posterior (apertura t=2000, vence t=2300)
+        self.state_path.unlink()
+        self._configurar_orca(run_current=json.loads(FIXTURE_CON_RUN), terminals=[self.handle_viejo])
+        self._assert_permitido(self._abrir_propio(2000, tool_use_id="toolu_real"))
+        self._correr_hook(
+            self._base_payload("PostToolBatch", tool_calls=[{
+                "tool_name": "Bash",
+                "tool_input": {"command": "orca terminal create ..."},
+                "tool_use_id": "toolu_real",
+                "tool_response": {"stdout": FIXTURE_TERMINAL_CREATE},
+            }]),
+            env_extra=self._env(2005),
+        )
+        # Otro perfil golpea cuota a t=2050: NO debe tapar la falla real
+        self._assert_permitido(
+            self._correr_hook(
+                self._base_payload("StopFailure", session_id="ses-otro-perfil", error="rate_limit"),
+                env_extra=self._env(2050, CLAUDE_CONFIG_DIR=str(self.home / ".claude-personal")),
+            )
+        )
+        self._assert_permitido(
+            self._correr_hook(self._base_payload("Stop", prompt_id="pr", stop_hook_active=True), env_extra=self._env(2300))
+        )
+        self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8"))["estado"], "falla")
+        self.assertEqual(len(self._llamadas_send()), 1)
+
+    def test_turno_noche_escribe_en_informe_cerrado_o_sin_permiso_va_al_panel(self) -> None:
+        self._preparar_dos_turnos()
+        tn_dir = self.home / "Documentos" / "turno-noche"
+        tn_dir.mkdir(parents=True)
+        # 2026-12-23 en epoch local aproximado: usar datetime.fromtimestamp(t) desde el test
+        from datetime import date, datetime
+        ahora = datetime(2026, 12, 23, 12, 0, 0).timestamp()
+        hoy = date(2026, 12, 23).isoformat()
+        ficha = tn_dir / f"{hoy}-mi-repo.ficha.md"
+        informe = tn_dir / f"{hoy}-mi-repo.md"
+        ficha.write_text(f"# Ficha\n- **Proyecto:** mi-repo\n- **Ruta:** {self.repo}\n", encoding="utf-8")
+        informe.write_text(
+            "# Informe\n\n## Para el usuario\n- *(Nada)*\n\n## Cierre\n- **Hora de finalización:** <HH:MM>\n- **Estado de apagado:** <No>\n",
+            encoding="utf-8",
+        )
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(ahora))
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=True), env_extra=self._env(ahora + 5))
+        self.assertEqual(len(self._llamadas_send()), 0)
+        texto = informe.read_text(encoding="utf-8")
+        self.assertIn("orq-demo", texto.split("## Cierre")[0])
+
+        # Informe con ## Cierre completo -> va al panel
+        self.state_path.unlink()
+        self.orca_calls.unlink(missing_ok=True)
+        informe.write_text(
+            "# Informe\n\n## Para el usuario\n- *(Nada)*\n\n## Cierre\n- **Hora de finalización:** 07:10\n- **Estado de apagado:** No configurado para apagar\n- **Sesiones / workers:** todos los workers cerrados\n",
+            encoding="utf-8",
+        )
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(ahora))
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=True), env_extra=self._env(ahora + 5))
+        self.assertEqual(len(self._llamadas_send()), 1)
+
+        # Informe de turno noche sin permiso de escritura -> cae al panel
+        self.state_path.unlink()
+        self.orca_calls.unlink(missing_ok=True)
+        informe.write_text(
+            "# Informe\n\n## Para el usuario\n- *(Nada)*\n\n## Cierre\n- **Hora de finalización:** <HH:MM>\n",
+            encoding="utf-8",
+        )
+        if os.geteuid() != 0:
+            informe.chmod(0o444)
+            tn_dir.chmod(0o555)
+            try:
+                self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(ahora))
+                self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=True), env_extra=self._env(ahora + 5))
+                self.assertEqual(len(self._llamadas_send()), 1)
+            finally:
+                tn_dir.chmod(0o755)
+                informe.chmod(0o644)
+
+    def test_sin_run_ni_turno_noche_emite_system_message_una_vez(self) -> None:
+        (self.sup_dir / "run").unlink()
+        self._preparar_dos_turnos()
+        self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(1000))
+        res = self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=True), env_extra=self._env(1005))
+        data = json.loads(res.stdout)
+        self.assertIn("systemMessage", data)
+        self.assertNotIn("decision", data)
+        self.assertIn("orq-demo", data["systemMessage"])
+        self.assertEqual(self._llamadas_send(), [])
+        # Segunda vez: no repite systemMessage
+        self._assert_permitido(self._correr_hook(self._post_tool_batch(), env_extra=self._env(1010)))
+
+    def test_flock_ocupado_deja_pasar_sin_trabar(self) -> None:
+        import fcntl
+        self._preparar_dos_turnos()
+        lock_path = self.state_path.parent / f"{self.session_id}.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "w", encoding="utf-8") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                inicio = time.monotonic()
+                res = self._correr_hook(
+                    self._base_payload("Stop", prompt_id="p_lock", stop_hook_active=False),
+                    env_extra=self._env(1000),
+                )
+                dur = time.monotonic() - inicio
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        self._assert_permitido(res)
+        self.assertLess(dur, 4.0)
+        self.assertIn("lock_timeout", {e.get("codigo") for e in self._leer_log()})
 
 
 if __name__ == "__main__":
