@@ -472,6 +472,20 @@ class ResponderTests(unittest.TestCase):
         self.assertEqual(invalidas, 0)
         self.assertEqual(canales, {"msg_rep_1": "supervisor", "msg_rep_2": "supervisor"})
 
+    def test_responder_tanda_recomendadas_no_debe_pisar_texto_libre(self):
+        tanda = "export@0123456789ab"
+        env = self._preparar_tanda_env([
+            dict(id="msg_oldest", created_at="2026-01-02T12:01:00Z", subject="pregunta: ¿Formato?",
+                 body=f"tanda: {tanda} 1/1 · opciones: a) sí (recomendada) · b) no", from_handle="term_new"),
+            dict(id="msg_reply", created_at="2026-01-02T12:02:00Z", subject="Re: ¿Formato?",
+                 body="esperá, no quiero la recomendada", from_handle="term_sup", thread_id="msg_oldest"),
+        ])
+        res = self._run("--tanda", tanda, "--recomendadas", "--canal", "panel",
+                        "--proyecto", str(self.repo), env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((self.base / "reply_counter.txt").read_text(), "0",
+                         "responder --tanda --recomendadas envió la opción recomendada pese al texto libre")
+
     def test_tanda_sin_control_py_corre_copiado_solo(self):
         tanda = "export@0123456789ab"
         env = self._preparar_tanda_env([
