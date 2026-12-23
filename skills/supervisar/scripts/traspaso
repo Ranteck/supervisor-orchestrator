@@ -2315,7 +2315,8 @@ def _manejar_sin_medida_stop(sesion: str, cwd: str, codigo: str, ahora: float) -
     )
 
     def _marcar(e: dict) -> dict | None:
-        if e.get("estado") == "falla" and e.get("motivo_falla") == "sin_medida":
+        # Una falla de traspaso no se pisa: al volver a medir se daría por resuelta sin haber bajado.
+        if e.get("estado") == "falla" and e.get("motivo_falla") in ("sin_medida", "traspaso"):
             return None
         return {
             **e,
@@ -2341,10 +2342,15 @@ def _manejar_bajo_umbral(sesion: str, cwd: str, estado: dict) -> None:
         return
     if tiene_aviso:
         _anular_aviso_si_hay(sesion, estado.get("rol"), estado.get("run_id"), cwd)
+    def _al_inicio(e: dict) -> dict:
+        nuevo = {**e, **_campos_inicio(), **{k: e[k] for k in (*_CAMPOS_APERTURA, *_CAMPOS_AVISO) if k in e}}
+        # Retirado, no borrado: otra falla de traspaso avisa de nuevo y los demás tipos no.
+        if nuevo["avisado"] == "traspaso":
+            nuevo["avisado"] = "traspaso_retirado"
+        return nuevo
+
     # La apertura y el aviso sobreviven a un resumen automático a mitad del traspaso.
-    _actualizar_estado(sesion, lambda e: {
-        **e, **_campos_inicio(), **{k: e[k] for k in (*_CAMPOS_APERTURA, *_CAMPOS_AVISO) if k in e}
-    })
+    _actualizar_estado(sesion, _al_inicio)
 
 
 def _procesar(payload: dict) -> None:

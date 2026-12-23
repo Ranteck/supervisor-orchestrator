@@ -2063,14 +2063,64 @@ class Tarea3Test(TraspasoTestBase):
                 self.assertEqual((self._estado()["handle_nuevo"], self._estado()["apertura_ts"]), ("term_nueva-A", 1000))
                 self.assertTrue(self._denegado(self._cmd(self.CMD_PROPIO, 1030, "toolu_2")))
 
-    def test_p8_un_solo_aviso_tras_resumen(self) -> None:
+    def _fallar_traspaso(self, ahora: float) -> None:
+        self._over()
+        self._fin(ahora, prompt_id=f"a{ahora}")
+        self._fin(ahora + 1, prompt_id=f"a{ahora}")
+
+    def _bajar(self, ahora: float) -> None:
+        self._under()
+        self._batch("echo ok", "ok", ahora)
+
+    def test_p8_cada_falla_nueva_avisa_tras_resumen(self) -> None:
         for base in (1000, 3000):
-            self._over()
-            self._fin(base, prompt_id=f"a{base}")
-            self._fin(base + 1, prompt_id=f"a{base}")
-            self._under()
-            self._batch("echo ok", "ok", base + 2)
-        self.assertEqual(len(self._preguntas()), 1)
+            self._fallar_traspaso(base)
+            self._bajar(base + 2)
+        self.assertEqual(len(self._preguntas()), 2)
+
+    def test_p8_una_misma_falla_avisa_una_sola_vez(self) -> None:
+        self._fallar_traspaso(1000)
+        self._bajar(1002)
+        self._fallar_traspaso(2000)
+        for turno in range(3):
+            self._fin(2002 + turno, prompt_id=f"b{turno}")
+            self._fin(2002 + turno, prompt_id=f"b{turno}")
+        self.assertEqual(len(self._preguntas()), 2)
+
+    def test_p8_sin_medida_y_nacio_sobre_no_repiten_tras_aviso_retirado(self) -> None:
+        for tipo in ("sin_medida", "nacio_sobre"):
+            with self.subTest(tipo=tipo):
+                self.state_path.unlink(missing_ok=True)
+                self.orca_calls.unlink(missing_ok=True)
+                self._fallar_traspaso(1000)
+                self._bajar(1002)
+                if tipo == "sin_medida":
+                    self._fin(1003, transcript_path="")
+                else:
+                    self._over(nacio_sobre=True)
+                    self._batch("echo ok", "ok", 1003)
+                self.assertEqual(self._estado()["motivo_falla"], tipo)
+                self.assertEqual(len(self._preguntas()), 1)
+
+    def test_p8_aviso_que_no_se_anulo_se_anula_antes_del_nuevo(self) -> None:
+        self._fallar_traspaso(1000)
+        self._configurar_orca(send_ok=False, send_rc=1)
+        self._bajar(1002)
+        self.assertEqual(self._estado()["aviso_msg_id"], "msg_aviso_1")
+        self._configurar_orca()
+        antes = len(self._llamadas_send())
+        self._fallar_traspaso(2000)
+        asuntos = [self._extraer_flag_argv(c, "--subject") for c in self._llamadas_send()[antes:]]
+        self.assertEqual(len(asuntos), 2)
+        self.assertEqual(asuntos[0], "decisión: msg_aviso_1")
+        self.assertTrue(asuntos[1].startswith("pregunta:"))
+
+    def test_p8_sin_medida_sobre_el_umbral_no_reabre_la_falla_de_traspaso(self) -> None:
+        self._fallar_traspaso(1000)
+        self._fin(1002, transcript_path="")
+        self._fallar_traspaso(1003)
+        self.assertEqual(len(self._llamadas_send()), 1)
+        self.assertTrue(self._denegado(self._cmd('orca orchestration worker-start --spec "x"', 1005)))
 
     # 9
     def test_p9_stop_en_abriendo_vuelve_a_pendiente_y_el_aviso_dice_que_fallo_la_apertura(self) -> None:
