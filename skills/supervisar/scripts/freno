@@ -1382,20 +1382,22 @@ def _clean_object_env():
 
 def _unlink_if_same(dir_fd, name, expected_id):
     """False si el archivo sigue ahí porque no se pudo borrar."""
-    try:
+    def remove():
         st = os.lstat(name, dir_fd=dir_fd)
         if expected_id is not None and (st.st_dev, st.st_ino) != expected_id:
-            return True
+            return
         # rmdir solo saca una carpeta vacía.
-        remove = os.rmdir if stat.S_ISDIR(st.st_mode) else os.unlink
-        remove(name, dir_fd=dir_fd)
+        (os.rmdir if stat.S_ISDIR(st.st_mode) else os.unlink)(name, dir_fd=dir_fd)
+
+    try:
+        remove()
     except (FileNotFoundError, IsADirectoryError):
         return True
     except OSError:
-        # El agente puede quitarle el permiso de escritura a su carpeta; es del mismo usuario y se lo devolvemos.
+        # El agente puede quitarle permisos a su carpeta; es del mismo usuario y se los devolvemos.
         try:
             os.fchmod(dir_fd, 0o700)
-            remove(name, dir_fd=dir_fd)
+            remove()
         except FileNotFoundError:
             return True
         except OSError:

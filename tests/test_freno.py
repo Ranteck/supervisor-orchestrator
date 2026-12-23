@@ -1815,6 +1815,23 @@ class FrenoIncorporarTests(FrenoTests):
         self.assertTrue(mod._unlink_if_same(folder, "read", identity))
         self.assertEqual(read.read_text(), "b")
 
+    def test_delete_checks_the_file_again_after_opening_a_folder_without_search_permission(self):
+        mod = self._module()
+        folder_path = self.root / "fan"
+        folder_path.mkdir()
+        same, other = folder_path / "same", folder_path / "other"
+        same.write_text("a")
+        other.write_text("b")
+        identity = (same.stat().st_dev, same.stat().st_ino)
+        folder = os.open(folder_path, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, folder)
+        for name, survives in (("same", False), ("other", True)):
+            with self.subTest(name):
+                folder_path.chmod(0o600)
+                self.assertTrue(mod._unlink_if_same(folder, name, identity))
+                folder_path.chmod(0o700)
+                self.assertEqual((folder_path / name).exists(), survives)
+
     def test_incorporar_retries_delete_after_opening_the_folder(self):
         store = self._store()
         bad = self._write_loose(store, "ab" + "1" * 38, b"blob", b"x")
