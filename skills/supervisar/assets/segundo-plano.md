@@ -196,7 +196,7 @@ o el commit que se frenó se puede rehacer sin él).
 
 ```sh
 # objeto-retenido: sacar
-rm "$(git rev-parse --git-common-dir)/objects/$(printf %.2s "$oid")/${oid#??}" &&
+rm "$(git rev-parse --git-common-dir)/objects/$(printf %.2s "$oid")/${oid#??}"
 ```
 
 Si el commit lo necesita, frená y mandá `pregunta:` con la causa: qué lo creó, con el comando y la

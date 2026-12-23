@@ -1863,9 +1863,11 @@ sys.exit(module.main())
         seen = launch(case, f'oid={oid}\n{inspect}')
         self.assertIn('100664 a', seen.stdout, seen.stderr)
         self.assertIn('Fixture bad', seen.stdout, seen.stderr)
-        removed = launch(case, f'oid={oid}\n{remove}{commit}')
+        removed = launch(case, f'oid={oid}\n{remove}')
         self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertFalse(loose.exists())
+        unblocked = launch(case, commit)
+        self.assertEqual(unblocked.returncode, 0, unblocked.stderr)
 
     def test_other_worktrees_stores_are_incorporated_within_their_budget(self):
         self._require_bwrap()
