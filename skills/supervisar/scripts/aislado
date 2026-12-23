@@ -345,6 +345,7 @@ def run(args):
         if count:
             raise Denied(f'{count} secreto(s) versionado(s)', 'versioned_secret')
         version = subprocess.check_output([binary, '--version'], text=True, timeout=30).strip()
+        git_version = subprocess.check_output(['/usr/bin/git', '--version'], text=True, timeout=30).strip()
         try:
             entries = json.loads((registry / 'ejecutores.json').read_text())
         except FileNotFoundError:
@@ -354,7 +355,7 @@ def run(args):
             raise Denied('Registro de ejecutores inválido', 'invalid_executor_registry',
                          'read_executor_registry') from None
         entry = entries.get(name) if isinstance(entries, dict) else None
-        if entry != {'version': version, 'huellas': fingerprints()}:
+        if entry != {'version': version, 'git': git_version, 'huellas': fingerprints()}:
             raise Denied('Ejecutor sin prueba vigente', 'stale_executor', 'check_executor')
         if not socket.is_socket():
             raise Denied('Falta el socket de freno en segundo plano', 'missing_freno_socket')

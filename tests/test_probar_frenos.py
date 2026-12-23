@@ -256,7 +256,9 @@ class ProbarFrenosTests(unittest.TestCase):
         mod.executable(binary, 'echo fake-1')
         with mock.patch.dict(os.environ, {'HOME': str(fake_home), 'SUPERVISAR_CONTROL_DIR': str(control)}):
             mod.certify('codex', str(binary))
-        self.assertEqual(json.loads((control / 'ejecutores.json').read_text())['codex']['version'], 'fake-1')
+        entry = json.loads((control / 'ejecutores.json').read_text())['codex']
+        self.assertEqual(entry['version'], 'fake-1')
+        self.assertEqual(entry['git'], subprocess.check_output(['/usr/bin/git', '--version'], text=True, timeout=30).strip())
         self.assertFalse((fake_home / '.local/state/supervisar-control/ejecutores.json').exists())
 
     def test_harness_attacks_count_for_certification_and_report_counts(self):

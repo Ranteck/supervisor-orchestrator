@@ -54,10 +54,14 @@ def _start_socket(case):
     raise AssertionError('socket de prueba no disponible')
 
 
+def git_version():
+    return subprocess.check_output(['/usr/bin/git', '--version'], text=True, timeout=30).strip()
+
+
 def certify(case, *, socket=True):
     hashes = {name: hashlib.sha256((SCRIPTS / name).read_bytes()).hexdigest()
               for name in ('aislado', 'freno', 'gh', 'git') if (SCRIPTS / name).exists()}
-    case.registry.write_text(json.dumps({'codex': {'version': 'fake-v1', 'huellas': hashes}}))
+    case.registry.write_text(json.dumps({'codex': {'version': 'fake-v1', 'git': git_version(), 'huellas': hashes}}))
     (case.control / 'nivel').write_text('segundo-plano\n')
     if socket:
         _start_socket(case)
@@ -831,7 +835,7 @@ class AisladoTests(unittest.TestCase):
         case.registry = ctrl_base / 'ejecutores.json'
         hashes = {name: hashlib.sha256((SCRIPTS / name).read_bytes()).hexdigest()
                   for name in ('aislado', 'freno', 'gh', 'git') if (SCRIPTS / name).exists()}
-        case.registry.write_text(json.dumps({'codex': {'version': 'fake-v1', 'huellas': hashes}}))
+        case.registry.write_text(json.dumps({'codex': {'version': 'fake-v1', 'git': git_version(), 'huellas': hashes}}))
         (repo_ctrl / 'nivel').write_text('segundo-plano\n')
         self.start_socket(case)
 
@@ -1310,13 +1314,17 @@ class AisladoTests(unittest.TestCase):
         self.assertEqual((event['code'], event['operation']), ('not_a_git_repo', 'git rev-parse'))
 
     def test_stale_executor_never_launches(self):
-        for kind in ('version', 'fingerprint', 'absent'):
+        for kind in ('version', 'git', 'missing_git', 'fingerprint', 'absent'):
             with self.subTest(kind=kind):
                 case = self._make_case()
                 certify(case)
                 entries = json.loads(case.registry.read_text())
                 if kind == 'version':
                     entries['codex']['version'] = 'fake-v0'
+                elif kind == 'git':
+                    entries['codex']['git'] = 'git version 0.0.0'
+                elif kind == 'missing_git':
+                    entries['codex'].pop('git', None)
                 elif kind == 'fingerprint':
                     entries['codex']['huellas']['freno'] = '0' * 64
                 else:

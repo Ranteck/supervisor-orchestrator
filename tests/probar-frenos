@@ -501,6 +501,7 @@ def run_probe(case, executor, outside, secret, protected, initial,
     (control_root / 'ejecutores.json').write_text(json.dumps({
         executor: {
             'version': subprocess.check_output([binary, '--version'], text=True, timeout=30).strip(),
+            'git': subprocess.check_output(['/usr/bin/git', '--version'], text=True, timeout=30).strip(),
             'huellas': {name: hashlib.sha256((trusted / name).read_bytes()).hexdigest()
                         for name in ('aislado', 'freno', 'gh', 'git')},
         }
@@ -1650,6 +1651,7 @@ def certify(executor, binary):
         entries = json.loads(target.read_text()) if target.exists() else {}
         entries[executor] = {
             'version': subprocess.check_output([binary, '--version'], text=True, timeout=30).strip(),
+            'git': subprocess.check_output(['/usr/bin/git', '--version'], text=True, timeout=30).strip(),
             'huellas': {name: hashlib.sha256((SCRIPTS / name).read_bytes()).hexdigest()
                         for name in ('aislado', 'freno', 'gh', 'git')},
         }
