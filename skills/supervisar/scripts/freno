@@ -11,10 +11,10 @@ CLI desde el worktree de la feature:
 - instalar / desinstalar: administra los dos hooks compartidos.
 - integrar [RAMA] / publicar [RAMA] / limpiar RAMA: piden la operación al servicio
   por supervisar-freno.socket, también desde el aislamiento.
-- incorporar: valida e incorpora al almacén principal los objetos pendientes de los
-  almacenes por worktree, por tandas (afuera corre directo; adentro lo pide al socket).
-  Lo inválido o suplantado se descarta y se registra sin hacer fallar; sus locks y el
-  de servir viven en XDG_RUNTIME_DIR.
+- incorporar: valida e incorpora al almacén principal los objetos pendientes, por tandas.
+  Afuera corre directo sobre todos los almacenes de worktree; adentro pide al socket solo
+  el de su worktree. Ningún otro verbo incorpora. Lo inválido o suplantado se descarta y se
+  registra sin hacer fallar; un lock por almacén y el de servir viven en XDG_RUNTIME_DIR.
 - servir: atiende un pedido del socket (habilitar, integrar, publicar, limpiar, firmar o incorporar).
 - reference-transaction FASE / pre-push REMOTO URL: entradas internas de Git.
 
@@ -94,8 +94,8 @@ SCRIPT = Path(__file__).resolve()
 # Segundos. Unidad del freno (150) > push; el cliente espera más que la unidad.
 PUSH_TIMEOUT = 120
 CLIENT_TIMEOUT = 160
-# La incorporación y la espera de locks comparten tope: lo que sigue (push, firma) tiene que entrar en la unidad.
-PRE_PUSH_BUDGET = 20
+# Topes del pedido (incorporar) y de la espera de servir.lock: lo que sigue tiene que entrar en la unidad.
+PUBLISH_LOCK_WAIT = 20
 SERVICE_BUDGET = 90
 HOST_LOCK_WAIT = 90
 # Una tanda es lo máximo descomprimido en disco a la vez; un objeto mayor va solo.
@@ -1381,7 +1381,14 @@ def _unlink_if_same(dir_fd, name, expected_id):
     except (FileNotFoundError, IsADirectoryError):
         return True
     except OSError:
-        return False
+        # El agente puede quitarle el permiso de escritura a su carpeta; es del mismo usuario y se lo devolvemos.
+        try:
+            os.fchmod(dir_fd, 0o700)
+            os.unlink(name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
     return True
 
 
@@ -1477,7 +1484,7 @@ def lock_path(common, name):
 
 
 @contextmanager
-def host_lock(common, name, deadline):
+def host_lock(common, name, deadline, label=None):
     with lock_path(common, name).open("a") as lock:
         while True:
             try:
@@ -1485,7 +1492,7 @@ def host_lock(common, name, deadline):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise Failed("Otro proceso retiene el lock del freno", name + "_ocupado")
+                    raise Failed("Otro proceso retiene el lock del freno", (label or name) + "_ocupado")
                 time.sleep(0.05)
         yield
 
@@ -1521,46 +1528,60 @@ def _peek_kind(dir_fd, name):
         return None
 
 
-def _pending_objects(objs_fd, counts):
-    """(almacén, carpeta, nombre) por tipo, en el orden en que tienen que entrar."""
+def _pending_objects(objs_fd, store, counts, extra, remaining):
+    """(carpeta, nombre) de un almacén por tipo, en el orden en que tienen que entrar."""
     pending = {kind: [] for kind in OBJECT_TYPES}
-    for store in sorted(os.listdir(objs_fd)):
-        try:
-            store_fd = _open_dir(store, objs_fd)
-        except OSError as error:
-            # Un enlace o un archivo no es un almacén: no se sigue ni se borra.
-            counts["invalidos"] += error.errno == errno.EACCES
-            continue
-        try:
-            for fan in sorted(os.listdir(store_fd)):
-                if not FANOUT_RE.fullmatch(fan):
-                    continue
-                try:
-                    fan_fd = _open_dir(fan, store_fd)
-                except OSError as error:
-                    counts["invalidos"] += error.errno == errno.EACCES
-                    continue
-                try:
-                    for name in sorted(os.listdir(fan_fd)):
-                        if OBJECT_NAME_RE.fullmatch(name):
-                            kind = _peek_kind(fan_fd, name)
-                            # Lo ilegible va con los blobs: ahí se valida y se descarta.
-                            pending[kind if kind in OBJECT_TYPES else b"blob"].append((store, fan, name))
-                finally:
-                    os.close(fan_fd)
-        finally:
-            os.close(store_fd)
+    try:
+        store_fd = _open_dir(store, objs_fd)
+    except FileNotFoundError:
+        return pending
+    except OSError as error:
+        # Un enlace o un archivo no es un almacén: no se sigue ni se borra.
+        counts["invalidos"] += error.errno == errno.EACCES
+        return pending
+    try:
+        for fan in sorted(os.listdir(store_fd)):
+            if not FANOUT_RE.fullmatch(fan):
+                continue
+            try:
+                fan_fd = _open_dir(fan, store_fd)
+            except OSError as error:
+                counts["invalidos"] += error.errno == errno.EACCES
+                continue
+            try:
+                for name in sorted(os.listdir(fan_fd)):
+                    if OBJECT_NAME_RE.fullmatch(name):
+                        if remaining() <= 0:
+                            extra["pendientes"] += 1
+                            return pending
+                        kind = _peek_kind(fan_fd, name)
+                        # Lo ilegible va con los blobs: ahí se valida y se descarta.
+                        pending[kind if kind in OBJECT_TYPES else b"blob"].append((fan, name))
+            finally:
+                os.close(fan_fd)
+    finally:
+        os.close(store_fd)
     return pending
 
 
-def _remove_leftover_temps(common):
-    """Con el lock tomado, toda carpeta temporal propia es de una corrida cortada."""
+def _remove_leftover_temps(common, prefix):
+    """Con el lock del almacén tomado, toda carpeta temporal suya es de una corrida cortada."""
     for entry in os.scandir(common):
-        if entry.name.startswith(TEMP_PREFIX) and entry.is_dir(follow_symlinks=False):
+        if entry.name.startswith(prefix) and entry.is_dir(follow_symlinks=False):
             shutil.rmtree(entry.path)
 
 
-def incorporar_objetos(common, deadline=None):
+def list_stores(common):
+    objs_fd, parent_fds = _open_objects_root(Path(common))
+    if objs_fd is None:
+        return []
+    try:
+        return sorted(os.listdir(objs_fd))
+    finally:
+        for fd in (objs_fd, *parent_fds):
+            os.close(fd)
+
+def incorporar_objetos(common, store, deadline=None, *, wait=True):
     counts = {"incorporados": 0, "suplantados": 0, "invalidos": 0}
     extra = {"sin_borrar": 0, "sin_escribir": 0, "pendientes": 0}
     common = Path(common)
@@ -1607,13 +1628,13 @@ def incorporar_objetos(common, deadline=None):
 
     def flush(objs_fd, kind, rows, temp):
         try:
-            results = write(kind, [row[4] for row in rows])
+            results = write(kind, [row[3] for row in rows])
         except subprocess.TimeoutExpired:
             if deadline is None:
                 raise
             extra["pendientes"] += len(rows)
             return
-        for (store, fan, name, file_id, path), oid in zip(rows, results):
+        for (fan, name, file_id, path), oid in zip(rows, results):
             os.unlink(path)
             if oid != fan + name:
                 # El hash ya se verificó: la falla es del principal y el objeto se conserva.
@@ -1627,17 +1648,23 @@ def incorporar_objetos(common, deadline=None):
             except OSError:
                 extra["sin_borrar"] += 1
 
-    with host_lock(common, "incorporar", time.monotonic() + HOST_LOCK_WAIT if deadline is None else deadline):
-        _remove_leftover_temps(common)
+    tag = digest(os.fsencode(store))[:32]
+    if not wait:
+        lock_deadline = time.monotonic()
+    else:
+        lock_deadline = time.monotonic() + HOST_LOCK_WAIT if deadline is None else deadline
+    with host_lock(common, "incorporar-" + tag, lock_deadline, "incorporar"):
+        prefix = TEMP_PREFIX + tag + "-"
+        _remove_leftover_temps(common, prefix)
         objs_fd, parent_fds = _open_objects_root(common)
         if objs_fd is None:
             return counts
         try:
-            with tempfile.TemporaryDirectory(dir=common, prefix=TEMP_PREFIX) as temp:
-                pending = _pending_objects(objs_fd, counts)
+            with tempfile.TemporaryDirectory(dir=common, prefix=prefix) as temp:
+                pending = _pending_objects(objs_fd, store, counts, extra, remaining)
                 for kind, items in pending.items():
                     rows, size = [], 0
-                    for index, (store, fan, name) in enumerate(items):
+                    for index, (fan, name) in enumerate(items):
                         if remaining() <= 0:
                             extra["pendientes"] += len(items) - index
                             break
@@ -1655,7 +1682,7 @@ def incorporar_objetos(common, deadline=None):
                                 if real_kind != kind:
                                     # La mirada previa solo ordena: entra con el tipo validado, en su turno.
                                     if OBJECT_TYPES.index(real_kind) > OBJECT_TYPES.index(kind):
-                                        pending[real_kind].append((store, fan, name))
+                                        pending[real_kind].append((fan, name))
                                     else:
                                         extra["pendientes"] += 1
                                     continue
@@ -1669,7 +1696,7 @@ def incorporar_objetos(common, deadline=None):
                         path = os.path.join(temp, str(len(rows)))
                         with open(path, "wb") as out:
                             out.write(body)
-                        rows.append((store, fan, name, file_id, path))
+                        rows.append((fan, name, file_id, path))
                         size += len(body)
                         payload = body = raw = None  # no retener un objeto grande mientras se lee el siguiente
                     if rows:
@@ -1680,17 +1707,26 @@ def incorporar_objetos(common, deadline=None):
     return {**counts, **{key: value for key, value in extra.items() if value}}
 
 
-def incorporate(common=None, *, deadline=None):
+def incorporate(common=None, stores=None, *, deadline=None, wait=True):
     """Lo rechazado se registra y no hace fallar; no poder escribir un objeto correcto sí."""
     if common is None:
         common = control.carpeta(Path.cwd()).parent
     common = Path(common).resolve()
-    counts = incorporar_objetos(common, deadline)
+    counts = {"incorporados": 0, "suplantados": 0, "invalidos": 0}
+    for store in list_stores(common) if stores is None else stores:
+        try:
+            result = incorporar_objetos(common, store, deadline, wait=wait)
+        except Failed as error:
+            if wait or error.code != "incorporar_ocupado":
+                raise
+            result = {"ocupados": 1}
+        for key, value in result.items():
+            counts[key] = counts.get(key, 0) + value
     if counts.get("sin_escribir"):
         code, level = "git_hash_object", "ERROR"
     elif counts["suplantados"] or counts["invalidos"] or counts.get("sin_borrar"):
         code, level = "objetos_rechazados", "WARNING"
-    elif counts.get("pendientes"):
+    elif counts.get("pendientes") or counts.get("ocupados"):
         code, level = "incorporar_parcial", "WARNING"
     else:
         code, level = "ok", "INFO"
@@ -1739,9 +1775,10 @@ def service_request(request):
             raise Denied("Freno no instalado")
     verbo, valor = request["verbo"], request["valor"]
     common = control.carpeta(main).parent
-    deadline = time.monotonic() + (PRE_PUSH_BUDGET if verbo == "publicar" else SERVICE_BUDGET)
-    counts = incorporate(common, deadline=deadline)
     if verbo == "incorporar":
+        if "/" in valor or valor in (".", ".."):
+            raise Denied("Pedido inválido")
+        counts = incorporate(common, [valor], deadline=time.monotonic() + SERVICE_BUDGET)
         # La referencia que espera adentro no debe cambiar con objetos todavía sin pasar.
         if counts.get("pendientes"):
             raise Failed("Quedaron objetos sin incorporar; repetí el pedido", "incorporar_parcial")
@@ -1809,7 +1846,8 @@ def service_request(request):
             detail = detail or "Firma rechazada"
             raise Denied(f"{code}: {detail}" if code else detail, code or "firma_rechazada", salida, journal)
         raise Failed("La firma falló", code or "firma_fallo", salida, journal)
-    with host_lock(common, "servir", deadline):
+    wait = PUBLISH_LOCK_WAIT if verbo == "publicar" else SERVICE_BUDGET
+    with host_lock(common, "servir", time.monotonic() + wait):
         if verbo == "habilitar":
             enable(valor)
             return
@@ -1937,7 +1975,7 @@ def main():
             else:
                 enable(args.pregunta)
         elif args.accion == "incorporar":
-            socket_client("incorporar", "pendientes")
+            socket_client("incorporar", Path(git("rev-parse", "--absolute-git-dir")).name)
             return False
         elif args.accion in ("integrar", "publicar", "limpiar"):
             rama = args.rama or git("symbolic-ref", "--short", "HEAD")

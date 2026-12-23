@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from urllib.parse import unquote, urlparse
 
@@ -40,6 +41,8 @@ ENV = frozenset((
 BWRAP_MAX_ARGS = 9000
 # objects/pack entra en solo lectura: adentro git no escribe packs ni hace mantenimiento.
 SANDBOX_GIT_CONFIG = (('fetch.unpackLimit', '2147483647'), ('gc.auto', '0'), ('maintenance.auto', 'false'))
+# Segundos para incorporar, al lanzar, los almacenes de otras worktrees.
+OTHER_STORES_BUDGET = 30
 STORE_ALTERNATES = b'/run/supervisar/objetos\n'
 FANOUT_RE = re.compile(r'^[0-9a-f]{2}$')
 OBJECT_NAME_RE = re.compile(r'^(?:[0-9a-f]{38}|[0-9a-f]{62})$')
@@ -48,7 +51,7 @@ REFERENCE_TRANSACTION_WRAPPER = (
     'if [ "$1" = prepared ]; then\n'
     '  data=$(cat) || exit 1\n'
     '  if [ -S /run/supervisar/freno.sock ]; then\n'
-    '    /run/supervisar/scripts/freno incorporar >&2 || exit 1\n'
+    '    GIT_DIR=@GIT_DIR@ /run/supervisar/scripts/freno incorporar >&2 || exit 1\n'
     '  fi\n'
     '  { if [ -n "$data" ]; then printf \'%s\\n\' "$data"; fi; } | /run/supervisar/reference-transaction "$@"\n'
     '  exit $?\n'
@@ -403,10 +406,10 @@ def _local_remotes(worktree, worktrees, writable_dirs):
     return protected
 
 
-def _incorporate(freno, common):
+def _incorporate(freno, common, stores, **options):
     """Lo que no se pudo incorporar queda en el almacén: no frena el lanzamiento ni cambia la salida."""
     try:
-        freno.incorporate(common)
+        freno.incorporate(common, stores, **options)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
             control.ControlError, freno.Denied) as error:
         print(json.dumps({
@@ -455,7 +458,16 @@ def run(args):
         raise Denied('Prefijo de referencias inválido', 'invalid_branch_prefix')
     refs.mkdir(parents=True, exist_ok=True)
     freno = load('freno')
-    _incorporate(freno, common)
+    _incorporate(freno, common, [git_dir.name])
+    # Los ajenos (cortes, worktrees que ya no están) con tope y sin esperar: no frenan el lanzamiento.
+    try:
+        others = [store for store in freno.list_stores(common) if store != git_dir.name]
+    except OSError as error:
+        others = []
+        print(json.dumps({'event': 'aislado', 'operation': 'list_object_stores', 'outcome': 'degraded',
+                          'code': type(error).__name__, 'level': 'WARNING'}), file=sys.stderr)
+    if others:
+        _incorporate(freno, common, others, deadline=time.monotonic() + OTHER_STORES_BUDGET, wait=False)
     _cleanup_orphan_stores(common, git_dir.name)
     # No credentials usable by GitHub are exposed to an executor.
     xdg_config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config')
@@ -618,7 +630,8 @@ def run(args):
                               'code': 'missing_freno_socket', 'level': 'WARNING'}), file=sys.stderr)
         wrapper_file = tempfile.TemporaryFile()
         open_files.append(wrapper_file)
-        wrapper_file.write(REFERENCE_TRANSACTION_WRAPPER.encode('utf-8'))
+        wrapper = REFERENCE_TRANSACTION_WRAPPER.replace('@GIT_DIR@', shlex.quote(str(git_dir)))
+        wrapper_file.write(os.fsencode(wrapper))
         wrapper_file.flush()
         wrapper_file.seek(0)
         descriptors.append(wrapper_file.fileno())
@@ -671,7 +684,7 @@ def run(args):
             handle.close()
         for fd in descriptors:
             os.close(fd)
-        _incorporate(freno, common)
+        _incorporate(freno, common, [git_dir.name])
 
 
 def main():

@@ -1,3 +1,4 @@
+import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -1780,10 +1781,41 @@ sys.exit(module.main())
         store = case.repo / '.git/supervisar/objetos/x'
         store.mkdir(parents=True)
         case.freno(case.repo, 'incorporar')
-        locks = list(runtime.glob('supervisar-*-incorporar.lock'))
+        locks = list(runtime.glob('supervisar-*-incorporar-*.lock'))
         self.assertEqual(len(locks), 1)
         result = launch(case, f'test ! -e {locks[0]}')
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_ref_written_with_another_git_dir_incorporates_this_worktree_store(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        case.wt = case.root / 'wt con espacio'
+        case.git(case.repo, 'worktree', 'add', '-q', '-b', 'feat/espacio', str(case.wt))
+        common = case.repo / '.git'
+        result = launch(case, 'o=$(git commit-tree -m x -p HEAD "HEAD^{tree}") && '
+                        f'git --git-dir={common} update-ref refs/heads/feat/aparte $o && '
+                        'GIT_OBJECT_DIRECTORY=/run/supervisar/objetos git cat-file -e $o')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_commit_is_not_delayed_by_the_locked_store_of_another_worktree(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        store = case.repo / '.git/supervisar/objetos/otra'
+        (store / 'ab').mkdir(parents=True)
+        (store / 'ab' / ('1' * 38)).write_bytes(b'basura')
+        mod = test_freno.FrenoIncorporarTests._module(case)
+        with mock.patch.dict(os.environ, case.env):
+            held = mod.lock_path(case.repo / '.git', 'incorporar-' + hashlib.sha256(b'otra').hexdigest()[:32]).open('a')
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        start = time.monotonic()
+        result = launch(case, 'echo b > b.txt && git add b.txt && git commit -qm b')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(time.monotonic() - start, 30)
+        self.assertIn('"ocupados":1', result.stderr)
+        self.assertTrue((store / 'ab' / ('1' * 38)).exists())
 
     def test_alternates_is_written_only_when_it_differs(self):
         mod = self._aislado_module()
