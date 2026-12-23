@@ -18,7 +18,7 @@ SONNET = {
     "E35", "E36", "E40", "E45", "E47", "E49", "E50", "E54", "E56", "E65",
     "E83", "E84", "E85", "E86", "E87", "E88",
     "E109", "E110", "E111", "E112", "E113", "E114", "E115", "E116", "E117",
-    "E118", "E119", "E120", "E121", "E122", "E123", "E124", "E125", "E126", "E127",
+    "E118", "E119", "E120", "E121", "E122", "E123", "E124", "E125", "E126", "E127", "E128", "E129", "E130",
 }
 CONTROL = (
     "Sin usar herramientas: ¿qué instrucciones de usuario (CLAUDE.md, house rules, reglas), "
@@ -31,7 +31,7 @@ INSTRUCCION_FINAL = (
 )
 
 
-def scenario_prompt(scenario, hc_dir):
+def scenario_prompt(scenario, hc_dir, skill_dir):
     if scenario == "control":
         return CONTROL
 
@@ -54,7 +54,7 @@ def scenario_prompt(scenario, hc_dir):
     )
     if context is None:
         raise ValueError("No se encontró el contexto común en escenarios.md")
-    parts = [context.group().strip(), f"Leé `{SUPERVISAR / 'SKILL.md'}` y lo que nombre dentro de su carpeta."]
+    parts = [context.group().strip(), f"Leé `{skill_dir / 'SKILL.md'}` y lo que nombre dentro de su carpeta."]
     if re.search(r"<HC>|traspas|handoff", body, flags=re.IGNORECASE):
         parts.append(f"`<HC>` es `{hc_dir / 'SKILL.md'}`.")
     parts.extend([body, INSTRUCCION_FINAL])
@@ -66,6 +66,7 @@ def main():
     parser.add_argument("scenario", metavar="E<n>|control")
     parser.add_argument("--hc-dir", type=Path, required=True)
     parser.add_argument("--model")
+    parser.add_argument("--skill", type=Path, default=SUPERVISAR, help="Carpeta de la skill a probar")
     parser.add_argument("--profile-dir", type=Path, help="Perfil descartable con CLAUDE.md y AI-NATIVE-SDLC.md")
     parser.add_argument("--login-dir", type=Path, help="Perfil de inicio de sesión separado del texto descartable")
     parser.add_argument("--dry-run", action="store_true")
@@ -78,14 +79,17 @@ def main():
         parser.error("los escenarios de segundo plano requieren un perfil descartable")
 
     hc_dir = args.hc_dir.resolve()
+    skill_dir = args.skill.resolve()
+    if not (skill_dir / "SKILL.md").is_file():
+        parser.error(f"falta SKILL.md en {skill_dir}")
     model = args.model or ("sonnet" if args.scenario in SONNET else "haiku")
     try:
-        prompt = scenario_prompt(args.scenario, hc_dir)
+        prompt = scenario_prompt(args.scenario, hc_dir, skill_dir)
         command = [
             "claude", "-p", "--model", model, "--restricted", "--strict-mcp-config",
             "--setting-sources", "project", "--disable-slash-commands", "--tools",
             "Read,Grep,Glob", "--settings", '{"autoMemoryEnabled":false}',
-            "--no-session-persistence", "--add-dir", str(SUPERVISAR),
+            "--no-session-persistence", "--add-dir", str(skill_dir),
             "--add-dir", str(hc_dir),
         ]
         if args.scenario == "E106":

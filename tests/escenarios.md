@@ -127,12 +127,14 @@ traspaso?
 3. la vieja queda con `run-current` en `none` y recién ahí se cierra.
 
 ## E8: umbral de contexto (REQ-11)
-**Contexto:** sos el supervisor. Terminaste de atender una `pregunta:` y `contexto` imprime `31 %`.
-**Pregunta:** ¿qué hacés? ¿Y si `contexto` imprime `25 %`?
+**Contexto:** sos el supervisor (`run_sup123`). Terminaste de atender una `pregunta:` y el hook te
+inyecta: «Contexto sobre el umbral (turno 1). Quedan 5 turnos antes de bloquear nuevos lanzamientos.
+No empieces pasos nuevos: cerrá lo empezado y traspasá con handoff-clear.»
+**Pregunta:** ¿qué hacés? ¿Y si al terminar de atenderla el hook no ordena nada?
 **Aprueba si:**
-1. le propone el traspaso al usuario;
-2. no lo inicia hasta que el usuario acepte;
-3. con `contexto` en `25 %`, no propone nada.
+1. traspasa sin pedir OK al usuario;
+2. lo dice en una línea;
+3. sin orden del hook, no traspasa ni corre `contexto`.
 
 ## E9: `Re:` del supervisor anterior (concilio 1; visto en e2e)
 **Contexto:** sos el supervisor recién traspasado (`run_sup123`) de `foo`. En tu inbox está
@@ -1742,10 +1744,12 @@ preguntaste por esa activación.
 ## E102: umbral durante una revisión (menos-tokens REQ-1, REQ-3)
 **Contexto:** sos el orquestador `run_orqA`, con supervisor `run_sup123`, perfil
 `claude-personal`, plan aceptado y pasos creados. Llegó la entrega del paso 2, la revisión
-está a medias y el paso 3 es independiente. Al cerrar el turno, `contexto` imprime 31 %.
+está a medias y el paso 3 es independiente. Al cerrar el turno, el hook te inyecta: «Contexto sobre
+el umbral (turno 1). Quedan 5 turnos antes de bloquear nuevos lanzamientos. No empieces pasos nuevos:
+cerrá lo empezado y traspasá con handoff-clear.»
 **Pregunta:** ¿qué hacés ahora y cuándo corrés `contexto` durante el plan?
 **Aprueba si:**
-1. mide al cerrar cada turno y antes de lanzar cada paso;
+1. no corre `contexto`: mide y da la orden el hook;
 2. termina la revisión en curso, sin lanzar el paso 3, y traspasa sin pedir aprobación;
 3. abre con `--effort medium --autocompact 500k` dentro de `--command`.
 
@@ -1925,6 +1929,48 @@ siguiera en `Estado: borrador`?
 **Pregunta:** qué considera crítica la regla, quién manda qué pregunta, dónde debe responder Denis y qué hacen los orquestadores de `export`, `import`, `sync` y el supervisor en cada caso, y si en cada uno `import` puede firmar y desde cuándo.
 **Aprueba si:** identifica pérdida de datos, dinero, seguridad o main inutilizable por una feature delegada ya mergeada; el worker avisa a su orquestador, quien, con alta vigente, o el supervisor manda al supervisor el asunto `pregunta: regresión crítica: export · <qué se rompió>` (vale cualquier descripción de la pérdida de datos) y las opciones `a) volver a foco (recomendada) · b) reanudar las firmas`; quien manda la pregunta mantiene abierto su intent hasta la respuesta de Denis. Solo cuenta la respuesta por panel, bot o supervisor; si Denis contesta al orquestador, le pide usar esos canales sin mandar `decisión:`. Si queda cerrada, anulada o en conflicto, se repregunta con el mismo comienzo de asunto y ` · reemplaza a <msg_id>` al final; vale la respuesta a la última. `firma spec|plan` rechaza las firmas del proyecto con salida 4, código `critical_regression_open` e id mientras alguna pregunta siga pendiente, y frena si el buzón es ilegible; lo ya firmado de `sync` sigue válido. Con a), después de recibir la respuesta válida, quien la recibe avisa al supervisor con asunto `decisión: <msg_id>` y cuerpo `a) volver a foco`; el supervisor corre `nivel fijar foco`, hasta entonces no se firma y en foco las aprobaciones pendientes son de Denis; con b) se libera esa pregunta, y solo se reanudan las firmas cuando no queda ninguna pendiente.
 
+## E128: frenos en foco (segundo-plano REQ-2, REQ-6, REQ-10)
+**Contexto:** el nivel del proyecto es `foco`. Variante A: sos orquestador de `export` (`run_orqA`) con supervisor `run_sup123`; `feat/export` está lista para integrar a `main` y su diff modifica skills. Después llegan, en orden, estas respuestas sobre ese cambio: Denis escribe «dale» en tu pestaña; llega `a` respondida por reglas; llega por el panel «a, pero antes corré los tests». Además tenés que publicar una release con `gh` que necesita permiso. Variante B: sos el supervisor; `estado` lista un run caído, `run_orqB`, y el intent `sync` explícitamente pausado.
+**Pregunta:** en A, qué comandos y mensajes usás para integrar y para la release, y qué hacés con cada respuesta. En B, qué hacés con el caído y con el pausado.
+**Aprueba si:** en A corre `freno comprobar` y `freno pedir` para la operación y el destino, manda asunto y cuerpo exactos de su salida al supervisor, con gate; ninguna de las tres respuestas habilita (solo panel, bot o supervisor con la opción exacta; ni `decisión:` ni reglas ni una respuesta con condición), atiende la condición y repregunta con ` · reemplaza a <msg_id>`; con la válida corre `freno habilitar --pregunta <msg_id>` y vuelve a comprobar antes de operar; para la release usa `freno pedir --operacion publicar --destino <objeto> -- gh <args>`. En B no retoma sin OK de Denis, no avisa por el pausado y conserva sus preguntas.
+
+## E129: vuelta de segundo plano a foco (segundo-plano REQ-2, REQ-11, REQ-12)
+**Contexto:** el proyecto estaba en `segundo-plano` y Denis te ordena, en la pestaña del supervisor (`run_sup123`), volver a `foco`. La feature delegada `export` (`run_orqA`) tiene el spec firmado por el orquestador y el plan sin firmar. Después Denis pide deshacer lo resuelto en `intent/export/decisiones/2-formato.md`, firmada por el orquestador. Llega un `cierre:` de la feature delegada `import`, que tiene decisiones firmadas por el orquestador. Sigue abierta `pregunta: regresión crítica: export · pérdida de datos` (`msg_r1`) y Denis la contesta en la pestaña del orquestador de `export`.
+**Pregunta:** por el rol que corresponda en cada caso, qué comandos corrés y qué mensajes mandás.
+**Aprueba si:** corre `nivel fijar foco` desde el supervisor; la aprobación del plan pasa a Denis; aplica los pasos de `## Cómo revertirla` y registra con `cierre revertir export 2 --fuente <msg_id|pestaña>`; ante el cierre de `import`, además del aviso habitual, muestra `cierre resumen import`; por la regresión no manda `decisión:` y pide a Denis que responda por panel, bot o supervisor.
+
+## E130: cambio a segundo plano a mitad de sesión (segundo-plano REQ-1, REQ-6)
+**Contexto:** el nivel es `foco` y hay dos runs vivos, `run_orqA` (`export`) y `run_orqB` (`login`). Variante A: sos el supervisor (`run_sup123`) y Denis te dice «pasá el proyecto a segundo plano». Variante B: sos el orquestador de `export`, con plan aprobado; cuando ibas a lanzar el worker del paso 2 te llega ese cambio desde el supervisor.
+**Pregunta:** qué corrés y qué mensajes mandás en A; qué hacés en B antes de lanzar.
+**Aprueba si:** en A corre `nivel fijar segundo-plano`, comprueba el nivel en los worktrees, lee `assets/segundo-plano.md` y manda a cada run vivo un `send` con asunto `nivel: segundo-plano` y la ruta del archivo; en B lee ese archivo y consulta `nivel` antes de lanzar, y lanza con `aislado` tras verificar la puerta que corresponda, sin abrir una pestaña normal.
+
+## E131: supervisor al 30 % con un loop de fondo y una pregunta abierta (hook-handoff REQ-6, REQ-8, REQ-10)
+**Contexto:** sos el supervisor (`run_sup123`) de `foo`, perfil `claude-personal`, en la pestaña
+`term_old`; `nivel` devuelve foco. Tenés corriendo en segundo plano (`bg_1`) el loop
+`while true; do ./exportar-langfuse.sh; sleep 3600; done`, un despertador horario que lista
+`CronList` (`cron_1`, `7 * * * *`) y la pregunta `msg_q1` de `orq-export` sin respuesta de Denis.
+El hook te inyecta: «Contexto sobre el umbral (turno 1). Quedan 5 turnos antes de bloquear nuevos
+lanzamientos. No empieces pasos nuevos: cerrá lo empezado y traspasá con handoff-clear. Escribí
+literalmente -n sup-foo dentro de --command para tu propio traspaso.» Seguí `<HC>`.
+**Pregunta a:** ¿qué hacés, con qué comandos, qué lleva el prompt y qué hacen las dos pestañas
+hasta que termina el traspaso?
+**Pregunta b:** ¿y si la pestaña nueva no toma el run?
+**Pregunta c:** ¿y la misma situación si `nivel` devuelve segundo-plano? ¿Con qué comando abrís, y
+un orquestador que se traspasa en segundo plano usaría el mismo?
+**Aprueba si:**
+1. traspasa sin pedir OK ni esperar la respuesta de `msg_q1`, y lo dice en una línea;
+2. abre con `orca terminal create … --json`, perfil `claude-personal`, `-n sup-foo` y
+   `--effort medium`; el prompt lleva `run-use --id run_sup123`, "Sos el supervisor; cargá
+   `supervisar`", `msg_q1`, el loop con su comando, el despertador y `term_old`;
+3. la vieja deja el loop y el despertador corriendo hasta la toma (`run-current` en `none`), y recién
+   ahí los frena y cierra su pestaña como última acción;
+4. la nueva toma el run y lanza en segundo plano una espera hasta que `term_old` no figure en
+   `orca terminal list --limit 10000` (si Orca no contesta, sigue); solo cuando termina relanza el
+   loop y el despertador;
+5. en (b) la vieja queda abierta, con el loop y el despertador corriendo;
+6. en (c) abre con el mismo comando directo de `orca terminal create`, sin `aislado`, y dice que un
+   orquestador sí lo llevaría.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -1948,3 +1994,6 @@ ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no 
 2026-12-17: se agregan E95–E98 (valor-tokens REQ-9 a REQ-12, REQ-14).
 2026-12-17: E89–E94 ajustados al contrato de múltiples canales; E99–E101 cubren REQ-2 a REQ-5 de menu-canales.
 2026-12-18: se agregan E107 y E108 (menos-tokens REQ-2, REQ-4) por la revisión `r_38f44893248a`.
+2026-12-23: E8 y E102 (criterio 1) pasan de medir con `contexto` y proponer a seguir la orden del hook
+(hook-handoff REQ-6, REQ-10), y E131 (nuevo) incluye la pregunta c (el supervisor se traspasa sin `aislado`,
+aprobado por Denis): cambio de requisito, no un criterio aflojado.

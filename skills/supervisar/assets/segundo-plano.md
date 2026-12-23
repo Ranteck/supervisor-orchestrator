@@ -1,18 +1,9 @@
 # Segundo plano: orquestador y supervisor
 
-En cada arranque, traspaso y puerta, corré `python3 <scripts>/nivel --proyecto <worktree>`.
-`<scripts>` es la carpeta absoluta de scripts de supervisar instalada (resolvela desde el plugin o
-la skill instalada). Si el nivel falta o es inválido, mostrale el aviso a Denis y seguí foco.
-En foco rigen las firmas, preguntas y lanzamientos habituales; si vuelve a foco, las aprobaciones
-pendientes son de Denis. Solo ante la orden explícita de Denis, desde la pestaña de supervisor:
-`python3 <scripts>/nivel fijar foco|segundo-plano --proyecto <worktree>`. Comprobá la salida de
-nivel en los worktrees del repo (ambos perfiles leen el mismo nivel); no edites el registro a mano.
-Ante su orden de pausar/reanudar, `python3 <scripts>/nivel pausar|reanudar <slug>` desde el supervisor;
-una pausa conserva las preguntas. La reanudación requiere su OK. En `turno-noche`, antes de entrar al flujo de abajo, leé esa skill y seguí sus reglas de noche:
-no mandes preguntas ni tandas; dudas para el informe, intent/spec/plan en borrador sin firmar,
-sin push ni merge. La noche tiene prioridad sobre las puertas de firma descritas abajo: puede
-implementar una story autónoma sin firma si no requiere decisiones; si las requiere, deja los
-borradores y pasa a otra tarea. Los frenos rigen siempre.
+Nivel, frenos y `<scripts>`: `SKILL.md` de supervisar.
+
+Índice: Intent y firmas · Regresión crítica · Decisiones y frenos · Lanzamientos en segundo plano ·
+Cierre en segundo plano.
 
 ## Intent y firmas
 
@@ -44,14 +35,7 @@ y su respuesta registrada) contra el historial en
    `python3 <scripts>/responder --tanda <slug>@<huella12> --recomendadas --canal supervisor --proyecto <worktree>`.
    Solo contesta abiertas con recomendada y sin conflicto de esa tanda; los frenos y la aprobación
    son preguntas separadas. Las demás respuestas van por el protocolo habitual. Para firmas y
-   frenos, las respuestas explícitas de Denis deben quedar registradas con canal panel, bot o
-   supervisor (una respuesta por reglas o un mensaje `decisión:` no autoriza).
-   Para la aprobación del intent, los frenos, las excepciones de cierre y la regresión crítica, solo vale la opción exacta: `a`, o `a)`
-   con el texto de esa opción. Con un comentario o una condición, o si después llega otra respuesta distinta, no
-   autoriza. El supervisor manda la etiqueta sola si Denis la eligió sin condiciones; si agregó algo, manda su texto
-   tal cual y el orquestador lo atiende y repregunta con `reemplaza a <msg_id>`.
-   El panel ofrece sumar un comentario: cerrá el cuerpo de esas preguntas con ` · resumen: <qué se aprueba y qué
-   pasa si no, en llano>. Elegí la opción sola: con un comentario no autoriza.` `freno pedir` ya lo agrega.
+   frenos, qué respuesta autoriza está en `SKILL.md` de supervisar.
 3. Tras la tanda (o sin tanda si no hay dudas), incorporá las respuestas al intent y commitealo como borrador. Pedí a Denis el OK
    aparte, con `opciones: a) Aceptar · b) Rechazar · contexto: intent/<slug>/intent.md · versión: <huella12 vigente> · resumen: …`.
    Si cambia el texto, recalculá la huella y pedí nuevamente aprobación, sin otra tanda.
@@ -124,23 +108,7 @@ resumen de cierre la da por no revisada. Si Denis revierte una decisión, quien 
 los pasos de su `## Cómo revertirla` y después lo registra desde el worktree de la feature con
 `python3 <scripts>/cierre revertir <slug> <n> --fuente <msg_id|pestaña>`, que solo cambia la cabecera.
 
-Dinero real, publicar, borrar, secretos, cambiar el intent aceptado o reglas/permisos de agentes
-piden OK explícito de Denis, incluso en foco y desde scripts hijos. No pases credenciales a
-agentes. Lo irreversible que no cubre el freno de integración/publicación/activación —incluido
-**dinero real**— lo ejecuta **Denis a mano**; aunque Denis dé su OK, **ningún agente** (ni el
-orquestador ni un worker) lo ejecuta después ni accede a credenciales o rutas secretas. Los
-push/limpiezas ya autorizados siguen igual.
-Antes de aplicar reglas cambiadas al lanzar o integrar/publicar diffs protegidos, corré
-`python3 <scripts>/freno comprobar --operacion <operación> --destino <destino>`. Si requiere OK,
-`python3 <scripts>/freno pedir --operacion <operación> --destino <destino>` con el diff hecho.
-Enviá asunto y cuerpo exactos de su salida como pregunta al supervisor, con gate; esperá a Denis.
-Si se le agrega o cambia algo (incluido `contexto:`), `habilitar` lo rechaza; al repreguntar, agregá
-solo ` · reemplaza a <msg_id>` al final del asunto. Si `pedir` dice
-que no entra en el resumen, pasá el texto largo por archivo o elevá que lo corra Denis a mano.
-Con su respuesta válida: `python3 <scripts>/freno habilitar --pregunta <msg_id>`, y volvé a
-comprobar antes de operar. OK de una vez por operación/destino/versión; activar solo ese worktree
-hasta que cambien sus blobs. Un error o permiso vencido frena. Ante
-«Resultado desconocido», mirá el remoto antes de repetir el push. Adentro del aislamiento `gh` no
+Adentro del aislamiento `gh` no
 funciona (incluidos PR/CI) y `freno pedir --operacion publicar --destino <objeto> -- gh <args>`
 también consulta GitHub y falla adentro: tanto `freno pedir` para una acción `gh` como la
 operación de `gh` las corre Denis afuera (frená y elevá `pregunta:` sin correr `gh` ni
@@ -162,7 +130,7 @@ que prepare `<slug>/orq` desde `feat/<slug>` y te relance/traspase ahí.
 
 Todo ejecutor del flujo, también supervisor que abre orquestador, consulta de arquitectura, concilio,
 revisor, prueba final y traspaso, usa `aislado` en el worktree destino. No hay fallback a lanzamiento
-normal. Antes de lanzar verificá nivel y la puerta aplicable arriba, y que el ejecutor tenga prueba
+normal. Única excepción: el supervisor que se traspasa a sí mismo abre directo, sin `aislado`, con el comando de «Contexto» de `supervisar`, en los dos niveles; orquestadores, workers, revisores y retomas siguen con `aislado`, y si frena no se lanza. Antes de lanzar verificá nivel y la puerta aplicable arriba, y que el ejecutor tenga prueba
 vigente; `aislado` rechaza si no, si falta el socket de `freno` en segundo plano (`missing_freno_socket`),
 si detecta secretos versionados, si el nivel es inválido o si frena la activación. Adentro, git no hace
 `gc` ni `repack`, y `uv` anda sin red con la caché del host. Si ningún ejecutor apto está certificado o
@@ -200,8 +168,8 @@ cerrar (`CronDelete`). Funciona mientras la sesión siga abierta (si se cierra, 
 
 Para traspasar/abrir el orquestador usá la misma envoltura `sh -c` con
 `<scripts>/aislado -- <perfil> -n orq-<slug> --effort <nivel> --autocompact 500k -- "$(cat <archivo>)"`
-en lugar del comando directo, con comillas que preserven el prompt y el perfil del alta; incluí en el prompt
-el puntero a este archivo, el run, el registro de traspaso y las preguntas abiertas.
+en lugar del comando directo, con `--json` y comillas que preserven el prompt y el perfil del alta; incluí en el prompt
+el puntero a este archivo, el run, el registro de traspaso y los pendientes de `handoff-clear`.
 Mantené las verificaciones de toma y cierre de handoff-clear. No lances si aislado frena.
 
 ## Cierre en segundo plano
@@ -250,10 +218,8 @@ Supervisor: por cada `cierre:`, además del aviso habitual, mostrá
 El resumen abre con lo no verificable y las decisiones dudosas (disenso/riesgo, sin revisión o sin verificar),
 con cómo revertir cada una; luego hechos, descartes y costo, marcado parcial cuando corresponda.
 No reordenes a mano. Después de borrar el worktree del orquestador con `orca worktree rm` y con la
-rama ya integrada, corré `python3 <scripts>/freno limpiar <rama>`: `rm` conserva la rama. La guardia de usuario avisa PC y celular aun sin Orca, una vez por episodio;
-mostrá los avisos sin entregar de estado. Si `estado` dice «guardia desactualizada», nadie está
-vigilando caídas: avisale a Denis (se revisa con `systemctl --user status supervisar-guardia.timer`). No retomes un caído sin OK de Denis ni avises por un
-intent explícitamente pausado; conserva sus preguntas. Para retomar un caído con su OK en segundo
+rama ya integrada, corré `python3 <scripts>/freno limpiar <rama>`: `rm` conserva la rama.
+Para retomar un caído con su OK en segundo
 plano, envolvé el comando de `estado` (o la sesión nueva con `run-use --id <run>` en el prompt si
 dice «sin sesión») dentro de `aislado` en el worktree destino (`sh -c '<scripts>/aislado -- <comando>'`);
 en foco va el comando de `estado` tal cual.
