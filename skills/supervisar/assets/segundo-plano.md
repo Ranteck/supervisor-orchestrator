@@ -189,7 +189,15 @@ certificar: no lo uses en segundo plano, aunque la tabla del `CLAUDE.md` global 
 Al brief de `codex` agregale: «si el sandbox de tu herramienta bloquea una operación, pedí la aprobación
 por la vía normal y reintentá»: se certificó con esa frase.
 `aislado` fija los modos permitidos; el perfil sale del nombre: `claude-personal` o `claude`. Los subagentes internos de orquestar
-heredan el aislamiento. Si hay error al abrir o esperar, frená; no despaches a otra pestaña.
+heredan el aislamiento. Adentro, cada worktree escribe en su propio almacén de objetos
+(`<common>/supervisar/objetos/<worktree>`) y el host incorpora los objetos tras recalcular su hash:
+los commits se ven afuera antes de que cambie la referencia cuando hay socket de `freno`, al pedir
+algo a `freno`, al lanzar y al salir. Lo que queda solo en el índice sin commitear no llega al host
+hasta la próxima incorporación (mientras tanto `git diff --cached` afuera falla en ese worktree); sin
+socket (solo en foco), los commits se ven afuera recién al salir. Una sesión puede alterar su propia
+vista dentro del mismo worktree (quien no confíe lee con `GIT_OBJECT_DIRECTORY=/run/supervisar/objetos`
+o corre en otra worktree). El certificado de cada ejecutor también guarda la versión de `git`, así
+que una actualización de `git` lo vence y pide repetir `probar-frenos`. Si hay error al abrir o esperar, frená; no despaches a otra pestaña.
 
 Si se agota la cuota de un ejecutor, seguí con otro modelo certificado del mismo nivel o más bajo
 (según la tabla del `CLAUDE.md` global, sin modelos tope ni salir de `aislado`). Si no queda cuota

@@ -264,7 +264,7 @@ Do this once per machine, except step 2, before moving a project to `segundo-pla
    systemctl --user enable --now supervisar-freno.socket supervisar-guardia.timer
    ```
 
-4. Certify each executor you want to use with `supervisar/tests/probar-frenos <executor>`. Repeat it when the executor or the isolation scripts change: `aislado` refuses an outdated certificate.
+4. Certify each executor you want to use with `supervisar/tests/probar-frenos <executor>`. Repeat it when the executor, `git` or the isolation scripts change: `aislado` refuses an outdated certificate. Inside `aislado`, each worktree writes to its own object store (`<common>/supervisar/objetos/<worktree>`) and the host incorporates objects after recalculating their hashes: commits become visible outside before the ref moves when the `freno` socket is up, on every `freno` request, at launch and on exit (without the socket in `foco`, only on exit). Uncommitted staged objects stay inside the worktree store until the next incorporation (so `git diff --cached` outside fails on that worktree meanwhile), and another session in the same worktree shares that writable view (read with `GIT_OBJECT_DIRECTORY=/run/supervisar/objetos` or use another worktree to see only verified objects).
 
 ### Merging by hand
 
