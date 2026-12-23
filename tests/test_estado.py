@@ -291,6 +291,65 @@ class EstadoTest(unittest.TestCase):
         payload["result"]["terminals"].append({"handle": handle})
         path.write_text(json.dumps(payload))
 
+    def test_dormidas_requires_explicit_null_pty_and_current_registration(self):
+        fixtures = self.local_fixtures()
+        terminal_file = fixtures / "terminal-list.json"
+        payload = json.loads(terminal_file.read_text())
+        rows = payload["result"]["terminals"]
+        registered = rows[0]
+        registered.update(connected=True, verdict="exited")
+        for invalid in ({}, {"ptyId": "pty_live"}, {"ptyId": False}, {"ptyId": 0}):
+            with self.subTest(invalid=invalid):
+                registered.pop("ptyId", None)
+                registered.update(invalid)
+                terminal_file.write_text(json.dumps(payload))
+                report, _ = self._json_report()
+                self.assertEqual(report["dormidas"], [])
+                self.assertEqual(report["questions"][0]["terminal"], "term_new")
+
+        registered["ptyId"] = None
+        rows[1].update(ptyId=None, connected=True, verdict="exited")
+        rows[2].update(ptyId=None, connected=True, verdict="exited")
+        terminal_file.write_text(json.dumps(payload))
+        for paused in (False, True):
+            with self.subTest(paused=paused):
+                if paused:
+                    (self.repo / ".git/supervisar/pausas").write_text("export\n")
+                report, stderr = self._json_report()
+                self.assertEqual(report["dormidas"], [{
+                    "run": "run_export", "intent": "intent/export/intent.md",
+                    "msg_id": "msg_alta_11", "created_at": fixture_stamp("12:11:00"),
+                    "questions": [], "session": "session-new", "profile": "claude-personal",
+                    "worktree": str(self.repo / "export"), "effort": "medium",
+                    "status": None, "terminal": "term_new",
+                }])
+                self.assertEqual(report["caidos"], [])
+                self.assertEqual(report["suspendidos"], [])
+                self.assertEqual([q["msg_id"] for q in report["questions"]], ["msg_oldest", "msg_open"])
+                self.assertTrue(next(r for r in report["sessions"] if r["run"] == "run_export")["live"])
+                self.assertEqual(json.loads(stderr)["dormidas"], 1)
+                self.assertIn("## Orquestadores dormidos\n- `run_export`", self.estado().stdout)
+        self.archive("export")
+        report, _ = self._json_report()
+        self.assertEqual(report["dormidas"], [])
+
+    def test_replaces_transitive_original_case_and_send_order(self):
+        self._set_oldest(
+            "opciones: a) sí · b) no",
+            dict(id="msg_B", created_at="2026-01-02T12:20:00Z", from_handle="term_new",
+                 subject="pregunta: B reemplaza a MSG_OLDEST y msg_future", body=""),
+            dict(id="msg_C", created_at="2026-01-02T12:21:00Z", from_handle="term_new",
+                 subject="pregunta: C reemplaza a msg_b y msg_open", body=""),
+            dict(id="msg_future", created_at="2026-01-02T12:22:00Z", from_handle="term_new",
+                 subject="pregunta: future", body=""),
+        )
+        report, _ = self._json_report()
+        opened = {row["msg_id"]: row for row in report["questions"]}
+        self.assertEqual(opened["msg_C"]["replaces"], ["msg_oldest", "msg_open", "msg_B"])
+        self.assertEqual(opened["msg_future"]["replaces"], [])
+        for msg_id in ("msg_oldest", "msg_open", "msg_B"):
+            self.assertEqual(report["closed_questions"][msg_id]["reason"], "replaced")
+
     def test_snapshot_and_read_only_commands(self):
         first = self.estado("--json")
         self.assertEqual(first.returncode, 0, first.stderr)
@@ -540,11 +599,11 @@ class EstadoTest(unittest.TestCase):
                           orchestrator="orq-export", created_at=fixture_stamp("12:02:00"),
                           question="¿Qué formato?", options=["a) CSV", "b) JSON"],
                           options_text="a) CSV, b) JSON", recommended=None,
-                          context="intent", summary="", terminal=None),
+                          context="intent", summary="", terminal=None, replaces=[]),
                      dict(msg_id="msg_conflict", run="run_export", intent="intent/export/intent.md",
                           orchestrator="orq-export", created_at=fixture_stamp("12:05:00"),
                           question="¿Lo aprobás?", options=[], options_text="", recommended=None,
-                          context="", summary="", terminal=None,
+                          context="", summary="", terminal=None, replaces=[],
                           answers=[dict(text="No", origin="tab"), dict(text="Sí", origin="other")]),
                  ]),
             dict(run="run_legacy", intent="intent/legacy/intent.md", msg_id="msg_alta_6",
@@ -554,7 +613,7 @@ class EstadoTest(unittest.TestCase):
                      dict(msg_id="msg_open", run="run_legacy", intent="intent/legacy/intent.md",
                           orchestrator="orq-legacy", created_at=fixture_stamp("12:07:00"),
                           question="¿Qué sigue?", options=["a) esperar"], options_text="a) esperar",
-                          recommended=None, context="", summary="", terminal=None),
+                          recommended=None, context="", summary="", terminal=None, replaces=[]),
                  ]),
         ])
         report = self.estado().stdout
@@ -1821,7 +1880,7 @@ class EstadoTest(unittest.TestCase):
             "ok": True,
             "result": {
                 "terminals": [
-                    {"handle": "term_new", "worktreePath": "$REPO/export", "verdict": "exited", "connected": False},
+                    {"handle": "term_new", "worktreePath": "$REPO/export", "verdict": "exited", "connected": False, "ptyId": None},
                     {"handle": "term_extra_dead", "worktreePath": "$REPO/export", "verdict": "exited", "connected": False},
                     {"handle": "term_replacement", "worktreePath": "$REPO/legacy", "verdict": "exited"},
                     {"handle": "term_closed", "worktreePath": "$REPO/closed", "verdict": "exited", "connected": False},
@@ -1833,6 +1892,7 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
         self.assertEqual([row["run"] for row in report["caidos"]], ["run_export", "run_legacy"])
+        self.assertEqual(report["dormidas"], [])
         sessions = {row["run"]: row for row in report["sessions"]}
         self.assertFalse(sessions["run_export"]["live"])
         self.assertFalse(sessions["run_legacy"]["live"])
@@ -1871,6 +1931,7 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
         self.assertEqual(report["caidos"], [])
+        self.assertEqual(report["dormidas"], [])
         sessions = {row["run"]: row for row in report["sessions"]}
         self.assertTrue(sessions["run_export"]["live"])
         self.assertFalse(sessions["run_legacy"]["live"])
