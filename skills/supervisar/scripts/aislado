@@ -186,35 +186,61 @@ def _has_pending_objects(store_fd):
 
 def _cleanup_orphan_stores(common, active_name):
     """Borra almacenes, ya incorporados, de worktrees que ya no existen."""
-    live = {active_name}
-    worktrees_dir = common / 'worktrees'
-    if worktrees_dir.is_dir() and not worktrees_dir.is_symlink():
-        for entry in os.listdir(worktrees_dir):
-            live.add(entry)
+    failed = []
     common_fd = sup_fd = objs_fd = None
     try:
         common_fd = os.open(common, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         sup_fd = _open_child_dir(common_fd, 'supervisar')
         objs_fd = _open_child_dir(sup_fd, 'objetos')
-        for store_name in sorted(os.listdir(objs_fd)):
+        # Los almacenes antes que las worktrees: uno creado mientras tanto no entra en la lista.
+        stores = sorted(os.listdir(objs_fd))
+        live = {active_name}
+        worktrees_dir = common / 'worktrees'
+        if worktrees_dir.is_dir() and not worktrees_dir.is_symlink():
+            live.update(os.listdir(worktrees_dir))
+        for store_name in stores:
             if store_name in live:
                 continue
             try:
                 store_fd = _open_child_dir(objs_fd, store_name)
-            except OSError:
-                continue
-            try:
-                pending = _has_pending_objects(store_fd)
-            finally:
-                os.close(store_fd)
-            if not pending:
-                shutil.rmtree(common / 'supervisar' / 'objetos' / store_name)
-    except OSError:
-        return
+                try:
+                    pending = _has_pending_objects(store_fd)
+                finally:
+                    os.close(store_fd)
+                if not pending:
+                    shutil.rmtree(common / 'supervisar' / 'objetos' / store_name)
+            except OSError as error:
+                failed.append(type(error).__name__)
+    except FileNotFoundError:
+        pass  # todavía no hay almacenes
+    except OSError as error:
+        failed.append(type(error).__name__)
     finally:
         for fd in (objs_fd, sup_fd, common_fd):
             if fd is not None:
                 os.close(fd)
+    if failed:
+        print(json.dumps({'event': 'aislado', 'operation': 'cleanup_object_stores', 'outcome': 'degraded',
+                          'code': failed[0], 'level': 'WARNING', 'count': len(failed)}), file=sys.stderr)
+
+
+def _write_alternates(info_fd):
+    """Escribe info/alternates solo si falta o difiere, por reemplazo atómico."""
+    try:
+        fd = os.open('alternates', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=info_fd)
+    except FileNotFoundError:
+        pass
+    else:
+        with os.fdopen(fd, 'rb') as current:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Denied('Almacén de objetos inválido', 'invalid_objects', 'build_sandbox')
+            if current.read(len(STORE_ALTERNATES) + 1) == STORE_ALTERNATES:
+                return
+    temp = 'alternates.' + uuid.uuid4().hex
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=info_fd)
+    with os.fdopen(fd, 'wb') as out:
+        out.write(STORE_ALTERNATES)
+    os.replace(temp, 'alternates', src_dir_fd=info_fd, dst_dir_fd=info_fd)
 
 
 def _prepare_object_store(common, store_name):
@@ -230,11 +256,7 @@ def _prepare_object_store(common, store_name):
         store_fd = _open_child_dir(objs_fd, store_name, create=True)
         info_fd = _open_child_dir(store_fd, 'info', create=True)
         pack_fd = _open_child_dir(store_fd, 'pack', create=True)
-        alt_fd = os.open('alternates', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_TRUNC, 0o644, dir_fd=info_fd)
-        with os.fdopen(alt_fd, 'wb') as out:
-            if not stat.S_ISREG(os.fstat(out.fileno()).st_mode):
-                raise Denied('Almacén de objetos inválido', 'invalid_objects', 'build_sandbox')
-            out.write(STORE_ALTERNATES)
+        _write_alternates(info_fd)
         keep = True
         return store_fd, info_fd, pack_fd
     except Denied:

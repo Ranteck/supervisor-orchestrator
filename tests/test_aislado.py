@@ -1785,6 +1785,59 @@ sys.exit(module.main())
         result = launch(case, f'test ! -e {locks[0]}')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_alternates_is_written_only_when_it_differs(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        path = common / 'supervisar/objetos/one/info/alternates'
+
+        def prepare():
+            for fd in mod._prepare_object_store(common, 'one'):
+                os.close(fd)
+            return path.stat().st_ino
+
+        first = prepare()
+        os.utime(path, (1, 1))
+        self.assertEqual((prepare(), path.stat().st_mtime), (first, 1))
+        path.write_text('/elsewhere\n')
+        with path.open() as stale:
+            self.assertNotEqual(prepare(), first)  # reemplazo, no truncado en el lugar
+            self.assertEqual(stale.read(), '/elsewhere\n')
+        self.assertEqual(path.read_bytes(), mod.STORE_ALTERNATES)
+        self.assertEqual(os.listdir(path.parent), ['alternates'])
+
+    def test_cleanup_keeps_store_created_while_it_runs(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        objects = common / 'supervisar/objetos'
+        (objects / 'gone').mkdir(parents=True)
+        real_listdir = os.listdir
+
+        def listdir(target):
+            result = real_listdir(target)
+            if target == common / 'worktrees':  # otro lanzamiento, justo después de listar
+                (common / 'worktrees/late').mkdir()
+                (objects / 'late').mkdir()
+            return result
+
+        with mock.patch.object(mod.os, 'listdir', listdir):
+            mod._cleanup_orphan_stores(common, 'worktree')
+        self.assertEqual(sorted(real_listdir(objects)), ['late'])
+
+    def test_cleanup_error_is_logged_as_degraded(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        for name in ('a', 'b'):
+            (common / 'supervisar/objetos' / name / 'info').mkdir(parents=True)
+        stuck = common / 'supervisar/objetos/a'
+        stuck.chmod(0o500)
+        self.addCleanup(stuck.chmod, 0o700)
+        err = io.StringIO()
+        with mock.patch.object(mod.sys, 'stderr', err):
+            mod._cleanup_orphan_stores(common, 'worktree')
+        event = json.loads(err.getvalue())
+        self.assertEqual((event['outcome'], event['level'], event['count']), ('degraded', 'WARNING', 1))
+        self.assertFalse((common / 'supervisar/objetos/b').exists())
+
     def test_reference_transaction_aborts_when_incorporar_fails(self):
         self._require_bwrap()
         case = self.case
