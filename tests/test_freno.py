@@ -1348,6 +1348,36 @@ class FrenoIncorporarTests(FrenoTests):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("unterminatedHeader", result.stdout)
 
+    def test_the_documented_lookup_says_which_commits_it_could_not_check(self):
+        def write(kind, body):
+            (self.root / "raw").write_bytes(body)
+            return self.git(self.repo, "hash-object", "-w", "-t", kind, "--literally",
+                            str(self.root / "raw")).stdout.strip()
+
+        def tree(*entries):
+            return write("tree", b"".join(mode + b" " + name + b"\0" + bytes.fromhex(oid)
+                                          for mode, name, oid in entries))
+
+        def commit(root, subject):
+            return write("commit", f"tree {root}\nauthor a <a@b> 1 +0000\ncommitter a <a@b> 1 +0000\n\n"
+                                   f"{subject}\n".encode())
+
+        blob = write("blob", b"x")
+        retained = tree((b"100664", b"a", blob))
+        # Un árbol grande después del hallazgo: con `grep -q` en un tubo y pipefail, el commit se perdía.
+        big = tree(*((b"100644", b"f%06d" % i, blob) for i in range(60000)))
+        commit(tree((b"40000", b"a", retained), (b"40000", b"big", big)), "lo usa")
+        unreadable = commit(tree((b"40000", b"a", "1" * 40), (b"40000", b"z", retained)), "ilegible")
+        doc = (SCRIPTS.parent / "assets/segundo-plano.md").read_text()
+        [lookup] = re.findall(r"^```sh\n# objeto-retenido: mirar\n(.*?)^```$", doc, re.M | re.S)
+        for options in ((), ("-o", "pipefail")):
+            with self.subTest(options=options):
+                result = subprocess.run(["bash", *options, "-c", lookup], cwd=self.repo, capture_output=True,
+                                        env=dict(self.env, oid=retained))
+                output = result.stdout.decode(errors="replace")
+                self.assertIn("lo usa", output)
+                self.assertIn(f"no se pudo comprobar {unreadable}", output)
+
     def test_symlinked_dot_files_are_incorporated(self):
         store = self._store()
         [(blob, _)] = self._store_blobs(store, 1)

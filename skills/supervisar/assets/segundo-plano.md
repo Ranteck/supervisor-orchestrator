@@ -185,19 +185,25 @@ el oid del mensaje (mirar y buscar qué commit lo usa recorre todos los del repo
 git cat-file "$(git cat-file -t "$oid")" "$oid" | cat -v    # crudo: con -p git corrige los modos al mostrar
 git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectname)' | sed -n 's/^commit //p' |
   while read -r c; do
-    if { git cat-file commit "$c"; git ls-tree -r -t "$c"; } 2>/dev/null | grep -q "$oid"; then
-      git log -1 --format='usado por %h %an %s' "$c"
-    fi
+    # Sin tubo: `grep -q` cortaba a git y con pipefail el commit se perdía.
+    contenido=$(git cat-file commit "$c" 2>/dev/null && git ls-tree -r -t "$c" 2>/dev/null) ||
+      echo "no se pudo comprobar $c"
+    case $contenido in *"$oid"*) git log -1 --format='usado por %h %an %s' "$c" ;; esac
   done
 ```
 
 Borralo solo si no hace falta: ningún commit tuyo lo usa (p. ej. historia ajena traída con `fetch`,
-o el commit que se frenó se puede rehacer sin él).
+o el commit que se frenó se puede rehacer sin él). Si salió «no se pudo comprobar», no lo borres.
 
 ```sh
 # objeto-retenido: sacar
 rm "$(git rev-parse --git-common-dir)/objects/$(printf %.2s "$oid")/${oid#??}"
 ```
+
+`cherry-pick` y `rebase` copian la línea de autor de un commit viejo y git puede rechazarla (p. ej.
+`badTimezone`). Si corresponde rehacerlo con otro autor o fecha, sacá el objeto y después:
+`git commit -C <viejo> --reset-author` (tras `cherry-pick`), o `git rebase --abort` y repetí el rebase
+con `--reset-author-date` (cambia la fecha, no el autor). Si no corresponde, `pregunta:`.
 
 Si el commit lo necesita, frená y mandá `pregunta:` con la causa: qué lo creó, con el comando y la
 salida que lo muestran, separando lo medido de lo deducido.
