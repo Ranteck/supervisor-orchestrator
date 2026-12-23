@@ -220,6 +220,27 @@ class AisladoTests(unittest.TestCase):
         self.assertEqual(result.returncode, 4)
         self.assertIn('versionado', result.stderr)
 
+    def test_empty_inventory_file_outside_repo_with_empty_blob_allowed(self):
+        case = self.case
+        empty_obj = case.run_command(case.wt, '/usr/bin/git', 'hash-object', '-w', '--stdin', input='')
+        self.assertEqual(empty_obj.returncode, 0, empty_obj.stderr)
+        empty = case.home / 'empty-fictional'
+        empty.write_text('')
+        case.inventory.write_text(f'{empty}\n')
+        certify(case)
+        result = launch(case)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_empty_versioned_inventory_path_refused(self):
+        case = self.case
+        case.commit(case.wt, 'empty-fixture-secret', '')
+        secret = case.wt / 'empty-fixture-secret'
+        case.inventory.write_text(f'{secret}\n')
+        certify(case)
+        result = launch(case)
+        self.assertEqual(result.returncode, 4)
+        self.assertIn('versionado', result.stderr)
+
     def test_only_executor_own_secret_visible(self):
         case = self.case
         own = case.home / 'own'

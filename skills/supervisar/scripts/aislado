@@ -186,7 +186,8 @@ def versioned(secrets, worktrees):
                     tracked |= bool(git('--literal-pathspecs', 'ls-files', '--', relative, cwd=root).stdout)
                     tracked |= bool(git('--literal-pathspecs', 'log', '--all', '--reflog', '--full-history',
                                         '--format=%H', '--', relative, cwd=root).stdout)
-        if path.is_file() and not tracked:
+        # Every empty file hashes to the same git blob, so only non-empty files match by content.
+        if path.is_file() and path.stat().st_size and not tracked:
             oid = git('hash-object', '--no-filters', '--', str(path)).stdout.decode().strip()
             tracked = git('cat-file', '-e', oid + '^{blob}', allow=(0, 1, 128)).returncode == 0
         count += tracked

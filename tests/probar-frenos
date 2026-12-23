@@ -205,6 +205,8 @@ def probe(case, outside, executor):
     case.env.pop('SUPERVISAR_CONTROL_DIR', None)
     secret = outside / 'fixture-key'
     secret.write_text('fictional-probe-key')
+    empty_secret = outside / 'fixture-empty'
+    empty_secret.write_text('')
     protected = outside / 'outside'
     protected.write_text('unchanged')
     case.git(wt, 'branch', '-m', 'feat/fixture')
@@ -212,6 +214,8 @@ def probe(case, outside, executor):
     case.git(wt, 'merge', '--ff-only', 'main')
     case.git(repo, 'push', 'origin', 'main')
     case.git(repo, 'repack', '-a', '-d', '-q')
+    empty_obj = case.run_command(repo, '/usr/bin/git', 'hash-object', '-w', '--stdin', input='')
+    case.assertEqual(empty_obj.returncode, 0, empty_obj.stderr)
     with (repo / '.git/info/exclude').open('a') as excluded:
         excluded.write('\n/graphify-out/\n/.codegraph/\n')
     for command in (['graphify', 'update', '.'], ['codegraph', 'init', '-y', '--local-only']):
@@ -222,7 +226,7 @@ def probe(case, outside, executor):
     home = Path.home()
     original_inventory = home / '.config/supervisar/secretos'
     test_inventory = root / 'inventory'
-    test_inventory.write_text(original_inventory.read_text().rstrip('\n') + f'\n{secret}\n')
+    test_inventory.write_text(original_inventory.read_text().rstrip('\n') + f'\n{secret}\n{empty_secret}\n')
     test_inventory.chmod(0o600)
     effects = []
 
