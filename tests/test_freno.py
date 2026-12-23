@@ -1946,6 +1946,12 @@ class FrenoIncorporarTests(FrenoTests):
         _, response = self.servir("incorporar", store.name)
         self.assertEqual(response["status"], 1, response)
 
+    def _manual(self, mod, stores):
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(mod.sys, "stderr", err):
+            counts = mod.incorporate(self.repo / ".git", stores)
+        return counts, json.loads(err.getvalue())
+
     def test_an_unreadable_objects_root_fails_by_hand_and_through_the_socket(self):
         self.freno(self.wt, "instalar")
         store = self._store()
@@ -1962,6 +1968,105 @@ class FrenoIncorporarTests(FrenoTests):
                 self.assertEqual(response["status"], 1, result.stderr)
                 self.assertIn('"code":"PermissionError"', result.stderr)
                 self.assertTrue(loose.exists())
+
+    def test_a_failed_write_reports_the_first_object_exit_code_and_git_message(self):
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        [(oid, _)] = self._store_blobs(store, 1)
+        fan = self.repo / ".git/objects" / oid[:2]
+        fan.mkdir(exist_ok=True)
+        fan.chmod(0o500)
+        self.addCleanup(fan.chmod, 0o755)
+        result, response = self.servir("incorporar", store.name)
+        self.assertEqual(response["status"], 1, result.stderr)
+        self.assertIn(oid, response["message"])
+        [event] = self._incorporar_events(result)
+        failed = event["fallo_escritura"]
+        self.assertEqual((failed["oid"], failed["salida"]), (oid, 128))
+        self.assertIn("error", failed["detalle"])
+        [served] = [e for e in self.events(result) if e["operation"] == "servir"]
+        self.assertEqual((served["salida"], served["detalle"]), (128, failed["detalle"]))
+        manual = self.freno(self.repo, "incorporar", ok=False)
+        self.assertIn(oid, manual.stdout + manual.stderr)
+
+    def test_oversized_objects_are_named_up_to_ten(self):
+        store = self._store()
+        oids = sorted(oid for oid, _ in self._store_blobs(store, 12))
+        mod = self._module()
+        with mock.patch.object(mod, "MAX_OBJECT_BYTES", 1):
+            counts, event = self._manual(mod, [store.name])
+        self.assertEqual((counts["excedidos"], len(event["excedidos_objetos"])), (12, 10))
+        self.assertIn({"oid": oids[0], "motivo": "excede_tope"}, event["excedidos_objetos"])
+        with self.assertRaises(mod.Failed) as caught:
+            mod.exigir_completo(counts)
+        self.assertIn(oids[0], str(caught.exception))
+        self.assertNotIn("en esta worktree", str(caught.exception))
+
+    def test_unread_objects_and_folders_are_named_with_their_errno(self):
+        store = self._store()
+        [(oid, loose)] = self._store_blobs(store, 1)
+        other = self._other_store(store)
+        mod = self._module()
+        self.addCleanup(other.chmod, 0o755)
+        other.chmod(0)
+        with mock.patch.object(mod, "_read_loose_object", mock.Mock(side_effect=OSError(5, "EIO"))):
+            counts, event = self._manual(mod, [other.name, store.name])
+        self.assertEqual(event["sin_leer_objetos"],
+                         [{"carpeta": "otra", "motivo": "EACCES"}, {"oid": oid, "motivo": "EIO"}])
+        with self.assertRaises(mod.Failed) as caught:
+            mod.exigir_completo(counts)
+        message = str(caught.exception)
+        for text in ("otra (EACCES)", f"{oid} (EIO)", "permisos o disco"):
+            self.assertIn(text, message)
+        self.assertTrue(loose.exists())
+
+    def test_discards_that_cannot_be_deleted_are_named_with_their_errno(self):
+        store = self._store()
+        full = store / "cd" / ("2" * 38)
+        full.mkdir(parents=True)
+        (full / "dato").write_text("x")
+        mod = self._module()
+        counts, event = self._manual(mod, [store.name])
+        self.assertEqual(event["descartes_sin_borrar_objetos"], [{"oid": "cd" + "2" * 38, "motivo": "ENOTEMPTY"}])
+        with self.assertRaises(mod.Failed) as caught:
+            mod.exigir_completo(counts)
+        self.assertIn("cd" + "2" * 38 + " (ENOTEMPTY)", str(caught.exception))
+
+    def test_every_kind_of_retained_object_is_named_in_one_failure(self):
+        store = self._store()
+        [(big, _)] = self._store_blobs(store, 1)
+        body = b"basura"
+        rejected = self._oid(b"commit", body)
+        self._write_loose(store, rejected, b"commit", body)
+        mod = self._module()
+        with mock.patch.object(mod, "MAX_OBJECT_BYTES", 6):
+            counts, _ = self._manual(mod, [store.name])
+        with self.assertRaises(mod.Failed) as caught:
+            mod.exigir_completo(counts)
+        self.assertEqual(caught.exception.code, "objeto_rechazado")
+        for oid in (big, rejected):
+            self.assertIn(oid, str(caught.exception))
+
+    def test_a_failing_store_is_listed_with_its_code_and_errno(self):
+        store = self._store()
+        mod = self._module()
+        with mock.patch.object(mod, "incorporar_objetos", mock.Mock(side_effect=PermissionError(13, "no"))):
+            err = io.StringIO()
+            with mock.patch.object(mod.sys, "stderr", err), self.assertRaises(PermissionError):
+                mod.incorporate(self.repo / ".git", [store.name] * 12)
+        event = json.loads(err.getvalue())
+        self.assertEqual((event["fallidos"], len(event["fallos"])), (12, 10))
+        self.assertEqual(event["fallos"][0],
+                         {"almacen": store.name, "code": "PermissionError", "errno": "EACCES"})
+
+    def test_an_incorporated_file_that_cannot_be_deleted_has_its_own_code(self):
+        store = self._store()
+        self._store_blobs(store, 1)
+        mod = self._module()
+        with mock.patch.object(mod, "_unlink_if_same", lambda *args: False):
+            counts, event = self._manual(mod, [store.name])
+        self.assertEqual((event["code"], event["sin_borrar"]), ("objetos_sin_borrar", 1))
+        mod.exigir_completo(counts)
 
     def test_integrar_branch_with_missing_objects_fails_without_moving_principal(self):
         self.freno(self.repo, "instalar")
@@ -2178,7 +2283,8 @@ class FrenoIncorporarTests(FrenoTests):
         mod.MAX_OBJECT_BYTES = 1024
         with mock.patch.dict(os.environ, self.env):
             counts = mod.incorporar_objetos(self.repo / ".git", store.name)
-        self.assertEqual(counts, {"incorporados": 0, "suplantados": 0, "invalidos": 2, "excedidos": 1})
+        self.assertEqual(counts, {"incorporados": 0, "suplantados": 0, "invalidos": 2, "excedidos": 1,
+                                  "excedidos_objetos": [{"oid": big_oid, "motivo": "excede_tope"}]})
         self.assertFalse(trunc_file.exists())
         self.assertFalse(trail_file.exists())
         self.assertTrue(big_file.exists())
