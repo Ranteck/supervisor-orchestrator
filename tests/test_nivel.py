@@ -271,6 +271,21 @@ class NivelTests(unittest.TestCase):
         self.assertGreaterEqual(len(entradas), 1)
         self.assertEqual(entradas[-1]["nuevo"], self.nivel_file.read_text(encoding="utf-8").strip())
 
+    def test_en_segundo_plano_el_evento_lleva_la_ruta_a_leer_y_en_foco_no(self):
+        self._registrar_terminal("term_sup")
+        ruta = NIVEL.resolve().parents[1] / "assets" / "segundo-plano.md"
+        self.assertTrue(ruta.is_file())
+        for nombre, args in (("fijar", ("fijar", "segundo-plano")), ("leer", ())):
+            with self.subTest(caso=nombre):
+                proc = self._run(*args, handle="term_sup")
+                self.assertEqual(proc.stdout, "segundo-plano\n")
+                self.assertEqual(self._evento(proc.stderr)["detail"], str(ruta))
+        for nombre, args in (("fijar", ("fijar", "foco")), ("leer", ())):
+            with self.subTest(caso=f"{nombre}-foco"):
+                proc = self._run(*args, handle="term_sup")
+                self.assertEqual(proc.stdout, "foco\n")
+                self.assertNotIn("segundo-plano.md", proc.stderr)
+
     def test_docstring_documenta_formatos_de_estado(self):
         tree = ast.parse(NIVEL.read_text(encoding="utf-8"))
         doc = ast.get_docstring(tree) or ""

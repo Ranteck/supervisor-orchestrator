@@ -134,6 +134,29 @@ class CorrerEscenarioTest(unittest.TestCase):
                 command = result.stdout.split("\nPrompt:\n", 1)[0]
                 self.assertEqual(f"--add-dir {directory}" in command, scenario == "E119")
 
+    def test_skill_option_replaces_the_original_folder(self):
+        original = RUNNER.parents[1] / "skills/supervisar"
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory).resolve()
+            (copy / "SKILL.md").write_text("copia")
+            result = subprocess.run(
+                [str(RUNNER), "E4", "--hc-dir", HC_DIR, "--skill", directory, "--dry-run"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"Leé `{copy / 'SKILL.md'}`", result.stdout)
+            self.assertIn(f"--add-dir {copy}", result.stdout)
+            self.assertNotIn(str(original), result.stdout)
+
+    def test_skill_option_requires_a_skill_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [str(RUNNER), "E4", "--hc-dir", HC_DIR, "--skill", directory, "--dry-run"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("falta SKILL.md", result.stderr)
+
     def test_unknown_scenario_fails(self):
         result = self.dry_run("E999")
         self.assertNotEqual(result.returncode, 0)
