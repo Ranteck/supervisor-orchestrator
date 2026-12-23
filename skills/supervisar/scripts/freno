@@ -1392,6 +1392,28 @@ def _unlink_if_same(dir_fd, name, expected_id):
     return True
 
 
+def _declared_size(fd):
+    """Tamaño que declara un encabezado válido, sin descomprimir más que él; si no hay, None."""
+    inflater = zlib.decompressobj()
+    head, compressed = b"", 0
+    while len(head) < 32 and b"\0" not in head and not inflater.eof and compressed <= MAX_COMPRESSED_BYTES:
+        data = inflater.unconsumed_tail
+        if not data:
+            data = os.read(fd, READ_CHUNK)
+            compressed += len(data)
+            if not data:
+                break
+        try:
+            head += inflater.decompress(data, 32 - len(head))
+        except zlib.error:
+            return None
+    header, zero, _ = head.partition(b"\0")
+    kind, space, size = header.partition(b" ")
+    if not zero or not space or kind not in OBJECT_TYPES or not SIZE_RE.fullmatch(size):
+        return None
+    return int(size)
+
+
 def _read_loose_object(dir_fd, name, expected_hex_len):
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
@@ -1412,6 +1434,9 @@ def _read_loose_object(dir_fd, name, expected_hex_len):
             return "invalid", file_id
         if len(name) != expected_hex_len - 2:
             return "invalid", file_id
+        if (_declared_size(fd) or 0) > MAX_OBJECT_BYTES:
+            return "exceeded", file_id
+        os.lseek(fd, 0, os.SEEK_SET)
         inflater = zlib.decompressobj()
         chunks = []
         compressed_read = 0
@@ -1583,7 +1608,7 @@ def list_stores(common):
 
 def incorporar_objetos(common, store, deadline=None, *, wait=True):
     counts = {"incorporados": 0, "suplantados": 0, "invalidos": 0}
-    extra = {"sin_borrar": 0, "sin_escribir": 0, "pendientes": 0}
+    extra = {"sin_borrar": 0, "sin_escribir": 0, "pendientes": 0, "excedidos": 0}
     common = Path(common)
     clean_env = _clean_object_env()
     fmt_res = subprocess.run(
@@ -1671,6 +1696,9 @@ def incorporar_objetos(common, store, deadline=None, *, wait=True):
                         try:
                             with _fan(objs_fd, store, fan) as fan_fd:
                                 status, payload = _read_loose_object(fan_fd, name, expected_hex_len)
+                                if status == "exceeded":
+                                    # Puede ser legítimo: se conserva y lo dice el pedido de su worktree.
+                                    extra["excedidos"] += 1
                                 if status == "invalid":
                                     discard(fan_fd, name, payload, "invalidos")
                                 if status != "ok":
@@ -1724,6 +1752,8 @@ def incorporate(common=None, stores=None, *, deadline=None, wait=True):
             counts[key] = counts.get(key, 0) + value
     if counts.get("sin_escribir"):
         code, level = "git_hash_object", "ERROR"
+    elif counts.get("excedidos"):
+        code, level = "objeto_excede_tope", "WARNING"
     elif counts["suplantados"] or counts["invalidos"] or counts.get("sin_borrar"):
         code, level = "objetos_rechazados", "WARNING"
     elif counts.get("pendientes") or counts.get("ocupados"):
@@ -1780,6 +1810,9 @@ def service_request(request):
             raise Denied("Pedido inválido")
         counts = incorporate(common, [valor], deadline=time.monotonic() + SERVICE_BUDGET)
         # La referencia que espera adentro no debe cambiar con objetos todavía sin pasar.
+        if counts.get("excedidos"):
+            raise Failed(f"Hay un objeto mayor al tope de {MAX_OBJECT_BYTES >> 20} MiB en esta worktree; "
+                         "no se incorpora", "objeto_excede_tope")
         if counts.get("pendientes"):
             raise Failed("Quedaron objetos sin incorporar; repetí el pedido", "incorporar_parcial")
         return

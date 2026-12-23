@@ -1399,6 +1399,59 @@ class FrenoIncorporarTests(FrenoTests):
             self.git(self.repo, "update-ref", f"refs/heads/t{i}", tip)
         self.git(self.repo, "fsck", "--full")
 
+    def test_incorporar_keeps_an_object_declared_over_the_cap_without_inflating_it(self):
+        import zlib
+        store = self._store()
+        [(small, _)] = self._store_blobs(store, 1)
+        big_body = b"x" * 5000
+        big = self._write_loose(store, self._oid(b"blob", big_body), b"blob", big_body)
+        # Declara menos del tope y trae más: es inválido y se descarta.
+        liar = store / "ab" / ("2" * 38)
+        liar.parent.mkdir(exist_ok=True)
+        liar.write_bytes(zlib.compress(b"blob 10\0" + b"y" * 5000))
+        mod = self._module()
+        mod.MAX_OBJECT_BYTES = 1024
+        real = zlib.decompressobj
+        produced = []
+
+        class Spy:
+            def __init__(self):
+                self.inner, self.total = real(), 0
+                produced.append(self)
+
+            def decompress(self, *args):
+                out = self.inner.decompress(*args)
+                self.total += len(out)
+                return out
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(mod.sys, "stderr", err), \
+                mock.patch.object(mod.zlib, "decompressobj", Spy), mock.patch.object(mod, "_peek_kind", lambda *a: b"blob"), \
+                mock.patch.object(mod, "_unlink_if_same", lambda *a: True):
+            mod.incorporate(self.repo / ".git", [store.name])
+        event = json.loads(err.getvalue())
+        self.assertEqual((event["code"], event["level"], event["excedidos"], event["invalidos"], event["incorporados"]),
+                         ("objeto_excede_tope", "WARNING", 1, 1, 1))
+        self.assertLessEqual(max(spy.total for spy in produced), 1025)
+        self.assertTrue(big.exists())
+        self.assertTrue(self._in_principal(small))
+
+    def test_incorporar_request_fails_with_its_own_code_on_an_object_over_the_cap(self):
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        header = b"blob " + str((600 << 20) + 1).encode() + b"\0"
+        big = store / "ab" / ("3" * 38)
+        big.parent.mkdir(exist_ok=True)
+        big.write_bytes(__import__("zlib").compress(header + b"x"))
+        result, response = self.servir("incorporar", store.name)
+        self.assertEqual(response["status"], 1, response)
+        self.assertIn("tope", response["message"])
+        self.assertIn('"code":"objeto_excede_tope"', result.stderr)
+        self.assertTrue(big.exists())
+
     def test_incorporar_retries_delete_after_opening_the_folder(self):
         store = self._store()
         bad = self._write_loose(store, "ab" + "1" * 38, b"blob", b"x")
@@ -1651,7 +1704,7 @@ class FrenoIncorporarTests(FrenoTests):
         mod.MAX_OBJECT_BYTES = 1024
         with mock.patch.dict(os.environ, self.env):
             counts = mod.incorporar_objetos(self.repo / ".git", store.name)
-        self.assertEqual(counts, {"incorporados": 0, "suplantados": 0, "invalidos": 3})
+        self.assertEqual(counts, {"incorporados": 0, "suplantados": 0, "invalidos": 2, "excedidos": 1})
         self.assertFalse(trunc_file.exists())
         self.assertFalse(trail_file.exists())
-        self.assertFalse(big_file.exists())
+        self.assertTrue(big_file.exists())
