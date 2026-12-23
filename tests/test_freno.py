@@ -1411,6 +1411,24 @@ class FrenoIncorporarTests(FrenoTests):
                 self.assertIn('"code":"incorporar_parcial"', result.stderr)
                 self.assertTrue(loose.exists())
 
+    def test_a_folder_named_like_an_object_is_removed_only_when_empty(self):
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        empty, full = store / "ab" / ("1" * 38), store / "cd" / ("2" * 38)
+        empty.mkdir(parents=True)
+        result, response = self.servir("incorporar", store.name)
+        self.assertEqual(response["status"], 1, result.stderr)
+        self.assertFalse(empty.exists())
+        _, response = self.servir("incorporar", store.name)
+        self.assertEqual(response["status"], 0, response)
+        full.mkdir(parents=True)
+        (full / "dato").write_text("x")
+        for _ in range(2):
+            result, response = self.servir("incorporar", store.name)
+            self.assertEqual(response["status"], 1, result.stderr)
+            self.assertIn("sacalos a mano del almacén", response["message"])
+            self.assertEqual((full / "dato").read_text(), "x")
+
     def test_a_file_that_is_not_the_object_is_deleted_and_only_that_request_fails(self):
         self.freno(self.wt, "instalar")
         store = self._store()

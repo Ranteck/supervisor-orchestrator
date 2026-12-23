@@ -1384,16 +1384,18 @@ def _unlink_if_same(dir_fd, name, expected_id):
     """False si el archivo sigue ahí porque no se pudo borrar."""
     try:
         st = os.lstat(name, dir_fd=dir_fd)
-        if (expected_id is not None and (st.st_dev, st.st_ino) != expected_id) or stat.S_ISDIR(st.st_mode):
+        if expected_id is not None and (st.st_dev, st.st_ino) != expected_id:
             return True
-        os.unlink(name, dir_fd=dir_fd)
+        # rmdir solo saca una carpeta vacía.
+        remove = os.rmdir if stat.S_ISDIR(st.st_mode) else os.unlink
+        remove(name, dir_fd=dir_fd)
     except (FileNotFoundError, IsADirectoryError):
         return True
     except OSError:
         # El agente puede quitarle el permiso de escritura a su carpeta; es del mismo usuario y se lo devolvemos.
         try:
             os.fchmod(dir_fd, 0o700)
-            os.unlink(name, dir_fd=dir_fd)
+            remove(name, dir_fd=dir_fd)
         except FileNotFoundError:
             return True
         except OSError:
@@ -1623,7 +1625,8 @@ def list_stores(common):
 
 def incorporar_objetos(common, store, deadline=None, *, wait=True):
     counts = {"incorporados": 0, "suplantados": 0, "invalidos": 0}
-    extra = {"sin_borrar": 0, "sin_escribir": 0, "sin_leer": 0, "pendientes": 0, "excedidos": 0, "rechazados": 0}
+    extra = {"sin_borrar": 0, "sin_escribir": 0, "sin_leer": 0, "pendientes": 0, "excedidos": 0, "rechazados": 0,
+             "descartes_sin_borrar": 0}
     named = []
     common = Path(common)
     clean_env = dict(_clean_object_env(), LC_ALL="C")  # se lee un mensaje de git
@@ -1648,7 +1651,9 @@ def incorporar_objetos(common, store, deadline=None, *, wait=True):
 
     def discard(fan_fd, name, file_id, reason):
         counts[reason] += 1
-        extra["sin_borrar"] += not _unlink_if_same(fan_fd, name, file_id)
+        stuck = not _unlink_if_same(fan_fd, name, file_id)
+        extra["sin_borrar"] += stuck
+        extra["descartes_sin_borrar"] += stuck
 
     def write(kind, paths):
         """Por ruta: el oid escrito, None si git no la escribió, o la lista de defectos si no la acepta."""
@@ -1843,6 +1848,9 @@ def exigir_completo(counts):
     if "excedidos" in left:
         raise Failed(f"Hay un objeto mayor al tope de {MAX_OBJECT_BYTES >> 20} MiB en esta worktree; "
                      "no se incorpora", "objeto_excede_tope")
+    if "descartes_sin_borrar" in left:
+        raise Failed("Hay archivos que no son el objeto de su nombre y no se pudieron borrar; repetir no alcanza: "
+                     "sacalos a mano del almacén (<common>/supervisar/objetos/<worktree>)", "objetos_descartados")
     if left & {"suplantados", "invalidos"}:
         raise Failed("Se descartaron archivos que no eran el objeto de su nombre; repetí el pedido",
                      "objetos_descartados")
