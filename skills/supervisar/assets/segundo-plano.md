@@ -163,19 +163,28 @@ los commits se ven afuera antes de que cambie la referencia cuando hay socket de
 pendiente al lanzar (primero lo propio; lo de otras worktrees con tope de 30 s y sin esperar), al
 salir (solo lo propio) y con `freno incorporar` afuera (todo). Los demás pedidos a `freno` no
 incorporan. Lo que queda solo en el índice sin commitear no llega al host
-hasta la próxima incorporación (mientras tanto `git diff --cached` afuera falla en ese worktree); sin
-socket (solo en foco), los commits se ven afuera recién al salir. Una sesión puede alterar su propia
+hasta la próxima incorporación (mientras tanto `git diff --cached` afuera falla en ese worktree y
+`git gc` falla en el repo, sin perder nada); sin socket (solo en foco), los commits se ven afuera
+recién al salir, y ahí recién se descubre un objeto que git rechaza: el aviso sale en la pestaña y
+afuera la rama queda incompleta hasta arreglarlo. Una sesión puede alterar su propia
 vista dentro del mismo worktree (quien no confíe lee con `GIT_OBJECT_DIRECTORY=/run/supervisar/objetos`
 o corre en otra worktree).
 
 El pedido `incorporar` (y `freno incorporar` a mano) sale bien solo si todo lo del almacén entró; si
 no, la referencia no cambia. Lo que no es el objeto que su nombre dice se borra y ese pedido falla una
-vez (`objetos_descartados`). Todo lo demás se conserva y frena las referencias de esa worktree hasta
+vez (`objetos_descartados`), salvo que no se pueda borrar: ahí falla hasta sacarlo a mano. Todo lo demás se conserva y frena las referencias de esa worktree hasta
 que entre o se saque: un objeto que git rechaza (`objeto_rechazado`; solo se toleran árboles con
 `zeroPaddedFilemode`, `gitignoreSymlink`, `gitattributesSymlink` y `mailmapSymlink`), uno de más de
-600 MiB (`objeto_excede_tope`) o uno que no se pudo leer o escribir. Sumar un defecto a la lista pide
+600 MiB (`objeto_excede_tope`) o uno que no se pudo leer o escribir. El mensaje nombra con su oid lo
+que se conserva, hasta 10 por causa (una carpeta ilegible, por su nombre; de lo que no se pudo
+escribir, solo el primero; lo que quedó pendiente por plazo no se nombra). Sumar un defecto a la lista pide
 el OK de Denis. El certificado de cada ejecutor también guarda la versión de `git`, así
 que una actualización de `git` lo vence y pide repetir `probar-frenos`. Si hay error al abrir o esperar, frená; no despaches a otra pestaña.
+
+El almacén se llama como la worktree: una nueva con el nombre de una borrada hereda su objeto
+retenido. Se reconoce porque el mensaje nombra un oid que ella no creó y su archivo en
+`<common>/supervisar/objetos/<worktree>/<2 primeros>/<resto>` es anterior a
+`<common>/worktrees/<worktree>/gitdir`. Si ningún commit lo necesita, se borra ese archivo.
 
 Con `objeto_rechazado`, el agente de esa worktree averigua la causa antes de sacar nada. Adentro, con
 el oid del mensaje (mirar y buscar qué commit lo usa recorre todos los del repo):
