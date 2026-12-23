@@ -1429,6 +1429,25 @@ class FrenoIncorporarTests(FrenoTests):
             self.assertIn("sacalos a mano del almacén", response["message"])
             self.assertEqual((full / "dato").read_text(), "x")
 
+    def test_an_object_of_another_kind_than_first_seen_is_left_pending(self):
+        store = self._store()
+        [(_, loose)] = self._store_blobs(store, 1)
+        mod = self._module()
+        # La mirada previa dijo tag y al validar es un blob, cuyo turno ya pasó.
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(mod, "_peek_kind", lambda *args: b"tag"):
+            counts = mod.incorporar_objetos(self.repo / ".git", store.name)
+        self.assertEqual((counts.get("pendientes"), counts["incorporados"]), (1, 0))
+        self.assertTrue(loose.exists())
+
+    def test_a_compressed_file_over_the_limit_is_kept(self):
+        store = self._store()
+        [(_, loose)] = self._store_blobs(store, 1)
+        mod = self._module()
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(mod, "MAX_COMPRESSED_BYTES", 8):
+            counts = mod.incorporar_objetos(self.repo / ".git", store.name)
+        self.assertEqual((counts.get("excedidos"), counts["invalidos"]), (1, 0))
+        self.assertTrue(loose.exists())
+
     def test_a_file_that_is_not_the_object_is_deleted_and_only_that_request_fails(self):
         self.freno(self.wt, "instalar")
         store = self._store()
