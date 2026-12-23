@@ -1144,3 +1144,167 @@ class FrenoTests(unittest.TestCase):
         self.git(self.wt, "mv", "intent/demo", "intent/archivo/demo")
         self.commit(self.wt, "intent/archivo/demo/intent.md", "Autor: Denis · Estado: aceptado\nchanged")
         self.assertNotEqual(self.git(self.repo, "merge", "--ff-only", "feature", ok=False).returncode, 0)
+
+
+class FrenoIncorporarTests(FrenoTests):
+    def _store(self):
+        git_dir = Path(self.git(self.wt, "rev-parse", "--absolute-git-dir").stdout.strip()).resolve()
+        store = self.repo / ".git/supervisar/objetos" / git_dir.name
+        store.mkdir(parents=True, exist_ok=True)
+        return store
+
+    def _write_loose(self, store, oid, kind, body):
+        import zlib
+        raw = kind + b" " + str(len(body)).encode() + b"\0" + body
+        target = store / oid[:2] / oid[2:]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(zlib.compress(raw))
+        return target
+
+    def test_incorporar_incorporates_valid_and_rejects_spoofed_and_invalid(self):
+        store = self._store()
+        valid_body = b"valid object content\n"
+        valid_oid = hashlib.sha1(b"blob " + str(len(valid_body)).encode() + b"\0" + valid_body).hexdigest()
+        valid_file = self._write_loose(store, valid_oid, b"blob", valid_body)
+
+        spoof_body = b"spoofed payload\n"
+        spoof_real_oid = hashlib.sha1(b"blob " + str(len(spoof_body)).encode() + b"\0" + spoof_body).hexdigest()
+        claimed_oid = hashlib.sha1(b"blob 8\0original").hexdigest()
+        spoof_file = self._write_loose(store, claimed_oid, b"blob", spoof_body)
+
+        corrupt_oid = "ab" + "1" * 38
+        corrupt_file = store / corrupt_oid[:2] / corrupt_oid[2:]
+        corrupt_file.parent.mkdir(parents=True, exist_ok=True)
+        corrupt_file.write_bytes(b"not-zlib")
+
+        sym_oid = "cd" + "2" * 38
+        protected = self.root / "protected-target"
+        protected.write_bytes(b"keep-me")
+        sym_file = store / sym_oid[:2] / sym_oid[2:]
+        sym_file.parent.mkdir(parents=True, exist_ok=True)
+        sym_file.symlink_to(protected)
+
+        linked_dir = self.root / "linked-fanout"
+        linked_dir.mkdir()
+        linked_file = linked_dir / ("3" * 38)
+        linked_file.write_bytes(b"do-not-touch")
+        (store / "ef").symlink_to(linked_dir)
+
+        res = self.freno(self.repo, "incorporar", ok=False)
+        self.assertEqual(res.returncode, 4, res.stderr)
+        events = [json.loads(line) for line in res.stderr.splitlines() if line.startswith("{")]
+        self.assertEqual(len(events), 1, res.stderr)
+        event = events[0]
+        self.assertEqual(event["operation"], "incorporar")
+        self.assertEqual(event["level"], "WARNING")
+        self.assertEqual(event["incorporados"], 1)
+        self.assertEqual(event["suplantados"], 1)
+        self.assertEqual(event["invalidos"], 2)
+
+        self.assertFalse(valid_file.exists())
+        self.assertFalse(spoof_file.exists())
+        self.assertFalse(corrupt_file.exists())
+        self.assertFalse(sym_file.exists())
+        self.assertEqual(self.git(self.repo, "cat-file", "-p", valid_oid).stdout, valid_body.decode())
+        self.assertNotEqual(self.git(self.repo, "cat-file", "-e", claimed_oid, ok=False).returncode, 0)
+        self.assertNotEqual(self.git(self.repo, "cat-file", "-e", spoof_real_oid, ok=False).returncode, 0)
+        self.assertEqual(protected.read_bytes(), b"keep-me")
+        self.assertEqual(linked_file.read_bytes(), b"do-not-touch")
+
+    def test_incorporar_via_servir_runs_first_and_does_not_hold_servir_lock(self):
+        import fcntl
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        body = b"from store\n"
+        oid = hashlib.sha1(b"blob " + str(len(body)).encode() + b"\0" + body).hexdigest()
+        loose = self._write_loose(store, oid, b"blob", body)
+        self.control.mkdir(parents=True, exist_ok=True)
+        lock = (self.control / "servir.lock").open("a")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        req = json.dumps({"repo": str(self.repo), "verbo": "incorporar", "valor": "pendientes"}) + "\n"
+        proc = subprocess.run(
+            [str(self.scripts / "freno"), "servir"],
+            cwd=self.repo, env=self.env, input=req, capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(loose.exists())
+        self.assertEqual(self.git(self.repo, "cat-file", "-p", oid).stdout, body.decode())
+
+        # Any verb rejects (4) if a spoofed object is pending in the store.
+        bad_oid = hashlib.sha1(b"blob 3\0abc").hexdigest()
+        bad_file = self._write_loose(store, bad_oid, b"blob", b"forged")
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        req_limpiar = json.dumps({"repo": str(self.repo), "verbo": "limpiar", "valor": "feature"}) + "\n"
+        proc2 = subprocess.run(
+            [str(self.scripts / "freno"), "servir"],
+            cwd=self.repo, env=self.env, input=req_limpiar, capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(proc2.returncode, 4, proc2.stderr)
+        self.assertFalse(bad_file.exists())
+
+    def test_incorporar_handles_malformed_commit_without_blocking_valid_objects(self):
+        store = self._store()
+        valid_body = b"good blob\n"
+        valid_oid = hashlib.sha1(b"blob " + str(len(valid_body)).encode() + b"\0" + valid_body).hexdigest()
+        self._write_loose(store, valid_oid, b"blob", valid_body)
+
+        bad_commit = b"not a real commit"
+        bad_oid = hashlib.sha1(b"commit " + str(len(bad_commit)).encode() + b"\0" + bad_commit).hexdigest()
+        bad_file = self._write_loose(store, bad_oid, b"commit", bad_commit)
+
+        good_tree = self.git(self.repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+        good_commit = (
+            f"tree {good_tree}\nauthor T <t@e> 1 +0000\ncommitter T <t@e> 1 +0000\n\ngood\n"
+        ).encode()
+        good_commit_oid = hashlib.sha1(b"commit " + str(len(good_commit)).encode() + b"\0" + good_commit).hexdigest()
+        good_commit_file = self._write_loose(store, good_commit_oid, b"commit", good_commit)
+
+        res = self.freno(self.repo, "incorporar", ok=False)
+        self.assertEqual(res.returncode, 4, res.stderr)
+        event = json.loads(res.stderr.strip())
+        self.assertEqual((event["incorporados"], event["invalidos"], event["suplantados"]), (2, 1, 0))
+        self.assertFalse(bad_file.exists())
+        self.assertFalse(good_commit_file.exists())
+        self.assertEqual(self.git(self.repo, "cat-file", "-e", valid_oid, ok=False).returncode, 0)
+        self.assertEqual(self.git(self.repo, "cat-file", "-e", good_commit_oid, ok=False).returncode, 0)
+        self.assertNotEqual(self.git(self.repo, "cat-file", "-e", bad_oid, ok=False).returncode, 0)
+
+    def test_incorporar_rejects_truncated_trailing_and_oversized_zlib(self):
+        import importlib.machinery, importlib.util, zlib
+        store = self._store()
+        body = b"x" * 2048
+        raw = b"blob " + str(len(body)).encode() + b"\0" + body
+        full_z = zlib.compress(raw)
+
+        # Truncated zlib
+        trunc_oid = "11" + "a" * 38
+        trunc_file = store / trunc_oid[:2] / trunc_oid[2:]
+        trunc_file.parent.mkdir(parents=True, exist_ok=True)
+        trunc_file.write_bytes(full_z[:10])
+
+        # Trailing garbage after zlib stream
+        trail_raw = b"blob 2\0ok"
+        trail_oid = hashlib.sha1(trail_raw).hexdigest()
+        trail_file = store / trail_oid[:2] / trail_oid[2:]
+        trail_file.parent.mkdir(parents=True, exist_ok=True)
+        trail_file.write_bytes(zlib.compress(trail_raw) + b"junk")
+
+        # Validly compressed blob exceeding cap
+        big_oid = hashlib.sha1(raw).hexdigest()
+        big_file = store / big_oid[:2] / big_oid[2:]
+        big_file.parent.mkdir(parents=True, exist_ok=True)
+        big_file.write_bytes(full_z)
+
+        loader = importlib.machinery.SourceFileLoader("freno_under_test", str(SCRIPTS / "freno"))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("freno_under_test", loader))
+        with mock.patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+            loader.exec_module(mod)
+        mod.MAX_OBJECT_BYTES = 1024
+        with mock.patch.dict(os.environ, self.env):
+            counts = mod.incorporar_objetos(self.repo / ".git")
+        self.assertEqual(counts, {"incorporados": 0, "suplantados": 0, "invalidos": 3})
+        self.assertFalse(trunc_file.exists())
+        self.assertFalse(trail_file.exists())
+        self.assertFalse(big_file.exists())

@@ -11,7 +11,9 @@ CLI desde el worktree de la feature:
 - instalar / desinstalar: administra los dos hooks compartidos.
 - integrar [RAMA] / publicar [RAMA] / limpiar RAMA: piden la operación al servicio
   por supervisar-freno.socket, también desde el aislamiento.
-- servir: atiende un pedido del socket (habilitar, integrar, publicar, limpiar o firmar).
+- incorporar: valida e incorpora al almacén principal los objetos pendientes de los
+  almacenes por worktree (afuera corre directo; adentro lo pide al socket).
+- servir: atiende un pedido del socket (habilitar, integrar, publicar, limpiar, firmar o incorporar).
 - reference-transaction FASE / pre-push REMOTO URL: entradas internas de Git.
 
 Estado en la carpeta de control por repositorio:
@@ -63,6 +65,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import zlib
 
 import control
 
@@ -75,6 +78,13 @@ OCTET = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
 OPERATIONS = {"integrar", "publicar", "activar"}
 HOOKS = ("reference-transaction", "pre-push")
 PROTECTED_CONFIG = {"core.hookspath", "supervisar.principal"}
+MAX_OBJECT_BYTES = 600 << 20
+MAX_COMPRESSED_BYTES = MAX_OBJECT_BYTES + (MAX_OBJECT_BYTES >> 4) + 1024
+OBJECT_TYPES = (b"blob", b"tree", b"commit", b"tag")
+FANOUT_RE = re.compile(r"^[0-9a-f]{2}$")
+OBJECT_NAME_RE = re.compile(r"^(?:[0-9a-f]{38}|[0-9a-f]{62})$")
+SIZE_RE = re.compile(rb"^(?:0|[1-9][0-9]*)$")
+READ_CHUNK = 65536
 SCRIPT = Path(__file__).resolve()
 # Segundos. Unidad del freno (150) > push; el cliente espera más que la unidad.
 PUSH_TIMEOUT = 120
@@ -1337,6 +1347,264 @@ def gh_main(args):
 SOCKET = Path("/run/supervisar/freno.sock")
 
 
+def _clean_object_env():
+    blocked = {
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+    }
+    return {k: v for k, v in os.environ.items() if k not in blocked}
+
+
+def _unlink_if_same(dir_fd, name, expected_id):
+    try:
+        st = os.lstat(name, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return
+    except OSError:
+        return
+    if expected_id is not None and (st.st_dev, st.st_ino) != expected_id:
+        return
+    if stat.S_ISDIR(st.st_mode):
+        return
+    try:
+        os.unlink(name, dir_fd=dir_fd)
+    except (FileNotFoundError, IsADirectoryError, OSError):
+        return
+
+
+def _read_loose_object(dir_fd, name, expected_hex_len):
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return "missing", None
+    except OSError:
+        try:
+            st = os.lstat(name, dir_fd=dir_fd)
+        except OSError:
+            return "missing", None
+        if stat.S_ISDIR(st.st_mode):
+            return "skip", None
+        return "invalid", (st.st_dev, st.st_ino)
+    try:
+        st = os.fstat(fd)
+        file_id = (st.st_dev, st.st_ino)
+        if not stat.S_ISREG(st.st_mode):
+            return "invalid", file_id
+        if len(name) != expected_hex_len - 2:
+            return "invalid", file_id
+        inflater = zlib.decompressobj()
+        chunks = []
+        compressed_read = 0
+        decompressed_read = 0
+        while True:
+            data = os.read(fd, READ_CHUNK)
+            if not data:
+                break
+            compressed_read += len(data)
+            if compressed_read > MAX_COMPRESSED_BYTES:
+                return "invalid", file_id
+            if inflater.eof:
+                return "invalid", file_id
+            remaining = MAX_OBJECT_BYTES - decompressed_read
+            try:
+                part = inflater.decompress(data, remaining + 1)
+            except zlib.error:
+                return "invalid", file_id
+            decompressed_read += len(part)
+            if decompressed_read > MAX_OBJECT_BYTES or inflater.unconsumed_tail:
+                return "invalid", file_id
+            if part:
+                chunks.append(part)
+            if inflater.eof and inflater.unused_data:
+                return "invalid", file_id
+        if not inflater.eof:
+            return "invalid", file_id
+        try:
+            tail = inflater.flush()
+        except zlib.error:
+            return "invalid", file_id
+        decompressed_read += len(tail)
+        if decompressed_read > MAX_OBJECT_BYTES:
+            return "invalid", file_id
+        if tail:
+            chunks.append(tail)
+        raw = b"".join(chunks)
+    finally:
+        os.close(fd)
+    header, zero, body = raw.partition(b"\0")
+    kind, space, size = header.partition(b" ")
+    if not zero or not space or kind not in OBJECT_TYPES or not SIZE_RE.fullmatch(size) or int(size) != len(body):
+        return "invalid", file_id
+    return "ok", (kind, body, raw, file_id)
+
+
+def _open_objects_root(common):
+    common_fd = os.open(common, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        sup_fd = os.open("supervisar", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=common_fd)
+    except FileNotFoundError:
+        os.close(common_fd)
+        return None, ()
+    except OSError:
+        os.close(common_fd)
+        return None, ()
+    try:
+        objs_fd = os.open("objetos", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=sup_fd)
+    except (FileNotFoundError, OSError):
+        os.close(sup_fd)
+        os.close(common_fd)
+        return None, ()
+    return objs_fd, (sup_fd, common_fd)
+
+
+def incorporar_objetos(common):
+    counts = {"incorporados": 0, "suplantados": 0, "invalidos": 0}
+    common = Path(common)
+    clean_env = _clean_object_env()
+    fmt_res = subprocess.run(
+        [real("git"), "--git-dir", str(common), "rev-parse", "--show-object-format"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, env=clean_env, timeout=30,
+    )
+    if fmt_res.returncode != 0:
+        raise Failed("No se pudo leer el formato del repositorio", "git_object_format")
+    obj_format = fmt_res.stdout.strip()
+    if obj_format == "sha1":
+        expected_hex_len = 40
+    elif obj_format == "sha256":
+        expected_hex_len = 64
+    else:
+        raise Failed("Formato de objetos de Git no soportado", "git_object_format")
+
+    with (common / "incorporar.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        objs_fd, parent_fds = _open_objects_root(common)
+        if objs_fd is None:
+            return counts
+        open_fds = [objs_fd, *parent_fds]
+        try:
+            with tempfile.TemporaryDirectory(dir=common) as temp:
+                for store_name in sorted(os.listdir(objs_fd)):
+                    try:
+                        store_fd = os.open(
+                            store_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=objs_fd,
+                        )
+                    except OSError:
+                        # No seguir enlaces ni borrar nada fuera del almacén.
+                        continue
+                    pending = {kind: [] for kind in OBJECT_TYPES}
+                    fan_fds = []
+                    try:
+                        for fan in sorted(os.listdir(store_fd)):
+                            if not FANOUT_RE.fullmatch(fan):
+                                continue
+                            try:
+                                fan_fd = os.open(
+                                    fan, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=store_fd,
+                                )
+                            except OSError:
+                                continue
+                            fan_fds.append(fan_fd)
+                            kept = False
+                            for name in sorted(os.listdir(fan_fd)):
+                                if not OBJECT_NAME_RE.fullmatch(name):
+                                    continue
+                                status, payload = _read_loose_object(fan_fd, name, expected_hex_len)
+                                if status in ("missing", "skip"):
+                                    continue
+                                if status == "invalid":
+                                    _unlink_if_same(fan_fd, name, payload)
+                                    counts["invalidos"] += 1
+                                    continue
+                                kind, body, raw, file_id = payload
+                                claimed = fan + name
+                                computed = hashlib.new(obj_format, raw).hexdigest()
+                                if computed != claimed:
+                                    _unlink_if_same(fan_fd, name, file_id)
+                                    counts["suplantados"] += 1
+                                    continue
+                                path = os.path.join(temp, f"{store_name}-{len(pending[kind])}-{claimed}")
+                                with open(path, "wb") as out:
+                                    out.write(body)
+                                pending[kind].append((fan_fd, name, claimed, file_id, path))
+                                kept = True
+                            if not kept:
+                                os.close(fan_fds.pop())
+
+                        for kind, rows in pending.items():
+                            if not rows:
+                                continue
+                            batch = subprocess.run(
+                                [real("git"), "--git-dir", str(common), "hash-object", "-w",
+                                 "-t", kind.decode(), "--no-filters", "--stdin-paths"],
+                                input="\n".join(row[4] for row in rows) + "\n",
+                                capture_output=True, text=True, env=clean_env, timeout=120,
+                            )
+                            results = batch.stdout.split() if batch.returncode == 0 else None
+                            if results is None or len(results) != len(rows):
+                                # Un objeto mal formado corta la tanda: se reintenta de a uno.
+                                results = []
+                                for row in rows:
+                                    one = subprocess.run(
+                                        [real("git"), "--git-dir", str(common), "hash-object", "-w",
+                                         "-t", kind.decode(), "--no-filters", row[4]],
+                                        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                        env=clean_env, timeout=120,
+                                    )
+                                    results.append(one.stdout.strip() if one.returncode == 0 else None)
+                            for (fan_fd, name, claimed, file_id, _), real_oid in zip(rows, results):
+                                if real_oid is None:
+                                    _unlink_if_same(fan_fd, name, file_id)
+                                    counts["invalidos"] += 1
+                                elif real_oid != claimed:
+                                    _unlink_if_same(fan_fd, name, file_id)
+                                    counts["suplantados"] += 1
+                                else:
+                                    # Primero se escribe en el principal; recién después se borra del almacén.
+                                    _unlink_if_same(fan_fd, name, file_id)
+                                    counts["incorporados"] += 1
+                    finally:
+                        for fan_fd in reversed(fan_fds):
+                            try:
+                                os.close(fan_fd)
+                            except OSError:
+                                pass
+                        try:
+                            os.close(store_fd)
+                        except OSError:
+                            pass
+        finally:
+            for fd in reversed(open_fds):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    return counts
+
+
+def incorporate(common=None, *, raise_on_rejected=True):
+    if common is None:
+        common = control.carpeta(Path.cwd()).parent
+    common = Path(common).resolve()
+    counts = incorporar_objetos(common)
+    rejected = bool(counts["suplantados"] or counts["invalidos"])
+    print(canonical({
+        "event": "freno",
+        "operation": "incorporar",
+        "outcome": "denied" if rejected else "ok",
+        "code": "objetos_rechazados" if rejected else "ok",
+        "pid": os.getpid(),
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "level": "WARNING" if rejected else "INFO",
+        **counts,
+    }), file=sys.stderr)
+    if raise_on_rejected and rejected:
+        raise Denied("Se descartaron objetos inválidos o suplantados", "objetos_rechazados")
+    return counts
+
+
 def service_request(request):
     if (not isinstance(request, dict) or set(request) != {"repo", "verbo", "valor"}
             or any(not isinstance(v, str) or not v or len(v) > 4096 or "\x00" in v
@@ -1366,6 +1634,9 @@ def service_request(request):
         if not os.access(hook, os.X_OK) or hook.read_text() != hook_text(name):
             raise Denied("Freno no instalado")
     verbo, valor = request["verbo"], request["valor"]
+    incorporate(control.carpeta(main).parent, raise_on_rejected=True)
+    if verbo == "incorporar":
+        return
     if verbo == "firmar":
         try:
             payload = json.loads(valor)
@@ -1467,7 +1738,7 @@ def serve():
             raise Denied("Pedido inválido")
         request = json.loads(line)
         verbo = request.get("verbo") if isinstance(request, dict) else None
-        if verbo in ("habilitar", "integrar", "publicar", "limpiar", "firmar"):
+        if verbo in ("habilitar", "integrar", "publicar", "limpiar", "firmar", "incorporar"):
             fields["verbo"] = verbo
         service_request(request)
         response = {"status": 0, "message": ""}
@@ -1524,6 +1795,7 @@ def main():
         command.add_argument("--destino")
         command.add_argument("gh", nargs=argparse.REMAINDER)
     commands.add_parser("habilitar").add_argument("--pregunta", required=True)
+    commands.add_parser("incorporar")
     commands.add_parser("servir")
     for name in ("integrar", "publicar", "limpiar"):
         commands.add_parser(name).add_argument("rama", nargs="?" if name != "limpiar" else None)
@@ -1541,12 +1813,24 @@ def main():
     if args.accion == "servir":
         return serve()
 
+    if args.accion == "incorporar" and not Path("/run/supervisar/scripts").is_dir():
+        try:
+            counts = incorporate(raise_on_rejected=False)
+            return 4 if (counts["suplantados"] or counts["invalidos"]) else 0
+        except Denied as error:
+            return report("freno", "incorporar", error.code, str(error), error.status, **error.fields)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError) as error:
+            return report("freno", "incorporar", type(error).__name__, "No se pudo comprobar el freno", 1)
+
     def action():
         if args.accion == "habilitar":
             if Path("/run/supervisar/scripts").is_dir():
                 socket_client("habilitar", args.pregunta)
             else:
                 enable(args.pregunta)
+        elif args.accion == "incorporar":
+            socket_client("incorporar", "pendientes")
+            return False
         elif args.accion in ("integrar", "publicar", "limpiar"):
             rama = args.rama or git("symbolic-ref", "--short", "HEAD")
             socket_client(args.accion, rama)
