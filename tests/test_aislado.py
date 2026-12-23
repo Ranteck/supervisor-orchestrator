@@ -35,7 +35,7 @@ def _start_socket(case):
         return getattr(case, '_socket_service', None)
     cmd = [
         'systemd-socket-activate', '-a', '--inetd', '-l', str(path),
-        '-E', 'HOME', '-E', 'PATH', '-E', 'FAKE_INBOX',
+        '-E', 'HOME', '-E', 'PATH', '-E', 'FAKE_INBOX', '-E', 'XDG_RUNTIME_DIR',
         '-E', 'GIT_CONFIG_NOSYSTEM', '-E', 'GIT_CONFIG_GLOBAL',
     ]
     for var in ('FIRMA_INBOX', 'FIRMA_WORKERS', 'FIRMA_TASKS', 'FIRMA_FAIL_ORCA'):
@@ -1555,7 +1555,7 @@ class AisladoTests(unittest.TestCase):
     def test_loose_object_folder_cannot_be_renamed_and_new_objects_still_land_in_it(self):
         self._require_bwrap()
         case = self.case
-        oids = self._loose(case, 900)  # por debajo del umbral: quedan sueltos en casi todas las subcarpetas
+        oids = self._loose(case, 900)  # sueltos en casi todas las subcarpetas
         sub = Path('/run/supervisar/objetos') / oids[0][:2]
         result = launch(
             case,
@@ -1760,24 +1760,41 @@ sys.exit(module.main())
         self.assertEqual(case.git(case.wt, 'log', '-1', '--format=%s').stdout.strip(), 'foco-commit')
         self.assertEqual(case.git(case.wt, 'show', 'HEAD:foco.txt').stdout, 'foco\n')
 
+    def _aislado_module(self):
+        loader = importlib.machinery.SourceFileLoader('aislado_under_test', str(AISLADO))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('aislado_under_test', loader))
+        with mock.patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+            loader.exec_module(mod)
+        return mod
+
+    def test_host_lock_cannot_be_opened_inside(self):
+        self._require_bwrap()
+        case = self.case
+        user_runtime = Path('/run/user') / str(os.getuid())
+        if not os.access(user_runtime, os.W_OK):
+            self.skipTest('sin XDG_RUNTIME_DIR escribible bajo /run')
+        runtime = Path(tempfile.mkdtemp(prefix='supervisar-test-', dir=user_runtime))
+        self.addCleanup(shutil.rmtree, runtime)
+        case.env['XDG_RUNTIME_DIR'] = str(runtime)
+        case.freno(case.repo, 'incorporar')
+        store = case.repo / '.git/supervisar/objetos/x'
+        store.mkdir(parents=True)
+        case.freno(case.repo, 'incorporar')
+        locks = list(runtime.glob('supervisar-*-incorporar.lock'))
+        self.assertEqual(len(locks), 1)
+        result = launch(case, f'test ! -e {locks[0]}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_reference_transaction_aborts_when_incorporar_fails(self):
         self._require_bwrap()
         case = self.case
         self.start_socket(case)
         before_head = case.git(case.wt, 'rev-parse', 'HEAD').stdout.strip()
-        objects = case.repo / '.git/objects'
-        writer = case.wt / 'forge-bad.py'
-        writer.write_text(
-            'import hashlib, os, sys, zlib\n'
-            'objects = sys.argv[1]\n'
-            'oid = hashlib.sha1(b"blob 4\\0good").hexdigest()\n'
-            'p = os.path.join(objects, oid[:2], oid[2:])\n'
-            'os.makedirs(os.path.dirname(p), exist_ok=True)\n'
-            'open(p, "wb").write(zlib.compress(b"blob 3\\0bad"))\n'
-        )
-        result = launch(
-            case,
-            f'python3 {writer} {objects} && echo ok > ok.txt && git add ok.txt && git commit -qm blocked',
-        )
+        oid = hashlib.sha1(b"blob 3\0ok\n").hexdigest()
+        fan = case.repo / '.git/objects' / oid[:2]
+        fan.mkdir(exist_ok=True)
+        fan.chmod(0o500)  # el principal no puede recibir el blob: incorporar falla
+        self.addCleanup(fan.chmod, 0o755)
+        result = launch(case, 'echo ok > ok.txt && git add ok.txt && git commit -qm blocked')
         self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertEqual(case.git(case.wt, 'rev-parse', 'HEAD').stdout.strip(), before_head)

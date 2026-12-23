@@ -381,6 +381,18 @@ def _local_remotes(worktree, worktrees, writable_dirs):
     return protected
 
 
+def _incorporate(freno, common):
+    """Lo que no se pudo incorporar queda en el almacén: no frena el lanzamiento ni cambia la salida."""
+    try:
+        freno.incorporate(common)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
+            control.ControlError, freno.Denied) as error:
+        print(json.dumps({
+            'event': 'aislado', 'operation': 'incorporar', 'outcome': 'error',
+            'code': getattr(error, 'code', type(error).__name__), 'level': 'ERROR',
+        }), file=sys.stderr)
+
+
 def run(args):
     name = args.command[0]
     if name not in EXECUTORS:
@@ -421,7 +433,7 @@ def run(args):
         raise Denied('Prefijo de referencias inválido', 'invalid_branch_prefix')
     refs.mkdir(parents=True, exist_ok=True)
     freno = load('freno')
-    freno.incorporate(common, raise_on_rejected=False)
+    _incorporate(freno, common)
     _cleanup_orphan_stores(common, git_dir.name)
     # No credentials usable by GitHub are exposed to an executor.
     xdg_config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config')
@@ -637,14 +649,7 @@ def run(args):
             handle.close()
         for fd in descriptors:
             os.close(fd)
-        try:
-            freno.incorporate(common, raise_on_rejected=False)
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
-                control.ControlError, freno.Denied) as error:
-            print(json.dumps({
-                'event': 'aislado', 'operation': 'incorporar', 'outcome': 'error',
-                'code': getattr(error, 'code', type(error).__name__), 'level': 'ERROR',
-            }), file=sys.stderr)
+        _incorporate(freno, common)
 
 
 def main():

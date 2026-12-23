@@ -1,12 +1,16 @@
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -20,7 +24,7 @@ class FrenoTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.scripts = SCRIPTS
         self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
-                        HOME=str(self.root / "home"))
+                        HOME=str(self.root / "home"), XDG_RUNTIME_DIR=str(self.root))
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.git(self.repo, "init", "-q", "-b", "main")
@@ -1190,8 +1194,7 @@ class FrenoIncorporarTests(FrenoTests):
         linked_file.write_bytes(b"do-not-touch")
         (store / "ef").symlink_to(linked_dir)
 
-        res = self.freno(self.repo, "incorporar", ok=False)
-        self.assertEqual(res.returncode, 4, res.stderr)
+        res = self.freno(self.repo, "incorporar")
         events = [json.loads(line) for line in res.stderr.splitlines() if line.startswith("{")]
         self.assertEqual(len(events), 1, res.stderr)
         event = events[0]
@@ -1219,7 +1222,9 @@ class FrenoIncorporarTests(FrenoTests):
         oid = hashlib.sha1(b"blob " + str(len(body)).encode() + b"\0" + body).hexdigest()
         loose = self._write_loose(store, oid, b"blob", body)
         self.control.mkdir(parents=True, exist_ok=True)
-        lock = (self.control / "servir.lock").open("a")
+        with mock.patch.dict(os.environ, self.env):
+            path = self._module().lock_path(self.repo / ".git", "servir")
+        lock = path.open("a")
         self.addCleanup(lock.close)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
@@ -1232,7 +1237,7 @@ class FrenoIncorporarTests(FrenoTests):
         self.assertFalse(loose.exists())
         self.assertEqual(self.git(self.repo, "cat-file", "-p", oid).stdout, body.decode())
 
-        # Any verb rejects (4) if a spoofed object is pending in the store.
+        # A pending spoofed object is discarded and the request goes on to its own checks.
         bad_oid = hashlib.sha1(b"blob 3\0abc").hexdigest()
         bad_file = self._write_loose(store, bad_oid, b"blob", b"forged")
         fcntl.flock(lock, fcntl.LOCK_UN)
@@ -1241,7 +1246,8 @@ class FrenoIncorporarTests(FrenoTests):
             [str(self.scripts / "freno"), "servir"],
             cwd=self.repo, env=self.env, input=req_limpiar, capture_output=True, text=True, timeout=5,
         )
-        self.assertEqual(proc2.returncode, 4, proc2.stderr)
+        self.assertIn('"code":"objetos_rechazados"', proc2.stderr)
+        self.assertIn('"code":"branch_rechazado"', proc2.stderr)  # llegó a limpiar: la rama está en uso
         self.assertFalse(bad_file.exists())
 
     def test_incorporar_handles_malformed_commit_without_blocking_valid_objects(self):
@@ -1261,15 +1267,210 @@ class FrenoIncorporarTests(FrenoTests):
         good_commit_oid = hashlib.sha1(b"commit " + str(len(good_commit)).encode() + b"\0" + good_commit).hexdigest()
         good_commit_file = self._write_loose(store, good_commit_oid, b"commit", good_commit)
 
-        res = self.freno(self.repo, "incorporar", ok=False)
-        self.assertEqual(res.returncode, 4, res.stderr)
+        res = self.freno(self.repo, "incorporar")
         event = json.loads(res.stderr.strip())
-        self.assertEqual((event["incorporados"], event["invalidos"], event["suplantados"]), (2, 1, 0))
+        self.assertEqual((event["incorporados"], event["invalidos"], event["suplantados"]), (3, 0, 0))  # --literally: el formato no se valida
         self.assertFalse(bad_file.exists())
         self.assertFalse(good_commit_file.exists())
         self.assertEqual(self.git(self.repo, "cat-file", "-e", valid_oid, ok=False).returncode, 0)
         self.assertEqual(self.git(self.repo, "cat-file", "-e", good_commit_oid, ok=False).returncode, 0)
-        self.assertNotEqual(self.git(self.repo, "cat-file", "-e", bad_oid, ok=False).returncode, 0)
+        self.assertEqual(self.git(self.repo, "cat-file", "-e", bad_oid, ok=False).returncode, 0)
+
+    def _module(self):
+        loader = importlib.machinery.SourceFileLoader("freno_under_test", str(SCRIPTS / "freno"))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("freno_under_test", loader))
+        with mock.patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+            loader.exec_module(mod)
+        return mod
+
+    def _oid(self, kind, body):
+        return hashlib.sha1(kind + b" " + str(len(body)).encode() + b"\0" + body).hexdigest()
+
+    def _store_blobs(self, store, count):
+        bodies = [f"blob {i}\n".encode() for i in range(count)]
+        return [(self._oid(b"blob", b), self._write_loose(store, self._oid(b"blob", b), b"blob", b)) for b in bodies]
+
+    def _in_principal(self, oid):
+        return self.git(self.repo, "cat-file", "-e", oid, ok=False).returncode == 0
+
+    def test_incorporar_huge_size_header_affects_only_that_object(self):
+        import zlib
+        store = self._store()
+        [(oid, _)] = self._store_blobs(store, 1)
+        bad = store / "ab" / ("1" * 38)
+        bad.parent.mkdir(exist_ok=True)
+        bad.write_bytes(zlib.compress(b"blob " + b"9" * 5000 + b"\0x"))
+        self.freno(self.repo, "incorporar")
+        self.assertTrue(self._in_principal(oid))
+        self.assertFalse(bad.exists())
+
+    def test_incorporar_read_error_affects_only_that_object(self):
+        store = self._store()
+        objects = sorted(self._store_blobs(store, 3))
+        broken = objects[0][1].stat().st_ino
+        mod = self._module()
+        real_read = os.read
+
+        def read(fd, size):
+            if os.fstat(fd).st_ino == broken:
+                raise OSError(5, "EIO")
+            return real_read(fd, size)
+
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(mod.os, "read", read):
+            counts = mod.incorporar_objetos(self.repo / ".git")
+        self.assertEqual(counts["incorporados"], 2)
+        self.assertTrue(objects[0][1].exists())
+
+    def test_incorporar_undeletable_rejected_object_does_not_fail_requests(self):
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        bad = self._write_loose(store, "ab" + "1" * 38, b"blob", b"x")
+        bad.parent.chmod(0o500)
+        self.addCleanup(bad.parent.chmod, 0o700)
+        for _ in range(2):
+            res = self.freno(self.repo, "incorporar")
+            event = json.loads(res.stderr.strip())
+            self.assertEqual((event["level"], event["suplantados"], event["sin_borrar"]), ("WARNING", 1, 1))
+        _, response = self.servir("incorporar", "pendientes")
+        self.assertEqual(response["status"], 0, response)
+
+    def test_integrar_branch_with_missing_objects_fails_without_moving_principal(self):
+        self.freno(self.repo, "instalar")
+        before = self.git(self.repo, "rev-parse", "main").stdout.strip()
+        body = f"tree {'2' * 40}\nparent {before}\nauthor T <t@e> 1 +0000\ncommitter T <t@e> 1 +0000\n\nx\n"
+        (self.root / "commit").write_text(body)
+        no_tree = self.git(self.repo, "hash-object", "-w", "-t", "commit", "--literally",
+                           str(self.root / "commit")).stdout.strip()
+        for oid in (no_tree, "3" * 40):  # sin árbol y sin commit
+            (self.repo / ".git/refs/heads/roto").write_text(oid + "\n")
+            result, response = self.servir("integrar", "roto")
+            self.assertNotEqual(response["status"], 0, result.stderr)
+            self.assertEqual(self.git(self.repo, "rev-parse", "main").stdout.strip(), before)
+
+    def test_incorporar_ignores_lock_in_common_dir(self):
+        import fcntl
+        lock = (self.repo / ".git/incorporar.lock").open("a")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = subprocess.run([str(self.scripts / "freno"), "incorporar"], cwd=self.repo, env=self.env,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_host_locks_wait_is_bounded_with_own_code(self):
+        import fcntl
+        mod = self._module()
+        common = self.repo / ".git"
+        with mock.patch.dict(os.environ, dict(self.env, XDG_RUNTIME_DIR=str(self.root))):
+            for name, code in (("incorporar", "incorporar_ocupado"), ("servir", "servir_ocupado")):
+                path = mod.lock_path(common, name)
+                self.assertEqual(path.parent, self.root)
+                with path.open("a") as held:
+                    fcntl.flock(held, fcntl.LOCK_EX)
+                    with self.assertRaises(mod.Failed) as caught:
+                        with mod.host_lock(common, name, time.monotonic() + 0.2):
+                            pass
+                self.assertEqual(caught.exception.code, code)
+
+    def test_incorporar_interrupted_run_advanced_one_batch_at_a_time(self):
+        store = self._store()
+        objects = self._store_blobs(store, 5)
+        mod = self._module()
+        mod.MAX_BATCH_OBJECTS = 2
+        real_run = subprocess.run
+        staged = []
+
+        def run(cmd, *args, **kwargs):
+            if "hash-object" in cmd:
+                temp = Path(kwargs["input"].split()[0]).parent
+                staged.append(len(list(temp.iterdir())))
+                if len(staged) == 2:
+                    raise KeyboardInterrupt
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(mod.subprocess, "run", run):
+            with self.assertRaises(KeyboardInterrupt):
+                mod.incorporar_objetos(self.repo / ".git")
+        self.assertEqual(staged, [2, 2])
+        self.assertEqual(sum(self._in_principal(oid) for oid, _ in objects), 2)
+        self.assertEqual(sum(path.exists() for _, path in objects), 3)
+
+    def test_incorporar_batches_by_bytes_and_keeps_type_order_across_stores(self):
+        store = self._store()
+        other = store.parent / "zzz"  # el blob queda en un almacén que se recorre después
+        tree_body = b""
+        blob = self._store_blobs(other, 1)[0][0]
+        tree = self._oid(b"tree", tree_body + b"100644 a\0" + bytes.fromhex(blob))
+        self._write_loose(store, tree, b"tree", b"100644 a\0" + bytes.fromhex(blob))
+        commit_body = f"tree {tree}\nauthor T <t@e> 1 +0000\ncommitter T <t@e> 1 +0000\n\nx\n".encode()
+        self._write_loose(store, self._oid(b"commit", commit_body), b"commit", commit_body)
+        mod = self._module()
+        mod.MAX_BATCH_BYTES = 1
+        real_run = subprocess.run
+        kinds = []
+
+        def run(cmd, *args, **kwargs):
+            if "hash-object" in cmd:
+                kinds.append(cmd[cmd.index("-t") + 1])
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(mod.subprocess, "run", run):
+            self.assertEqual(mod.incorporar_objetos(self.repo / ".git")["incorporados"], 3)
+        self.assertEqual(kinds, ["blob", "tree", "commit"])
+
+    def test_incorporar_removes_own_leftover_temps_only(self):
+        common = self.repo / ".git"
+        own = common / "supervisar-incorporar-dead"
+        foreign = common / "tmp-ajeno"
+        for folder in (own, foreign):
+            folder.mkdir()
+            (folder / "x").write_text("x")
+        self._store()
+        self.freno(self.repo, "incorporar")
+        self.assertFalse(own.exists())
+        self.assertTrue(foreign.exists())
+
+    def test_incorporar_accepts_tree_that_strict_hash_object_rejects(self):
+        store = self._store()
+        [(blob, _)] = self._store_blobs(store, 1)
+        sub = b"100644 a\0" + bytes.fromhex(blob)
+        top = b"040000 dir\0" + bytes.fromhex(self._oid(b"tree", sub))
+        self._write_loose(store, self._oid(b"tree", sub), b"tree", sub)
+        self._write_loose(store, self._oid(b"tree", top), b"tree", top)
+        self.freno(self.repo, "incorporar")
+        self.assertTrue(self._in_principal(self._oid(b"tree", top)))
+
+    def test_incorporar_keeps_object_that_cannot_be_written(self):
+        store = self._store()
+        objects = sorted(self._store_blobs(store, 3))
+        oid, loose = objects[0]
+        fan = self.repo / ".git/objects" / oid[:2]
+        fan.mkdir(exist_ok=True)
+        fan.chmod(0o500)
+        self.addCleanup(fan.chmod, 0o755)
+        result = self.freno(self.repo, "incorporar", ok=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('"code":"git_hash_object"', result.stderr)
+        self.assertTrue(loose.exists())
+        self.assertTrue(all(self._in_principal(other) for other, _ in objects[1:]))
+
+    def test_incorporar_fsyncs_loose_objects(self):
+        self._store_blobs(self._store(), 1)
+        trace = self.root / "trace"
+        self.env["GIT_TRACE2_EVENT"] = str(trace)
+        self.freno(self.repo, "incorporar")
+        self.assertIn('"category":"fsync"', trace.read_text())  # sin core.fsync git no sincroniza sueltos
+
+    def test_incorporation_before_push_has_its_own_budget(self):
+        mod = self._module()
+        unit = (SCRIPTS.parent / "assets/supervisar-freno@.service").read_text()
+        runtime_max = int(re.search(r"RuntimeMaxSec=(\d+)", unit)[1])
+        self.assertLess(mod.PRE_PUSH_BUDGET + mod.PUSH_TIMEOUT, runtime_max)
+        self.assertLess(mod.SERVICE_BUDGET + 50, runtime_max)  # 50 s: la firma
+        [(_, loose)] = self._store_blobs(self._store(), 1)
+        with mock.patch.dict(os.environ, self.env):
+            counts = mod.incorporar_objetos(self.repo / ".git", time.monotonic())
+        self.assertEqual(counts["pendientes"], 1)
+        self.assertTrue(loose.exists())
 
     def test_incorporar_rejects_truncated_trailing_and_oversized_zlib(self):
         import importlib.machinery, importlib.util, zlib

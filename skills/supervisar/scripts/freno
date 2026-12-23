@@ -12,7 +12,9 @@ CLI desde el worktree de la feature:
 - integrar [RAMA] / publicar [RAMA] / limpiar RAMA: piden la operación al servicio
   por supervisar-freno.socket, también desde el aislamiento.
 - incorporar: valida e incorpora al almacén principal los objetos pendientes de los
-  almacenes por worktree (afuera corre directo; adentro lo pide al socket).
+  almacenes por worktree, por tandas (afuera corre directo; adentro lo pide al socket).
+  Lo inválido o suplantado se descarta y se registra sin hacer fallar; sus locks y el
+  de servir viven en XDG_RUNTIME_DIR.
 - servir: atiende un pedido del socket (habilitar, integrar, publicar, limpiar, firmar o incorporar).
 - reference-transaction FASE / pre-push REMOTO URL: entradas internas de Git.
 
@@ -51,6 +53,7 @@ Salida 0 permite, 4 rechaza, 1 no se pudo ejecutar o comprobar (tampoco permite)
 binarios reales con I/O heredado cuando la operación no requiere permiso.
 """
 import argparse
+import errno
 from datetime import datetime, timezone
 from contextlib import contextmanager
 import fcntl
@@ -63,8 +66,10 @@ import shlex
 import stat
 import socket
 import subprocess
+import shutil
 import sys
 import tempfile
+import time
 import zlib
 
 import control
@@ -83,12 +88,20 @@ MAX_COMPRESSED_BYTES = MAX_OBJECT_BYTES + (MAX_OBJECT_BYTES >> 4) + 1024
 OBJECT_TYPES = (b"blob", b"tree", b"commit", b"tag")
 FANOUT_RE = re.compile(r"^[0-9a-f]{2}$")
 OBJECT_NAME_RE = re.compile(r"^(?:[0-9a-f]{38}|[0-9a-f]{62})$")
-SIZE_RE = re.compile(rb"^(?:0|[1-9][0-9]*)$")
+SIZE_RE = re.compile(rb"^(?:0|[1-9][0-9]{0,18})$")  # int() rechaza miles de dígitos
 READ_CHUNK = 65536
 SCRIPT = Path(__file__).resolve()
 # Segundos. Unidad del freno (150) > push; el cliente espera más que la unidad.
 PUSH_TIMEOUT = 120
 CLIENT_TIMEOUT = 160
+# La incorporación y la espera de locks comparten tope: lo que sigue (push, firma) tiene que entrar en la unidad.
+PRE_PUSH_BUDGET = 20
+SERVICE_BUDGET = 90
+HOST_LOCK_WAIT = 90
+# Una tanda es lo máximo descomprimido en disco a la vez; un objeto mayor va solo.
+MAX_BATCH_BYTES = 256 << 20
+MAX_BATCH_OBJECTS = 500
+TEMP_PREFIX = "supervisar-incorporar-"
 CREDENTIALS = r"(?i)((?:authorization|cookie)\s*:|bearer\s+|(?:token|password|secret|credential|api[_-]?key)\s*[=:]|gh[pousr]_[A-Za-z0-9]+|github_pat_|https?://[^/\s]+@)"
 
 
@@ -1359,20 +1372,17 @@ def _clean_object_env():
 
 
 def _unlink_if_same(dir_fd, name, expected_id):
+    """False si el archivo sigue ahí porque no se pudo borrar."""
     try:
         st = os.lstat(name, dir_fd=dir_fd)
-    except FileNotFoundError:
-        return
-    except OSError:
-        return
-    if expected_id is not None and (st.st_dev, st.st_ino) != expected_id:
-        return
-    if stat.S_ISDIR(st.st_mode):
-        return
-    try:
+        if (expected_id is not None and (st.st_dev, st.st_ino) != expected_id) or stat.S_ISDIR(st.st_mode):
+            return True
         os.unlink(name, dir_fd=dir_fd)
-    except (FileNotFoundError, IsADirectoryError, OSError):
-        return
+    except (FileNotFoundError, IsADirectoryError):
+        return True
+    except OSError:
+        return False
+    return True
 
 
 def _read_loose_object(dir_fd, name, expected_hex_len):
@@ -1460,8 +1470,99 @@ def _open_objects_root(common):
     return objs_fd, (sup_fd, common_fd)
 
 
-def incorporar_objetos(common):
+def lock_path(common, name):
+    # Fuera de lo que ve el agente: adentro XDG_RUNTIME_DIR es un tmpfs propio.
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/run/user/" + str(os.getuid())))
+    return runtime / f"supervisar-{digest(os.fsencode(Path(common).resolve()))[:32]}-{name}.lock"
+
+
+@contextmanager
+def host_lock(common, name, deadline):
+    with lock_path(common, name).open("a") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Failed("Otro proceso retiene el lock del freno", name + "_ocupado")
+                time.sleep(0.05)
+        yield
+
+
+def _open_dir(name, dir_fd):
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+
+
+@contextmanager
+def _fan(objs_fd, store, fan):
+    store_fd = _open_dir(store, objs_fd)
+    try:
+        fan_fd = _open_dir(fan, store_fd)
+        try:
+            yield fan_fd
+        finally:
+            os.close(fan_fd)
+    finally:
+        os.close(store_fd)
+
+
+def _peek_kind(dir_fd, name):
+    """Tipo declarado, solo para ordenar las tandas; la validación es de _read_loose_object."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            return zlib.decompressobj().decompress(os.read(fd, 512), 16).partition(b" ")[0]
+        finally:
+            os.close(fd)
+    except (OSError, zlib.error):
+        return None
+
+
+def _pending_objects(objs_fd, counts):
+    """(almacén, carpeta, nombre) por tipo, en el orden en que tienen que entrar."""
+    pending = {kind: [] for kind in OBJECT_TYPES}
+    for store in sorted(os.listdir(objs_fd)):
+        try:
+            store_fd = _open_dir(store, objs_fd)
+        except OSError as error:
+            # Un enlace o un archivo no es un almacén: no se sigue ni se borra.
+            counts["invalidos"] += error.errno == errno.EACCES
+            continue
+        try:
+            for fan in sorted(os.listdir(store_fd)):
+                if not FANOUT_RE.fullmatch(fan):
+                    continue
+                try:
+                    fan_fd = _open_dir(fan, store_fd)
+                except OSError as error:
+                    counts["invalidos"] += error.errno == errno.EACCES
+                    continue
+                try:
+                    for name in sorted(os.listdir(fan_fd)):
+                        if OBJECT_NAME_RE.fullmatch(name):
+                            kind = _peek_kind(fan_fd, name)
+                            # Lo ilegible va con los blobs: ahí se valida y se descarta.
+                            pending[kind if kind in OBJECT_TYPES else b"blob"].append((store, fan, name))
+                finally:
+                    os.close(fan_fd)
+        finally:
+            os.close(store_fd)
+    return pending
+
+
+def _remove_leftover_temps(common):
+    """Con el lock tomado, toda carpeta temporal propia es de una corrida cortada."""
+    for entry in os.scandir(common):
+        if entry.name.startswith(TEMP_PREFIX) and entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path)
+
+
+def incorporar_objetos(common, deadline=None):
     counts = {"incorporados": 0, "suplantados": 0, "invalidos": 0}
+    extra = {"sin_borrar": 0, "sin_escribir": 0, "pendientes": 0}
     common = Path(common)
     clean_env = _clean_object_env()
     fmt_res = subprocess.run(
@@ -1478,130 +1579,125 @@ def incorporar_objetos(common):
     else:
         raise Failed("Formato de objetos de Git no soportado", "git_object_format")
 
-    with (common / "incorporar.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    def remaining():
+        if deadline is None:
+            return 120
+        return deadline - time.monotonic()
+
+    def discard(fan_fd, name, file_id, reason):
+        counts[reason] += 1
+        extra["sin_borrar"] += not _unlink_if_same(fan_fd, name, file_id)
+
+    def write(kind, paths):
+        """Oid de cada ruta, o None si git no la escribió."""
+        command = [real("git"), "-c", "core.fsync=loose-object", "--git-dir", str(common), "hash-object", "-w",
+                   "-t", kind.decode(), "--no-filters", "--literally"]
+        batch = subprocess.run(command + ["--stdin-paths"], input="\n".join(paths) + "\n",
+                               capture_output=True, text=True, env=clean_env, timeout=max(remaining(), 1))
+        results = batch.stdout.split()
+        if batch.returncode == 0 and len(results) == len(paths):
+            return results
+        # Una escritura fallida corta la tanda: se reintenta de a uno.
+        results = []
+        for path in paths:
+            one = subprocess.run(command + [path], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                 env=clean_env, timeout=max(remaining(), 1))
+            results.append(one.stdout.strip() if one.returncode == 0 else None)
+        return results
+
+    def flush(objs_fd, kind, rows, temp):
+        try:
+            results = write(kind, [row[4] for row in rows])
+        except subprocess.TimeoutExpired:
+            if deadline is None:
+                raise
+            extra["pendientes"] += len(rows)
+            return
+        for (store, fan, name, file_id, path), oid in zip(rows, results):
+            os.unlink(path)
+            if oid != fan + name:
+                # El hash ya se verificó: la falla es del principal y el objeto se conserva.
+                extra["sin_escribir"] += 1
+                continue
+            # Primero se escribe en el principal; recién después se borra del almacén.
+            counts["incorporados"] += 1
+            try:
+                with _fan(objs_fd, store, fan) as fan_fd:
+                    extra["sin_borrar"] += not _unlink_if_same(fan_fd, name, file_id)
+            except OSError:
+                extra["sin_borrar"] += 1
+
+    with host_lock(common, "incorporar", time.monotonic() + HOST_LOCK_WAIT if deadline is None else deadline):
+        _remove_leftover_temps(common)
         objs_fd, parent_fds = _open_objects_root(common)
         if objs_fd is None:
             return counts
-        open_fds = [objs_fd, *parent_fds]
         try:
-            with tempfile.TemporaryDirectory(dir=common) as temp:
-                for store_name in sorted(os.listdir(objs_fd)):
-                    try:
-                        store_fd = os.open(
-                            store_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=objs_fd,
-                        )
-                    except OSError:
-                        # No seguir enlaces ni borrar nada fuera del almacén.
-                        continue
-                    pending = {kind: [] for kind in OBJECT_TYPES}
-                    fan_fds = []
-                    try:
-                        for fan in sorted(os.listdir(store_fd)):
-                            if not FANOUT_RE.fullmatch(fan):
-                                continue
-                            try:
-                                fan_fd = os.open(
-                                    fan, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=store_fd,
-                                )
-                            except OSError:
-                                continue
-                            fan_fds.append(fan_fd)
-                            kept = False
-                            for name in sorted(os.listdir(fan_fd)):
-                                if not OBJECT_NAME_RE.fullmatch(name):
-                                    continue
-                                status, payload = _read_loose_object(fan_fd, name, expected_hex_len)
-                                if status in ("missing", "skip"):
-                                    continue
-                                if status == "invalid":
-                                    _unlink_if_same(fan_fd, name, payload)
-                                    counts["invalidos"] += 1
-                                    continue
-                                kind, body, raw, file_id = payload
-                                claimed = fan + name
-                                computed = hashlib.new(obj_format, raw).hexdigest()
-                                if computed != claimed:
-                                    _unlink_if_same(fan_fd, name, file_id)
-                                    counts["suplantados"] += 1
-                                    continue
-                                path = os.path.join(temp, f"{store_name}-{len(pending[kind])}-{claimed}")
-                                with open(path, "wb") as out:
-                                    out.write(body)
-                                pending[kind].append((fan_fd, name, claimed, file_id, path))
-                                kept = True
-                            if not kept:
-                                os.close(fan_fds.pop())
-
-                        for kind, rows in pending.items():
-                            if not rows:
-                                continue
-                            batch = subprocess.run(
-                                [real("git"), "--git-dir", str(common), "hash-object", "-w",
-                                 "-t", kind.decode(), "--no-filters", "--stdin-paths"],
-                                input="\n".join(row[4] for row in rows) + "\n",
-                                capture_output=True, text=True, env=clean_env, timeout=120,
-                            )
-                            results = batch.stdout.split() if batch.returncode == 0 else None
-                            if results is None or len(results) != len(rows):
-                                # Un objeto mal formado corta la tanda: se reintenta de a uno.
-                                results = []
-                                for row in rows:
-                                    one = subprocess.run(
-                                        [real("git"), "--git-dir", str(common), "hash-object", "-w",
-                                         "-t", kind.decode(), "--no-filters", row[4]],
-                                        stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                        env=clean_env, timeout=120,
-                                    )
-                                    results.append(one.stdout.strip() if one.returncode == 0 else None)
-                            for (fan_fd, name, claimed, file_id, _), real_oid in zip(rows, results):
-                                if real_oid is None:
-                                    _unlink_if_same(fan_fd, name, file_id)
-                                    counts["invalidos"] += 1
-                                elif real_oid != claimed:
-                                    _unlink_if_same(fan_fd, name, file_id)
-                                    counts["suplantados"] += 1
-                                else:
-                                    # Primero se escribe en el principal; recién después se borra del almacén.
-                                    _unlink_if_same(fan_fd, name, file_id)
-                                    counts["incorporados"] += 1
-                    finally:
-                        for fan_fd in reversed(fan_fds):
-                            try:
-                                os.close(fan_fd)
-                            except OSError:
-                                pass
+            with tempfile.TemporaryDirectory(dir=common, prefix=TEMP_PREFIX) as temp:
+                for kind, items in _pending_objects(objs_fd, counts).items():
+                    rows, size = [], 0
+                    for index, (store, fan, name) in enumerate(items):
+                        if remaining() <= 0:
+                            extra["pendientes"] += len(items) - index
+                            break
                         try:
-                            os.close(store_fd)
-                        except OSError:
-                            pass
+                            with _fan(objs_fd, store, fan) as fan_fd:
+                                status, payload = _read_loose_object(fan_fd, name, expected_hex_len)
+                                if status == "invalid":
+                                    discard(fan_fd, name, payload, "invalidos")
+                                if status != "ok":
+                                    continue
+                                _, body, raw, file_id = payload
+                                if hashlib.new(obj_format, raw).hexdigest() != fan + name:
+                                    discard(fan_fd, name, file_id, "suplantados")
+                                    continue
+                        except (OSError, ValueError, OverflowError, MemoryError):
+                            # Solo afecta a este objeto, que se conserva: la falla puede ser pasajera.
+                            counts["invalidos"] += 1
+                            continue
+                        if rows and (len(rows) >= MAX_BATCH_OBJECTS or size + len(body) > MAX_BATCH_BYTES):
+                            flush(objs_fd, kind, rows, temp)
+                            rows, size = [], 0
+                        path = os.path.join(temp, str(len(rows)))
+                        with open(path, "wb") as out:
+                            out.write(body)
+                        rows.append((store, fan, name, file_id, path))
+                        size += len(body)
+                        payload = body = raw = None  # no retener un objeto grande mientras se lee el siguiente
+                    if rows:
+                        flush(objs_fd, kind, rows, temp)
         finally:
-            for fd in reversed(open_fds):
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-    return counts
+            for fd in (objs_fd, *parent_fds):
+                os.close(fd)
+    return {**counts, **{key: value for key, value in extra.items() if value}}
 
 
-def incorporate(common=None, *, raise_on_rejected=True):
+def incorporate(common=None, *, deadline=None):
+    """Lo rechazado se registra y no hace fallar; no poder escribir un objeto correcto sí."""
     if common is None:
         common = control.carpeta(Path.cwd()).parent
     common = Path(common).resolve()
-    counts = incorporar_objetos(common)
-    rejected = bool(counts["suplantados"] or counts["invalidos"])
+    counts = incorporar_objetos(common, deadline)
+    if counts.get("sin_escribir"):
+        code, level = "git_hash_object", "ERROR"
+    elif counts["suplantados"] or counts["invalidos"] or counts.get("sin_borrar"):
+        code, level = "objetos_rechazados", "WARNING"
+    elif counts.get("pendientes"):
+        code, level = "incorporar_parcial", "WARNING"
+    else:
+        code, level = "ok", "INFO"
     print(canonical({
         "event": "freno",
         "operation": "incorporar",
-        "outcome": "denied" if rejected else "ok",
-        "code": "objetos_rechazados" if rejected else "ok",
+        "outcome": {"INFO": "ok", "WARNING": "degraded", "ERROR": "error"}[level],
+        "code": code,
         "pid": os.getpid(),
         "ts": datetime.now(timezone.utc).isoformat(),
-        "level": "WARNING" if rejected else "INFO",
+        "level": level,
         **counts,
     }), file=sys.stderr)
-    if raise_on_rejected and rejected:
-        raise Denied("Se descartaron objetos inválidos o suplantados", "objetos_rechazados")
+    if level == "ERROR":
+        raise Failed("No se pudieron escribir objetos en el almacén principal", code)
     return counts
 
 
@@ -1634,8 +1730,13 @@ def service_request(request):
         if not os.access(hook, os.X_OK) or hook.read_text() != hook_text(name):
             raise Denied("Freno no instalado")
     verbo, valor = request["verbo"], request["valor"]
-    incorporate(control.carpeta(main).parent, raise_on_rejected=True)
+    common = control.carpeta(main).parent
+    deadline = time.monotonic() + (PRE_PUSH_BUDGET if verbo == "publicar" else SERVICE_BUDGET)
+    counts = incorporate(common, deadline=deadline)
     if verbo == "incorporar":
+        # La referencia que espera adentro no debe cambiar con objetos todavía sin pasar.
+        if counts.get("pendientes"):
+            raise Failed("Quedaron objetos sin incorporar; repetí el pedido", "incorporar_parcial")
         return
     if verbo == "firmar":
         try:
@@ -1700,8 +1801,7 @@ def service_request(request):
             detail = detail or "Firma rechazada"
             raise Denied(f"{code}: {detail}" if code else detail, code or "firma_rechazada", salida, journal)
         raise Failed("La firma falló", code or "firma_fallo", salida, journal)
-    with (directory / "servir.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with host_lock(common, "servir", deadline):
         if verbo == "habilitar":
             enable(valor)
             return
@@ -1815,8 +1915,8 @@ def main():
 
     if args.accion == "incorporar" and not Path("/run/supervisar/scripts").is_dir():
         try:
-            counts = incorporate(raise_on_rejected=False)
-            return 4 if (counts["suplantados"] or counts["invalidos"]) else 0
+            incorporate()
+            return 0
         except Denied as error:
             return report("freno", "incorporar", error.code, str(error), error.status, **error.fields)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, control.ControlError) as error:
