@@ -215,7 +215,11 @@ def tree(ref, cwd=None):
         if row:
             meta, path = row.split(b"\t", 1)
             mode, _, oid = meta.decode().split()
-            result[os.fsdecode(path)] = [mode, oid]
+            name = os.fsdecode(path)
+            if name in result:
+                # git lee la primera entrada y un dict se quedaría con la última: no se aprueba a ciegas.
+                raise Denied("El árbol repite una ruta", "arbol_con_ruta_repetida")
+            result[name] = [mode, oid]
     return result
 
 
@@ -1414,6 +1418,18 @@ def _declared_size(fd):
     return int(size)
 
 
+def _strip_zero_modes(body, oid_len):
+    """El árbol con los modos sin ceros a la izquierda, o None si no se puede recorrer."""
+    entries, position = [], 0
+    while position < len(body):
+        end = body.find(b"\0", position) + 1 + oid_len
+        if end <= oid_len or end > len(body):
+            return None
+        entries.append(body[position:end].lstrip(b"0"))
+        position = end
+    return b"".join(entries)
+
+
 def _read_loose_object(dir_fd, name, expected_hex_len):
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
@@ -1635,21 +1651,45 @@ def incorporar_objetos(common, store, deadline=None, *, wait=True):
         extra["sin_borrar"] += not _unlink_if_same(fan_fd, name, file_id)
 
     def write(kind, paths):
-        """Oid de cada ruta, o None si git no la escribió."""
-        command = [real("git"), "-c", "core.fsync=loose-object", "--git-dir", str(common), "hash-object", "-w",
-                   "-t", kind.decode(), "--no-filters", "--literally"]
-        batch = subprocess.run(command + ["--stdin-paths"], input="\n".join(paths) + "\n",
-                               capture_output=True, text=True, env=clean_env, timeout=max(remaining(), 1))
+        """Por ruta: el oid escrito, None si git no la escribió, False si el formato es inválido."""
+        command = [real("git"), "-c", "core.fsync=loose-object", "--git-dir", str(common), "hash-object",
+                   "-t", kind.decode(), "--no-filters"]
+
+        def run(*args, input=None):
+            source = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
+            return subprocess.run(command + list(args), capture_output=True, text=True, env=clean_env,
+                                  timeout=max(remaining(), 1), **source)
+
+        def one(path):
+            extra_args = ()
+            status = run(path).returncode  # sin -w: solo dice si el formato es válido
+            if status == 128 and kind == b"tree" and only_zero_padded(run, path):
+                extra_args = ("--literally",)
+            elif status:
+                return False if status == 128 else None
+            written = run("-w", *extra_args, path)
+            return written.stdout.strip() if written.returncode == 0 else None
+
+        batch = run("-w", "--stdin-paths", input="\n".join(paths) + "\n")
         results = batch.stdout.split()
         if batch.returncode == 0 and len(results) == len(paths):
             return results
-        # Una escritura fallida corta la tanda: se reintenta de a uno.
-        results = []
-        for path in paths:
-            one = subprocess.run(command + [path], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                 env=clean_env, timeout=max(remaining(), 1))
-            results.append(one.stdout.strip() if one.returncode == 0 else None)
-        return results
+        # Un objeto que falla corta la tanda: se reintenta de a uno.
+        return [one(path) for path in paths]
+
+    def only_zero_padded(run, path):
+        """Árboles viejos con modos como 040000: valen si, sin esos ceros, pasan el modo estricto."""
+        with open(path, "rb") as source:
+            body = source.read()
+        stripped = _strip_zero_modes(body, expected_hex_len // 2)
+        if stripped is None or stripped == body:
+            return False
+        with open(path + ".sin-ceros", "wb") as out:
+            out.write(stripped)
+        try:
+            return run(path + ".sin-ceros").returncode == 0
+        finally:
+            os.unlink(path + ".sin-ceros")
 
     def flush(objs_fd, kind, rows, temp):
         try:
@@ -1661,6 +1701,13 @@ def incorporar_objetos(common, store, deadline=None, *, wait=True):
             return
         for (fan, name, file_id, path), oid in zip(rows, results):
             os.unlink(path)
+            if oid is False:
+                try:
+                    with _fan(objs_fd, store, fan) as fan_fd:
+                        discard(fan_fd, name, file_id, "invalidos")
+                except OSError:
+                    extra["sin_borrar"] += 1
+                continue
             if oid != fan + name:
                 # El hash ya se verificó: la falla es del principal y el objeto se conserva.
                 extra["sin_escribir"] += 1

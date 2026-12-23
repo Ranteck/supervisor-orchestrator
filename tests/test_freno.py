@@ -1269,12 +1269,12 @@ class FrenoIncorporarTests(FrenoTests):
 
         res = self.freno(self.repo, "incorporar")
         event = json.loads(res.stderr.strip())
-        self.assertEqual((event["incorporados"], event["invalidos"], event["suplantados"]), (3, 0, 0))  # --literally: el formato no se valida
+        self.assertEqual((event["incorporados"], event["invalidos"], event["suplantados"]), (2, 1, 0))
         self.assertFalse(bad_file.exists())
         self.assertFalse(good_commit_file.exists())
         self.assertEqual(self.git(self.repo, "cat-file", "-e", valid_oid, ok=False).returncode, 0)
         self.assertEqual(self.git(self.repo, "cat-file", "-e", good_commit_oid, ok=False).returncode, 0)
-        self.assertEqual(self.git(self.repo, "cat-file", "-e", bad_oid, ok=False).returncode, 0)
+        self.assertNotEqual(self.git(self.repo, "cat-file", "-e", bad_oid, ok=False).returncode, 0)
 
     def _module(self):
         loader = importlib.machinery.SourceFileLoader("freno_under_test", str(SCRIPTS / "freno"))
@@ -1451,6 +1451,61 @@ class FrenoIncorporarTests(FrenoTests):
         self.assertIn("tope", response["message"])
         self.assertIn('"code":"objeto_excede_tope"', result.stderr)
         self.assertTrue(big.exists())
+
+    def _tree_entry(self, mode, name, oid):
+        return mode + b" " + name + b"\0" + bytes.fromhex(oid)
+
+    def _malformed_trees(self, padded):
+        """Árboles con nombre correcto que la puerta leería distinto que git; suben objetos de apoyo al principal."""
+        git_oid = lambda body: self.run_command(
+            self.repo, "/usr/bin/git", "hash-object", "-w", "--stdin", input=body).stdout.strip()
+        good, evil = git_oid("approved\n"), git_oid("evil\n")
+        entry = self._tree_entry
+        mode = b"040000" if padded else b"40000"
+        sub = entry(b"100644", b"a.md", good)
+        (self.root / "sub").write_bytes(sub)
+        sub_oid = self.git(self.repo, "hash-object", "-w", "-t", "tree", str(self.root / "sub")).stdout.strip()
+        (self.root / "sub").write_bytes(entry(b"100644", b"a.md", evil))
+        evil_oid = self.git(self.repo, "hash-object", "-w", "-t", "tree", str(self.root / "sub")).stdout.strip()
+        folder = entry(mode, b"skills", sub_oid)
+        return {
+            "adyacente": entry(b"100644", b"CLAUDE.md", evil) + entry(b"100644", b"CLAUDE.md", good) + folder,
+            "separado": entry(b"100644", b"CLAUDE.md", evil) + folder + entry(b"100644", b"CLAUDE.md", good),
+            "carpeta": entry(b"100644", b"CLAUDE.md", good) + entry(mode, b"skills", evil_oid) + folder,
+            "barra": entry(b"100644", b"CLAUDE.md", good) + entry(b"100644", b"skills/a.md", evil) + folder,
+        }
+
+    def test_incorporar_discards_malformed_trees_and_commits(self):
+        self.git(self.repo, "config", "gc.auto", "0")
+        store = self._store()
+        bodies = [(b"tree", body) for padded in (False, True) for body in self._malformed_trees(padded).values()]
+        bodies.append((b"commit", b"basura"))
+        oids = [self._oid(kind, body) for kind, body in bodies]
+        for oid, (kind, body) in zip(oids, bodies):
+            self._write_loose(store, oid, kind, body)
+        event = json.loads(self.freno(self.repo, "incorporar").stderr.strip())
+        self.assertEqual((event["invalidos"], event["incorporados"], event["level"]), (len(bodies), 0, "WARNING"))
+        self.assertEqual([oid for oid in oids if self._in_principal(oid)], [])
+        self.git(self.repo, "gc", "-q")
+
+    def test_gate_rejects_a_duplicated_path_written_straight_into_the_principal(self):
+        remote = self.root / "remote.git"
+        self.git(self.root, "init", "-q", "--bare", str(remote))
+        self.commit(self.repo, "CLAUDE.md", "approved\n")
+        self.git(self.repo, "remote", "set-url", "origin", str(remote))
+        self.git(self.repo, "push", "-q", "origin", "main")
+        body = self._malformed_trees(False)["adyacente"]
+        (self.root / "tree").write_bytes(body)
+        tree = self.git(self.repo, "hash-object", "-w", "-t", "tree", "--literally", str(self.root / "tree")).stdout.strip()
+        commit = self.git(self.repo, "commit-tree", tree, "-p", "main", "-m", "x").stdout.strip()
+        self.freno(self.repo, "instalar")
+        before = self.git(self.repo, "rev-parse", "main").stdout.strip()
+        result = self.git(self.repo, "update-ref", "refs/heads/main", commit, ok=False)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git(self.repo, "rev-parse", "main").stdout.strip(), before)
+        push = self.git(self.repo, "push", "origin", commit + ":refs/heads/main", ok=False)
+        self.assertNotEqual(push.returncode, 0, push.stderr)
+        self.assertEqual(self.git(remote, "rev-parse", "main").stdout.strip(), before)
 
     def test_incorporar_retries_delete_after_opening_the_folder(self):
         store = self._store()
