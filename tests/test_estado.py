@@ -373,6 +373,45 @@ class EstadoTest(unittest.TestCase):
                     self.assertEqual(report["dormidas"], [])
                     self.assertEqual([r["run"] for r in report["suspendidos"]], ["run_export"] if paused else [])
 
+    def test_free_text_question_reports_the_tab_of_its_pane_after_a_handle_change(self):
+        reply = dict(id="msg_free", subject="Re: pregunta", thread_id="msg_oldest",
+                     from_handle="term_sup", body="consultalo mañana")
+        self._set_oldest("opciones: a) sí · b) no", reply)
+        fixtures = self.repo / "fixtures/orca"
+        terminal_file = fixtures / "terminal-list.json"
+        inbox_file = fixtures / "orchestration-inbox-run_sup.json"
+        payload, mail = json.loads(terminal_file.read_text()), json.loads(inbox_file.read_text())
+        payload["result"]["terminals"][0:1] = [dict(
+            handle="term_woken", worktreePath="$REPO/export", tabId="tab_alta", leafId="leaf_alta",
+            ptyId="pty", connected=True, verdict="live")]
+        terminal_file.write_text(json.dumps(payload))
+        for pane, expected in (("tab_alta:leaf_alta", "term_woken"), ("tab_alta:leaf_gone", None)):
+            with self.subTest(pane=pane):
+                next(row for row in mail["result"]["messages"]
+                     if row["id"] == "msg_alta_11")["sender_pane_key"] = pane
+                inbox_file.write_text(json.dumps(mail))
+                report, _ = self._json_report()
+                question = next(q for q in report["questions"] if q["msg_id"] == "msg_oldest")
+                self.assertEqual((question["free_text"], question["terminal"]),
+                                 ("consultalo mañana", expected))
+
+    def test_dormidas_skips_a_run_replaced_by_a_newer_alta_in_another_inbox(self):
+        fixtures = self.local_fixtures()
+        terminal_file = fixtures / "terminal-list.json"
+        inbox_file = fixtures / "orchestration-inbox-run_sup.json"
+        payload, mail = json.loads(terminal_file.read_text()), json.loads(inbox_file.read_text())
+        payload["result"]["terminals"][0].update(ptyId=None, connected=True, verdict="exited")
+        terminal_file.write_text(json.dumps(payload))
+        report, _ = self._json_report()
+        self.assertEqual([row["run"] for row in report["dormidas"]], ["run_export"])
+        alta = next(row for row in mail["result"]["messages"] if row["id"] == "msg_alta_11")
+        mail["result"]["messages"] = [dict(
+            alta, id="msg_alta_newer", created_at="2026-01-02T13:00:00Z", sequence=10_000,
+            from_handle="term_elsewhere", body=alta["body"].replace("run_export", "run_export_next"))]
+        (fixtures / "orchestration-inbox-run_other.json").write_text(json.dumps(mail))
+        report, _ = self._json_report()
+        self.assertEqual(report["dormidas"], [])
+
     def test_replaces_transitive_original_case_and_send_order(self):
         self._set_oldest(
             "opciones: a) sí · b) no",
