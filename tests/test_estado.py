@@ -1353,6 +1353,21 @@ class EstadoTest(unittest.TestCase):
         self.archive("export")
         self.assertEqual(json.loads(self.estado("--json").stdout)["suspendidos"], [])
 
+    def test_suspendidos_omite_runs_que_orca_no_tiene_y_conserva_sus_preguntas(self):
+        self.env["FIXTURE_INBOX"] = "caidos"
+        self.env["FIXTURE_UNKNOWN_RUN"] = "run_export"
+        (self.repo / ".git/supervisar/pausas").write_text("export\n", encoding="utf-8")
+        report = json.loads(self.estado("--json").stdout)
+        self.assertEqual(report["suspendidos"], [])
+        self.assertEqual([q["msg_id"] for q in report["questions"]], ["msg_oldest"])
+
+    def test_suspendidos_omite_un_alta_reemplazada_en_otro_supervisor(self):
+        self.env["FIXTURE_INBOX"] = "caidos_intent_other_supervisor"
+        (self.repo / ".git/supervisar/pausas").write_text("export\n", encoding="utf-8")
+        report = json.loads(self.estado("--json").stdout)
+        self.assertEqual(report["suspendidos"], [])
+        self.assertEqual([q["msg_id"] for q in report["questions"]], ["msg_oldest"])
+
     def test_suspendidos_solo_el_alta_mas_nueva_de_un_intent(self):
         self.env["FIXTURE_INBOX"] = "caidos_superseded_intent_latest_fallen"
         (self.repo / ".git/supervisar/pausas").write_text("export\n", encoding="utf-8")
