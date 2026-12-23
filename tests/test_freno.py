@@ -1395,6 +1395,22 @@ class FrenoIncorporarTests(FrenoTests):
                 self.assertEqual(caught.exception.code, "incorporar_parcial")
                 self.assertTrue(loose.exists())
 
+    def test_an_unreadable_folder_keeps_the_object_and_fails_the_request(self):
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        [(_, loose)] = self._store_blobs(store, 1)
+        self.addCleanup(store.chmod, 0o700)
+        self.addCleanup(loose.parent.chmod, 0o700)
+        # Fanout sin x (falla el lstat), fanout cerrado y almacén cerrado.
+        for folder, mode in ((loose.parent, 0o600), (loose.parent, 0), (store, 0)):
+            with self.subTest(folder=folder.name, mode=oct(mode)):
+                folder.chmod(mode)
+                result, response = self.servir("incorporar", store.name)
+                folder.chmod(0o700)
+                self.assertEqual(response["status"], 1, result.stderr)
+                self.assertIn('"code":"incorporar_parcial"', result.stderr)
+                self.assertTrue(loose.exists())
+
     def test_a_file_that_is_not_the_object_is_deleted_and_only_that_request_fails(self):
         self.freno(self.wt, "instalar")
         store = self._store()

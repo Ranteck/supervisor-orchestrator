@@ -1431,7 +1431,7 @@ def _read_loose_object(dir_fd, name, expected_hex_len):
     except OSError:
         try:
             st = os.lstat(name, dir_fd=dir_fd)
-        except OSError:
+        except FileNotFoundError:
             return "missing", None
         if stat.S_ISDIR(st.st_mode):
             return "skip", None
