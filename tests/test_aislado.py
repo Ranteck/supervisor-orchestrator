@@ -1954,6 +1954,19 @@ sys.exit(module.main())
             mod._cleanup_orphan_stores(common, 'worktree')
         self.assertTrue(fan.is_dir())
 
+    def test_launch_keeps_the_store_of_another_live_worktree(self):
+        self._require_bwrap()
+        case = self.case
+        other = case.root / 'other-worktree'
+        case.git(case.repo, 'worktree', 'add', '-q', '-b', 'otro/b', str(other))
+        store = case.repo / '.git/supervisar/objetos/worktree'
+        result = launch(case, 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((store / 'info/alternates').is_file())
+        neighbour = case.run_command(other, str(AISLADO), '--', 'codex', 'true')
+        self.assertEqual(neighbour.returncode, 0, neighbour.stderr)
+        self.assertTrue((store / 'info/alternates').is_file())
+
     def test_cleanup_lists_the_stores_before_the_worktrees(self):
         mod = self._aislado_module()
         common = self.case.repo / '.git'
