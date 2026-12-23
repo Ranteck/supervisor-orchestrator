@@ -62,7 +62,8 @@ _RE_ORCA_VAR = re.compile(r"\$\{?ORCA[A-Z0-9_]*\}?")
 _INTENT_SLUG_PAT = r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*"
 _ARTEFACTO_PAT = r"(?:intent|plan|spec)\.md"
 _FIN_RUTA_PAT = r"(?=$|[\s'\"`),;]|\.(?=\s|$))"
-_RE_INTENT_RAIZ = re.compile(rf"(?:^|[\s:'\"`(])intent/{_ARTEFACTO_PAT}{_FIN_RUTA_PAT}")
+_RE_INTENT_RAIZ = re.compile(rf"(?:^|[\s:'\"`(])intent/intent\.md{_FIN_RUTA_PAT}")
+_RE_PLAN_SPEC_RAIZ = re.compile(rf"(?:^|[\s:'\"`(])intent/(?:plan|spec)\.md{_FIN_RUTA_PAT}")
 _RE_INTENT_PATH = re.compile(rf"(?:^|[\s:'\"`(])intent/({_INTENT_SLUG_PAT})/{_ARTEFACTO_PAT}{_FIN_RUTA_PAT}")
 _RE_INTENT_DIR = re.compile(rf"(?:^|[\s:'\"`(])intent/({_INTENT_SLUG_PAT})/?(?=$|[\s'\"`),]|;(?=\s|$))")
 _RE_NOMBRE_PROPIO = re.compile(r"(?:sup|orq)-[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -1058,27 +1059,26 @@ def _validar_nombre_propio(nombre: str | None) -> str | None:
 
 def _slug_desde_path(raw: str) -> str | None:
     partes = [p for p in raw.rstrip(".").strip("/").split("/") if p]
-    if not partes or any(p in (".", "..") for p in partes) or partes == ["intent.md"]:
+    if not partes or any(p in (".", "..") for p in partes) or partes in (["intent.md"], ["plan.md"], ["spec.md"]):
         return None
     return "-".join(partes)
 
 
 def _nombre_orquestador(objective: str, repo: str, titulo: str) -> str | None:
     titulo_valido = _validar_nombre_propio(titulo) if titulo.startswith("orq-") else None
+    nombre_raiz = (_validar_nombre_propio(f"orq-{repo}") if repo else None) or titulo_valido
     if _RE_INTENT_RAIZ.search(objective):
-        por_repo = _validar_nombre_propio(f"orq-{repo}") if repo else None
-        return por_repo or titulo_valido
+        return nombre_raiz
     match_path = _RE_INTENT_PATH.search(objective)
     if match_path:
         slug = _slug_desde_path(match_path.group(1))
         return _validar_nombre_propio(f"orq-{slug}") if slug else None
-    if "/intent.md" in objective:
-        return titulo_valido
-    match_dir = _RE_INTENT_DIR.search(objective)
-    if match_dir:
-        slug = _slug_desde_path(match_dir.group(1))
-        return _validar_nombre_propio(f"orq-{slug}") if slug else None
-    return titulo_valido
+    if "/intent.md" not in objective:
+        for match_dir in _RE_INTENT_DIR.finditer(objective):
+            slug = _slug_desde_path(match_dir.group(1))
+            if slug:
+                return _validar_nombre_propio(f"orq-{slug}")
+    return nombre_raiz if _RE_PLAN_SPEC_RAIZ.search(objective) else titulo_valido
 
 
 def _cierre_informe_completo(texto: str) -> bool:
@@ -1245,12 +1245,14 @@ def _reclamar_aviso_para_anular(sesion: str) -> tuple[str, str] | None:
     return reclamado[0]
 
 
-def _anular_aviso_si_hay(sesion: str, rol: str | None, run_id: str | None, cwd: str) -> None:
+def _anular_aviso_si_hay(
+    sesion: str, rol: str | None, run_id: str | None, cwd: str, *, timeout: float = TIMEOUT_ORCA
+) -> None:
     reclamado = _reclamar_aviso_para_anular(sesion)
     if not reclamado:
         return
     run_sup, msg_id = reclamado
-    ok, _, err = _llamar_send_orca(cwd, run_sup, f"decisión: {msg_id}", "anulada: traspaso resuelto")
+    ok, _, err = _llamar_send_orca(cwd, run_sup, f"decisión: {msg_id}", "anulada: traspaso resuelto", timeout=timeout)
     if ok:
         _registrar("aviso_anulado", sesion=sesion, rol=rol, run=run_id, codigo="aviso_anulado")
     else:
@@ -1278,16 +1280,21 @@ def _enviar_aviso_si_corresponde(
 
     def _marcar_avisado(estado: dict) -> dict | None:
         nonlocal reclamado
-        if estado.get("avisado"):
+        # avisado guarda el tipo: el de traspaso fallido sale aunque ya haya salido otro.
+        previo = estado.get("avisado")
+        if previo == "traspaso" or (previo and tipo != "traspaso"):
             return None
         reclamado = True
         nuevo = dict(estado)
-        nuevo["avisado"] = True
+        nuevo["avisado"] = tipo
         return nuevo
 
     ok_lock, _ = _actualizar_estado(sesion, _marcar_avisado)
     if not ok_lock or not reclamado:
         return None
+
+    # El estado guarda un solo id: se anula el anterior antes de pisarlo. Timeout corto por el límite del hook.
+    _anular_aviso_si_hay(sesion, rol, run_id, cwd, timeout=TIMEOUT_REINTENTO)
 
     etiqueta = _etiqueta_aviso(sesion, nombre)
     texto = _limpiar_contexto(_texto_aviso(tipo, etiqueta, razon_llana))
@@ -1337,6 +1344,7 @@ def _campos_inicio() -> dict:
         "apertura_ts": None,
         "apertura_tool_use_id": None,
         "handle_nuevo": None,
+        "adopcion_ts": None,
         "aviso_cancelada": False,
         "cuota_handle_vivo": False,
         "stop_prompt_ids": [],
@@ -1395,7 +1403,8 @@ def _resolver_rol(
             nuevo = dict(e)
             if e.get("estado") == "hecho":
                 nuevo.update(_campos_inicio())
-                nuevo.update({k: e[k] for k in _CAMPOS_AVISO if k in e})
+                # Ciclo nuevo: vuelve a avisar, pero no pierde una anulación sin enviar.
+                nuevo.update({k: e[k] for k in ("aviso_msg_id", "aviso_run_sup") if k in e})
             nuevo["tuvo_run"] = True
             nuevo["run_id"] = run_id
             nuevo["rol"] = rol
@@ -1511,7 +1520,12 @@ def _texto_orden_pendiente(turnos: int, nombre: str | None, estado: dict) -> str
     margen = _texto_margen(turnos)
     handle = estado.get("handle_nuevo") if isinstance(estado.get("handle_nuevo"), str) else None
     partes: list[str] = []
-    if turnos <= TURNOS_MARGEN:
+    if estado.get("motivo_falla") == "traspaso":
+        partes.append(
+            f"Contexto sobre el umbral (turno {turnos}). "
+            f"Los nuevos lanzamientos están bloqueados; traspasá ahora con handoff-clear."
+        )
+    elif turnos <= TURNOS_MARGEN:
         partes.append(
             f"Contexto sobre el umbral (turno {turnos}). {margen} antes de bloquear nuevos lanzamientos. "
             f"No empieces pasos nuevos: cerrá lo empezado y traspasá con handoff-clear."
@@ -1687,7 +1701,7 @@ def _handle_vivo(sesion: str, rol: str, run_id: str | None, cwd: str, handle: st
     return handle in handles
 
 
-def _adoptar_apertura(sesion: str, rol: str, run_id: str | None, cwd: str, estado: dict) -> dict:
+def _adoptar_apertura(sesion: str, rol: str, run_id: str | None, cwd: str, estado: dict, ahora: float) -> dict:
     """Al cruzar el umbral, retoma la apertura propia que quedó anotada sin estado."""
     handle = estado.get("handle_nuevo")
     if estado.get("estado") is not None or not (handle or estado.get("apertura_tool_use_id")):
@@ -1702,7 +1716,7 @@ def _adoptar_apertura(sesion: str, rol: str, run_id: str | None, cwd: str, estad
             return None
         if nuevo_estado is None:
             return {**e, **dict.fromkeys(_CAMPOS_APERTURA)}
-        return {**e, "estado": nuevo_estado}
+        return {**e, "estado": nuevo_estado, "adopcion_ts": ahora}
 
     ok, nuevo = _actualizar_estado(sesion, _mut)
     return nuevo if ok else estado
@@ -1732,7 +1746,12 @@ def _revisar_vencimiento_espera(
         return None, estado_actual, None
     if not isinstance(apertura_ts, (int, float)) or isinstance(apertura_ts, bool):
         return None, estado_actual, None
-    if ahora < apertura_ts + PLAZO_ESPERA_S:
+    # Una apertura hecha bajo el umbral empieza a correr recién cuando se adopta.
+    desde = apertura_ts
+    adopcion_ts = estado_actual.get("adopcion_ts")
+    if isinstance(adopcion_ts, (int, float)) and not isinstance(adopcion_ts, bool):
+        desde = max(apertura_ts, adopcion_ts)
+    if ahora < desde + PLAZO_ESPERA_S:
         return None, estado_actual, None
 
     if _hay_cuota_posterior(sesion, perfil, float(apertura_ts)):
@@ -1825,7 +1844,8 @@ def _guardas_nacio_sobre(
     handle = estado.get("handle_nuevo")
     vivo = bool(handle) and _handle_vivo(sesion, rol, run_id, cwd, handle) is True
     cierra = any(_es_cierre_propio(args) for args in cierres)
-    abre = any(t == "orca terminal create" and _es_apertura_propia(args, nombre) for t, args in lanzamientos or [])
+    # Sin nombre no se distingue el traspaso de un worker: ninguna apertura es propia.
+    abre = bool(nombre) and any(t == "orca terminal create" and _es_apertura_propia(args, nombre) for t, args in lanzamientos or [])
 
     def _denegar(razon: str, codigo: str) -> dict:
         return _denegar_pre_tool_use(sesion, rol, run_id, turnos, razon, codigo)
@@ -2251,11 +2271,16 @@ def _manejar_stop(
             _emitir_json({"systemMessage": sys_msg})
         return
 
+    detalle = (
+        "los nuevos lanzamientos están bloqueados"
+        if estado_guardado.get("motivo_falla") == "traspaso"
+        else _texto_margen(turnos)
+    )
     partes = [
         _texto_orden_pendiente(turnos, nombre, estado_guardado)
         if (estado_guardado.get("cuota_handle_vivo") or estado_guardado.get("aviso_cancelada"))
         else (
-            f"Contexto sobre el umbral (turno {turnos}; {_texto_margen(turnos)}). "
+            f"Contexto sobre el umbral (turno {turnos}; {detalle}). "
             f"No termines el turno todavía: iniciá el traspaso con handoff-clear ahora. "
             f"{_texto_nombre(nombre)}"
         )
@@ -2446,7 +2471,7 @@ def _procesar(payload: dict) -> None:
             _emitir_json(salida)
         return
 
-    estado = _adoptar_apertura(sesion, rol, run_id, cwd, estado)
+    estado = _adoptar_apertura(sesion, rol, run_id, cwd, estado, ahora)
 
     if evento == "PostToolBatch":
         _manejar_post_tool_batch(sesion, rol, nombre, run_id, sup_run, repo_root, repo_name, cwd, medida.turnos, payload, estado, ahora)

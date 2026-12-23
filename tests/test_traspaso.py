@@ -2245,5 +2245,118 @@ class Tarea3Test(TraspasoTestBase):
         self.assertEqual(self._cmd(self.CMD_PROPIO, 1020, "toolu_3"), {})
         self.assertIn("terminal_list_failed", {e["codigo"] for e in self._leer_log()})
 
+    # Segunda tanda: avisos, nombre, apertura adoptada y textos
+    def _traspaso_fallido(self, ahora: float, **kw) -> None:
+        self._over(2, **kw)
+        self._fin(ahora, prompt_id=f"f{ahora}")
+        self._fin(ahora + 1, prompt_id=f"f{ahora}")
+
+    def _asunto_traspaso_fallido(self) -> str:
+        return "pregunta: el traspaso de orq-demo no se completó"
+
+    def _sin_ventana(self) -> None:
+        (self.config / "context-window" / self.session_id).unlink()
+        _escribir_transcript(self.transcript, [300_000], modelo="claude-desconocido")
+
+    def _con_ventana(self) -> None:
+        (self.config / "context-window" / self.session_id).write_text("1000000", encoding="utf-8")
+
+    def test_aviso_sin_medida_no_tapa_el_del_traspaso_fallido(self) -> None:
+        self._sin_ventana()
+        self._fin(1000)
+        self._con_ventana()
+        self._traspaso_fallido(1010)
+        self.assertEqual(len(self._preguntas()), 2)
+        self.assertEqual(self._preguntas()[-1], self._asunto_traspaso_fallido())
+
+    def test_aviso_nacio_sobre_y_resumen_no_tapan_el_del_traspaso_fallido(self) -> None:
+        _escribir_transcript(self.transcript, [350_000], nacio_sobre=True)
+        self._batch("echo ok", "ok")
+        self._under()
+        self._batch("echo ok", "ok", 1005)
+        self._traspaso_fallido(1010)
+        self.assertEqual(len(self._preguntas()), 2)
+        self.assertEqual(self._preguntas()[-1], self._asunto_traspaso_fallido())
+
+    def test_ciclo_de_run_nuevo_vuelve_a_avisar(self) -> None:
+        self._traspaso_fallido(1000)
+        self._configurar_orca(run_current={"ok": True, "result": {"runId": "run_otro", "objective": "intent/demo/intent.md"}})
+        self._traspaso_fallido(1010)
+        self.assertEqual(len(self._preguntas()), 2)
+
+    def test_medida_que_va_y_viene_avisa_una_sola_vez(self) -> None:
+        for base in (1000, 2000):
+            self._sin_ventana()
+            self._fin(base)
+            self._con_ventana()
+            self._under()
+            self._batch("echo ok", "ok", base + 5)
+        self.assertEqual(len(self._preguntas()), 1)
+
+    def test_aviso_viejo_abierto_se_anula_antes_del_de_traspaso(self) -> None:
+        self._sin_ventana()
+        self._fin(1000)
+        self._con_ventana()
+        self._configurar_orca(send_ok=False, send_rc=1)
+        self._over(2)
+        self._fin(1010)  # la anulación no sale y el aviso viejo queda abierto
+        self._configurar_orca()
+        self._fin(1011)
+        asuntos = [self._extraer_flag_argv(c, "--subject") for c in self._llamadas_send()]
+        self.assertEqual(asuntos[-2:], ["decisión: msg_aviso_1", self._asunto_traspaso_fallido()])
+        self.assertEqual(self._estado()["aviso_msg_id"], "msg_aviso_3")  # el 2 fue la anulación
+
+    def test_nacio_sobre_sin_nombre_un_create_cualquiera_no_cuenta_como_traspaso(self) -> None:
+        self._configurar_orca(run_current={"ok": True, "result": {"runId": "run_x", "objective": "intent/"}})
+        _escribir_transcript(self.transcript, [350_000], nacio_sobre=True)
+        crear = "orca terminal create --command 'claude -n orq-worker' --json"
+        self.assertFalse(self._denegado(self._cmd(crear, 1000)))
+        self.assertFalse(self._denegado(self._cmd(crear, 1001, "toolu_2")))
+        self.assertIsNone(self._estado().get("apertura_tool_use_id"))
+
+    def _adoptar_apertura_vieja(self) -> None:
+        self._under(titulo="orq-demo")
+        self._cmd(self.CMD_PROPIO)
+        self._batch(self.CMD_PROPIO, "Created terminal term_nueva-A")
+        self._vivos("term_nueva-A")
+        self._over(titulo="orq-demo")
+
+    def test_apertura_vieja_adoptada_no_vence_en_el_acto(self) -> None:
+        for con_cuota in (False, True):
+            with self.subTest(con_cuota=con_cuota):
+                self.state_path.unlink(missing_ok=True)
+                self._adoptar_apertura_vieja()
+                if con_cuota:
+                    self._cuota(1500)
+                self._batch("echo ok", "ok", 5000, "toolu_9")
+                self.assertEqual((self._estado()["estado"], self._estado()["apertura_ts"]), ("esperando", 1000))
+                self._batch("echo ok", "ok", 5299, "toolu_9")
+                self.assertEqual(self._estado()["estado"], "esperando")
+                self._batch("echo ok", "ok", 5300, "toolu_9")
+                # La marca de cuota se compara con la apertura, no con la adopción.
+                self.assertEqual(self._estado()["estado"], "pendiente" if con_cuota else "falla")
+
+    def test_raiz_plan_o_spec_no_le_ganan_a_la_feature_nombrada(self) -> None:
+        mod = self._modulo()
+        casos = {
+            "Orquestar intent/x/intent.md según intent/plan.md": "orq-x",
+            "Implementar intent/x, ver intent/spec.md": "orq-x",
+            "Según intent/plan.md implementar intent/x": "orq-x",
+            "Ver intent/intent.md e intent/x/plan.md": "orq-repo",
+            "Implementar intent/spec.md": "orq-repo",
+        }
+        for objective, esperado in casos.items():
+            with self.subTest(objective=objective):
+                self.assertEqual(mod._nombre_orquestador(objective, "repo", ""), esperado)
+
+    def test_tras_traspaso_fallido_el_texto_no_promete_margen(self) -> None:
+        self._traspaso_fallido(1000)
+        self._cmd(self.CMD_PROPIO, 1010)
+        contexto = self._contexto(self._batch(self.CMD_PROPIO, {"exit_code": 1, "stdout": ""}, 1011))
+        motivo = self._fin(1012, prompt_id="nuevo")["reason"]
+        for texto in (contexto, motivo):
+            self.assertIn("lanzamientos están bloqueados", texto)
+            self.assertNotRegex(texto, r"antes de bloquear|Quedan? \d|margen")
+
 if __name__ == "__main__":
     unittest.main()
