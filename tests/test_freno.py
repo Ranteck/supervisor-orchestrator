@@ -1378,6 +1378,24 @@ class FrenoIncorporarTests(FrenoTests):
                 self.assertIn("lo usa", output)
                 self.assertIn(f"no se pudo comprobar {unreadable}", output)
 
+        def loose(oid):
+            return self.repo / ".git/objects" / oid[:2] / oid[2:]
+
+        def lookup_output(prefix=""):
+            result = subprocess.run(["bash", "-c", prefix + lookup], cwd=self.repo, capture_output=True,
+                                    env=dict(self.env, oid=retained))
+            return result.stdout.decode(errors="replace")
+
+        closed = commit(tree((b"100644", b"c", blob)), "cerrado")
+        loose(closed).chmod(0)  # git lo lista como missing y sale 0
+        self.assertIn(f"no se pudo comprobar {closed}", lookup_output())
+        fails = 'git() { case "$*" in *batch-all-objects*) return 128 ;; esac; command git "$@"; }\n'
+        self.assertIn("no se pudo comprobar la lista de commits", lookup_output(fails))
+        # Sin el padre, `git log` falla: el commit que usa el objeto se nombra igual.
+        orphan = write("commit", f"tree {retained}\nparent {'2' * 40}\nauthor a <a@b> 1 +0000\n"
+                                 "committer a <a@b> 1 +0000\n\nsin padre\n".encode())
+        self.assertIn(f"usado por {orphan}", lookup_output())
+
     def test_symlinked_dot_files_are_incorporated(self):
         store = self._store()
         [(blob, _)] = self._store_blobs(store, 1)

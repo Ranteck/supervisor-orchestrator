@@ -183,12 +183,14 @@ el oid del mensaje (mirar y buscar qué commit lo usa recorre todos los del repo
 ```sh
 # objeto-retenido: mirar
 git cat-file "$(git cat-file -t "$oid")" "$oid" | cat -v    # crudo: con -p git corrige los modos al mostrar
-git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectname)' | sed -n 's/^commit //p' |
+lista=$(git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectname)') ||
+  echo "no se pudo comprobar la lista de commits"
+printf '%s\n' "$lista" | sed -n 's/^commit //p; s/ missing$//p' |   # missing: no se pudo abrir
   while read -r c; do
     # Sin tubo: `grep -q` cortaba a git y con pipefail el commit se perdía.
     contenido=$(git cat-file commit "$c" 2>/dev/null && git ls-tree -r -t "$c" 2>/dev/null) ||
       echo "no se pudo comprobar $c"
-    case $contenido in *"$oid"*) git log -1 --format='usado por %h %an %s' "$c" ;; esac
+    case $contenido in *"$oid"*) git log -1 --format='usado por %h %an %s' "$c" || echo "usado por $c" ;; esac
   done
 ```
 
