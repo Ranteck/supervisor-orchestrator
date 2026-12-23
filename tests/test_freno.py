@@ -20,6 +20,11 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "supervisar" / "scrip
 
 class FrenoTests(unittest.TestCase):
     def setUp(self):
+        # Heredada apuntaría fuera del repo descartable, también para lo que corre en este proceso.
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        os.environ.pop("SUPERVISAR_CONTROL_DIR", None)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -1315,7 +1320,9 @@ class FrenoIncorporarTests(FrenoTests):
                   (b"tree", b"040000 a\0" + target + b"40000 a\0" + target),  # tolerado y no tolerado
                   (b"tree", link + b"120000 .gitignore\0" + target),
                   (b"commit", b"basura"),
-                  (b"tag", b"basura")]
+                  (b"tag", b"basura"),
+                  *((b"tree", mode + b" " + name + b"\0" + target) for mode, name in (
+                      (b"40000", b".git"), (b"40000", b".."), (b"100644", b"a/b"), (b"120000", b".gitmodules")))]
         files = [self._write_loose(store, self._oid(kind, body), kind, body) for kind, body in bodies]
         result, response = self.servir("incorporar", store.name)
         self.assertEqual(response["status"], 1, result.stderr)
@@ -2067,6 +2074,43 @@ class FrenoIncorporarTests(FrenoTests):
             counts, event = self._manual(mod, [store.name])
         self.assertEqual((event["code"], event["sin_borrar"]), ("objetos_sin_borrar", 1))
         mod.exigir_completo(counts)
+
+    def test_a_git_temporary_file_in_a_store_is_left_alone(self):
+        store = self._store()
+        temp = store / "ab" / "tmp_obj_AbC123"
+        temp.parent.mkdir()
+        temp.write_bytes(b"a medio escribir")
+        self.freno(self.repo, "incorporar")
+        self.assertTrue(temp.exists())
+
+    def test_the_callers_object_directory_does_not_divert_the_write(self):
+        store = self._store()
+        [(oid, _)] = self._store_blobs(store, 1)
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        self.env["GIT_OBJECT_DIRECTORY"] = str(elsewhere)
+        self.freno(self.repo, "incorporar")
+        del self.env["GIT_OBJECT_DIRECTORY"]
+        self.assertTrue(self._in_principal(oid))
+
+    def test_a_fifo_named_like_an_object_does_not_hang_the_request(self):
+        store = self._store()
+        fifo = store / "ab" / ("1" * 38)
+        fifo.parent.mkdir()
+        os.mkfifo(fifo)
+        result = subprocess.run([str(self.scripts / "freno"), "incorporar"], cwd=self.repo, env=self.env,
+                                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(fifo.exists())
+
+    def test_a_blob_of_a_sha256_repository_is_incorporated(self):
+        repo = self.root / "sha256"
+        self.git(self.root, "init", "-q", "--object-format=sha256", "-b", "main", str(repo))
+        body = b"q\n"
+        oid = hashlib.sha256(b"blob 2\0" + body).hexdigest()
+        self._write_loose(repo / ".git/supervisar/objetos/otra", oid, b"blob", body)
+        self.freno(repo, "incorporar")
+        self.assertEqual(self.git(repo, "cat-file", "-t", oid).stdout, "blob\n")
 
     def test_integrar_branch_with_missing_objects_fails_without_moving_principal(self):
         self.freno(self.repo, "instalar")

@@ -626,6 +626,7 @@ class AisladoTests(unittest.TestCase):
             f'! rm -f {ro_loose} && '
             f'! echo /tmp > {ro_alternates} && '
             f'! echo /tmp > {alternates} && '
+            f'! touch {objs}/pack/x && '
             'echo added > added.txt && git add added.txt && git commit -qm added',
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1890,6 +1891,45 @@ sys.exit(module.main())
         result = case.run_command(case.wt, str(copied / 'aislado'), '--', 'codex', 'true')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(loose.exists())
+
+    def test_the_reference_hook_cannot_be_written_from_inside(self):
+        self._require_bwrap()
+        case = self.case
+        hook = case.repo / '.git/hooks/reference-transaction'
+        before = hook.read_bytes()
+        result = launch(case, '! echo forged >> /run/supervisar/reference-transaction')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(hook.read_bytes(), before)
+
+    def test_a_store_that_fails_to_incorporate_does_not_stop_the_launch(self):
+        self._require_bwrap()
+        for name in ('worktree', 'otra'):
+            with self.subTest(name):
+                case = self._make_case()
+                body = b'ok\n'
+                oid = hashlib.sha1(b'blob 3\0' + body).hexdigest()
+                fan = case.repo / '.git/objects' / oid[:2]
+                fan.mkdir(exist_ok=True)
+                loose = test_freno.FrenoIncorporarTests._write_loose(
+                    case, case.repo / '.git/supervisar/objetos' / name, oid, b'blob', body)
+                self.addCleanup(fan.chmod, 0o755)
+                fan.chmod(0o500)
+                result = launch(case, 'touch ran; exit 7')
+                self.assertTrue((case.wt / 'ran').exists(), result.stderr)
+                self.assertEqual(result.returncode, 7, result.stderr)
+                self.assertTrue(loose.exists())
+
+    def test_a_crlf_blob_is_incorporated_byte_for_byte(self):
+        self._require_bwrap()
+        case = self.case
+        case.git(case.repo, 'config', 'core.autocrlf', 'true')
+        (case.repo / '.git/info').mkdir(exist_ok=True)
+        (case.repo / '.git/info/attributes').write_text('* text eol=crlf\n')
+        self.start_socket(case)
+        result = launch(case, "printf 'a\\r\\nb\\r\\n' > crlf && b=$(git hash-object -w --no-filters crlf) && "
+                              'git update-index --add --cacheinfo 100644,$b,crlf && git commit -qm crlf')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(case.git(case.repo, 'cat-file', '-s', 'feat/fixture:crlf').stdout.strip(), '6')
 
     def test_alternates_is_written_only_when_it_differs(self):
         mod = self._aislado_module()
