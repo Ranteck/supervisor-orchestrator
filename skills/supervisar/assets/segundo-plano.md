@@ -162,7 +162,7 @@ que prepare `<slug>/orq` desde `feat/<slug>` y te relance/traspase ahí.
 
 Todo ejecutor del flujo, también supervisor que abre orquestador, consulta de arquitectura, concilio,
 revisor, prueba final y traspaso, usa `aislado` en el worktree destino. No hay fallback a lanzamiento
-normal. Antes de lanzar verificá nivel y la puerta aplicable arriba, y que el ejecutor tenga prueba
+normal. Única excepción: el supervisor que se traspasa a sí mismo abre directo, sin `aislado`, con el comando de «Contexto» de `supervisar`, en los dos niveles; orquestadores, workers, revisores y retomas siguen con `aislado`, y si frena no se lanza. Antes de lanzar verificá nivel y la puerta aplicable arriba, y que el ejecutor tenga prueba
 vigente; `aislado` rechaza si no, si falta el socket de `freno` en segundo plano (`missing_freno_socket`),
 si detecta secretos versionados, si el nivel es inválido o si frena la activación. Adentro, git no hace
 `gc` ni `repack`, y `uv` anda sin red con la caché del host. Si ningún ejecutor apto está certificado o
