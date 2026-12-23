@@ -333,6 +333,46 @@ class EstadoTest(unittest.TestCase):
         report, _ = self._json_report()
         self.assertEqual(report["dormidas"], [])
 
+    def test_dormidas_finds_the_registered_pane_after_orca_changes_the_handle(self):
+        fixtures = self.local_fixtures()
+        terminal_file = fixtures / "terminal-list.json"
+        inbox_file = fixtures / "orchestration-inbox-run_sup.json"
+        payload, mail = json.loads(terminal_file.read_text()), json.loads(inbox_file.read_text())
+        rows = payload["result"]["terminals"]
+        alta = next(row for row in mail["result"]["messages"] if row["id"] == "msg_alta_11")
+        sleeping = dict(worktreePath="$REPO/export", ptyId=None, connected=True, verdict="exited")
+        woken = dict(sleeping, handle="term_woken", tabId="tab_alta", leafId="leaf_alta")
+        other = dict(sleeping, handle="term_other_tab", tabId="tab_alta", leafId="leaf_other")
+        rows[0:1] = [other, woken]
+
+        def report_for(pane=..., row=woken):
+            alta.pop("sender_pane_key", None)
+            if pane is not ...:
+                alta["sender_pane_key"] = pane
+            rows[1] = row
+            terminal_file.write_text(json.dumps(payload))
+            inbox_file.write_text(json.dumps(mail))
+            return self._json_report()[0]
+
+        for paused in (False, True):
+            if paused:
+                (self.repo / ".git/supervisar/pausas").write_text("export\n")
+            with self.subTest(paused=paused):
+                report = report_for("tab_alta:leaf_alta")
+                self.assertEqual([(r["run"], r["terminal"]) for r in report["dormidas"]],
+                                 [("run_export", "term_woken")])
+                self.assertEqual(report["caidos"], [])
+                self.assertEqual(report["suspendidos"], [])
+            unmatched = [dict(pane=value) for value in (..., None, 7, ["tab_alta:leaf_alta"], "tab_alta:leaf_gone")]
+            unmatched += [dict(pane="tab_alta:leaf_alta", row={k: v for k, v in woken.items() if k != missing})
+                          for missing in ("tabId", "leafId")]
+            unmatched.append(dict(pane="tab_alta:leaf_alta", row=dict(woken, worktreePath="$REPO/legacy")))
+            for case in unmatched:
+                with self.subTest(paused=paused, **case):
+                    report = report_for(**case)
+                    self.assertEqual(report["dormidas"], [])
+                    self.assertEqual([r["run"] for r in report["suspendidos"]], ["run_export"] if paused else [])
+
     def test_replaces_transitive_original_case_and_send_order(self):
         self._set_oldest(
             "opciones: a) sí · b) no",
