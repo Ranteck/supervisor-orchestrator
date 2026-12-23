@@ -196,7 +196,8 @@ algo a `freno`, al lanzar y al salir. Lo que queda solo en el índice sin commit
 hasta la próxima incorporación (mientras tanto `git diff --cached` afuera falla en ese worktree); sin
 socket (solo en foco), los commits se ven afuera recién al salir. Una sesión puede alterar su propia
 vista dentro del mismo worktree (quien no confíe lee con `GIT_OBJECT_DIRECTORY=/run/supervisar/objetos`
-o corre en otra worktree). El certificado de cada ejecutor también guarda la versión de `git`, así
+o corre en otra worktree). Un objeto suplantado o inválido se descarta y queda como `WARNING` sin
+frenar el pedido; una referencia a él rompe solo esa rama. El certificado de cada ejecutor también guarda la versión de `git`, así
 que una actualización de `git` lo vence y pide repetir `probar-frenos`. Si hay error al abrir o esperar, frená; no despaches a otra pestaña.
 
 Si se agota la cuota de un ejecutor, seguí con otro modelo certificado del mismo nivel o más bajo
