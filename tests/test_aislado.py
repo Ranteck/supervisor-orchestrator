@@ -1867,6 +1867,25 @@ sys.exit(module.main())
         self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertFalse(loose.exists())
 
+    def test_other_worktrees_stores_are_incorporated_within_their_budget(self):
+        self._require_bwrap()
+        case = self.case
+        copied = case.root / 'patched'
+        shutil.copytree(SCRIPTS, copied)
+        script = copied / 'aislado'
+        source = script.read_text()
+        self.assertIn('OTHER_STORES_BUDGET = 30', source)
+        script.write_text(source.replace('OTHER_STORES_BUDGET = 30', 'OTHER_STORES_BUDGET = 0'))
+        case.scripts = copied
+        case.freno(case.wt, 'instalar')
+        body = b'pending\n'
+        oid = hashlib.sha1(b'blob %d\0' % len(body) + body).hexdigest()
+        loose = test_freno.FrenoIncorporarTests._write_loose(
+            case, case.repo / '.git/supervisar/objetos/otra', oid, b'blob', body)
+        result = case.run_command(case.wt, str(copied / 'aislado'), '--', 'codex', 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(loose.exists())
+
     def test_alternates_is_written_only_when_it_differs(self):
         mod = self._aislado_module()
         common = self.case.repo / '.git'

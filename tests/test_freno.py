@@ -1467,6 +1467,33 @@ class FrenoIncorporarTests(FrenoTests):
             counts = mod.incorporar_objetos(self.repo / ".git", store.name)
         self.assertEqual((counts["incorporados"], counts.get("excedidos", 0)), (1, 0))
 
+    def test_a_tree_that_repeats_a_path_is_denied_whatever_the_order(self):
+        base = self.git(self.repo, "rev-parse", "HEAD:normal").stdout.strip()
+        other = self.run_command(self.repo, "/usr/bin/git", "hash-object", "-w", "--stdin", input="other\n").stdout.strip()
+        (self.root / "tree").write_bytes(self._tree_entry(b"100644", b"normal", other)
+                                         + self._tree_entry(b"100644", b"normal", base))
+        tree = self.git(self.repo, "hash-object", "-w", "-t", "tree", "--literally", str(self.root / "tree")).stdout.strip()
+        mod = self._module()
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.repo)
+        with mock.patch.dict(os.environ, self.env), self.assertRaises(mod.Denied) as caught:
+            mod.tree(tree)
+        self.assertEqual(caught.exception.code, "arbol_con_ruta_repetida")
+
+    def test_publicar_waits_for_the_lock_no_longer_than_its_own_budget(self):
+        import fcntl
+        self.patched_scripts("PUBLISH_LOCK_WAIT = 20", "PUBLISH_LOCK_WAIT = 0")
+        self.freno(self.wt, "instalar")
+        with mock.patch.dict(os.environ, self.env):
+            held = self._module().lock_path(self.repo / ".git", "servir").open("a")
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        request = json.dumps({"repo": str(self.repo), "verbo": "publicar", "valor": "feature"}) + "\n"
+        result = subprocess.run([str(self.scripts / "freno"), "servir"], cwd=self.repo, env=self.env,
+                                input=request, capture_output=True, text=True, timeout=10)
+        self.assertIn('"code":"servir_ocupado"', result.stderr)
+
     def test_incorporar_via_service_processes_only_the_named_store(self):
         self.freno(self.wt, "instalar")
         store = self._store()
