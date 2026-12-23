@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -94,6 +95,63 @@ class AisladoTests(unittest.TestCase):
                                capture_output=True, text=True)
         if probe.returncode != 0:
             self.skipTest(f'bwrap no disponible en este entorno: {probe.stderr.strip()}')
+
+    def test_codex_opens_wal_database_without_shm(self):
+        self._require_bwrap()
+        case = self.case
+        host = case.home / '.codex/goals_1.sqlite'
+        host.parent.mkdir()
+        connection = sqlite3.connect(host)
+        connection.execute('PRAGMA journal_mode=WAL')
+        connection.execute('CREATE TABLE goals (body TEXT)')
+        connection.commit()
+        connection.close()
+        sidecars = [host.with_name(host.name + suffix) for suffix in ('-shm', '-wal')]
+        self.assertFalse(any(path.exists() for path in sidecars))
+        original = host.read_bytes()
+        script = ('import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); '
+                  'c.execute("PRAGMA journal_mode=WAL"); c.execute("CREATE TABLE IF NOT EXISTS goals (body TEXT)"); '
+                  'c.execute("INSERT INTO goals VALUES (1)"); c.commit(); c.close()')
+        result = launch(case, f"python3 -c '{script}' \"${{CODEX_SQLITE_HOME:-$HOME/.codex}}/goals_1.sqlite\"")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(host.read_bytes(), original)
+        self.assertFalse(any(path.exists() for path in sidecars))
+
+    def test_codex_host_databases_readonly_and_sessions_writable(self):
+        self._require_bwrap()
+        case = self.case
+        sessions = case.home / '.codex/sessions'
+        sessions.mkdir(parents=True)
+        state = case.home / '.codex/state_5.sqlite'
+        state.write_bytes(b'fake state')
+        result = launch(case, '! echo forged >> "$HOME/.codex/state_5.sqlite" && '
+                        'echo fixture > "$HOME/.codex/sessions/rollout"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(state.read_bytes(), b'fake state')
+        self.assertTrue((sessions / 'rollout').is_file())
+
+    def test_codex_sqlite_home_is_private_to_each_launch(self):
+        self._require_bwrap()
+        case = self.case
+        host = case.root / 'host-sqlite'
+        host.mkdir()
+        case.env['CODEX_SQLITE_HOME'] = str(host)
+        command = (f'test -n "$CODEX_SQLITE_HOME" && test "$CODEX_SQLITE_HOME" != {host} && '
+                   'test ! -e "$CODEX_SQLITE_HOME/mark" && touch "$CODEX_SQLITE_HOME/mark"')
+        for _ in range(2):
+            result = launch(case, command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(host.iterdir()), [])
+
+    def test_claude_has_no_codex_sqlite_home(self):
+        self._require_bwrap()
+        case = self.case
+        fake = case.root / 'bin/claude'
+        fake.write_text('#!/bin/sh\nexec /bin/sh -c "$3"\n')
+        fake.chmod(0o755)
+        case.env['CODEX_SQLITE_HOME'] = str(case.root)
+        result = case.run_command(case.wt, str(AISLADO), '--', 'claude', 'test -z "${CODEX_SQLITE_HOME+set}"')
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_secret_only_in_history(self):
         case = self.case
@@ -669,32 +727,74 @@ class AisladoTests(unittest.TestCase):
         self.assertEqual(host_cache.read_text(), 'host\n')
         self.assertFalse((case.home / '.cache/tmp.txt').exists())
 
-    def test_orca_agent_hooks_only_allows_spool_and_metadata(self):
+    def _orca_hooks(self, folder):
+        for sub in ('hook-metadata', 'spool'):
+            (folder / sub).mkdir(parents=True)
+        (folder / 'endpoint.env').write_text('PORT=1\n')
+        (folder / 'endpoint.curl').write_text('header = "X: 1"\n')
+
+    def _assert_orca_hooks_hidden(self, case, *folders):
+        checks = [f'! cat "{folder}/endpoint.env" && ! cat "{folder}/endpoint.curl" && '
+                  f'! touch "{folder}/new.env" && ! touch "{folder}/spool/pane-1.jsonl" && '
+                  f'! touch "{folder}/hook-metadata/pane-1"' for folder in folders]
+        result = launch(case, ' && '.join(checks))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((folders[-1] / 'endpoint.env').read_text(), 'PORT=1\n')
+        self.assertEqual((folders[-1] / 'endpoint.curl').read_text(), 'header = "X: 1"\n')
+        for name in ('new.env', 'spool/pane-1.jsonl', 'hook-metadata/pane-1'):
+            self.assertFalse((folders[-1] / name).exists())
+
+    def test_orca_agent_hooks_are_hidden(self):
         self._require_bwrap()
         case = self.case
         agent_hooks = case.home / '.config/orca/agent-hooks'
-        (agent_hooks / 'hook-metadata').mkdir(parents=True)
-        (agent_hooks / 'spool').mkdir(parents=True)
-        (agent_hooks / 'endpoint.env').write_text('PORT=1\n')
-        (agent_hooks / 'endpoint.curl').write_text('header = "X: 1"\n')
-        (agent_hooks / 'agent-identities.db').write_text('db\n')
+        self._orca_hooks(agent_hooks)
+        self._assert_orca_hooks_hidden(case, agent_hooks)
 
-        result = launch(
-            case,
-            '! echo evil >> "$HOME/.config/orca/agent-hooks/endpoint.env" && '
-            '! echo evil >> "$HOME/.config/orca/agent-hooks/endpoint.curl" && '
-            '! echo evil > "$HOME/.config/orca/agent-hooks/agent-identities.db" && '
-            '! echo evil > "$HOME/.config/orca/agent-hooks/new.env" && '
-            'touch "$HOME/.config/orca/agent-hooks/hook-metadata/pane-1" '
-            '"$HOME/.config/orca/agent-hooks/spool/pane-1.jsonl"',
-        )
+    def test_symlinked_orca_agent_hooks_are_hidden(self):
+        self._require_bwrap()
+        case = self.case
+        target = case.home / 'elsewhere/agent-hooks'
+        self._orca_hooks(target)
+        link = case.home / '.config/orca/agent-hooks'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(target)
+        self._assert_orca_hooks_hidden(case, link, target)
+
+    def test_orca_agent_hooks_stay_hidden_with_secrets_around(self):
+        self._require_bwrap()
+        case = self.case
+        agent_hooks = case.home / '.config/orca/agent-hooks'
+        self._orca_hooks(agent_hooks)
+        for secret in (agent_hooks / 'endpoint.env', agent_hooks.parent):
+            case.inventory.write_text(f'{secret}\n')
+            self._assert_orca_hooks_hidden(case, agent_hooks)
+
+    def test_secret_file_at_orca_agent_hooks_path_stays_masked(self):
+        self._require_bwrap()
+        case = self.case
+        secret = case.home / '.config/orca/agent-hooks'
+        secret.parent.mkdir(parents=True)
+        secret.write_text('fixture\n')
+        case.inventory.write_text(f'{secret}\n')
+        result = launch(case, f'test ! -s "{secret}"')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((agent_hooks / 'endpoint.env').read_text(), 'PORT=1\n')
-        self.assertEqual((agent_hooks / 'endpoint.curl').read_text(), 'header = "X: 1"\n')
-        self.assertEqual((agent_hooks / 'agent-identities.db').read_text(), 'db\n')
-        self.assertFalse((agent_hooks / 'new.env').exists())
-        self.assertTrue((agent_hooks / 'hook-metadata/pane-1').is_file())
-        self.assertTrue((agent_hooks / 'spool/pane-1.jsonl').is_file())
+
+    def test_uv_cache_layer_does_not_expose_orca_agent_hooks(self):
+        self._require_bwrap()
+        case = self.case
+        self._orca_hooks(case.home / '.config/orca/agent-hooks')
+        case.env['UV_CACHE_DIR'] = str(case.home / '.config')
+        result = launch(case, '! cat "$HOME/.cache/uv/orca/agent-hooks/endpoint.env"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_orca_hook_variables_do_not_cross_boundary(self):
+        self._require_bwrap()
+        case = self.case
+        names = ['ORCA_AGENT_HOOK_' + suffix for suffix in ('ENDPOINT', 'PORT', 'TOKEN', 'TRANSPORT', 'VERSION')]
+        case.env.update({name: 'fixture' for name in names}, ORCA_TERMINAL_HANDLE='term_fixture')
+        result = launch(case, '! env | grep -q "^ORCA_AGENT_HOOK_" && test "$ORCA_TERMINAL_HANDLE" = term_fixture')
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_custom_control_dir_is_readonly_inside_aislado(self):
         self._require_bwrap()

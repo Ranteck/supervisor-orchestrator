@@ -32,8 +32,7 @@ ENV = frozenset((
     'HOME USER LOGNAME SHELL PATH TERM TERM_PROGRAM COLORTERM LANG LC_ALL LC_CTYPE TZ '
     'DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_DATA_DIRS '
     'ORCA_TERMINAL_HANDLE ORCA_WORKSPACE_ID ORCA_WORKTREE_ID ORCA_TAB_ID ORCA_PANE_KEY '
-    'ORCA_CLI_BIN_DIR ORCA_CLI_COMMAND ORCA_USER_DATA_PATH ORCA_AGENT_HOOK_ENDPOINT '
-    'ORCA_AGENT_HOOK_PORT ORCA_AGENT_HOOK_TRANSPORT ORCA_AGENT_HOOK_VERSION ORCA_AGENT_LAUNCH '
+    'ORCA_CLI_BIN_DIR ORCA_CLI_COMMAND ORCA_USER_DATA_PATH ORCA_AGENT_LAUNCH '
     'ORCA_RUNTIME_SOURCE_ID ORCA_RUNTIME_SOURCE_INCARNATION ORCA_RUNTIME_SOURCE_PROFILE_PATH '
     'FNM_MULTISHELL_PATH SUPERVISAR_CONTROL_DIR'
 ).split())
@@ -77,15 +76,6 @@ PROFILE_WRITABLE = {
         'history.jsonl',                    # historial JSONL de prompts; solo registro de texto
         'session_index.jsonl',              # índice JSONL de sesiones; solo metadatos de búsqueda
         'log',                              # logs de ejecución; solo texto de diagnóstico
-        'logs_2.sqlite',                    # base SQLite de logs de Codex; sin ejecución
-        'logs_2.sqlite-shm',                # memoria compartida WAL de logs SQLite
-        'logs_2.sqlite-wal',                # write-ahead log de logs SQLite
-        'state_5.sqlite',                   # base SQLite de estado de hilos; sin configuración
-        'state_5.sqlite-shm',               # memoria compartida WAL de estado SQLite
-        'state_5.sqlite-wal',               # write-ahead log de estado SQLite
-        'thread_history_1.sqlite',          # historial SQLite de hilos; solo transcripciones
-        'turn_metadata_1.sqlite',           # metadatos SQLite de turnos; solo estadísticas
-        'sqlite',                           # bases auxiliares de estado; no define hooks ni comandos
         'thread-writer-locks',              # locks de escritura de hilos; solo coordinación
         'tui-thread-reference-capabilities',  # caché JSON de capacidades de UI por hilo
         'models_cache.json',                # caché de lista de modelos; solo catálogo
@@ -392,6 +382,10 @@ def run(args):
     if name == 'claude-personal':
         command += ['--setenv', 'CLAUDE_CONFIG_DIR', str(home / '.claude-personal'),
                     '--setenv', 'DISABLE_AUTOUPDATER', '1']
+    if name == PROVEEDOR_CODEX:
+        # Sus bases WAL no abren en el perfil de solo lectura sin un -shm previo: van a una carpeta descartable.
+        command += ['--dir', '/run/supervisar/codex-sqlite',
+                    '--setenv', 'CODEX_SQLITE_HOME', '/run/supervisar/codex-sqlite']
     extra = [Path(path).resolve(strict=True) for path in args.rw]
     if any(home.is_relative_to(path) or path.is_relative_to('/run')
            or not path.is_dir() or path.stat().st_uid != os.getuid() for path in extra):
@@ -400,14 +394,6 @@ def run(args):
     for directory in ('.local/state/supervisar', '.cache', '.npm'):
         (home / directory).mkdir(parents=True, exist_ok=True)
     writable += [home / '.npm', home / '.local/state/supervisar']
-    # Solo hook-metadata y spool son escribibles por los hooks de Orca; endpoint.env y endpoint.curl quedan en solo lectura.
-    orca_hooks = home / '.config/orca/agent-hooks'
-    if orca_hooks.is_dir() and not orca_hooks.is_symlink():
-        for sub in ('hook-metadata', 'spool'):
-            target = orca_hooks / sub
-            if not target.is_symlink():
-                target.mkdir(mode=0o700, exist_ok=True)
-                writable.append(target)
     for profile, entries in PROFILE_WRITABLE.items():
         folder = home / profile
         if not folder.is_dir() or folder.is_symlink():
@@ -424,6 +410,7 @@ def run(args):
     command += ['--tmpfs', str(sandbox_cache.resolve()),
                 '--setenv', 'XDG_CACHE_HOME', str(sandbox_cache.resolve()),
                 '--setenv', 'UV_CACHE_DIR', str(sandbox_cache.resolve() / 'uv')]
+    orca_hooks = (home / '.config/orca/agent-hooks').resolve()
     # La caché de uv del host entra debajo de una capa en tmpfs: se usa sin poder modificarla.
     xdg_cache = Path(os.environ.get('XDG_CACHE_HOME') or sandbox_cache)
     host_uv = Path(os.environ.get('UV_CACHE_DIR') or xdg_cache / 'uv').resolve()
@@ -431,6 +418,7 @@ def run(args):
         # La capa vuelve a mostrar la carpeta en otra ruta, donde las máscaras no llegan.
         hidden = [path.resolve() for path, owners in secrets.items() if name not in owners and path.exists()]
         hidden += [(home / profile / 'sessions').resolve() for profile in CLAUDE_PROFILES]
+        hidden.append(orca_hooks)
         if (home.is_relative_to(host_uv) or host_uv.is_relative_to('/run')
                 or any(path.is_relative_to(host_uv) or host_uv.is_relative_to(path) for path in hidden)):
             print(json.dumps({'event': 'aislado', 'operation': 'mount_uv_cache', 'outcome': 'degraded',
@@ -540,8 +528,14 @@ def run(args):
                 sessions = home / profile / 'sessions'
                 sessions.mkdir(mode=0o700, exist_ok=True)
                 command += ['--tmpfs', str(sessions.resolve())]
+        # Con su endpoint el hook registra la sesión y Orca la reanudaría sin aislar.
+        hooks_hidden = orca_hooks.is_dir()
+        if hooks_hidden:
+            command += ['--tmpfs', str(orca_hooks), '--remount-ro', str(orca_hooks)]
         for path, owners in secrets.items():
-            if name not in owners and path.exists():
+            # Lo que está dentro de orca_hooks ya no se ve, y ahí no se puede crear un punto de montaje.
+            if (name not in owners and path.exists()
+                    and not (hooks_hidden and path.resolve().is_relative_to(orca_hooks))):
                 if path.is_dir():
                     command += ['--tmpfs', str(path.resolve()), '--remount-ro', str(path.resolve())]
                 else:

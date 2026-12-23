@@ -2,10 +2,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "supervisar" / "scripts"
 
@@ -49,8 +52,9 @@ class FrenoTests(unittest.TestCase):
         self.env.update(PATH=f"{fake}:{self.env['PATH']}", FAKE_INBOX=str(self.inbox))
 
     def run_command(self, cwd, *args, input=None):
-        return subprocess.run(args, cwd=cwd, env=self.env, capture_output=True,
-                              text=True, input=input)
+        # fake-gh lee stdin: heredado puede no dar EOF nunca.
+        return subprocess.run(args, cwd=cwd, env=self.env, capture_output=True, text=True, input=input,
+                              stdin=subprocess.DEVNULL if input is None else None)
 
     def git(self, cwd, *args, ok=True):
         result = self.run_command(cwd, "/usr/bin/git", *args)
@@ -76,9 +80,17 @@ class FrenoTests(unittest.TestCase):
 
     def approve(self, cwd, operation="integrar", destination="main", command=(), stdin=None,
                 id="msg_approval"):
+        subject, body = self.ask(cwd, operation, destination, command, stdin)
+        self.answered(cwd, subject, body, id)
+        self.freno(cwd, "habilitar", "--pregunta", id)
+        return id
+
+    def ask(self, cwd, operation="integrar", destination="main", command=(), stdin=None):
         request = self.freno(cwd, "pedir", "--operacion", operation, "--destino",
                              destination, *command, input=stdin)
-        subject, body = request.stdout.strip().split("\n", 1)
+        return request.stdout.strip().split("\n", 1)
+
+    def answered(self, cwd, subject, body, id):
         question = dict(id=id, created_at="2026-01-01T00:00:00Z", subject=subject,
                         body=body, from_handle="run:run_worker", to_handle="run:run_sup")
         answer = dict(id=id + "_answer", created_at="2026-01-01T00:01:00Z",
@@ -88,8 +100,306 @@ class FrenoTests(unittest.TestCase):
         self.inbox.write_text(json.dumps(messages + [question, answer]))
         with (self.state / "respuestas.jsonl").open("a") as output:
             output.write(json.dumps({"reply_id": answer["id"], "canal": "panel"}) + "\n")
+
+    def assert_rejected(self, cwd, subject, body, id):
+        self.answered(cwd, subject, body, id)
+        journal = self.control / "frenos.jsonl"
+        before = journal.read_bytes() if journal.exists() else None
+        result = self.freno(cwd, "habilitar", "--pregunta", id, ok=False)
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(journal.read_bytes() if journal.exists() else None, before)
+        return result
+
+    @staticmethod
+    def with_permission(body, **changes):
+        head, rest = body.split(" · permiso: ")
+        payload, separator, tail = rest.partition(" · ")
+        payload = json.dumps({**json.loads(payload), **changes}, sort_keys=True, separators=(",", ":"))
+        return head + " · permiso: " + payload + separator + tail
+
+    def test_habilitar_rechaza_una_pregunta_distinta_de_la_generada(self):
+        self.commit(self.wt, "skills/demo", "protected")
+        subject, body = self.ask(self.wt)
+        head = body.split(" · resumen: ")[0]
+        cases = {
+            "resumen": (subject, head + " · resumen: solo corrige un typo"),
+            "permiso_destino": (subject, self.with_permission(body, destino="otra")),
+            "permiso_operacion": (subject, self.with_permission(body, operacion="publicar")),
+            "permiso_version": (subject, self.with_permission(body, version={})),
+            "contexto": (subject, body.replace(" · resumen: ", " · contexto: nada.md · resumen: ")),
+            "asunto_operacion": (subject.replace("integrar", "activar"), body),
+            "asunto_destino": (subject + "-otra", body),
+        }
+        for name, (changed_subject, changed_body) in cases.items():
+            with self.subTest(name):
+                result = self.assert_rejected(self.wt, changed_subject, changed_body, "msg_" + name)
+                self.assertIn("freno pedir", result.stdout)
+        self.answered(self.wt, subject + "  ", "\n " + body + "\n", "msg_edges")
+        self.freno(self.wt, "habilitar", "--pregunta", "msg_edges")
+
+    def test_habilitar_rechaza_version_o_permiso_con_forma_invalida(self):
+        self.commit(self.wt, "skills/demo", "protected")
+        subject, body = self.ask(self.wt)
+        versions = [1, [], "abc", "A" * 64, "a" * 64, {"skills/demo": 1}, {"skills/demo": [None]},
+                    {"skills/demo": [None, ["100644"]]}, {"skills/demo": [None, ["100644", 1]]},
+                    {"": [None, None]}]
+        bodies = [self.with_permission(body, version=version) for version in versions]
+        bodies += [self.with_permission(body, operacion=[]), self.with_permission(body, destino=1)]
+        bodies += [f"opciones: a) x · permiso: {payload} · resumen: x"
+                   for payload in ("{roto", "5", "[]", "null", "[" * 100000)]
+        for index, changed in enumerate(bodies):
+            with self.subTest(index):
+                self.assert_rejected(self.wt, subject, changed, f"msg_shape_{index}")
+
+    def test_habilitar_la_pregunta_sin_tocar(self):
+        self.commit(self.wt, "CLAUDE.md", "rule")
+        for index, (operation, destination) in enumerate(
+                [("integrar", "main"), ("activar", str(self.wt)), ("publicar", "origin/main")]):
+            with self.subTest(operation):
+                self.approve(self.wt, operation, destination, id=f"msg_plain_{index}")
+                self.freno(self.wt, "comprobar", "--operacion", operation, "--destino", destination)
+
+    def test_habilitar_gh_exige_el_detalle_que_corresponde_a_la_version(self):
+        self.fake_gh()
+        payload = self.root / "payload"
+        payload.write_text("one")
+        destination = "github.com/repos/owner/repo"
+        for index, (source, stdin) in enumerate([(str(payload), None), ("-", "original")]):
+            command = ("--", "gh", "api", "repos/owner/repo", "--input", source)
+            with self.subTest(source):
+                subject, body = self.ask(self.repo, "publicar", destination, command, stdin)
+                self.assertIn(" · detalle: {", body)
+                fields = runpy.run_path(str(SCRIPTS / "estado"))["question_fields"](body)
+                self.assertEqual(fields[0], ["a) Autorizar", "b) Rechazar"])
+                self.assertEqual(fields[4], body.split(" · resumen: ")[1])
+                for name, changed in [("comando", body.replace('"--input"', '"-XDELETE","--input"', 1)),
+                                      ("sin_detalle", body.split(" · detalle: ")[0]
+                                       + " · resumen: " + body.split(" · resumen: ")[1])]:
+                    self.assertNotEqual(changed, body)
+                    self.assert_rejected(self.repo, subject, changed, f"msg_{name}_{index}")
+                self.answered(self.repo, subject, body, f"msg_gh_{index}")
+                self.freno(self.repo, "habilitar", "--pregunta", f"msg_gh_{index}")
+                result = self.run_command(self.repo, str(self.scripts / "gh"), *command[2:], input=stdin)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    @staticmethod
+    def summary(body):
+        return body.split(" · resumen: ")[1]
+
+    def pr(self, head):
+        base = self.git(self.repo, "rev-parse", "main").stdout.strip()
+        self.env["FAKE_PR"] = json.dumps({"number": 42, "baseRefOid": base, "headRefOid": head})
+
+    def test_gh_pr_merge_protegido_liga_el_permiso_al_comando_archivos_y_blobs(self):
+        scripts = self.fake_gh()
+        self.pr(self.commit(self.wt, "skills/demo", "protected"))
+        notes = self.root / "notes"
+        notes.write_text("notas")
+        command = ("pr", "merge", "42", "--merge", "-t", "titulo", "-F", str(notes))
+        destination = "github.com/owner/repo#42"
+        subject, body = self.ask(self.repo, "publicar", destination, ("--", "gh", *command))
+        summary = self.summary(body)
+        for text in ("comando: gh pr merge 42 --merge -t titulo -F", "1 archivo adjunto",
+                     "1 archivo cambia", "1 ruta protegida: skills/demo"):
+            self.assertIn(text, summary)
+        self.answered(self.repo, subject, body, "msg_merge")
+        self.freno(self.repo, "habilitar", "--pregunta", "msg_merge")
+        gh = str(scripts / "gh")
+
+        def rejected(*args):
+            result = self.run_command(self.repo, gh, *args)
+            self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+
+        rejected(*command, "--admin", "--delete-branch")
+        rejected(*("otro" if arg == "titulo" else arg for arg in command))
+        notes.write_text("otras notas")
+        rejected(*command)
+        notes.write_text("notas")
+        self.pr(self.commit(self.wt, "skills/demo", "changed"))
+        rejected(*command)
+        self.commit(self.wt, "skills/demo", "protected")
+        self.pr(self.git(self.wt, "rev-parse", "HEAD").stdout.strip())
+        result = self.run_command(self.repo, gh, *command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rejected(*command)
+
+    def assert_visible(self, cwd, question, escapes, id):
+        subject, body = question
+        for text in (subject, self.summary(body)):
+            self.assertTrue(text.isprintable(), repr(text))
+        for escaped in escapes:
+            self.assertIn(escaped, self.summary(body))
+        self.answered(cwd, subject, body, id)
         self.freno(cwd, "habilitar", "--pregunta", id)
-        return id
+
+    def test_resumen_muestra_escapado_lo_que_no_se_ve(self):
+        self.fake_gh()
+        hidden = "a\u202e\u200b\x7f\u2028z\u00a0"
+        endpoint = "repos/owner/" + hidden
+        destination = "github.com/" + endpoint
+        question = self.ask(self.repo, "publicar", destination,
+                            ("--", "gh", "api", endpoint, "-f", "k=" + hidden, "-XDELETE"))
+        escapes = ("\\u202e", "\\u200b", "\\x7f", "\\u2028", "\\xa0")
+        self.assertIn("\\u202e", question[0])
+        payload = question[1].split(" · permiso: ")[1].split(" · detalle: ")[0]
+        self.assertEqual(json.loads(payload)["destino"], destination)
+        self.assert_visible(self.repo, question, escapes, "msg_hidden")
+        # gh ya rechaza los controles menores de 32: esos solo llegan por rutas de git.
+        self.commit(self.wt, "skills/a\n\x1b[31m\r\tb", "protected")
+        self.assert_visible(self.wt, self.ask(self.wt), ("\\n", "\\x1b", "\\r", "\\t"), "msg_path")
+        other = self.root / "w\nx"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "other", str(other))
+        self.commit(other, "CLAUDE.md", "rule")
+        question = self.ask(other, "activar", str(other))
+        self.assertIn("w\\nx", question[0])
+        self.assert_visible(other, question, ("w\\nx",), "msg_dest")
+
+    def test_resumen_escapa_rellenos_marcas_y_letras_que_imitan_pero_no_las_tildes(self):
+        self.fake_gh()
+        # Relleno invisible, blanco hangul, blanco braille, tachado y una «о» cirílica: todos isprintable().
+        endpoint = "repos/owner/f\u034f\u3164\u2800\u0336\u043e-ñandú"
+        question = self.ask(self.repo, "publicar", "github.com/" + endpoint, ("--", "gh", "api", endpoint, "-XDELETE"))
+        self.assertIn("f\\u034f\\u3164\\u2800\\u0336\\u043e-ñandú", question[0])
+        self.assert_visible(self.repo, question, ("\\u034f", "\\u3164", "\\u2800", "\\u0336", "\\u043e", "-ñandú"),
+                            "msg_fillers")
+
+    def test_habilitar_acepta_solo_el_reemplazo_al_final_del_asunto(self):
+        self.commit(self.wt, "skills/demo", "protected")
+        subject, body = self.ask(self.wt)
+        suffix = " · reemplaza a msg_previa"
+        for index, changed in enumerate([subject + suffix + " y es solo un typo", subject + suffix + suffix,
+                                         subject + " · reemplaza a otra", subject + " · solo un typo" + suffix]):
+            with self.subTest(changed):
+                self.assert_rejected(self.wt, changed, body, f"msg_bad_{index}")
+        self.assert_rejected(self.wt, subject, body + suffix, "msg_bad_body")
+        self.answered(self.wt, subject + suffix, body, "msg_again")
+        self.freno(self.wt, "habilitar", "--pregunta", "msg_again")
+
+    def test_resumen_no_llama_reglas_a_toda_ruta_protegida(self):
+        self.commit(self.wt, "supervisar-orca/scripts/x", "protected")
+        summary = self.summary(self.ask(self.wt)[1])
+        self.assertNotIn("reglas", summary)
+        self.assertIn("necesitan tu OK", summary)
+
+    def test_resumen_no_deja_ningun_separador_en_lo_variable(self):
+        self.fake_gh()
+        self.commit(self.wt, "skills/a · · b", "protected")
+        command = ("--", "gh", "api", "repos/owner/a · · b", "-f", "k=a · · b · resumen: x", "-XDELETE")
+        questions = [self.ask(self.wt),
+                     self.ask(self.repo, "publicar", "github.com/repos/owner/a · · b", command)]
+        for index, (subject, body) in enumerate(questions):
+            self.assertNotIn("·", subject.removeprefix("pregunta: freno: "))
+            self.assertNotIn("·", self.summary(body))
+            self.assertIn("a \\xb7 \\xb7 b", self.summary(body))
+        self.answered(self.repo, *questions[1], "msg_dots")
+        self.freno(self.repo, "habilitar", "--pregunta", "msg_dots")
+
+    def test_gh_que_no_entra_en_el_resumen_no_se_pide_ni_se_habilita(self):
+        self.fake_gh()
+        destination = "github.com/repos/owner/repo"
+
+        def command(length):
+            return ("--", "gh", "api", "repos/owner/repo", "-f", "n=" + "x" * length, "-XDELETE")
+
+        _, body = self.ask(self.repo, "publicar", destination, command(1))
+        limit = 501 - len(self.summary(body))
+        subject, body = self.ask(self.repo, "publicar", destination, command(limit))
+        self.assertEqual(len(self.summary(body)), 500)
+        long_endpoint = "repos/owner/" + "r" * 500
+        for target, args in [(destination, command(limit + 1)),
+                             ("github.com/" + long_endpoint, ("--", "gh", "api", long_endpoint, "-XDELETE"))]:
+            result = self.freno(self.repo, "pedir", "--operacion", "publicar", "--destino", target,
+                                *args, ok=False)
+            self.assertEqual(result.returncode, 4, result.stderr)
+            self.assertIn("no entra en el resumen", result.stdout)
+            self.assertIn("a mano", result.stdout)
+            self.assertNotIn("opciones:", result.stdout)
+        head, rest = body.split(" · permiso: ")
+        details = json.loads(rest.split(" · detalle: ")[1].split(" · resumen: ")[0])
+        details["comando"][-2] += "x"
+        description = json.dumps(details, sort_keys=True, separators=(",", ":"))
+        permission = dict(operacion="publicar", destino=destination,
+                          version=hashlib.sha256(description.encode()).hexdigest())
+        long_body = (head + " · permiso: " + json.dumps(permission, sort_keys=True, separators=(",", ":"))
+                     + " · detalle: " + description + " · resumen: cortado")
+        result = self.assert_rejected(self.repo, subject, long_body, "msg_long")
+        self.assertIn("no entra en el resumen", result.stdout)
+
+    def test_resumen_cierra_la_lista_de_rutas_con_la_cantidad(self):
+        for index in range(5):
+            self.commit(self.wt, f"skills/{index}" + "a" * 100, "protected")
+        subject, body = self.ask(self.wt)
+        summary = self.summary(body)
+        self.assertLessEqual(len(summary), 500)
+        self.assertIn("5 rutas protegidas: skills/0", summary)
+        self.assertIn(" (+3 más). Las rutas", summary)
+        self.answered(self.wt, subject, body, "msg_list")
+        self.freno(self.wt, "habilitar", "--pregunta", "msg_list")
+
+    def test_habilitar_rechaza_el_detalle_de_un_comando_con_la_version_de_otro(self):
+        self.fake_gh()
+        destination = "github.com/repos/owner/repo"
+        subject, body = self.ask(self.repo, "publicar", destination,
+                                 ("--", "gh", "api", "repos/owner/repo", "-XPATCH"))
+        _, other = self.ask(self.repo, "publicar", destination,
+                            ("--", "gh", "api", "repos/owner/repo", "-XDELETE"))
+        version = json.loads(other.split(" · permiso: ")[1].split(" · detalle: ")[0])["version"]
+        self.assert_rejected(self.repo, subject, self.with_permission_and_detail(body, version=version),
+                             "msg_other")
+
+    @staticmethod
+    def with_permission_and_detail(body, **changes):
+        head, rest = body.split(" · permiso: ")
+        payload, tail = rest.split(" · detalle: ")
+        payload = json.dumps({**json.loads(payload), **changes}, sort_keys=True, separators=(",", ":"))
+        return head + " · permiso: " + payload + " · detalle: " + tail
+
+    def test_habilitar_comprueba_la_forma_aunque_el_texto_sea_coherente(self):
+        def dump(value):
+            return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+        with mock.patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+            compose = runpy.run_path(str(SCRIPTS / "freno"))["compose"]
+        rules = dict(operacion="activar", destino=str(self.wt), version={"CLAUDE.md": [None, ["100644", "a"]]})
+        details = dict(destino="d", comando=["api"], archivos=[])
+        cases = [({**rules, "extra": 1}, None),
+                 ({**rules, "operacion": "borrar"}, None),
+                 ({**rules, "operacion": []}, None),
+                 ({**rules, "destino": 1}, None)]
+        cases += [({**rules, "version": {"CLAUDE.md": pair}}, None)
+                  for pair in ([None, None, None], "ab", ["ab", None], [["100644"], None],
+                               [["100644", 1], None])]
+        cases += [({**rules, "version": {"": [None, None]}}, None)]
+        broken = [None, {**details, "extra": 1}, {"destino": "d", "comando": ["api"]},
+                  {**details, "destino": "otro"}, {**details, "archivos": "x"},
+                  {**details, "comando": "api"}, {**details, "comando": [1]},
+                  {**details, "cambios": "x"}, {**details, "cambios": {"a": 1}}]
+        for value in broken:
+            description = "" if value is None else dump(value)
+            cases.append((dict(operacion="publicar", destino="d",
+                               version=hashlib.sha256(description.encode()).hexdigest()), description))
+        for index, (permission, description) in enumerate(cases):
+            with self.subTest(index, permission=permission, description=description):
+                try:
+                    with mock.patch.dict(os.environ, HOME=self.env["HOME"]):
+                        subject, body = compose(permission, description or "")
+                except Exception:  # lo que compose no sabe mostrar tampoco puede dar una traza
+                    subject = "pregunta: freno: publicar d"
+                    detail = " · detalle: " + description if description else ""
+                    body = "opciones: a) x · permiso: " + dump(permission) + detail + " · resumen: x"
+                self.assert_rejected(self.wt, subject, body, f"msg_form_{index}")
+
+    def test_habilitar_con_la_configuracion_cambiada_pide_de_nuevo(self):
+        self.commit(self.wt, "skills/demo", "protected")
+        self.commit(self.wt, "data.txt", "data")
+        subject, body = self.ask(self.wt)
+        config = Path(self.env["HOME"]) / ".config/supervisar/rutas-sensibles"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"{self.repo}\tdata.txt\n")
+        result = self.assert_rejected(self.wt, subject, body, "msg_config")
+        self.assertIn("no coincide con la que genera freno pedir ahora", result.stdout)
+        self.assertIn("de nuevo", result.stdout)
 
     def test_protected_merge_commit_update_ref_and_push_block(self):
         initial = self.git(self.repo, "rev-parse", "HEAD").stdout
@@ -471,7 +781,6 @@ class FrenoTests(unittest.TestCase):
                 self.assertEqual(self.run_command(self.repo, str(scripts / "gh"), *args).returncode, 0)
 
     def test_question_summary_parsed_by_estado(self):
-        import runpy
         self.commit(self.wt, "skills/demo", "protected")
         self.commit(self.wt, "ordinary", "ordinary")
         request = self.freno(self.wt, "pedir")

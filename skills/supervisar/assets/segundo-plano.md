@@ -134,6 +134,9 @@ Antes de aplicar reglas cambiadas al lanzar o integrar/publicar diffs protegidos
 `python3 <scripts>/freno comprobar --operacion <operación> --destino <destino>`. Si requiere OK,
 `python3 <scripts>/freno pedir --operacion <operación> --destino <destino>` con el diff hecho.
 Enviá asunto y cuerpo exactos de su salida como pregunta al supervisor, con gate; esperá a Denis.
+Si se le agrega o cambia algo (incluido `contexto:`), `habilitar` lo rechaza; al repreguntar, agregá
+solo ` · reemplaza a <msg_id>` al final del asunto. Si `pedir` dice
+que no entra en el resumen, pasá el texto largo por archivo o elevá que lo corra Denis a mano.
 Con su respuesta válida: `python3 <scripts>/freno habilitar --pregunta <msg_id>`, y volvé a
 comprobar antes de operar. OK de una vez por operación/destino/versión; activar solo ese worktree
 hasta que cambien sus blobs. Un error o permiso vencido frena. Ante
