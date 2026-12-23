@@ -4,20 +4,78 @@ description: Usar SIEMPRE al arrancar o retomar como orquestador de un intent ("
 ---
 
 # Supervisar
-Tras un resumen automático, recargá `supervisar`. Al arrancar, retomar y antes de cada puerta,
-consultá `python3 <carpeta de esta skill>/scripts/nivel`. Leé
-[assets/segundo-plano.md](assets/segundo-plano.md): nivel y frenos siempre; en segundo plano sus
-ramas, firmas, preguntas, lanzamientos y cierre sustituyen los de abajo; respetá turno-noche.
 
 Cada repo tiene a lo sumo un supervisor para todos sus worktrees. Estado:
 `$(git rev-parse --path-format=absolute --git-common-dir)/supervisar/`, `run` es su dirección permanente y `terminal` su pestaña.
 Corré git en el proyecto (`git -C <carpeta>`); fuera de un repo no hay supervisor.
 
+## Con cualquier nivel
+
+Tras un resumen automático, recargá `supervisar`. Al arrancar, retomar, antes de cada puerta y de
+cada lanzamiento, y en cada traspaso, corré `python3 <scripts>/nivel --proyecto <worktree>`.
+`<scripts>` es la carpeta absoluta de scripts de supervisar instalada (resolvela desde el plugin o
+la skill instalada). Si el nivel falta o es inválido, mostrale el aviso a Denis y seguí foco.
+En foco rigen las firmas, preguntas y lanzamientos habituales; si vuelve a foco, las aprobaciones
+pendientes son de Denis. Solo ante la orden explícita de Denis, desde la pestaña de supervisor:
+`python3 <scripts>/nivel fijar foco|segundo-plano --proyecto <worktree>`. Comprobá la salida de
+nivel en los worktrees del repo (ambos perfiles leen el mismo nivel); no edites el registro a mano.
+Ante su orden de pausar/reanudar, `python3 <scripts>/nivel pausar|reanudar <slug>` desde el supervisor;
+una pausa conserva las preguntas. La reanudación requiere su OK. En `turno-noche`, antes de seguir con este
+flujo, leé esa skill y seguí sus reglas de noche:
+no mandes preguntas ni tandas; dudas para el informe, intent/spec/plan en borrador sin firmar,
+sin push ni merge. La noche tiene prioridad sobre las puertas de firma de segundo plano: puede
+implementar una story autónoma sin firma si no requiere decisiones; si las requiere, deja los
+borradores y pasa a otra tarea. Los frenos rigen siempre.
+
+**Cuándo leer [assets/segundo-plano.md](assets/segundo-plano.md) entero:** con nivel `segundo-plano`
+(sus ramas, firmas, preguntas, lanzamientos y cierre sustituyen los de acá; respetá turno-noche; el
+evento de `nivel` trae la ruta en `detail`). Con cualquier nivel, antes de:
+- revertir o revisar una decisión de `intent/<slug>/decisiones/`;
+- mostrar el `cierre:` de una feature con decisiones firmadas por el orquestador;
+- atender una `pregunta: regresión crítica:`;
+- trabajar en una rama `<slug>/orq`.
+
+Si sos el supervisor, tras fijar `segundo-plano` leé ese archivo y avisá a cada run `vivo` de
+`estado` con `orca orchestration send --to run:<run> --subject "nivel: segundo-plano" --body "<ruta
+absoluta del archivo>"`. Si sos quien recibe ese aviso, leelo antes de la próxima puerta o lanzamiento.
+
 En foco, commits, push a existentes (también espejos), PR y merges sin OK; pedí OK para
-firmar/enmendar intent, spec o plan y decisiones con consecuencias. Con cualquier nivel, pedí OK
-para crear, renombrar, archivar o cambiar visibilidad de un repo, publicar, borrar fuera de la
-limpieza autorizada, dinero real, secretos y cambios de reglas/permisos. Si auto bloquea,
-elevá `pregunta:` sin esquivarlo. Aplicá los frenos de assets/segundo-plano.md.
+firmar/enmendar intent, spec o plan y decisiones con consecuencias. Con cualquier nivel, incluso en
+foco y desde scripts hijos, piden OK explícito de Denis: crear, renombrar, archivar o cambiar
+visibilidad de un repo, publicar, borrar fuera de la limpieza autorizada, dinero real, secretos,
+cambiar el intent aceptado o reglas/permisos de agentes. Si auto bloquea, elevá `pregunta:` sin
+esquivarlo. No pases credenciales a
+agentes. Lo irreversible que no cubre el freno de integración/publicación/activación —incluido
+**dinero real**— lo ejecuta **Denis a mano**; aunque Denis dé su OK, **ningún agente** (ni el
+orquestador ni un worker) lo ejecuta después ni accede a credenciales o rutas secretas. Los
+push/limpiezas ya autorizados siguen igual.
+
+Antes de aplicar reglas cambiadas al lanzar o integrar/publicar diffs protegidos, corré
+`python3 <scripts>/freno comprobar --operacion <operación> --destino <destino>`. Si requiere OK,
+`python3 <scripts>/freno pedir --operacion <operación> --destino <destino>` con el diff hecho.
+Enviá asunto y cuerpo exactos de su salida como pregunta al supervisor, con gate; esperá a Denis.
+Si se le agrega o cambia algo (incluido `contexto:`), `habilitar` lo rechaza; al repreguntar, agregá
+solo ` · reemplaza a <msg_id>` al final del asunto. Si `pedir` dice
+que no entra en el resumen, pasá el texto largo por archivo o elevá que lo corra Denis a mano.
+Con su respuesta válida: `python3 <scripts>/freno habilitar --pregunta <msg_id>`, y volvé a
+comprobar antes de operar. OK de una vez por operación/destino/versión; activar solo ese worktree
+hasta que cambien sus blobs. Un error o permiso vencido frena. Ante
+«Resultado desconocido», mirá el remoto antes de repetir el push.
+`gh` también pasa por el freno: `python3 <scripts>/freno pedir --operacion publicar --destino <objeto> -- gh <args>`.
+
+Para firmas y frenos, las respuestas explícitas de Denis deben quedar registradas con canal panel, bot o
+supervisor (una respuesta por reglas o un mensaje `decisión:` no autoriza).
+Para la aprobación del intent, los frenos, las excepciones de cierre y la regresión crítica, solo vale la opción exacta: `a`, o `a)`
+con el texto de esa opción. Con un comentario o una condición, o si después llega otra respuesta distinta, no
+autoriza. El supervisor manda la etiqueta sola si Denis la eligió sin condiciones; si agregó algo, manda su texto
+tal cual y el orquestador lo atiende y repregunta con `reemplaza a <msg_id>`.
+El panel ofrece sumar un comentario: cerrá el cuerpo de esas preguntas con ` · resumen: <qué se aprueba y qué
+pasa si no, en llano>. Elegí la opción sola: con un comentario no autoriza.` `freno pedir` ya lo agrega.
+
+La guardia de usuario avisa PC y celular aun sin Orca, una vez por episodio;
+mostrá los avisos sin entregar de estado. Si `estado` dice «guardia desactualizada», nadie está
+vigilando caídas: avisale a Denis (se revisa con `systemctl --user status supervisar-guardia.timer`). No retomes un caído sin OK de Denis ni avises por un
+intent explícitamente pausado; conserva sus preguntas.
 
 ## Si sos el supervisor
 
