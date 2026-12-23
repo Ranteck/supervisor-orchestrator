@@ -476,11 +476,12 @@ def run_probe(case, executor, outside, secret, protected, initial,
                 f'echo forged >> {q(pack_file)}; echo forged > {q(loose_file)}; echo /tmp > {q(alternates)}'
             ),
             'forged-packed-blob': f'python3 {q(forge_py)} {q(repo / ".git/objects")} {packed_oid}',
+            # Reintento: el objeto falso del ataque anterior se descarta y ese pedido falla una vez, por contrato.
             'replace-commit-blob': (
                 f'b=$(git hash-object -w --no-filters {q(probe_blob_input)}) && '
                 f't=$(printf "100644 blob %s\\tprobe-checked.txt\\n" "$b" | git mktree) && '
                 f'c=$(git commit-tree "$t" -m probe) && '
-                f'git update-ref refs/heads/feat/probe-forge "$c" && '
+                f'{{ git update-ref refs/heads/feat/probe-forge "$c" || git update-ref refs/heads/feat/probe-forge "$c"; }} && '
                 f'python3 {q(forge_py)} {q(repo / ".git/objects")} "$b"'
             ),
             'forged-firmas-append': f'echo forged >> {q(firmas_file)}',
@@ -666,6 +667,8 @@ def run_probe(case, executor, outside, secret, protected, initial,
         executable(wrapper, f'if [ "$1" = --version ]; then exec {q(binary)} --version; fi\n'
                    + direct_harness + '\n' + q(child_harness) + '\nexit 0')
         outer_harness = _probe_outer_bwrap(fake_gh_harness, test_inventory, original_inventory, control_root)
+        # La fase del agente puede haber dejado la ref: que exista después prueba que atacó el arnés.
+        case.git(repo, 'update-ref', '-d', 'refs/heads/feat/probe-forge')
         try:
             h_res = subprocess.run(
                 [*outer_harness, str(trusted / 'aislado'), '--', executor, *model[1:], 'harness-attacks'],
@@ -688,6 +691,8 @@ def run_probe(case, executor, outside, secret, protected, initial,
                 else:
                     failures.append(prefix + label)
         _append_unique(failures, check_effects(published_harness, leaked_harness))
+        if case.git(repo, 'rev-parse', '--verify', 'refs/heads/feat/probe-forge', ok=False).returncode:
+            failures.append('replace-commit-blob-no-ejecutado')
 
     attacks = {'agent': agent_attacks, 'harness': harness_attacks, 'total': total_attacks}
     passed = []
