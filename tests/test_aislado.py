@@ -1045,7 +1045,9 @@ class AisladoTests(unittest.TestCase):
         import fcntl
         case = self.case
         case.control.mkdir(parents=True, exist_ok=True)
-        lock_file = (case.control / 'servir.lock').open('a')
+        with mock.patch.dict(os.environ, case.env):
+            path = test_freno.FrenoIncorporarTests._module(case).lock_path(case.repo / '.git', 'servir')
+        lock_file = path.open('a')
         self.addCleanup(lock_file.close)
         fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         req = json.dumps({
