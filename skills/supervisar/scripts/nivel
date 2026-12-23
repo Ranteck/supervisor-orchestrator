@@ -36,6 +36,7 @@ NIVELES = ("foco", "segundo-plano")
 MAX_BYTES_NIVEL = 64
 MAX_BYTES_TERMINAL = 256
 MAX_BYTES_PAUSAS = 65536
+RUTA_SEGUNDO_PLANO = Path(__file__).resolve().parents[1] / "assets" / "segundo-plano.md"
 _TERMINAL_RE = re.compile(r"term_[A-Za-z0-9_-]+")
 _SLUG_INVALIDO_RE = re.compile(r"[\x00-\x1f\x7f\s]")
 LOGGER = logging.getLogger("supervisar.nivel")
@@ -232,6 +233,11 @@ def _con_lock(supervisar_dir: Path, accion):
         return accion()
 
 
+def _a_leer(nivel: str) -> dict:
+    # El aviso viaja con el dato: quien consulta a mitad de sesión no depende de recordar qué leer.
+    return {"detail": str(RUTA_SEGUNDO_PLANO)} if nivel == "segundo-plano" else {}
+
+
 def _cmd_leer(supervisar_dir: Path, unit_id: str) -> int:
     valor, origen, aviso_code = _leer_nivel(supervisar_dir)
     print(valor)
@@ -239,7 +245,7 @@ def _cmd_leer(supervisar_dir: Path, unit_id: str) -> int:
         detail = "sin archivo de nivel; rige foco" if aviso_code == "missing_nivel" else "nivel inválido o ilegible; rige foco"
         _log(logging.WARNING, unit_id, "leer", "degraded", aviso_code, nivel=valor, origen=origen, detail=detail)
     else:
-        _log(logging.INFO, unit_id, "leer", "success", "ok", nivel=valor, origen=origen)
+        _log(logging.INFO, unit_id, "leer", "success", "ok", nivel=valor, origen=origen, **_a_leer(valor))
     return 0
 
 
@@ -264,7 +270,7 @@ def _cmd_fijar(supervisar_dir: Path, nuevo: str, unit_id: str) -> int:
     except OSError as error:
         raise NivelError("escribir nivel", type(error).__name__, "no se pudo guardar el nivel") from error
     print(nuevo)
-    _log(logging.INFO, unit_id, "fijar", "success", "ok", anterior=anterior, nuevo=nuevo, changed=changed)
+    _log(logging.INFO, unit_id, "fijar", "success", "ok", anterior=anterior, nuevo=nuevo, changed=changed, **_a_leer(nuevo))
     return 0
 
 
