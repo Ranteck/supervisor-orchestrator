@@ -267,8 +267,13 @@ def _prepare_object_store(common, store_name):
         return store_fd, info_fd, pack_fd
     except Denied:
         raise
-    except OSError:
-        raise Denied('Almacén de objetos inválido', 'invalid_objects', 'build_sandbox') from None
+    except OSError as error:
+        name = errno.errorcode.get(error.errno, type(error).__name__)
+        # Un enlace o un archivo donde va una carpeta es un almacén inválido; lo demás es del disco o permisos.
+        message, code = (('Almacén de objetos inválido', 'invalid_objects')
+                         if error.errno in (errno.ELOOP, errno.ENOTDIR)
+                         else ('No se pudo preparar el almacén de objetos', 'object_store_unavailable'))
+        raise Denied(f'{message} ({name})', code, 'build_sandbox') from error
     finally:
         for fd in (objs_fd, sup_fd, common_fd):
             if fd is not None:

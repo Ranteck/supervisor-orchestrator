@@ -1909,6 +1909,21 @@ sys.exit(module.main())
         self.assertEqual(path.read_bytes(), mod.STORE_ALTERNATES)
         self.assertEqual(os.listdir(path.parent), ['alternates'])
 
+    def test_a_store_that_cannot_be_prepared_says_why(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        for number, code, name in ((errno.ELOOP, 'invalid_objects', 'ELOOP'),
+                                   (errno.ENOTDIR, 'invalid_objects', 'ENOTDIR'),
+                                   (errno.EACCES, 'object_store_unavailable', 'EACCES'),
+                                   (errno.ENOSPC, 'object_store_unavailable', 'ENOSPC')):
+            failure = OSError(number, name)
+            with self.subTest(name), mock.patch.object(mod, '_open_child_dir', side_effect=failure):
+                with self.assertRaises(mod.Denied) as caught:
+                    mod._prepare_object_store(common, 'one')
+                self.assertEqual((caught.exception.code, caught.exception.operation), (code, 'build_sandbox'))
+                self.assertIn(name, str(caught.exception))
+                self.assertIs(caught.exception.__cause__, failure)
+
     def test_cleanup_keeps_store_created_while_it_runs(self):
         mod = self._aislado_module()
         common = self.case.repo / '.git'
