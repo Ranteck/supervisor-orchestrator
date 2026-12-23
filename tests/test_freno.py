@@ -264,6 +264,24 @@ class FrenoTests(unittest.TestCase):
         self.assert_visible(self.repo, question, ("\\u034f", "\\u3164", "\\u2800", "\\u0336", "\\u043e", "-ñandú"),
                             "msg_fillers")
 
+    def test_habilitar_acepta_solo_el_reemplazo_al_final_del_asunto(self):
+        self.commit(self.wt, "skills/demo", "protected")
+        subject, body = self.ask(self.wt)
+        suffix = " · reemplaza a msg_previa"
+        for index, changed in enumerate([subject + suffix + " y es solo un typo", subject + suffix + suffix,
+                                         subject + " · reemplaza a otra", subject + " · solo un typo" + suffix]):
+            with self.subTest(changed):
+                self.assert_rejected(self.wt, changed, body, f"msg_bad_{index}")
+        self.assert_rejected(self.wt, subject, body + suffix, "msg_bad_body")
+        self.answered(self.wt, subject + suffix, body, "msg_again")
+        self.freno(self.wt, "habilitar", "--pregunta", "msg_again")
+
+    def test_resumen_no_llama_reglas_a_toda_ruta_protegida(self):
+        self.commit(self.wt, "supervisar-orca/scripts/x", "protected")
+        summary = self.summary(self.ask(self.wt)[1])
+        self.assertNotIn("reglas", summary)
+        self.assertIn("necesitan tu OK", summary)
+
     def test_resumen_no_deja_ningun_separador_en_lo_variable(self):
         self.fake_gh()
         self.commit(self.wt, "skills/a · · b", "protected")
@@ -273,6 +291,7 @@ class FrenoTests(unittest.TestCase):
         for index, (subject, body) in enumerate(questions):
             self.assertNotIn("·", subject.removeprefix("pregunta: freno: "))
             self.assertNotIn("·", self.summary(body))
+            self.assertIn("a \\xb7 \\xb7 b", self.summary(body))
         self.answered(self.repo, *questions[1], "msg_dots")
         self.freno(self.repo, "habilitar", "--pregunta", "msg_dots")
 

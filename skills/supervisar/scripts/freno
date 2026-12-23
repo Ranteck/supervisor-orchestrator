@@ -21,7 +21,8 @@ Estado en la carpeta de control por repositorio:
   sha256 del detalle canónico: destino, comando, SHA256 de archivos y stdin (con
   nombre "-") y, en un PR protegido, "cambios" con ese mapa). La pregunta lleva
   permiso, ese detalle (solo gh) y resumen; habilitar rechaza toda pregunta cuyo
-  asunto o cuerpo no sea exactamente el que genera pedir ahora. Asunto y resumen
+  asunto o cuerpo no sea exactamente el que genera pedir ahora, salvo un
+  " · reemplaza a <msg_id>" al final del asunto. Asunto y resumen
   muestran escapado lo que no se ve; si el resumen no entra en 500 caracteres
   (salvo la lista de rutas, que se abrevia) no se pide ni se habilita.
 - frenos.lock: lock exclusivo que abarca lectura, decisión y append.
@@ -411,8 +412,8 @@ def plural(count, one, many):
 def visible(text):
     """Texto variable de una pregunta: lo que no se ve va escapado y no puede cortar el resumen."""
     # Solo ASCII y latín (hasta U+024F): isprintable() deja pasar rellenos en blanco, tachados y letras que imitan.
-    return "".join(char if char.isprintable() and char < "\u0250" else char.encode("unicode_escape").decode()
-                   for char in text).replace("·", "/")
+    return "".join(char if char.isprintable() and char < "\u0250" and char != "·"
+                   else char.encode("unicode_escape").decode() for char in text)
 
 
 def version_counts(version, activation):
@@ -446,7 +447,7 @@ def compose(permission, description=""):
             counts, paths = version_counts(changed, False)
             head += "; " + counts
     if changed is not None:
-        tail = ". Las rutas protegidas son reglas o permisos de los agentes" + tail
+        tail = ". Las rutas protegidas necesitan tu OK" + tail
 
     def summary(count):
         listed = ": " + ", ".join(paths[:count]) if count else ""
@@ -528,7 +529,9 @@ def enable(id_):
                      and row["subject"].startswith("pregunta: freno: ")]
         if len(questions) != 1:
             raise Denied("No se encontró la pregunta del freno")
-        asked = (questions[0]["subject"].strip(), questions[0]["body"].strip())
+        # Una repregunta nombra al final del asunto la que reemplaza; estado lo lee de ahí.
+        subject = re.sub(r" · reemplaza a msg_[A-Za-z0-9_-]+$", "", questions[0]["subject"].strip())
+        asked = (subject, questions[0]["body"].strip())
         permission, description = parse_question(asked[1])
         if compose(permission, description) != asked:
             raise altered()
