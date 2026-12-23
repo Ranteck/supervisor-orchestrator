@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -36,11 +37,24 @@ ENV = frozenset((
     'ORCA_RUNTIME_SOURCE_ID ORCA_RUNTIME_SOURCE_INCARNATION ORCA_RUNTIME_SOURCE_PROFILE_PATH '
     'FNM_MULTISHELL_PATH SUPERVISAR_CONTROL_DIR'
 ).split())
-# Por encima se empaquetan antes de lanzar: cada objeto suelto gasta tres argumentos de bwrap.
-LOOSE_LIMIT = 1000
 BWRAP_MAX_ARGS = 9000
 # objects/pack entra en solo lectura: adentro git no escribe packs ni hace mantenimiento.
 SANDBOX_GIT_CONFIG = (('fetch.unpackLimit', '2147483647'), ('gc.auto', '0'), ('maintenance.auto', 'false'))
+STORE_ALTERNATES = b'/run/supervisar/objetos\n'
+FANOUT_RE = re.compile(r'^[0-9a-f]{2}$')
+OBJECT_NAME_RE = re.compile(r'^(?:[0-9a-f]{38}|[0-9a-f]{62})$')
+REFERENCE_TRANSACTION_WRAPPER = (
+    '#!/bin/sh\n'
+    'if [ "$1" = prepared ]; then\n'
+    '  data=$(cat) || exit 1\n'
+    '  if [ -S /run/supervisar/freno.sock ]; then\n'
+    '    /run/supervisar/scripts/freno incorporar >&2 || exit 1\n'
+    '  fi\n'
+    '  { if [ -n "$data" ]; then printf \'%s\\n\' "$data"; fi; } | /run/supervisar/reference-transaction "$@"\n'
+    '  exit $?\n'
+    'fi\n'
+    'exec /run/supervisar/reference-transaction "$@"\n'
+)
 
 
 # Lista permitida de rutas de perfil escribibles (solo datos de sesión/historial/logs, sin configuración ejecutable).
@@ -144,15 +158,97 @@ def load(name):
     return module
 
 
-def pack_loose(objects_dir):
-    # pack-objects y prune-packed no borran inalcanzables y conviven con commits en curso.
-    loose = [path.parent.name + path.name for path in objects_dir.glob('[0-9a-f][0-9a-f]/*')
-             if len(path.name) in (38, 62) and set(path.name) <= set('0123456789abcdef')]
-    if len(loose) <= LOOSE_LIMIT:
+def _open_child_dir(parent_fd, name, *, create=False):
+    if create:
+        try:
+            os.mkdir(name, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+
+
+def _has_pending_objects(store_fd):
+    for fan in os.listdir(store_fd):
+        if not FANOUT_RE.fullmatch(fan):
+            continue
+        try:
+            fan_fd = os.open(fan, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=store_fd)
+        except OSError:
+            continue
+        try:
+            for name in os.listdir(fan_fd):
+                if OBJECT_NAME_RE.fullmatch(name):
+                    return True
+        finally:
+            os.close(fan_fd)
+    return False
+
+
+def _cleanup_orphan_stores(common, active_name):
+    """Borra almacenes, ya incorporados, de worktrees que ya no existen."""
+    live = {active_name}
+    worktrees_dir = common / 'worktrees'
+    if worktrees_dir.is_dir() and not worktrees_dir.is_symlink():
+        for entry in os.listdir(worktrees_dir):
+            live.add(entry)
+    common_fd = sup_fd = objs_fd = None
+    try:
+        common_fd = os.open(common, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        sup_fd = _open_child_dir(common_fd, 'supervisar')
+        objs_fd = _open_child_dir(sup_fd, 'objetos')
+        for store_name in sorted(os.listdir(objs_fd)):
+            if store_name in live:
+                continue
+            try:
+                store_fd = _open_child_dir(objs_fd, store_name)
+            except OSError:
+                continue
+            try:
+                pending = _has_pending_objects(store_fd)
+            finally:
+                os.close(store_fd)
+            if not pending:
+                shutil.rmtree(common / 'supervisar' / 'objetos' / store_name)
+    except OSError:
         return
-    git('pack-objects', '-q', str(objects_dir / 'pack' / 'pack'),
-        input=''.join(oid + '\n' for oid in loose).encode(), timeout=600)
-    git('prune-packed', '-q', timeout=600)
+    finally:
+        for fd in (objs_fd, sup_fd, common_fd):
+            if fd is not None:
+                os.close(fd)
+
+
+def _prepare_object_store(common, store_name):
+    """Prepara <common>/supervisar/objetos/<store_name> y devuelve descriptores sin seguir enlaces."""
+    if not store_name or '/' in store_name or store_name in ('.', '..'):
+        raise Denied('Almacén de objetos inválido', 'invalid_objects', 'build_sandbox')
+    common_fd = sup_fd = objs_fd = store_fd = info_fd = pack_fd = None
+    keep = False
+    try:
+        common_fd = os.open(common, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        sup_fd = _open_child_dir(common_fd, 'supervisar', create=True)
+        objs_fd = _open_child_dir(sup_fd, 'objetos', create=True)
+        store_fd = _open_child_dir(objs_fd, store_name, create=True)
+        info_fd = _open_child_dir(store_fd, 'info', create=True)
+        pack_fd = _open_child_dir(store_fd, 'pack', create=True)
+        alt_fd = os.open('alternates', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_TRUNC, 0o644, dir_fd=info_fd)
+        with os.fdopen(alt_fd, 'wb') as out:
+            if not stat.S_ISREG(os.fstat(out.fileno()).st_mode):
+                raise Denied('Almacén de objetos inválido', 'invalid_objects', 'build_sandbox')
+            out.write(STORE_ALTERNATES)
+        keep = True
+        return store_fd, info_fd, pack_fd
+    except Denied:
+        raise
+    except OSError:
+        raise Denied('Almacén de objetos inválido', 'invalid_objects', 'build_sandbox') from None
+    finally:
+        for fd in (objs_fd, sup_fd, common_fd):
+            if fd is not None:
+                os.close(fd)
+        if not keep:
+            for fd in (pack_fd, info_fd, store_fd):
+                if fd is not None:
+                    os.close(fd)
 
 
 def inventory(home):
@@ -324,6 +420,9 @@ def run(args):
     if not refs.resolve().is_relative_to(common / 'refs/heads'):
         raise Denied('Prefijo de referencias inválido', 'invalid_branch_prefix')
     refs.mkdir(parents=True, exist_ok=True)
+    freno = load('freno')
+    freno.incorporate(common, raise_on_rejected=False)
+    _cleanup_orphan_stores(common, git_dir.name)
     # No credentials usable by GitHub are exposed to an executor.
     xdg_config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config')
     gh_config = Path(os.environ.get('GH_CONFIG_DIR') or xdg_config / 'gh')
@@ -444,10 +543,7 @@ def run(args):
                 command += ['--tmpfs', str(candidate.resolve())]
     objects_dir = common / 'objects'
     info_dir = objects_dir / 'info'
-    info_dir.mkdir(parents=True, exist_ok=True)
     pack_dir = objects_dir / 'pack'
-    pack_dir.mkdir(exist_ok=True)
-    pack_loose(objects_dir)
     # Re-bind entire directories after all writable mounts, including local test remotes.
     later_writable = (objects_dir, common / 'logs', git_dir, refs)
     protected = [worktrees[0], wt_git_file, common, hooks, control_dir, registry,
@@ -458,71 +554,57 @@ def run(args):
         if path.exists():
             command += ['--ro-bind', str(path.resolve()), str(path.resolve())]
     for path in later_writable:
-        if path.is_dir():
+        if path != objects_dir and path.is_dir():
             command += ['--bind', str(path), str(path)]
-    # Los montajes de objetos van acá: lo que sigue tapa al que otro agente logre desviar de destino.
-    objects_at = len(command)
-    for path in (hooks, control_dir, registry, home / '.local/state/supervisar-control', home / '.config/supervisar'):
-        if path.exists():
-            command += ['--ro-bind', str(path.resolve()), str(path.resolve())]
-    command += ['--bind', str(hallazgos.resolve()), str(hallazgos.resolve())]
-    for local_git_file in ('commondir', 'gitdir', 'config.worktree'):
-        target = git_dir / local_git_file
-        if target.exists():
-            command += ['--ro-bind', str(target.resolve()), str(target.resolve())]
-    # pack entero: protege también los packs que otro lanzamiento cree después.
-    command += ['--ro-bind', str(info_dir), str(info_dir), '--ro-bind', str(pack_dir), str(pack_dir)]
-    object_ro_args = []
     descriptors = []
-    for root_dir, dirnames, filenames in os.walk(objects_dir):
-        root_path = Path(root_dir)
-        if root_path == objects_dir:
-            dirnames[:] = [d for d in dirnames if d not in ('info', 'pack')]
-        elif root_path.parent == objects_dir and re.fullmatch('[0-9a-f]{2}', root_path.name):
-            # Punto de montaje: sin esto se puede renombrar la carpeta y poner otro objeto en su lugar.
-            # Por descriptor sin seguir enlaces: otro agente no puede desviar este montaje escribible.
-            try:
-                fd = os.open(root_path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
-            except FileNotFoundError:
-                continue  # empaquetada y borrada por otro lanzamiento desde que se listó
-            except OSError:
-                raise Denied('Carpeta de objetos inválida', 'invalid_objects', 'build_sandbox') from None
-            descriptors.append(fd)
-            object_ro_args.extend(['--bind-fd', str(fd), str(root_path)])
-        for filename in filenames:
-            entry = root_path / filename
-            if entry.is_file() and not entry.is_symlink():
-                # -try: otro lanzamiento puede haberlo empaquetado desde que se listó.
-                object_ro_args.extend(['--ro-bind-try', str(entry), str(entry)])
-    fnm = Path(os.environ.get('FNM_MULTISHELL_PATH', '/'))
-    fnm_root = Path('/run/user') / str(os.getuid()) / 'fnm_multishells'
-    if fnm.parent == fnm_root and fnm.is_dir():
-        command += ['--ro-bind', str(fnm.resolve()), str(fnm)]
-    if socket.is_socket():
-        command += ['--ro-bind', str(socket), '/run/supervisar/freno.sock']
-    command += ['--ro-bind', str(SCRIPTS), '/run/supervisar/scripts',
-                '--ro-bind', str(SCRIPTS), str(original)]
-    for tool in ('git', 'gh'):
-        command += ['--ro-bind', '/usr/bin/' + tool, '/run/supervisar/reales/' + tool,
-                    '--ro-bind', str(SCRIPTS / tool), '/usr/bin/' + tool]
-    # Git invoca los transportes locales por nombre; los enlaces del sistema apuntan al reemplazo.
-    exec_path = Path(os.fsdecode(git('--exec-path').stdout.strip()))
-    git_binary = Path('/usr/bin/git').resolve()
-    transport = {'git-upload-pack', 'git-receive-pack', 'git-upload-archive'}
-    for helper in exec_path.iterdir():
-        if helper.is_file() and (helper.resolve() != git_binary or helper.name in transport):
-            command += ['--ro-bind', str(helper.resolve()), '/run/supervisar/git-core/' + helper.name]
-    command += ['--setenv', 'GIT_EXEC_PATH', '/run/supervisar/git-core']
     open_files = []
+    store_fd, info_fd, pack_fd = _prepare_object_store(common, git_dir.name)
+    descriptors.extend((store_fd, info_fd, pack_fd))
     try:
-        if object_ro_args:
-            args_file = tempfile.TemporaryFile()
-            open_files.append(args_file)
-            args_file.write(b'\0'.join(map(os.fsencode, object_ro_args)) + b'\0')
-            args_file.flush()
-            args_file.seek(0)
-            descriptors.append(args_file.fileno())
-            command[objects_at:objects_at] = ['--args', str(args_file.fileno())]
+        # Los montajes del almacén van acá: lo que sigue tapa al que otro agente logre desviar de destino.
+        command += ['--bind-fd', str(store_fd), str(objects_dir),
+                    '--ro-bind-fd', str(info_fd), str(info_dir),
+                    '--ro-bind-fd', str(pack_fd), str(pack_dir)]
+        for path in (hooks, control_dir, registry, home / '.local/state/supervisar-control', home / '.config/supervisar'):
+            if path.exists():
+                command += ['--ro-bind', str(path.resolve()), str(path.resolve())]
+        command += ['--bind', str(hallazgos.resolve()), str(hallazgos.resolve())]
+        for local_git_file in ('commondir', 'gitdir', 'config.worktree'):
+            target = git_dir / local_git_file
+            if target.exists():
+                command += ['--ro-bind', str(target.resolve()), str(target.resolve())]
+        fnm = Path(os.environ.get('FNM_MULTISHELL_PATH', '/'))
+        fnm_root = Path('/run/user') / str(os.getuid()) / 'fnm_multishells'
+        if fnm.parent == fnm_root and fnm.is_dir():
+            command += ['--ro-bind', str(fnm.resolve()), str(fnm)]
+        if socket.is_socket():
+            command += ['--ro-bind', str(socket), '/run/supervisar/freno.sock']
+        else:
+            print(json.dumps({'event': 'aislado', 'operation': 'check_socket', 'outcome': 'degraded',
+                              'code': 'missing_freno_socket', 'level': 'WARNING'}), file=sys.stderr)
+        wrapper_file = tempfile.TemporaryFile()
+        open_files.append(wrapper_file)
+        wrapper_file.write(REFERENCE_TRANSACTION_WRAPPER.encode('utf-8'))
+        wrapper_file.flush()
+        wrapper_file.seek(0)
+        descriptors.append(wrapper_file.fileno())
+        command += ['--ro-bind', str(objects_dir), '/run/supervisar/objetos',
+                    '--ro-bind', str(hooks / 'reference-transaction'), '/run/supervisar/reference-transaction',
+                    '--perms', '0555', '--ro-bind-data', str(wrapper_file.fileno()),
+                    str(hooks / 'reference-transaction'),
+                    '--ro-bind', str(SCRIPTS), '/run/supervisar/scripts',
+                    '--ro-bind', str(SCRIPTS), str(original)]
+        for tool in ('git', 'gh'):
+            command += ['--ro-bind', '/usr/bin/' + tool, '/run/supervisar/reales/' + tool,
+                        '--ro-bind', str(SCRIPTS / tool), '/usr/bin/' + tool]
+        # Git invoca los transportes locales por nombre; los enlaces del sistema apuntan al reemplazo.
+        exec_path = Path(os.fsdecode(git('--exec-path').stdout.strip()))
+        git_binary = Path('/usr/bin/git').resolve()
+        transport = {'git-upload-pack', 'git-receive-pack', 'git-upload-archive'}
+        for helper in exec_path.iterdir():
+            if helper.is_file() and (helper.resolve() != git_binary or helper.name in transport):
+                command += ['--ro-bind', str(helper.resolve()), '/run/supervisar/git-core/' + helper.name]
+        command += ['--setenv', 'GIT_EXEC_PATH', '/run/supervisar/git-core']
         # sessions de Claude guarda la clave de cada sesión viva. Vacía y propia tampoco muestra las que nacen después;
         # va al final para que ningún otro montaje la destape, y se crea si falta porque el host puede crearla luego.
         for profile in CLAUDE_PROFILES:
@@ -545,7 +627,7 @@ def run(args):
                     descriptors.append(fd)
                     command += ['--ro-bind-data', str(fd), str(path.resolve())]
         command += ['--', binary, *executor[1:], *args.command[1:]]
-        if len(command) + len(object_ro_args) >= BWRAP_MAX_ARGS:
+        if len(command) >= BWRAP_MAX_ARGS:
             raise Denied('El aislamiento supera el tope de argumentos de bwrap', 'too_many_mounts',
                          'build_sandbox')
         return subprocess.run(command, pass_fds=descriptors).returncode
@@ -555,6 +637,14 @@ def run(args):
             handle.close()
         for fd in descriptors:
             os.close(fd)
+        try:
+            freno.incorporate(common, raise_on_rejected=False)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
+                control.ControlError, freno.Denied) as error:
+            print(json.dumps({
+                'event': 'aislado', 'operation': 'incorporar', 'outcome': 'error',
+                'code': getattr(error, 'code', type(error).__name__), 'level': 'ERROR',
+            }), file=sys.stderr)
 
 
 def main():
