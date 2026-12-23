@@ -1855,6 +1855,35 @@ sys.exit(module.main())
             mod._cleanup_orphan_stores(common, 'worktree')
         self.assertEqual(sorted(real_listdir(objects)), ['late'])
 
+    def test_cleanup_keeps_the_store_of_a_removed_worktree_with_pending_objects(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        pending = common / 'supervisar/objetos/gone/ab'
+        pending.mkdir(parents=True)
+        (pending / ('1' * 38)).write_text('x')
+        mod._cleanup_orphan_stores(common, 'worktree')
+        self.assertTrue((pending / ('1' * 38)).exists())
+
+    def test_cleanup_lists_the_stores_before_the_worktrees(self):
+        mod = self._aislado_module()
+        common = self.case.repo / '.git'
+        objects = common / 'supervisar/objetos'
+        (objects / 'gone').mkdir(parents=True)
+        real_listdir = os.listdir
+        launched = []
+
+        def listdir(target):
+            result = real_listdir(target)
+            if not launched:  # otro lanzamiento crea worktree y almacén tras el primer listado
+                launched.append(True)
+                (common / 'worktrees/late').mkdir()
+                (objects / 'late').mkdir()
+            return result
+
+        with mock.patch.object(mod.os, 'listdir', listdir):
+            mod._cleanup_orphan_stores(common, 'worktree')
+        self.assertEqual(sorted(real_listdir(objects)), ['late'])
+
     def test_cleanup_error_is_logged_as_degraded(self):
         mod = self._aislado_module()
         common = self.case.repo / '.git'

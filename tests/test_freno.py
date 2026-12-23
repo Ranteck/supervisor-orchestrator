@@ -1507,6 +1507,62 @@ class FrenoIncorporarTests(FrenoTests):
         self.assertNotEqual(push.returncode, 0, push.stderr)
         self.assertEqual(self.git(remote, "rev-parse", "main").stdout.strip(), before)
 
+    def test_incorporar_cuts_a_batch_by_bytes_within_one_type(self):
+        store = self._store()
+        self._store_blobs(store, 3)
+        mod = self._module()
+        mod.MAX_BATCH_BYTES = 1
+        real_run = subprocess.run
+        staged = []
+
+        def run(cmd, *args, **kwargs):
+            if "--stdin-paths" in cmd:
+                staged.append(len(kwargs["input"].split()))
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(mod.subprocess, "run", run):
+            mod.incorporar_objetos(self.repo / ".git", store.name)
+        self.assertEqual(staged, [1, 1, 1])
+
+    def test_incorporar_counts_a_timed_out_batch_as_pending(self):
+        store = self._store()
+        objects = self._store_blobs(store, 2)
+        mod = self._module()
+        real_run = subprocess.run
+
+        def run(cmd, *args, **kwargs):
+            if "hash-object" in cmd:
+                raise subprocess.TimeoutExpired(cmd, 1)
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(mod.subprocess, "run", run):
+            counts = mod.incorporar_objetos(self.repo / ".git", store.name, time.monotonic() + 30)
+        self.assertEqual((counts["pendientes"], counts["incorporados"]), (2, 0))
+        self.assertTrue(all(path.exists() for _, path in objects))
+
+    def test_incorporar_request_with_pending_objects_fails(self):
+        self.freno(self.wt, "instalar")
+        store = self._store()
+        [(_, loose)] = self._store_blobs(store, 1)
+        self.patched_scripts("SERVICE_BUDGET = 90", "SERVICE_BUDGET = 0")
+        self.freno(self.wt, "instalar")
+        result, response = self.servir("incorporar", store.name)
+        self.assertEqual(response["status"], 1, result.stderr)
+        self.assertIn("sin incorporar", response["message"])
+        self.assertTrue(loose.exists())
+
+    def test_incorporar_does_not_delete_a_file_that_replaced_the_one_it_read(self):
+        mod = self._module()
+        read, replacement = self.root / "read", self.root / "replacement"
+        read.write_text("a")
+        replacement.write_text("b")
+        identity = (read.stat().st_dev, read.stat().st_ino)
+        folder = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, folder)
+        os.replace(replacement, read)
+        self.assertTrue(mod._unlink_if_same(folder, "read", identity))
+        self.assertEqual(read.read_text(), "b")
+
     def test_incorporar_retries_delete_after_opening_the_folder(self):
         store = self._store()
         bad = self._write_loose(store, "ab" + "1" * 38, b"blob", b"x")

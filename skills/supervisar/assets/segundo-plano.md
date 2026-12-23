@@ -159,13 +159,18 @@ por la vía normal y reintentá»: se certificó con esa frase.
 `aislado` fija los modos permitidos; el perfil sale del nombre: `claude-personal` o `claude`. Los subagentes internos de orquestar
 heredan el aislamiento. Adentro, cada worktree escribe en su propio almacén de objetos
 (`<common>/supervisar/objetos/<worktree>`) y el host incorpora los objetos tras recalcular su hash:
-los commits se ven afuera antes de que cambie la referencia cuando hay socket de `freno`, al pedir
-algo a `freno`, al lanzar y al salir. Lo que queda solo en el índice sin commitear no llega al host
+los commits se ven afuera antes de que cambie la referencia cuando hay socket de `freno`, y lo
+pendiente al lanzar (primero lo propio; lo de otras worktrees con tope de 30 s y sin esperar), al
+salir (solo lo propio) y con `freno incorporar` afuera (todo). Los demás pedidos a `freno` no
+incorporan. Lo que queda solo en el índice sin commitear no llega al host
 hasta la próxima incorporación (mientras tanto `git diff --cached` afuera falla en ese worktree); sin
 socket (solo en foco), los commits se ven afuera recién al salir. Una sesión puede alterar su propia
 vista dentro del mismo worktree (quien no confíe lee con `GIT_OBJECT_DIRECTORY=/run/supervisar/objetos`
-o corre en otra worktree). Un objeto suplantado o inválido se descarta y queda como `WARNING` sin
-frenar el pedido; una referencia a él rompe solo esa rama. El certificado de cada ejecutor también guarda la versión de `git`, así
+o corre en otra worktree). Un objeto suplantado o inválido (formato que
+`git hash-object` rechaza, salvo árboles con modos como `040000`) se descarta y queda como `WARNING`
+sin frenar el pedido; una referencia a él rompe solo esa rama. Uno que declara más de 600 MiB se
+conserva y hace fallar el pedido `incorporar` de su worktree (`objeto_excede_tope`): sus commits no
+avanzan hasta sacarlo del almacén. El certificado de cada ejecutor también guarda la versión de `git`, así
 que una actualización de `git` lo vence y pide repetir `probar-frenos`. Si hay error al abrir o esperar, frená; no despaches a otra pestaña.
 
 Si se agota la cuota de un ejecutor, seguí con otro modelo certificado del mismo nivel o más bajo

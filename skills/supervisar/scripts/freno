@@ -13,8 +13,10 @@ CLI desde el worktree de la feature:
   por supervisar-freno.socket, también desde el aislamiento.
 - incorporar: valida e incorpora al almacén principal los objetos pendientes, por tandas.
   Afuera corre directo sobre todos los almacenes de worktree; adentro pide al socket solo
-  el de su worktree. Ningún otro verbo incorpora. Lo inválido o suplantado se descarta y se
-  registra sin hacer fallar; un lock por almacén y el de servir viven en XDG_RUNTIME_DIR.
+  el de su worktree. Ningún otro verbo incorpora. Se descarta lo suplantado y lo de formato
+  que git rechaza (salvo árboles con modos como 040000), sin hacer fallar; lo que declara más
+  del tope se conserva y hace fallar ese pedido. Un lock por almacén y el de servir viven en
+  XDG_RUNTIME_DIR.
 - servir: atiende un pedido del socket (habilitar, integrar, publicar, limpiar, firmar o incorporar).
 - reference-transaction FASE / pre-push REMOTO URL: entradas internas de Git.
 
