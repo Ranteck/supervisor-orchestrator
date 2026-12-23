@@ -1,11 +1,16 @@
 """Tests para el hook supervisar/skills/supervisar/scripts/traspaso (Tarea 2)."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
+import random
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "supervisar" / "scripts" / "traspaso"
@@ -561,6 +566,216 @@ class StopYErroresTest(TraspasoTestBase):
         self._assert_permitido(self._pre_bash('orca orchestration worker-start --spec "x"'))
         codigos = {e.get("codigo") for e in self._leer_log()}
         self.assertIn("orca_timeout", codigos)
+
+
+class RevisionArreglosTest(TraspasoTestBase):
+    def test_stop_no_frena_si_no_puede_guardar_estado(self) -> None:
+        # Si la carpeta de estado no es escribible (o es un archivo), guardar falla con OSError
+        # incluso corriendo como root; traspaso.log en el padre sigue escribible.
+        self._instalar_orca_falso()
+        _escribir_transcript(self.transcript, [300_000])
+        state_dir = self.state_path.parent
+        state_dir.parent.mkdir(parents=True, exist_ok=True)
+        state_dir.write_text("no soy un directorio", encoding="utf-8")
+
+        payload = self._base_payload("Stop", prompt_id="prompt-err", stop_hook_active=False)
+        res = self._correr_hook(payload)
+        self._assert_permitido(res)
+        codigos = {e.get("codigo") for e in self._leer_log()}
+        self.assertIn("estado_error", codigos)
+
+    def test_lanzamientos_envueltos_se_detectan_y_traspaso_propio_pasa(self) -> None:
+        self._instalar_orca_falso()
+        _escribir_transcript(self.transcript, [300_000] * 6)
+
+        lanzamientos = [
+            # Sustitución de comandos
+            'H=$(orca terminal create --command "claude" --json)',
+            'H="$(orca terminal create --command \'claude\' --json)"',
+            'H=$(orca terminal create --command "claude" --json | jq -r ".result.handle")',
+            'echo "h=$(orca terminal create --command "claude" --json | jq -r .handle)"',
+            "H=`orca terminal create --command 'claude' --json`",
+            'H="`orca terminal create --command \'claude\' --json | jq -r .handle`"',
+            # Palabras reservadas y agrupadores
+            'for x in a b; do orca orchestration worker-start --task-title "$x" --spec "s"; done',
+            'if true; then orca worktree create --name a --branch feat/a; fi',
+            'if false; then echo ok; else orca worktree create --name a --branch feat/a; fi',
+            'if orca orchestration worker-start --spec "s"; then echo ok; fi',
+            'if false; then echo a; elif orca agent launch --spec "s"; then echo b; fi',
+            'while orca worktree create --name a --branch feat/a; do break; done',
+            '! orca terminal create --command "claude"',
+            '{ orca terminal create --command "claude"; }',
+            '( orca terminal create --command "claude" )',
+            '(orca terminal create --command "claude")',
+            # Continuación de línea
+            'VAR=x \\\norca terminal create --command "claude"',
+            'orca \\\n  terminal \\\n  create \\\n  --command "claude"',
+            'orca orchestration \\\n  worker-start --task-title "t" --spec "s"',
+            # bash -c / sh -c / -lc
+            "bash -c 'orca terminal create --command \"claude\"'",
+            "sh -c 'orca orchestration worker-start --spec \"s\"'",
+            'bash -lc \'VAR=1 orca worktree create --name a --branch feat/a\'',
+            "sh -lc 'echo ok && orca agent launch --spec \"s\"'",
+            # Traspaso propio seguido de lanzamiento ajeno en el mismo comando
+            'H=$(orca terminal create --command \'claude -n orq-demo -- "$(cat /tmp/p)"\' --json) && orca worktree create --name x --branch feat/x',
+            "bash -c 'orca terminal create --command \"claude -n orq-demo\" && orca orchestration worker-start --spec \"s\"'",
+        ]
+        for prefijo in ("", "rtk ", "rtk bypass "):
+            for cmd in lanzamientos:
+                with self.subTest(prefijo=prefijo, lanzamiento=cmd):
+                    self._assert_denegado(self._pre_bash(prefijo + cmd), prefijo + cmd)
+
+        traspasos_propios = [
+            'H=$(orca terminal create --command \'claude -n orq-demo -- "$(cat /tmp/p.txt)"\' --json | jq -r ".result.handle")',
+            "H=`orca terminal create --command 'claude -n orq-demo -- \"$(cat /tmp/p.txt)\"' --json`",
+            'H="$(orca terminal create --command \'claude -n orq-demo -- "$(cat /tmp/p.txt)"\' --json)"',
+            'for i in 1; do orca terminal create --command \'claude -n orq-demo -- "$(cat /tmp/p.txt)"\' --json; done',
+            'if true; then orca terminal create --command \'claude -n orq-demo -- "$(cat /tmp/p.txt)"\' --json; fi',
+            '{ orca terminal create --command \'claude -n orq-demo -- "$(cat /tmp/p.txt)"\' --json; }',
+            '(orca terminal create --command \'claude -n orq-demo -- "$(cat /tmp/p.txt)"\' --json)',
+            'VAR=1 \\\norca \\\n  terminal \\\n  create \\\n  --command \'claude -n orq-demo -- "$(cat /tmp/p.txt)"\' --json',
+            "bash -c 'orca terminal create --command \"claude -n orq-demo\" --json'",
+            "sh -lc 'orca terminal create --command \"claude -n orq-demo\" --json'",
+        ]
+        for prefijo in ("", "rtk ", "rtk bypass "):
+            for cmd in traspasos_propios:
+                with self.subTest(prefijo=prefijo, propio=cmd):
+                    self._assert_permitido(self._pre_bash(prefijo + cmd), prefijo + cmd)
+
+    def test_falsos_positivos_heredoc_en_cmdsub_help_y_aritmetica(self) -> None:
+        self._instalar_orca_falso()
+        _escribir_transcript(self.transcript, [300_000] * 6)
+
+        permitidos = [
+            # Heredoc dentro de "$(...)" con frase entre comillas dobles en 2 líneas y apóstrofo/comilla suelta
+            'git commit -m "$(cat <<\'EOF\'\nfix: detalle\n\nSe vio "algo\norca terminal create --command \'claude\'"\nEOF\n)"',
+            'git commit -m "$(cat <<\'EOF\'\ndon\'t touch "this\norca orchestration worker-start --spec x\nEOF\n)"',
+            'git commit -m "$(cat <<-EOF\n\t"primera\n\torca terminal create --command x"\n\tEOF\n)"',
+            # --help / -h en todos los subcomandos
+            "orca terminal create --help",
+            "orca terminal create -h",
+            "orca orchestration worker-start --help",
+            "orca orchestration worker-start -h",
+            "orca worktree create --help",
+            "orca agent launch -h",
+            "git worktree add --help",
+            "git worktree add -h",
+            "orca terminal create --command 'claude -n orq-otro' --help",
+        ]
+        for cmd in permitidos:
+            with self.subTest(permitido=cmd):
+                self._assert_permitido(self._pre_bash(cmd), cmd)
+
+        # --help dentro de --command o después de -- NO es pedir ayuda
+        self._assert_denegado(self._pre_bash("orca terminal create --command 'claude -- --help'"))
+        self._assert_denegado(self._pre_bash("orca terminal create --command --help"))
+        # $((1<<2)) no abre un heredoc que se trague el lanzamiento siguiente
+        self._assert_denegado(self._pre_bash('echo $((1<<2))\norca terminal create --command "claude"'))
+        self._assert_denegado(self._pre_bash('X=$((1<<2)) && orca worktree create --name a --branch feat/a'))
+        # Heredoc en "$(...)" seguido de lanzamiento real sí se rechaza
+        self._assert_denegado(
+            self._pre_bash(
+                'git commit -m "$(cat <<\'EOF\'\nnota\nEOF\n)" && orca terminal create --command "claude"'
+            )
+        )
+
+    def test_nombre_propio_invalido_no_se_filtra_al_texto(self) -> None:
+        _escribir_transcript(self.transcript, [300_000] * 6)
+
+        # 1. Slug malicioso en objective con /intent.md
+        for objetivo in (
+            "intent/demo;rm/intent.md",
+            "intent/demo$(id)/intent.md",
+            "intent/demo\nmalo/intent.md",
+            "intent/demo rico/intent.md",
+        ):
+            with self.subTest(objetivo=objetivo):
+                self._instalar_orca_falso(
+                    run_current_stdout=json.dumps({"ok": True, "result": {"runId": "run_bad", "objective": objetivo}})
+                )
+                motivo = self._assert_denegado(self._pre_bash('orca orchestration worker-start --spec "x"'))
+                self.assertIn("No pude determinar tu nombre propio", motivo)
+                self.assertNotIn("demo", motivo)
+
+        # 2. Título con caracteres inválidos (sesión nueva sin run previo)
+        self.state_path.unlink(missing_ok=True)
+        self._instalar_orca_falso(run_current_stdout=FIXTURE_SIN_RUN)
+        for titulo in ("orq-demo;evil", "orq-demo$(id)", "orq-demo\nx", "orq-demo espacio"):
+            with self.subTest(titulo=titulo):
+                _escribir_transcript(self.transcript, [300_000] * 6, titulo=titulo)
+                motivo = self._assert_denegado(self._pre_bash('orca orchestration worker-start --spec "x"'))
+                self.assertIn("No pude determinar tu nombre propio", motivo)
+                self.assertNotIn(titulo, motivo)
+
+        # 3. Repo con nombre inválido para supervisor
+        bad_repo = self.root / "mi repo;malo"
+        bad_repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(bad_repo)], check=True)
+        (bad_repo / ".git" / "supervisar").mkdir(parents=True)
+        (bad_repo / ".git" / "supervisar" / "run").write_text("run_sup_bad\n", encoding="utf-8")
+        self._instalar_orca_falso(
+            run_current_stdout=json.dumps({"ok": True, "result": {"runId": "run_sup_bad", "objective": "supervisor"}})
+        )
+        _escribir_transcript(self.transcript, [300_000] * 6)
+        payload = self._base_payload(
+            "PreToolUse",
+            cwd=str(bad_repo),
+            tool_name="Bash",
+            tool_input={"command": 'orca orchestration worker-start --spec "x"'},
+            tool_use_id="toolu_1",
+        )
+        motivo = self._assert_denegado(self._correr_hook(payload))
+        self.assertIn("No pude determinar tu nombre propio", motivo)
+        self.assertNotIn("malo", motivo)
+
+    def test_import_medida_fallido_registra_error_y_sale_0(self) -> None:
+        aislado_script = self.root / "a" / "b" / "c" / "sin_medida" / "traspaso"
+        aislado_script.parent.mkdir(parents=True)
+        shutil.copy2(SCRIPT, aislado_script)
+        self._instalar_orca_falso()
+        _escribir_transcript(self.transcript, [300_000])
+
+        env = os.environ.copy()
+        env["HOME"] = str(self.home)
+        env["CLAUDE_CONFIG_DIR"] = str(self.config)
+        res = subprocess.run(
+            [sys.executable, "-B", str(aislado_script)],
+            input=json.dumps(self._post_tool_batch()),
+            text=True,
+            capture_output=True,
+            env=env,
+            timeout=10,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "")
+        self.assertEqual(res.stderr.strip(), "")
+        logs = self._leer_log()
+        self.assertTrue(any(e.get("event") == "error" for e in logs), logs)
+
+    def test_fuzz_analizador_no_lanza_ni_se_cuelga(self) -> None:
+        loader = importlib.machinery.SourceFileLoader("traspaso_fuzz", str(SCRIPT))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        rng = random.Random(20261223)
+        piezas = [
+            "'", '"', "$(", "`", "$((", "((", "))", "(", ")", "{", "}",
+            "<<", "<<-", "<<'EOF'", '<<"EOF"', "<<<", "EOF", "\n", "\r\n",
+            "\\", "\\\n", ";", "&&", "||", "|", "&", "#", " ", "\t",
+            "orca ", "terminal ", "create ", "worktree ", "add ",
+            "bash -c ", "sh -lc ", "if ", "then ", "else ", "do ", "done ",
+            "fi ", "! ", "VAR=1 ", "--help ", "-- ", "foo", "1", "2",
+        ]
+        inicio = time.monotonic()
+        for _ in range(2000):
+            largo = rng.randint(0, 40)
+            cmd = "".join(rng.choices(piezas, k=largo))
+            res = mod._analizar_lanzamientos(cmd)
+            self.assertTrue(res is None or isinstance(res, list))
+        duracion = time.monotonic() - inicio
+        self.assertLess(duracion, 2.0, f"El fuzz tardó {duracion:.2f}s")
 
 
 if __name__ == "__main__":

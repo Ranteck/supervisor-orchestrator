@@ -11,11 +11,6 @@ import sys
 import tempfile
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
-_MEDIDA_DIR = _SCRIPT_DIR.parents[3] / "handoff-clear" / "skills" / "handoff-clear" / "scripts"
-if str(_MEDIDA_DIR) not in sys.path:
-    sys.path.insert(0, str(_MEDIDA_DIR))
-
-from medida import SinMedida, medir  # noqa: E402
 
 UMBRAL_DEFAULT = 30
 TURNOS_MARGEN = 5
@@ -40,13 +35,32 @@ _ENV_OPCIONES_CON_VALOR = frozenset({
     "--default-signal", "--ignore-signal", "--block-signal",
 })
 
+_PALABRAS_RESERVADAS = frozenset({"if", "elif", "then", "else", "do", "while", "until", "!", "{"})
+_ORCA_FLAGS_CON_VALOR = frozenset({
+    "--command", "--spec", "--spec-file", "--title", "--task-title",
+    "--body", "--body-file", "--name", "--branch", "--base-branch",
+    "--worktree", "--prompt", "--cwd", "--terminal", "--parent",
+})
+_GIT_WORKTREE_FLAGS_CON_VALOR = frozenset({"-b", "-B", "--reason"})
+_SUBSHELL_FLAGS_CON_VALOR = frozenset({"-o", "+o", "-O", "+O"})
+
 _RE_UMBRAL = re.compile(r"[0-9]+")
 _RE_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _RE_ORCA_VAR = re.compile(r"\$\{?ORCA[A-Z0-9_]*\}?")
+_INTENT_SLUG_PAT = r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*"
 _RE_INTENT_RAIZ = re.compile(r"(?:^|[\s:'\"`(])intent/intent\.md(?=$|[\s'\"`),;])")
-_RE_INTENT_PATH = re.compile(r"(?:^|[\s:'\"`(])intent/([^\s'\"`)]+?)/intent\.md(?=$|[\s'\"`),;])")
-_RE_INTENT_DIR = re.compile(r"(?:^|[\s:'\"`(])intent/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)/?(?=$|[\s'\"`),;])")
+_RE_INTENT_PATH = re.compile(rf"(?:^|[\s:'\"`(])intent/({_INTENT_SLUG_PAT})/intent\.md(?=$|[\s'\"`),;])")
+_RE_INTENT_DIR = re.compile(rf"(?:^|[\s:'\"`(])intent/({_INTENT_SLUG_PAT})/?(?=$|[\s'\"`),]|;(?=\s|$))")
+_RE_NOMBRE_PROPIO = re.compile(r"(?:sup|orq)-[A-Za-z0-9][A-Za-z0-9._-]*")
 _RE_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|\\([^\s;|&<>()]+)|([^\s;|&<>()'\"\\]+))")
+
+
+def _cargar_medida():
+    medida_dir = _SCRIPT_DIR.parents[3] / "handoff-clear" / "skills" / "handoff-clear" / "scripts"
+    if str(medida_dir) not in sys.path:
+        sys.path.insert(0, str(medida_dir))
+    from medida import SinMedida, medir
+    return SinMedida, medir
 
 
 def _leer_umbral() -> int:
@@ -149,169 +163,270 @@ def _guardar_estado(sesion: str, estado: dict) -> None:
         raise
 
 
-def _quitar_heredocs(comando: str) -> str:
-    """Elimina los cuerpos de heredocs no entrecomillados para no confundir texto con comandos."""
-    lineas = comando.splitlines(keepends=True)
-    salida: list[str] = []
-    pendientes: list[tuple[str, bool]] = []
-    in_single = False
-    in_double = False
-    escape = False
+class _Marco:
+    __slots__ = ("kind", "actual", "in_single", "in_double", "in_outer_double", "paren_depth")
 
-    for linea in lineas:
-        if pendientes:
-            delim, strip_tabs = pendientes[0]
-            comparar = linea.rstrip("\r\n")
-            if strip_tabs:
-                comparar = comparar.lstrip("\t")
-            if comparar == delim:
-                pendientes.pop(0)
-            continue
-
-        salida.append(linea)
-        i = 0
-        n = len(linea)
-        while i < n:
-            ch = linea[i]
-            if escape:
-                escape = False
-                i += 1
-                continue
-            if in_single:
-                if ch == "'":
-                    in_single = False
-                i += 1
-                continue
-            if in_double:
-                if ch == "\\":
-                    escape = True
-                elif ch == '"':
-                    in_double = False
-                i += 1
-                continue
-            if ch == "\\":
-                escape = True
-                i += 1
-                continue
-            if ch == "'":
-                in_single = True
-                i += 1
-                continue
-            if ch == '"':
-                in_double = True
-                i += 1
-                continue
-            if ch == "#" and (i == 0 or linea[i - 1] in " \t"):
-                break
-            if ch == "<" and i + 1 < n and linea[i + 1] == "<" and not (i + 2 < n and linea[i + 2] == "<"):
-                m = _RE_HEREDOC.match(linea, i)
-                if m:
-                    strip_tabs = m.group(1) == "-"
-                    delim = next(g for g in m.groups()[1:] if g is not None)
-                    pendientes.append((delim, strip_tabs))
-                    i = m.end()
-                    continue
-            i += 1
-
-    return "".join(salida)
+    def __init__(self, kind: str, *, in_outer_double: bool = False) -> None:
+        self.kind = kind  # "top" | "cmdsub" | "backtick" | "arith"
+        self.actual: list[str] = []
+        self.in_single = False
+        self.in_double = False
+        self.in_outer_double = in_outer_double
+        self.paren_depth = 0
 
 
-def _separar_comandos(texto: str) -> list[str] | None:
-    """Separa por ; && || | & y saltos de línea fuera de comillas. None si hay comillas sin cerrar."""
+def _vaciar_segmento(actual: list[str], segmentos: list[str]) -> None:
+    if actual:
+        seg = "".join(actual).strip()
+        if seg:
+            segmentos.append(seg)
+        actual.clear()
+
+
+def _es_inicio_comando(actual: list[str]) -> bool:
+    if not actual:
+        return True
+    ult = "".join(actual).strip()
+    if not ult:
+        return True
+    return ult.split()[-1] in _PALABRAS_RESERVADAS
+
+
+def _consumir_heredocs(texto: str, pos: int, pendientes: list[tuple[str, bool]]) -> int:
+    n = len(texto)
+    while pendientes and pos < n:
+        nl = texto.find("\n", pos)
+        if nl == -1:
+            linea = texto[pos:]
+            pos = n
+        else:
+            linea = texto[pos:nl]
+            pos = nl + 1
+        delim, strip_tabs = pendientes[0]
+        comparar = linea.rstrip("\r")
+        if strip_tabs:
+            comparar = comparar.lstrip("\t")
+        if comparar == delim:
+            pendientes.pop(0)
+    return pos
+
+
+def _extraer_segmentos(texto: str) -> list[str] | None:
+    """Extrae comandos (incluyendo sustituciones y agrupadores) sin cuerpos de heredoc.
+
+    Usa una sola pasada con pila explícita. Devuelve None si quedan comillas,
+    sustituciones, aritmética o heredocs sin cerrar.
+    """
     segmentos: list[str] = []
-    actual: list[str] = []
-    in_single = False
-    in_double = False
-    escape = False
+    stack: list[_Marco] = [_Marco("top")]
+    pendientes: list[tuple[str, bool]] = []
     i = 0
     n = len(texto)
 
     while i < n:
+        m = stack[-1]
         ch = texto[i]
-        if escape:
-            actual.append(ch)
-            escape = False
+
+        if m.kind == "arith":
+            if ch == "\\" and i + 1 < n and texto[i + 1] == "\n":
+                i += 2
+                continue
+            if ch == "\\" and i + 2 < n and texto[i + 1] == "\r" and texto[i + 2] == "\n":
+                i += 3
+                continue
+            if texto.startswith("$((", i):
+                stack.append(_Marco("arith"))
+                i += 3
+                continue
+            if texto.startswith("$(", i):
+                stack.append(_Marco("cmdsub"))
+                i += 2
+                continue
+            if ch == "`":
+                stack.append(_Marco("backtick"))
+                i += 1
+                continue
+            if ch == "(":
+                m.paren_depth += 1
+                i += 1
+                continue
+            if ch == ")":
+                if m.paren_depth > 0:
+                    m.paren_depth -= 1
+                    i += 1
+                    continue
+                if i + 1 < n and texto[i + 1] == ")":
+                    stack.pop()
+                    stack[-1].actual.append("0")
+                    i += 2
+                    continue
+                return None
             i += 1
             continue
-        if in_single:
-            actual.append(ch)
+
+        if m.in_single:
+            m.actual.append(ch)
             if ch == "'":
-                in_single = False
+                m.in_single = False
             i += 1
             continue
-        if in_double:
-            actual.append(ch)
+
+        if m.in_double:
             if ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_double = False
+                if i + 1 >= n:
+                    return None
+                nxt = texto[i + 1]
+                if nxt == "\n":
+                    i += 2
+                    continue
+                if nxt == "\r" and i + 2 < n and texto[i + 2] == "\n":
+                    i += 3
+                    continue
+                if m.kind == "backtick" and m.in_outer_double and nxt == '"':
+                    i += 1
+                    continue
+                if m.kind == "backtick" and nxt == "`":
+                    m.actual.append("`")
+                    i += 2
+                    continue
+                m.actual.append(ch)
+                m.actual.append(nxt)
+                i += 2
+                continue
+            if texto.startswith("$((", i):
+                stack.append(_Marco("arith"))
+                i += 3
+                continue
+            if texto.startswith("$(", i):
+                stack.append(_Marco("cmdsub"))
+                i += 2
+                continue
+            if ch == "`":
+                stack.append(_Marco("backtick", in_outer_double=True))
+                i += 1
+                continue
+            if ch == '"':
+                m.actual.append(ch)
+                m.in_double = False
+                i += 1
+                continue
+            m.actual.append(ch)
             i += 1
             continue
+
+        # Fuera de comillas (top, cmdsub o backtick)
         if ch == "\\":
-            actual.append(ch)
-            escape = True
-            i += 1
+            if i + 1 >= n:
+                return None
+            nxt = texto[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            if nxt == "\r" and i + 2 < n and texto[i + 2] == "\n":
+                i += 3
+                continue
+            if m.kind == "backtick" and m.in_outer_double and nxt == '"':
+                i += 1
+                continue
+            if m.kind == "backtick" and nxt == "`":
+                m.actual.append("`")
+                i += 2
+                continue
+            m.actual.append(ch)
+            m.actual.append(nxt)
+            i += 2
             continue
         if ch == "'":
-            actual.append(ch)
-            in_single = True
+            m.actual.append(ch)
+            m.in_single = True
             i += 1
             continue
         if ch == '"':
-            actual.append(ch)
-            in_double = True
+            m.actual.append(ch)
+            m.in_double = True
             i += 1
             continue
-        if ch == "#" and (not actual or actual[-1] in " \t"):
-            while i < n and texto[i] != "\n":
-                i += 1
+        if texto.startswith("$((", i):
+            stack.append(_Marco("arith"))
+            i += 3
             continue
-        if ch in ";\n":
-            seg = "".join(actual).strip()
-            if seg:
-                segmentos.append(seg)
-            actual = []
+        if texto.startswith("$(", i):
+            stack.append(_Marco("cmdsub"))
+            i += 2
+            continue
+        if ch == "`":
+            if m.kind == "backtick":
+                _vaciar_segmento(m.actual, segmentos)
+                stack.pop()
+                stack[-1].actual.append("$(_)")
+                i += 1
+                continue
+            stack.append(_Marco("backtick", in_outer_double=False))
+            i += 1
+            continue
+        if ch == ")":
+            _vaciar_segmento(m.actual, segmentos)
+            if m.kind == "cmdsub":
+                stack.pop()
+                stack[-1].actual.append("$(_)")
+            i += 1
+            continue
+        if ch == "(":
+            if i + 1 < n and texto[i + 1] == "(" and _es_inicio_comando(m.actual):
+                _vaciar_segmento(m.actual, segmentos)
+                stack.append(_Marco("arith"))
+                i += 2
+                continue
+            _vaciar_segmento(m.actual, segmentos)
+            i += 1
+            continue
+        if ch == "#" and (not m.actual or m.actual[-1] in " \t"):
+            nl = texto.find("\n", i)
+            i = n if nl == -1 else nl
+            continue
+        if ch == "<" and i + 1 < n and texto[i + 1] == "<" and not (i + 2 < n and texto[i + 2] == "<"):
+            hm = _RE_HEREDOC.match(texto, i)
+            if hm:
+                strip_tabs = hm.group(1) == "-"
+                delim = next(g for g in hm.groups()[1:] if g is not None)
+                pendientes.append((delim, strip_tabs))
+                i = hm.end()
+                continue
+        if ch == "\n":
+            _vaciar_segmento(m.actual, segmentos)
+            i += 1
+            if pendientes:
+                i = _consumir_heredocs(texto, i, pendientes)
+            continue
+        if ch == ";":
+            _vaciar_segmento(m.actual, segmentos)
             i += 1
             continue
         if ch == "|":
-            seg = "".join(actual).strip()
-            if seg:
-                segmentos.append(seg)
-            actual = []
-            if i + 1 < n and texto[i + 1] in "|&":
-                i += 2
-            else:
-                i += 1
+            _vaciar_segmento(m.actual, segmentos)
+            i += 2 if (i + 1 < n and texto[i + 1] in "|&") else 1
             continue
         if ch == "&":
             if i + 1 < n and texto[i + 1] == "&":
-                seg = "".join(actual).strip()
-                if seg:
-                    segmentos.append(seg)
-                actual = []
+                _vaciar_segmento(m.actual, segmentos)
                 i += 2
                 continue
             prev = texto[i - 1] if i > 0 else ""
             nxt = texto[i + 1] if i + 1 < n else ""
             # Redirecciones como 2>&1, <&0 o &> no separan comandos.
             if prev in "><" or nxt == ">":
-                actual.append(ch)
+                m.actual.append(ch)
                 i += 1
                 continue
-            seg = "".join(actual).strip()
-            if seg:
-                segmentos.append(seg)
-            actual = []
+            _vaciar_segmento(m.actual, segmentos)
             i += 1
             continue
-        actual.append(ch)
+        m.actual.append(ch)
         i += 1
 
-    if in_single or in_double or escape:
+    if len(stack) != 1 or stack[0].in_single or stack[0].in_double or pendientes:
         return None
-    seg = "".join(actual).strip()
-    if seg:
-        segmentos.append(seg)
+    _vaciar_segmento(stack[0].actual, segmentos)
     return segmentos
 
 
@@ -358,6 +473,9 @@ def _saltar_prefijos(tokens: list[str]) -> list[str] | None:
     i = 0
     while i < len(tokens):
         tok = tokens[i]
+        if tok in _PALABRAS_RESERVADAS:
+            i += 1
+            continue
         if _RE_ASSIGN.match(tok):
             i += 1
             continue
@@ -466,10 +584,47 @@ def _tiene_nombre_propio(command_val: str, nombre_propio: str) -> bool | None:
     return False
 
 
-def _analizar_lanzamientos(comando: str) -> list[tuple[str, list[str]]] | None:
+def _pide_ayuda(args: list[str], flags_con_valor: frozenset[str]) -> bool:
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            return False
+        if tok in flags_con_valor:
+            i += 2
+            continue
+        if tok in ("--help", "-h"):
+            return True
+        i += 1
+    return False
+
+
+def _extraer_script_shell(tokens: list[str]) -> str | None:
+    if not tokens or os.path.basename(tokens[0]) not in ("sh", "bash"):
+        return None
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            return None
+        if tok in _SUBSHELL_FLAGS_CON_VALOR:
+            i += 2
+            continue
+        if tok.startswith("--") and tok != "--":
+            i += 1
+            continue
+        if tok.startswith("-") and tok != "-":
+            if "c" in tok[1:]:
+                return tokens[i + 1] if i + 1 < len(tokens) else None
+            i += 1
+            continue
+        return None
+    return None
+
+
+def _analizar_lanzamientos(comando: str, *, _profundidad: int = 0) -> list[tuple[str, list[str]]] | None:
     """Devuelve los lanzamientos detectados en posición de comando, o None si el comando es dudoso."""
-    limpio = _quitar_heredocs(comando)
-    segmentos = _separar_comandos(limpio)
+    segmentos = _extraer_segmentos(comando)
     if segmentos is None:
         return None
 
@@ -486,11 +641,21 @@ def _analizar_lanzamientos(comando: str) -> list[tuple[str, list[str]]] | None:
         if _es_orca(reales[0]):
             par = tuple(reales[1:3])
             if par in _SUBCOMANDOS_ORCA:
-                lanzamientos.append((f"orca {par[0]} {par[1]}", reales[3:]))
+                args = reales[3:]
+                if not _pide_ayuda(args, _ORCA_FLAGS_CON_VALOR):
+                    lanzamientos.append((f"orca {par[0]} {par[1]}", args))
         elif os.path.basename(reales[0]) == "git":
             rest = _saltar_git_globales(reales[1:])
             if len(rest) >= 2 and rest[0] == "worktree" and rest[1] == "add":
-                lanzamientos.append(("git worktree add", rest[2:]))
+                args = rest[2:]
+                if not _pide_ayuda(args, _GIT_WORKTREE_FLAGS_CON_VALOR):
+                    lanzamientos.append(("git worktree add", args))
+        elif _profundidad == 0:
+            script = _extraer_script_shell(reales)
+            if script:
+                internos = _analizar_lanzamientos(script, _profundidad=1)
+                if internos:
+                    lanzamientos.extend(internos)
     return lanzamientos
 
 
@@ -568,20 +733,35 @@ def _info_repo(cwd: str) -> tuple[str, str | None, str | None]:
     return repo, sup_run, None
 
 
+def _validar_nombre_propio(nombre: str | None) -> str | None:
+    if not nombre or not _RE_NOMBRE_PROPIO.fullmatch(nombre):
+        return None
+    return nombre
+
+
+def _slug_desde_path(raw: str) -> str | None:
+    partes = [p for p in raw.strip("/").split("/") if p]
+    if not partes or any(p in (".", "..") for p in partes) or partes == ["intent.md"]:
+        return None
+    return "-".join(partes)
+
+
 def _nombre_orquestador(objective: str, repo: str, titulo: str) -> str | None:
+    titulo_valido = _validar_nombre_propio(titulo) if titulo.startswith("orq-") else None
     if _RE_INTENT_RAIZ.search(objective):
-        return f"orq-{repo}" if repo else (titulo if titulo.startswith("orq-") else None)
+        por_repo = _validar_nombre_propio(f"orq-{repo}") if repo else None
+        return por_repo or titulo_valido
     match_path = _RE_INTENT_PATH.search(objective)
     if match_path:
-        slug = match_path.group(1).strip("/").replace("/", "-")
-        if slug:
-            return f"orq-{slug}"
+        slug = _slug_desde_path(match_path.group(1))
+        return _validar_nombre_propio(f"orq-{slug}") if slug else None
+    if "/intent.md" in objective:
+        return titulo_valido
     match_dir = _RE_INTENT_DIR.search(objective)
     if match_dir:
-        slug = match_dir.group(1).strip("/").replace("/", "-")
-        if slug and slug != "intent.md":
-            return f"orq-{slug}"
-    return titulo if titulo.startswith("orq-") else None
+        slug = _slug_desde_path(match_dir.group(1))
+        return _validar_nombre_propio(f"orq-{slug}") if slug else None
+    return titulo_valido
 
 
 def _resolver_rol(
@@ -606,11 +786,11 @@ def _resolver_rol(
         return None, None, run_id, estado
 
     if run_id and sup_run and run_id == sup_run:
-        rol, nombre = "supervisor", (f"sup-{repo}" if repo else None)
+        rol, nombre = "supervisor", _validar_nombre_propio(f"sup-{repo}" if repo else None)
     elif run_id and "intent/" in objective:
-        rol, nombre = "orquestador", _nombre_orquestador(objective, repo, titulo)
+        rol, nombre = "orquestador", _validar_nombre_propio(_nombre_orquestador(objective, repo, titulo))
     elif titulo.startswith("orq-"):
-        rol, nombre = "orquestador", titulo
+        rol, nombre = "orquestador", _validar_nombre_propio(titulo)
     else:
         return None, None, run_id, estado
 
@@ -794,6 +974,7 @@ def _manejar_stop(
             _guardar_estado(sesion, nuevo_estado)
         except OSError:
             _registrar("error", sesion=sesion, rol=rol, run=run_id, turno=turnos, codigo="estado_error")
+            return
     elif payload.get("stop_hook_active"):
         return
 
@@ -853,11 +1034,17 @@ def _procesar(payload: dict) -> None:
         _registrar("error", sesion=sesion, codigo="sin_transcript")
         return
 
+    try:
+        sin_medida_cls, medir_fn = _cargar_medida()
+    except Exception as exc:
+        _registrar("error", sesion=sesion, codigo="error_interno", detalle=type(exc).__name__)
+        return
+
     tool_use_id = _tool_use_id_evento(evento, payload)
     umbral = _leer_umbral()
     try:
-        medida = medir(_config_dir(), transcript, sesion, tool_use_id=tool_use_id, umbral=umbral)
-    except SinMedida as exc:
+        medida = medir_fn(_config_dir(), transcript, sesion, tool_use_id=tool_use_id, umbral=umbral)
+    except sin_medida_cls as exc:
         _registrar("error", sesion=sesion, codigo=exc.codigo)
         return
 
