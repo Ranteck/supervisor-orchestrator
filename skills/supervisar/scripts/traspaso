@@ -1246,13 +1246,14 @@ def _reclamar_aviso_para_anular(sesion: str) -> tuple[str, str] | None:
 
 
 def _anular_aviso_si_hay(
-    sesion: str, rol: str | None, run_id: str | None, cwd: str, *, timeout: float = TIMEOUT_ORCA
+    sesion: str, rol: str | None, run_id: str | None, cwd: str, *, timeout: float = TIMEOUT_ORCA,
+    texto: str = "anulada: traspaso resuelto",
 ) -> None:
     reclamado = _reclamar_aviso_para_anular(sesion)
     if not reclamado:
         return
     run_sup, msg_id = reclamado
-    ok, _, err = _llamar_send_orca(cwd, run_sup, f"decisión: {msg_id}", "anulada: traspaso resuelto", timeout=timeout)
+    ok, _, err = _llamar_send_orca(cwd, run_sup, f"decisión: {msg_id}", texto, timeout=timeout)
     if ok:
         _registrar("aviso_anulado", sesion=sesion, rol=rol, run=run_id, codigo="aviso_anulado")
     else:
@@ -1294,7 +1295,9 @@ def _enviar_aviso_si_corresponde(
         return None
 
     # El estado guarda un solo id: se anula el anterior antes de pisarlo. Timeout corto por el límite del hook.
-    _anular_aviso_si_hay(sesion, rol, run_id, cwd, timeout=TIMEOUT_REINTENTO)
+    _anular_aviso_si_hay(
+        sesion, rol, run_id, cwd, timeout=TIMEOUT_REINTENTO, texto="anulada: la reemplaza un aviso nuevo"
+    )
 
     etiqueta = _etiqueta_aviso(sesion, nombre)
     texto = _limpiar_contexto(_texto_aviso(tipo, etiqueta, razon_llana))
@@ -2316,7 +2319,7 @@ def _manejar_sin_medida_stop(sesion: str, cwd: str, codigo: str, ahora: float) -
 
     def _marcar(e: dict) -> dict | None:
         # Una falla de traspaso no se pisa: al volver a medir se daría por resuelta sin haber bajado.
-        if e.get("estado") == "falla" and e.get("motivo_falla") in ("sin_medida", "traspaso"):
+        if e.get("motivo_falla") == "traspaso" or (e.get("estado") == "falla" and e.get("motivo_falla") == "sin_medida"):
             return None
         return {
             **e,
@@ -2325,8 +2328,8 @@ def _manejar_sin_medida_stop(sesion: str, cwd: str, codigo: str, ahora: float) -
             "razon_falla": razon_llana,
         }
 
-    ok, _ = _actualizar_estado(sesion, _marcar)
-    if not ok:
+    ok, guardado = _actualizar_estado(sesion, _marcar)
+    if not ok or guardado.get("motivo_falla") == "traspaso":
         return
     sys_msg = _enviar_aviso_si_corresponde(
         sesion, rol, nombre, run_id, sup_run, repo_root, repo_name, cwd, razon_llana, ahora, turno=None, tipo="sin_medida"
