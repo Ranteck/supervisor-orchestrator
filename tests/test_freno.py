@@ -1724,6 +1724,30 @@ class FrenoIncorporarTests(FrenoTests):
         self.assertTrue(self._in_principal(oid))
         self.assertFalse(loose.exists())
 
+    def test_incorporar_keeps_objects_when_git_dies_for_another_reason(self):
+        store = self._store()
+        [(blob, _)] = self._store_blobs(store, 1)
+        paths = []
+        for mode in (b"100644", b"0100644"):  # directo y por la excepción de los ceros
+            body = mode + b" a\0" + bytes.fromhex(blob)
+            paths.append(self._write_loose(store, self._oid(b"tree", body), b"tree", body))
+        mod = self._module()
+        real_run = subprocess.run
+
+        def run(cmd, *args, **kwargs):
+            padded = "hash-object" in cmd and str(cmd[-1]).endswith(".sin-ceros")
+            if "hash-object" in cmd and "tree" in cmd and (padded or not dying_only_padded):
+                return subprocess.CompletedProcess(cmd, 128, "", "fatal: mmap failed: Cannot allocate memory\n")
+            return real_run(cmd, *args, **kwargs)
+
+        for dying_only_padded in (False, True):
+            with self.subTest(dying_only_padded=dying_only_padded), mock.patch.dict(os.environ, self.env), \
+                    mock.patch.object(mod.subprocess, "run", run):
+                counts = mod.incorporar_objetos(self.repo / ".git", store.name)
+                self.assertEqual(counts["invalidos"], 0)
+                self.assertGreaterEqual(counts["sin_escribir"], 1)
+                self.assertTrue(paths[1].exists())
+
     def test_incorporar_removes_own_leftover_temps_only(self):
         common = self.repo / ".git"
         store = self._store()

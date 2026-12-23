@@ -1624,11 +1624,12 @@ def list_stores(common):
         for fd in (objs_fd, *parent_fds):
             os.close(fd)
 
+
 def incorporar_objetos(common, store, deadline=None, *, wait=True):
     counts = {"incorporados": 0, "suplantados": 0, "invalidos": 0}
     extra = {"sin_borrar": 0, "sin_escribir": 0, "pendientes": 0, "excedidos": 0}
     common = Path(common)
-    clean_env = _clean_object_env()
+    clean_env = dict(_clean_object_env(), LC_ALL="C")  # se lee un mensaje de git
     fmt_res = subprocess.run(
         [real("git"), "--git-dir", str(common), "rev-parse", "--show-object-format"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, env=clean_env, timeout=30,
@@ -1662,13 +1663,21 @@ def incorporar_objetos(common, store, deadline=None, *, wait=True):
             return subprocess.run(command + list(args), capture_output=True, text=True, env=clean_env,
                                   timeout=max(remaining(), 1), **source)
 
+        def well_formed(path):
+            """Sin -w. None si git murió por otra causa: también sale 128 y el objeto puede ser legítimo."""
+            checked = run(path)
+            if checked.returncode == 0:
+                return True
+            return False if "refusing to create malformed object" in checked.stderr else None
+
         def one(path):
             extra_args = ()
-            status = run(path).returncode  # sin -w: solo dice si el formato es válido
-            if status == 128 and kind == b"tree" and only_zero_padded(run, path):
+            valid = well_formed(path)
+            if valid is False and kind == b"tree":
+                valid = only_zero_padded(well_formed, path)
                 extra_args = ("--literally",)
-            elif status:
-                return False if status == 128 else None
+            if not valid:
+                return valid
             written = run("-w", *extra_args, path)
             return written.stdout.strip() if written.returncode == 0 else None
 
@@ -1679,7 +1688,7 @@ def incorporar_objetos(common, store, deadline=None, *, wait=True):
         # Un objeto que falla corta la tanda: se reintenta de a uno.
         return [one(path) for path in paths]
 
-    def only_zero_padded(run, path):
+    def only_zero_padded(well_formed, path):
         """Árboles viejos con modos como 040000: valen si, sin esos ceros, pasan el modo estricto."""
         with open(path, "rb") as source:
             body = source.read()
@@ -1689,7 +1698,7 @@ def incorporar_objetos(common, store, deadline=None, *, wait=True):
         with open(path + ".sin-ceros", "wb") as out:
             out.write(stripped)
         try:
-            return run(path + ".sin-ceros").returncode == 0
+            return well_formed(path + ".sin-ceros")
         finally:
             os.unlink(path + ".sin-ceros")
 
