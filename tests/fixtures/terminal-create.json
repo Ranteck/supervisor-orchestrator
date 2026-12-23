@@ -1,0 +1,22 @@
+{
+  "id": "00000000-0000-4000-8000-000000000001",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "processId": 42001,
+      "executionHostId": "local",
+      "incarnationId": "00000000-0000-4000-8000-000000000002",
+      "hostPlatform": "linux",
+      "handle": "term_00000000-0000-4000-8000-000000000003",
+      "tabId": "00000000-0000-4000-8000-000000000004",
+      "paneKey": "00000000-0000-4000-8000-000000000004:00000000-0000-4000-8000-000000000005",
+      "ptyId": "00000000-0000-4000-8000-000000000006::/home/dev/orca/workspaces/demo/feature@@00000001",
+      "worktreeId": "00000000-0000-4000-8000-000000000006::/home/dev/orca/workspaces/demo/feature",
+      "title": "fixture-hook",
+      "surface": "visible"
+    }
+  },
+  "_meta": {
+    "runtimeId": "00000000-0000-4000-8000-000000000007"
+  }
+}
