@@ -31,8 +31,9 @@ borradores y pasa a otra tarea. Los frenos rigen siempre.
 (sus ramas, firmas, preguntas, lanzamientos y cierre sustituyen los de acá; respetá turno-noche; el
 evento de `nivel` trae la ruta en `detail`). Con cualquier nivel, antes de:
 - revertir o revisar una decisión de `intent/<slug>/decisiones/`;
-- mostrar el `cierre:` de una feature delegada (intent firmado en segundo plano);
-- atender una `pregunta: regresión crítica:`;
+- mostrar el `cierre:` de una feature que pasó por segundo plano;
+- atender una `pregunta: regresión crítica:`, o avisar que una feature delegada ya mergeada causó pérdida de
+  datos, dinero, un fallo de seguridad o dejó `main` inutilizable;
 - trabajar en una rama `<slug>/orq`.
 
 Si sos el supervisor, tras fijar `segundo-plano` leé ese archivo y avisá a cada run `vivo` de
@@ -61,7 +62,8 @@ Con su respuesta válida: `python3 <scripts>/freno habilitar --pregunta <msg_id>
 comprobar antes de operar. OK de una vez por operación/destino/versión; activar solo ese worktree
 hasta que cambien sus blobs. Un error o permiso vencido frena. Ante
 «Resultado desconocido», mirá el remoto antes de repetir el push.
-`gh` también pasa por el freno: `python3 <scripts>/freno pedir --operacion publicar --destino <objeto> -- gh <args>`.
+Si lo que pide OK se hace con `gh` (p. ej. una release; no las lecturas ni los PR habituales), también va por el
+freno: `python3 <scripts>/freno pedir --operacion publicar --destino <objeto> -- gh <args>`.
 
 Para firmas y frenos, las respuestas explícitas de Denis deben quedar registradas con canal panel, bot o
 supervisor (una respuesta por reglas o un mensaje `decisión:` no autoriza).
