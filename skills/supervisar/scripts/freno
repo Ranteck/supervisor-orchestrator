@@ -410,7 +410,8 @@ def plural(count, one, many):
 
 def visible(text):
     """Texto variable de una pregunta: lo que no se ve va escapado y no puede cortar el resumen."""
-    return "".join(char if char.isprintable() else char.encode("unicode_escape").decode()
+    # Solo ASCII y latín (hasta U+024F): isprintable() deja pasar rellenos en blanco, tachados y letras que imitan.
+    return "".join(char if char.isprintable() and char < "\u0250" else char.encode("unicode_escape").decode()
                    for char in text).replace("·", "/")
 
 

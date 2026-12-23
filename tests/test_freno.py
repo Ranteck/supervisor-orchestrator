@@ -255,6 +255,15 @@ class FrenoTests(unittest.TestCase):
         self.assertIn("w\\nx", question[0])
         self.assert_visible(other, question, ("w\\nx",), "msg_dest")
 
+    def test_resumen_escapa_rellenos_marcas_y_letras_que_imitan_pero_no_las_tildes(self):
+        self.fake_gh()
+        # Relleno invisible, blanco hangul, blanco braille, tachado y una «о» cirílica: todos isprintable().
+        endpoint = "repos/owner/f\u034f\u3164\u2800\u0336\u043e-ñandú"
+        question = self.ask(self.repo, "publicar", "github.com/" + endpoint, ("--", "gh", "api", endpoint, "-XDELETE"))
+        self.assertIn("f\\u034f\\u3164\\u2800\\u0336\\u043e-ñandú", question[0])
+        self.assert_visible(self.repo, question, ("\\u034f", "\\u3164", "\\u2800", "\\u0336", "\\u043e", "-ñandú"),
+                            "msg_fillers")
+
     def test_resumen_no_deja_ningun_separador_en_lo_variable(self):
         self.fake_gh()
         self.commit(self.wt, "skills/a · · b", "protected")
