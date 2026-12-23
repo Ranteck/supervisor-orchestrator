@@ -1634,7 +1634,8 @@ def incorporar_objetos(common, deadline=None):
             return counts
         try:
             with tempfile.TemporaryDirectory(dir=common, prefix=TEMP_PREFIX) as temp:
-                for kind, items in _pending_objects(objs_fd, counts).items():
+                pending = _pending_objects(objs_fd, counts)
+                for kind, items in pending.items():
                     rows, size = [], 0
                     for index, (store, fan, name) in enumerate(items):
                         if remaining() <= 0:
@@ -1647,9 +1648,16 @@ def incorporar_objetos(common, deadline=None):
                                     discard(fan_fd, name, payload, "invalidos")
                                 if status != "ok":
                                     continue
-                                _, body, raw, file_id = payload
+                                real_kind, body, raw, file_id = payload
                                 if hashlib.new(obj_format, raw).hexdigest() != fan + name:
                                     discard(fan_fd, name, file_id, "suplantados")
+                                    continue
+                                if real_kind != kind:
+                                    # La mirada previa solo ordena: entra con el tipo validado, en su turno.
+                                    if OBJECT_TYPES.index(real_kind) > OBJECT_TYPES.index(kind):
+                                        pending[real_kind].append((store, fan, name))
+                                    else:
+                                        extra["pendientes"] += 1
                                     continue
                         except (OSError, ValueError, OverflowError, MemoryError):
                             # Solo afecta a este objeto, que se conserva: la falla puede ser pasajera.

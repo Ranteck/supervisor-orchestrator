@@ -1417,6 +1417,24 @@ class FrenoIncorporarTests(FrenoTests):
             self.assertEqual(mod.incorporar_objetos(self.repo / ".git")["incorporados"], 3)
         self.assertEqual(kinds, ["blob", "tree", "commit"])
 
+    def test_incorporar_writes_the_validated_type_not_the_peeked_one(self):
+        import zlib
+        store = self._store()
+        [(blob, _)] = self._store_blobs(store, 1)
+        body = b"100644 a\0" + bytes.fromhex(blob)
+        oid = self._oid(b"tree", body)
+        raw = b"tree " + str(len(body)).encode() + b"\0" + body
+        deflate = zlib.compressobj(wbits=-15)
+        # Bloques vacíos al principio: la mirada previa no llega a ver el encabezado.
+        stream = (b"\x78\x01" + b"\x00\x00\x00\xff\xff" * 200 + deflate.compress(raw) + deflate.flush()
+                  + zlib.adler32(raw).to_bytes(4, "big"))
+        loose = store / oid[:2] / oid[2:]
+        loose.parent.mkdir(exist_ok=True)
+        loose.write_bytes(stream)
+        self.freno(self.repo, "incorporar")
+        self.assertTrue(self._in_principal(oid))
+        self.assertFalse(loose.exists())
+
     def test_incorporar_removes_own_leftover_temps_only(self):
         common = self.repo / ".git"
         own = common / "supervisar-incorporar-dead"
