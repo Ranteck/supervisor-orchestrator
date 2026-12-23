@@ -1298,6 +1298,17 @@ class FrenoIncorporarTests(FrenoTests):
         other.mkdir(exist_ok=True)
         return other
 
+    def test_an_object_exactly_at_the_cap_is_incorporated(self):
+        store = self._store()
+        body = b"x" * 1000
+        oid = self._oid(b"blob", body)
+        self._write_loose(store, oid, b"blob", body)
+        mod = self._module()
+        mod.MAX_OBJECT_BYTES = len(body)  # el tope es sobre el cuerpo, sin el encabezado
+        with mock.patch.dict(os.environ, self.env):
+            counts = mod.incorporar_objetos(self.repo / ".git", store.name)
+        self.assertEqual((counts["incorporados"], counts.get("excedidos", 0)), (1, 0))
+
     def test_incorporar_via_service_processes_only_the_named_store(self):
         self.freno(self.wt, "instalar")
         store = self._store()

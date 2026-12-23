@@ -1452,8 +1452,11 @@ def _read_loose_object(dir_fd, name, expected_hex_len):
             return "invalid", file_id
         if len(name) != expected_hex_len - 2:
             return "invalid", file_id
-        if (_declared_size(fd) or 0) > MAX_OBJECT_BYTES:
+        declared = _declared_size(fd)
+        if (declared or 0) > MAX_OBJECT_BYTES:
             return "exceeded", file_id
+        # El tope es sobre el cuerpo: se lee lo declarado más el encabezado (hasta 32 bytes).
+        limit = MAX_OBJECT_BYTES if declared is None else declared + 32
         os.lseek(fd, 0, os.SEEK_SET)
         inflater = zlib.decompressobj()
         chunks = []
@@ -1468,13 +1471,13 @@ def _read_loose_object(dir_fd, name, expected_hex_len):
                 return "invalid", file_id
             if inflater.eof:
                 return "invalid", file_id
-            remaining = MAX_OBJECT_BYTES - decompressed_read
+            remaining = limit - decompressed_read
             try:
                 part = inflater.decompress(data, remaining + 1)
             except zlib.error:
                 return "invalid", file_id
             decompressed_read += len(part)
-            if decompressed_read > MAX_OBJECT_BYTES or inflater.unconsumed_tail:
+            if decompressed_read > limit or inflater.unconsumed_tail:
                 return "invalid", file_id
             if part:
                 chunks.append(part)
@@ -1487,7 +1490,7 @@ def _read_loose_object(dir_fd, name, expected_hex_len):
         except zlib.error:
             return "invalid", file_id
         decompressed_read += len(tail)
-        if decompressed_read > MAX_OBJECT_BYTES:
+        if decompressed_read > limit:
             return "invalid", file_id
         if tail:
             chunks.append(tail)
