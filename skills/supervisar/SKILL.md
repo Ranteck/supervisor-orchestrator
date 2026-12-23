@@ -31,7 +31,7 @@ borradores y pasa a otra tarea. Los frenos rigen siempre.
 (sus ramas, firmas, preguntas, lanzamientos y cierre sustituyen los de acá; respetá turno-noche; el
 evento de `nivel` trae la ruta en `detail`). Con cualquier nivel, antes de:
 - revertir o revisar una decisión de `intent/<slug>/decisiones/`;
-- mostrar el `cierre:` de una feature con decisiones firmadas por el orquestador;
+- mostrar el `cierre:` de una feature delegada (intent firmado en segundo plano);
 - atender una `pregunta: regresión crítica:`;
 - trabajar en una rama `<slug>/orq`.
 
