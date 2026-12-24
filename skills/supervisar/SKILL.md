@@ -230,9 +230,11 @@ sin crear un supervisor.
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 
    Si Denis tiene que abrir un link o correr un comando, mandalo como `pregunta:`: en el asunto,
-   qué hacer (con el link o comando), y `opciones: a) Hecho · b) No pude`, sin secretos. Poné el
-   `--subject` entre comillas simples (una `'` va como `'\''`) para que tu shell no ejecute nada.
-   Con `b)` no lo des por hecho: resolvé el impedimento o mandá otra `pregunta:` con el paso corregido.
+   qué hacer (con el link o comando), y `opciones: a) Hecho · b) No pude`, sin secretos (si lleva
+   uno, decí de dónde sacarlo, sin copiarlo). Poné el `--subject` entre comillas simples (una `'` va
+   como `'\''`) para que tu shell no ejecute nada. Con `b)` no lo des por hecho: resolvé el
+   impedimento o mandá otra `pregunta:` con el paso corregido.
+
    En el alta, `proyecto` admite ruta absoluta o `~/`. Perfil:
    `CLAUDE_CONFIG_DIR`: si termina en `.claude-personal` es
    `claude-personal`; si no está o es `~/.claude`, `claude`. En tu pestaña, preguntá con texto y
@@ -426,8 +428,10 @@ sin crear un supervisor.
     simples adentro, secretos ni datos personales. Lo de Denis va como `pregunta:`. Esa tarea no es
     un paso (paso 7) ni un mensaje (paso 2): no la completes ni la canceles.
     Antes de cerrar tu pestaña sin terminar ni abandonar el intent, salvo en un traspaso (paso 5),
-    tu último aviso es `espera:` con por qué cerrás o, si depende de Denis, la `pregunta:` (si no
-    está ya abierta); después no mandes mensajes ni crees tareas.
+    dejá avisado qué falta. Si necesitás una respuesta o una acción de Denis, la `pregunta:`
+    abierta, con su gate (paso 9). Si no, también en una pausa que él pidió, un `espera:` (p. ej.
+    `hasta la semana que viene, por la pausa que pediste`), y después no mandes mensajes ni crees
+    tareas.
 
 ## Contexto
 

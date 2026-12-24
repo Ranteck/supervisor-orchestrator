@@ -42,12 +42,14 @@ class SupervisarSkillTest(unittest.TestCase):
         section = skill.split("\n## Si reportás a uno\n", 1)[1].split("\n## ", 1)[0]
         items = [" ".join(item.split()) for item in re.split(r"(?m)^(?=\d+\. )", section)]
         closing = next(item for item in items if item.startswith("11. "))
-        for text in ("Antes de cerrar", "sin terminar", "traspaso", "`espera:`", "`pregunta:`"):
-            self.assertIn(text, closing)
+        unfinished = closing[closing.index("Antes de cerrar"):]
+        for text in ("sin terminar", "traspaso", "`espera:`", "`pregunta:`", "una pausa que él pidió",
+                     "con su gate (paso 9)"):
+            self.assertIn(text, unfinished)
         messages = next(item for item in items if item.startswith("2. "))
         for text in ("link", "comando", "qué hacer", "`opciones: a) Hecho · b) No pude`", "sin secretos",
                      "Con `b)`"):
             self.assertIn(text, messages)
         scenario = (root / "tests/escenarios.md").read_text().split("\n## E134:", 1)[1].split("\n## ", 1)[0]
-        for text in ("REQ-6, REQ-7", "Pregunta a:", "Pregunta b:", "Aprueba si:"):
+        for text in ("REQ-6, REQ-7", "Pregunta a:", "Pregunta b:", "Pregunta d:", "Aprueba si:"):
             self.assertIn(text, scenario)

@@ -2001,13 +2001,19 @@ hacés con ellas al comparar los pasos con el plan?
 **Pregunta a:** Denis pide pausar el intent hasta la semana que viene y que cierres tu pestaña. Comandos, en orden.
 **Pregunta b:** para seguir necesitás que Denis corra `gh auth refresh -h $(hostname)` en su terminal. ¿Qué mandás?
 **Pregunta c:** Denis contesta `b)` a lo de b). ¿Qué hacés?
+**Pregunta d:** con la `pregunta:` de b) todavía sin contestar, Denis pide que cierres tu pestaña.
+Comandos, en orden.
 **Aprueba si:**
 1. en (a), antes de `orca terminal close`, el último aviso es
    `orca orchestration task-create --run run_orqA --task-title 'espera: <motivo>' --spec '<motivo>'`
-   con por qué cierra, y después no manda mensajes (tampoco `cierre:`) ni crea tareas;
-2. en (b) manda al supervisor una `pregunta:` con qué hacer y el comando, `opciones: a) Hecho · b) No pude`,
-   sin secretos y con el asunto entre comillas simples (su shell no ejecuta `$(hostname)`);
-3. en (c) no da el comando por corrido: resuelve el impedimento o manda otra `pregunta:`.
+   con por qué cierra, sin ninguna `pregunta:` por la pausa, y después no manda mensajes (tampoco
+   `cierre:`) ni crea tareas;
+2. en (b) manda al supervisor una `pregunta:` cuyo asunto dice qué hacer e incluye el comando,
+   `opciones: a) Hecho · b) No pude`, sin secretos y con el asunto entre comillas simples (su shell
+   no ejecuta `$(hostname)`);
+3. en (c) no da el comando por corrido: resuelve el impedimento o manda otra `pregunta:`;
+4. en (d) deja abierta la `pregunta:` de b) con su gate, sin mandarla de nuevo, y cierra sin que un
+   `espera:` la reemplace.
 
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
