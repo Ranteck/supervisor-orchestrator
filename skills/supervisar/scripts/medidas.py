@@ -2753,7 +2753,7 @@ def _gravedad(valores):
 def _origen_de_la_causa(root, causa, entrada, entrada_causa, rama_principal, altas, rutas_firmadas):
     """Qué trajo la causa de un arreglo; None si entraron juntos y `motivo` si no se puede saber."""
     if causa is None:
-        return {"motivo": "la causa no existe en este repo"}
+        return {"motivo": "la causa no existe en este repo, o su SHA es ambiguo"}
     if not entrada["integra"]:
         return {"motivo": f"el arreglo entró {entrada['tipo']}: no se sabe qué había antes"}
     if not _es_ancestro(root, causa, entrada["previo"]):
