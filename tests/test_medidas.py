@@ -3047,6 +3047,31 @@ class RegresionesTest(unittest.TestCase):
         self.repo.principal("otra")
         self.assertIn("reflog", self.contar()["motivo"])
 
+    def test_req3_un_error_al_contar_queda_como_motivo_con_su_operacion_y_codigo(self):
+        causa = self.repo.commit("causa")
+        self.repo.commit("arreglo", f"Fixes: {causa}")
+
+        def comprobar(operacion, codigo):
+            res = self.contar()
+            self.assertEqual(res["error"], {"operation": operacion, "code": codigo})
+            self.assertIn(operacion, res["motivo"])
+            self.assertEqual((res["total"], res["regresiones"], res["sin_resolver"]), (0, [], []))
+
+        self.assertIsNone(self.contar()["error"])
+        with mock.patch.object(medidas.estado.subprocess, "run",
+                               side_effect=subprocess.TimeoutExpired("git", 30)):
+            comprobar("git config", "TimeoutExpired")
+
+        objeto = self.repo.raiz / ".git" / "objects" / causa[:2] / causa[2:]
+        guardado = objeto.read_bytes()
+        objeto.unlink()
+        comprobar("git log", "git_failed")
+        objeto.write_bytes(guardado)
+
+        with (self.repo.raiz / ".git" / "logs" / "refs" / "heads" / "main").open("a") as reflog:
+            reflog.write("basura\n")
+        comprobar("leer reflog", "reflog_invalido")
+
     def test_req1_rango_filtra_por_la_fecha_de_integracion_del_arreglo(self):
         causa = self.repo.commit("causa")
         self.repo.commit("arreglo", f"Fixes: {causa}")

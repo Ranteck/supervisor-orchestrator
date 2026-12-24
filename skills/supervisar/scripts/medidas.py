@@ -2637,23 +2637,33 @@ def preguntas_de_regresion(sup_messages):
     return [cuentas[slug] for slug in sorted(cuentas)]
 
 
+def _git(root, *args, codigos=(0,)):
+    """git en `root`; el error nombra el subcomando, no la ruta. `codigos=None` acepta cualquiera."""
+    operacion = f"git {args[0]}"
+    try:
+        result = estado.run(["git", "-C", str(root), *args])
+    except estado.ReadError as error:
+        raise MedidasError(operacion, error.code, "no se pudo ejecutar git") from error
+    if codigos is not None and result.returncode not in codigos:
+        raise MedidasError(operacion, "git_failed", "no se pudo consultar el repositorio")
+    return result
+
+
 def _rama_principal(root):
     # La misma definición que usa `freno`. En `aislado`, otra forma de `config` se toma como escritura.
-    result = estado.run(["git", "-C", str(root), "config", "--get", "supervisar.principal"])
+    result = _git(root, "config", "--get", "supervisar.principal", codigos=(0, 1))
     if result.returncode == 0:
         return result.stdout.strip()
-    if result.returncode != 1:
-        raise MedidasError("git config", "git_failed", "no se pudo leer la rama principal")
-    result = estado.run(["git", "-C", str(root), "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])
+    result = _git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", codigos=None)
     return result.stdout.strip().removeprefix("origin/") if result.returncode == 0 else ""
 
 
 def _leer_reflog(root, rama):
     """`(previo, nuevo, fecha, mensaje)` por entrada, de la más vieja a la más nueva."""
     # `git reflog` no da el SHA previo, y sin él no se ve un hueco dejado por el vencimiento.
-    ruta = Path(estado.git(
-        "-C", str(root), "rev-parse", "--path-format=absolute", "--git-path", f"logs/refs/heads/{rama}",
-    ).strip())
+    ruta = Path(_git(
+        root, "rev-parse", "--path-format=absolute", "--git-path", f"logs/refs/heads/{rama}",
+    ).stdout.strip())
     try:
         lineas = ruta.read_text(encoding="utf-8", errors="replace").split("\n")
     except FileNotFoundError:
@@ -2715,10 +2725,10 @@ def _entradas_de_la_principal(reflog, remotos):
 
 def _commits_con_trailers(root, *rango):
     """`(sha, padres, fixes, severidades)` de cada commit del rango, del más viejo al más nuevo."""
-    campos = estado.git(
-        "-C", str(root), "log", "-z", "--reverse", "--no-show-signature",
+    campos = _git(
+        root, "log", "-z", "--reverse", "--no-show-signature",
         f"--format={_FORMATO_ARREGLOS}", *rango, "--",
-    ).split("\0")
+    ).stdout.split("\0")
     return [
         (campos[i], campos[i + 1].split(), list(filter(None, campos[i + 2].split("\x1f"))),
          list(filter(None, campos[i + 3].split("\x1f"))))
@@ -2730,17 +2740,14 @@ def _resolver_causa(root, valor):
     encontrada = _CAUSA_RE.match(valor)
     if not encontrada:
         return None
-    result = estado.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{encontrada[1]}^{{commit}}"])
+    result = _git(root, "rev-parse", "--verify", "--quiet", f"{encontrada[1]}^{{commit}}", codigos=None)
     return result.stdout.strip() if result.returncode == 0 else None
 
 
 def _es_ancestro(root, commit, de):
     if de is None:
         return False
-    result = estado.run(["git", "-C", str(root), "merge-base", "--is-ancestor", commit, de])
-    if result.returncode not in (0, 1):
-        raise MedidasError("git merge-base", "git_failed", "no se pudo comparar dos commits")
-    return result.returncode == 0
+    return _git(root, "merge-base", "--is-ancestor", commit, de, codigos=(0, 1)).returncode == 0
 
 
 def _gravedad(valores):
@@ -2788,9 +2795,26 @@ def contar_regresiones(root, sup_messages, rutas_firmadas, *, desde=None, hasta=
 
     `sup_messages` es el buzón del supervisor (None si no hay) y `rutas_firmadas` las de
     `firmas.jsonl` (None si no se pudo leer). El rango filtra por cuándo entró el arreglo.
+    Si falla la lectura del repo, `motivo` y `error` lo dicen en vez de propagarlo.
     """
-    res = {"rama": None, "desde_reflog": None, "motivo": None, "total": 0, "delegadas": 0,
-           "por_feature": {}, "regresiones": [], "sin_resolver": []}
+    try:
+        return _contar(root, sup_messages, rutas_firmadas, desde, hasta)
+    except (MedidasError, estado.ReadError) as error:
+        # Es un dato aparte (REQ-3): no puede tirar las medidas del piloto ni las de otro proyecto.
+        return {
+            **_cuenta_vacia(),
+            "motivo": f"no se pudo contar: {error} ({error.operation}, {error.code})",
+            "error": {"operation": error.operation, "code": error.code},
+        }
+
+
+def _cuenta_vacia():
+    return {"rama": None, "desde_reflog": None, "motivo": None, "error": None, "total": 0, "delegadas": 0,
+            "por_feature": {}, "regresiones": [], "sin_resolver": []}
+
+
+def _contar(root, sup_messages, rutas_firmadas, desde, hasta):
+    res = _cuenta_vacia()
     rama = _rama_principal(root)
     if not rama:
         res["motivo"] = "no se pudo determinar la rama principal (supervisar.principal u origin/HEAD)"
@@ -2801,7 +2825,7 @@ def contar_regresiones(root, sup_messages, rutas_firmadas, *, desde=None, hasta=
         res["motivo"] = f"sin reflog de `{rama}`"
         return res
     res["desde_reflog"] = reflog[0][2]
-    entradas = _entradas_de_la_principal(reflog, set(estado.git("-C", str(root), "remote").split()))
+    entradas = _entradas_de_la_principal(reflog, set(_git(root, "remote").stdout.split()))
     altas = None if sup_messages is None else [
         alta[:3] for del_run in identificar_runs(sup_messages)["altas_por_run"].values() for alta in del_run
     ]

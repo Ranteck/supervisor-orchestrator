@@ -232,6 +232,20 @@ class MetricasTest(unittest.TestCase):
         self.assertEqual(fuera["regresiones"][0]["total"], 0)
         self.assertNotIn("## Regresiones", self._correr_metricas("demo").stdout)
 
+    def test_rango_con_el_reflog_roto_muestra_sin_datos_y_el_resto_igual(self):
+        self._git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self._git(self.repo, "commit", "-q", "--allow-empty", "-m", "uno", date="2026-12-14T10:00:00Z")
+        with (self.repo / ".git" / "logs" / "refs" / "heads" / "main").open("a") as reflog:
+            reflog.write("basura\n")
+
+        res = self._correr_metricas("--desde", "2026-12-14")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Sin datos: no se pudo contar", res.stdout.split("## Regresiones", 1)[1])
+        evento = json.loads(res.stderr.strip().splitlines()[-1])
+        self.assertEqual((evento["outcome"], evento["code"]), ("degraded", "partial_data"))
+        self.assertEqual(evento["regresiones_fallidas"],
+                         [{"proyecto": self.repo.name, "operation": "leer reflog", "code": "reflog_invalido"}])
+
     def _fixture_workers_cerrados(self, casos, *, medir_orquestador=True):
         mensajes = [_msg(
             "m_alta", "alta: intent/demo/intent.md",
@@ -1435,6 +1449,38 @@ class PilotoMetricasTests(unittest.TestCase):
         self.assertIn(f"causa `{causa[:7]}`", seccion)
         self.assertIn("`intent/feat-p/intent.md` (delegada)", seccion)
         self.assertIn("`feat-p` (crítica: 1, importante: 0)", seccion)
+
+    def test_piloto_un_reflog_roto_no_tira_las_medidas_ni_el_otro_proyecto(self):
+        repos = {}
+        for nombre in ("repo-sano", "repo-roto"):
+            repo = repos[nombre] = self._init_repo(
+                nombre, f"run_sup_{nombre[5:]}",
+                nivel_events=[{"fecha": "2026-12-10T10:00:00Z", "anterior": "foco",
+                               "nuevo": "segundo-plano", "pestaña": "term_s"}],
+            )
+            git = ["git", "-C", str(repo)]
+            subprocess.run([*git, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], check=True)
+            causa = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "arreglo", "-m", f"Fixes: {causa}"], check=True)
+        with (repos["repo-roto"] / ".git" / "logs" / "refs" / "heads" / "main").open("a") as reflog:
+            reflog.write("basura\n")
+        args = [arg for repo in repos.values() for arg in ("--proyecto", str(repo))]
+
+        res = self._run_piloto(*args, "--json", ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual([p["nombre"] for p in data["proyectos"]], ["repo-sano", "repo-roto"])
+        sano, roto = data["regresiones"]
+        self.assertEqual((sano["total"], sano["motivo"]), (1, None))
+        self.assertIn("no se pudo contar", roto["motivo"])
+        evento = json.loads(res.stderr.strip().splitlines()[-1])
+        self.assertEqual((evento["outcome"], evento["regresiones"]), ("degraded", 1))
+        self.assertEqual(evento["regresiones_fallidas"],
+                         [{"proyecto": "repo-roto", "operation": "leer reflog", "code": "reflog_invalido"}])
+
+        md = self._run_piloto(*args, ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(md.returncode, 0, md.stderr)
+        self.assertIn("Sin datos: no se pudo contar", md.stdout.split("### `repo-roto`", 1)[1])
 
     def test_piloto_cierre_firmado_sin_alta_en_inbox_informa_faltante_nunca_cero_ni_meta_cumplida(self):
         repo = self._init_repo(

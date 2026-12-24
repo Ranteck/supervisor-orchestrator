@@ -958,11 +958,15 @@ def _serializar_json(obj):
 
 
 def _conteo_de_regresiones(proyectos):
-    """Campos del evento: cuántas regresiones se contaron y cuántas quedaron sin resolver."""
-    return {
+    """Campos del evento: cuántas regresiones se contaron, cuántas quedaron sin resolver y qué falló."""
+    campos = {
         "regresiones": sum(p["total"] for p in proyectos),
         "sin_resolver": sum(len(p["sin_resolver"]) for p in proyectos),
     }
+    fallidas = [{"proyecto": p["proyecto"], **p["error"]} for p in proyectos if p["error"]]
+    if fallidas:
+        campos["regresiones_fallidas"] = fallidas
+    return campos
 
 
 def _runs_para_slug(slug, runs_info, project_name):
