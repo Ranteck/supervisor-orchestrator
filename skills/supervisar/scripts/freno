@@ -37,8 +37,10 @@ Estado en la carpeta de control por repositorio:
   incluye el PID del proceso Git y las actualizaciones de refs. Un proceso
   muerto sin callback deja una reserva cerrada, nunca otro uso del OK.
 - freno-hooks.json: directorio, valor anterior de core.hooksPath (null si no
-  se normalizó), contenido exacto de los hooks instalados. Desinstalar solo
-  elimina esos hooks y restaura la configuración local relativa anterior.
+  se normalizó), contenido exacto de los hooks instalados y valores previos de
+  gc.packRefs y del vencimiento del reflog de la principal, que instalar deja en
+  never. Desinstalar solo elimina esos hooks y restaura la configuración local
+  anterior.
   core.hooksPath relativo se normaliza únicamente desde config local, si
   todos los worktrees conservan sus hooks ajenos.
 - Publicación GH: pedir --operacion publicar --destino D -- gh ARGS.
@@ -678,10 +680,9 @@ def hook_text(name):
 
 
 def install(remove=False):
-    if not remove:
-        principal()
+    main = None if remove else principal()
     with locked() as (directory, _):
-        install_hooks(directory, remove)
+        install_hooks(directory, main)
 
 
 def hook_locations(directory):
@@ -718,14 +719,43 @@ def hook_locations(directory):
     return hooks, locations, previous
 
 
-def restore_pack_refs(previous):
+def local_value(key):
+    result = git_result("config", "--local", "--get-all", key)
+    values = result.stdout.decode().splitlines()
+    if result.returncode not in (0, 1) or len(values) > 1:
+        raise Denied(f"Configuración {key} ambigua")
+    return values[0] if values else None
+
+
+def restore_value(key, ours, previous):
+    """Devuelve el valor previo de una clave que sigue como la dejó `freno`."""
+    if git_result("config", "--local", "--get-all", key).stdout.splitlines() != [ours.encode()]:
+        return
     if previous is None:
-        git("config", "--local", "--unset", "gc.packRefs")
+        git("config", "--local", "--unset", key)
     else:
-        git("config", "--local", "gc.packRefs", previous)
+        git("config", "--local", key, previous)
 
 
-def install_hooks(directory, remove):
+def reflog_values(main, saved):
+    """Valor previo de cada clave que guarda el reflog de la principal, leído antes de tocar nada."""
+    # `metricas` cuenta regresiones desde ese reflog; el segundo vencimiento es el que borra tras un reset.
+    keys = [f"gc.refs/heads/{main}.{name}" for name in ("reflogExpire", "reflogExpireUnreachable")]
+    current = {key: local_value(key) for key in keys}
+    return {key: saved.get(key, current[key]) for key in keys}
+
+
+def keep_reflog(values):
+    for key in values:
+        git("config", "--local", key, "never")
+    enabled = git_result("config", "--get", "core.logAllRefUpdates").stdout.strip().lower()
+    if enabled in (b"false", b"no", b"off", b"0"):
+        print("Aviso: core.logAllRefUpdates está apagado; sin reflog no se cuentan regresiones")
+
+
+def install_hooks(directory, main):
+    """Instala los hooks para la principal `main`; sin ella, los desinstala."""
+    remove = main is None
     manifest = directory / "freno-hooks.json"
     hooks, locations, previous = hook_locations(directory)
     if manifest.exists():
@@ -741,18 +771,28 @@ def install_hooks(directory, remove):
                 if git("config", "--get", "core.hooksPath") != str(hooks):
                     raise Denied("core.hooksPath cambió")
                 git("config", "--local", "core.hooksPath", saved["anterior"])
-            if git_result("config", "--local", "--get", "gc.packRefs").stdout.strip() == b"false":
-                restore_pack_refs(saved.get("gc_packrefs"))
+            restore_value("gc.packRefs", "false", saved.get("gc_packrefs"))
+            # Una instalación anterior no tocó el reflog y no tiene qué devolver.
+            for key, value in saved.get("reflog", {}).items():
+                restore_value(key, "never", value)
             for name in HOOKS:
                 (hooks / name).unlink()
             manifest.unlink()
-        elif any(saved["hooks"][name] != hook_text(name) for name in HOOKS):
+        else:
+            before = canonical(saved)
+            kept = saved.get("reflog", {})
+            saved["reflog"] = reflog_values(main, kept)
             for name in HOOKS:
-                (hooks / name).write_text(hook_text(name))
-                saved["hooks"][name] = hook_text(name)
-            manifest.write_text(canonical(saved) + "\n")
-        if not remove:
+                if saved["hooks"][name] != hook_text(name):
+                    (hooks / name).write_text(hook_text(name))
+                    saved["hooks"][name] = hook_text(name)
+            for key in kept.keys() - saved["reflog"].keys():
+                restore_value(key, "never", kept[key])
+            # El valor previo se guarda antes de pisarlo: un corte acá no lo pierde.
+            if canonical(saved) != before:
+                manifest.write_text(canonical(saved) + "\n")
             git("config", "--local", "gc.packRefs", "false")
+            keep_reflog(saved["reflog"])
         return
     if remove:
         raise Denied("No hay instalación de freno registrada")
@@ -764,11 +804,8 @@ def install_hooks(directory, remove):
             if any(path.is_file() and os.access(path, os.X_OK) and not path.name.endswith(".sample")
                    for path in location.iterdir()):
                 raise Denied("Normalizar core.hooksPath cambiaría los hooks existentes")
-    previous_gc = git_result("config", "--local", "--get-all", "gc.packRefs")
-    values = previous_gc.stdout.decode().splitlines()
-    if previous_gc.returncode not in (0, 1) or len(values) > 1:
-        raise Denied("Configuración gc.packRefs ambigua")
-    previous_gc = values[0] if values else None
+    previous_gc = local_value("gc.packRefs")
+    reflog = reflog_values(main, {})
     contents = {name: hook_text(name) for name in HOOKS}
     hooks.mkdir(parents=True, exist_ok=True)
     directory.mkdir(parents=True, exist_ok=True)
@@ -787,12 +824,15 @@ def install_hooks(directory, remove):
             normalized = True
         git("config", "--local", "gc.packRefs", "false")
         gc_changed = True
+        keep_reflog(reflog)
         with manifest.open("x") as output:
             output.write(canonical({"directorio": str(hooks), "anterior": previous,
-                                    "gc_packrefs": previous_gc, "hooks": contents}) + "\n")
+                                    "gc_packrefs": previous_gc, "reflog": reflog, "hooks": contents}) + "\n")
     except (OSError, Denied):
+        for key, value in reflog.items():
+            restore_value(key, "never", value)
         if gc_changed:
-            restore_pack_refs(previous_gc)
+            restore_value("gc.packRefs", "false", previous_gc)
         if normalized:
             git("config", "--local", "core.hooksPath", previous)
         for target in created:

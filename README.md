@@ -231,6 +231,11 @@ to use other checkouts containing the pinned commits.
    is a floor, not a total. Langfuse does not show Antigravity, so its total stays below the
    `metricas` total.
 
+   The date range and `--piloto` also count regressions: defects that were already in the main branch before
+   the change that fixes them, each with the commit that caused it, its severity and the feature that brought
+   it. It reads the local reflog of the main branch and only sees fixes with a `Fixes:` trailer, so zero does
+   not prove there were none. What it cannot attribute is listed as «sin resolver».
+
    The orchestrator records each verification step's findings with `scripts/hallazgo` (alongside `responder`), appending to `<git common dir>/supervisar/hallazgos.jsonl`, which `metricas` reads.
 
 ## Background projects
@@ -244,7 +249,9 @@ Only you change the level: tell the supervisor, which runs `scripts/nivel fijar 
 
 If a merged background feature causes a critical regression, no spec or plan is signed in that project until you answer the question «regresión crítica» in the panel, the bot or the supervisor chat. If you answer `a`, signing also waits until the project has gone to `foco` and then back to `segundo-plano`, both after your answer.
 
-To authorize something (an intent, a brake, a closing exception or the end of a critical regression), pick the option as it is. An answer with a comment or a condition, such as `a, but not yet`, does not authorize; the orchestrator asks again.
+An important regression (it breaks normal use, without losing data) also brings you one question, «regresión importante», with going back to `foco` as the recommended answer. Signing continues while you decide.
+
+To authorize something (an intent, a brake, a closing exception, the end of a critical regression or an important regression), pick the option as it is. An answer with a comment or a condition, such as `a, but not yet`, does not authorize; the orchestrator asks again.
 
 ### Setup
 
@@ -257,7 +264,7 @@ Do this once per machine, except step 2, before moving a project to `segundo-pla
    /home/me/.config/other/credentials	codex,claude
    ```
 
-2. In each repository, run `<scripts>/freno instalar`. It adds the Git hooks described below and sets `gc.packRefs=false`. Run it again after every plugin update: the hooks hold the scripts' path, and the brake refuses hooks from another version. If the script is missing, the hooks still let through anything that neither touches the main branch nor deletes a remote branch.
+2. In each repository, run `<scripts>/freno instalar`. It adds the Git hooks described below, sets `gc.packRefs=false` and sets the main branch's `gc.refs/heads/<main branch>.reflogExpire` and `reflogExpireUnreachable` to `never`, so `metricas` keeps its history. Run it again after every plugin update: the hooks hold the scripts' path, and the brake refuses hooks from another version. If the script is missing, the hooks still let through anything that neither touches the main branch nor deletes a remote branch.
 3. Copy `supervisar-freno.socket`, `supervisar-freno@.service`, `supervisar-guardia.service` and `supervisar-guardia.timer` from `supervisar/skills/supervisar/assets/` to `~/.config/systemd/user/`. In the two `.service` files, replace `<RUTA_FRENO>` and `<RUTA_GUARDIA>` with the absolute paths of `freno` and `guardia`, and `<DIR_ORCA>` with the output of `dirname "$(command -v orca)"`. Then run:
 
    ```bash
@@ -282,7 +289,7 @@ To authorize that merge:
 
 The approval is valid once, for that destination and that exact content: if either branch changes, ask again. It is also spent if the push does not reach the remote. When the result is «Resultado desconocido», look at the remote before you repeat the push.
 
-`scripts/freno desinstalar` removes the hooks. Run it before you revert or uninstall the plugin: without the script, the hooks refuse any commit on the main branch, the revert included.
+`scripts/freno desinstalar` removes the hooks and restores those three settings. Run it before you revert or uninstall the plugin: without the script, the hooks refuse any commit on the main branch, the revert included.
 
 ## Question channels
 

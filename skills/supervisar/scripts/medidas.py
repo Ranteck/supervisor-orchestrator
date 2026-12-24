@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import re
 import statistics
 import sys
+import unicodedata
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -50,6 +51,19 @@ _DEFINITIVA_RE = re.compile(r"definitiva:\s*(.*)", re.IGNORECASE | re.DOTALL)
 _ANULADA_RE = re.compile(r"anulada:", re.IGNORECASE)
 _REEMPLAZA_BLOQUE_RE = re.compile(r"\breemplaza a\s+(msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*)")
 _MSG_ID_RE = re.compile(r"msg_[\w-]+")
+_ASUNTO_REGRESION_RE = re.compile(r"regresion (critica|importante)\b")
+_SHA_NULO_RE = re.compile(r"0+")
+_SHA_RE = re.compile(r"[0-9a-fA-F]{7,64}")
+_CAUSA_RE = re.compile(r"\s*([0-9a-fA-F]{4,64})(?![0-9A-Za-z])")
+_MERGE_CON_CONFLICTO_RE = re.compile(r"Merge (remote-tracking )?branch '([^']+)'( of )?")
+# No se usan los trailers de git: solo ve el último párrafo.
+_TRAILER_RE = re.compile(r"^(fixes|severity):(.*)$", re.IGNORECASE | re.MULTILINE | re.ASCII)
+# Detrás del primer SHA: 7 o más es la abreviatura de git; de 4 a 6, solo tras un separador de lista, porque
+# suelto suele ser una palabra o un año del texto.
+_OTRA_CAUSA_RE = re.compile(
+    r"(?<![0-9A-Za-z])([0-9a-fA-F]{7,64})(?![0-9A-Za-z])"
+    r"|(?:[,;&]|\b(?:y|and)\b)\s*([0-9a-fA-F]{4,64})(?![0-9A-Za-z])"
+)
 
 
 class MedidasError(Exception):
@@ -2601,6 +2615,311 @@ def leer_rutas_firmadas(firmas_path):
     return rutas, invalidas, None
 
 
+def _sin_tildes(texto):
+    return "".join(c for c in unicodedata.normalize("NFD", texto.casefold()) if not unicodedata.combining(c))
+
+
+def clase_de_regresion(asunto):
+    """`critica`, `importante` o None. Lo comparten `firma` y `metricas` para que no discrepen."""
+    if not asunto.startswith("pregunta: "):
+        return None
+    texto = " ".join(_sin_tildes(asunto.removeprefix("pregunta: ")).split())
+    encontrada = _ASUNTO_REGRESION_RE.match(texto)
+    return encontrada[1] if encontrada else None
+
+
+def preguntas_de_regresion(sup_messages):
+    """Preguntas de regresión por slug, sin las reemplazadas aunque cambien de clase."""
+    preguntas = [m for m in sorted(sup_messages, key=estado.order) if clase_de_regresion(m["subject"])]
+    reemplazadas = estado._replaced_ids(preguntas)
+    cuentas = {}
+    for msg in preguntas:
+        if msg["id"].casefold() in reemplazadas:
+            continue
+        resto = msg["subject"].removeprefix("pregunta: ").partition(":")[2]
+        slug = resto.split("·")[0].strip() or "sin slug"
+        cuenta = cuentas.setdefault(slug, {"slug": slug, "critica": 0, "importante": 0})
+        cuenta[clase_de_regresion(msg["subject"])] += 1
+    return [cuentas[slug] for slug in sorted(cuentas)]
+
+
+def _git(root, *args, codigos=(0,)):
+    """git en `root`; el error nombra el subcomando, no la ruta. `codigos=None` acepta cualquiera."""
+    operacion = f"git {args[0]}"
+    try:
+        # `estado.run` decodifica estricto, y un solo mensaje viejo en otra codificación tiraría la cuenta.
+        result = estado.subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                                       encoding="utf-8", errors="replace", timeout=30)
+    except (OSError, estado.subprocess.TimeoutExpired) as error:
+        raise MedidasError(operacion, type(error).__name__, "no se pudo ejecutar git") from error
+    if codigos is not None and result.returncode not in codigos:
+        raise MedidasError(operacion, "git_failed", "no se pudo consultar el repositorio")
+    return result
+
+
+def _rama_principal(root):
+    # La misma definición que usa `freno`. En `aislado`, otra forma de `config` se toma como escritura.
+    result = _git(root, "config", "--get", "supervisar.principal", codigos=(0, 1))
+    if result.returncode == 0:
+        return result.stdout.strip()
+    result = _git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", codigos=None)
+    return result.stdout.strip().removeprefix("origin/") if result.returncode == 0 else ""
+
+
+def _leer_reflog(root, rama):
+    """`(previo, nuevo, fecha, mensaje)` por entrada, de la más vieja a la más nueva."""
+    # `git reflog` no da el SHA previo, y sin él no se ve un hueco dejado por el vencimiento.
+    ruta = Path(_git(
+        root, "rev-parse", "--path-format=absolute", "--git-path", f"logs/refs/heads/{rama}",
+    ).stdout.strip())
+    try:
+        lineas = ruta.read_text(encoding="utf-8", errors="replace").split("\n")
+    except FileNotFoundError:
+        return []
+    except OSError as error:
+        raise MedidasError("leer reflog", type(error).__name__, f"no se pudo leer el reflog de {rama}") from error
+    entradas = []
+    for linea in filter(None, lineas):
+        cabecera, _, mensaje = linea.partition("\t")
+        campos = cabecera.split()
+        try:
+            fecha = datetime.fromtimestamp(int(campos[-2]), timezone.utc)
+            entradas.append((campos[0], campos[1], fecha, mensaje))
+        except (IndexError, ValueError, OverflowError, OSError) as error:
+            raise MedidasError("leer reflog", "reflog_invalido", f"el reflog de {rama} tiene una línea inválida") from error
+    return entradas
+
+
+def _clasificar_entrada(mensaje, remotos):
+    """`(integra, tipo, rama)`; si no integra, `tipo` dice por dónde entró. El texto no decide nada más."""
+    accion = mensaje.partition(":")[0]
+    remota = (False, "por un merge de una rama remota", None)
+    if accion.startswith("merge "):
+        ref = accion.removeprefix("merge ")
+        # Traer lo integrado afuera es un `pull` aunque se escriba como `merge`.
+        if (ref == "FETCH_HEAD" or "@{u" in ref or ref.startswith("refs/remotes/")
+                or ref.split("/")[0] in remotos):
+            return remota
+        ref = ref.removeprefix("refs/heads/")
+        sin_nombre = " " in ref or _SHA_RE.fullmatch(ref) or any(c in ref for c in "~^@")
+        return True, "merge", None if sin_nombre else ref
+    if accion == "commit (merge)":
+        encontrado = _MERGE_CON_CONFLICTO_RE.search(mensaje)
+        if encontrado and (encontrado[1] or encontrado[3]):
+            return remota
+        return True, "merge", encontrado[2] if encontrado else None
+    if accion in ("commit", "commit (initial)", "commit (cherry-pick)", "cherry-pick"):
+        return True, "commit", None
+    nombre = accion if accion.startswith("commit") else (accion.split() or ["una entrada sin mensaje"])[0]
+    return False, f"por {nombre}", None
+
+
+def _entradas_de_la_principal(reflog, remotos):
+    entradas = []
+    anterior = None
+    for previo, nuevo, fecha, mensaje in reflog:
+        previo = None if _SHA_NULO_RE.fullmatch(previo) else previo
+        if previo is not None and previo != anterior:
+            tipo = ("en un hueco del reflog" if anterior
+                    else "en un estado anterior a la primera entrada del reflog")
+            entradas.append({"previo": anterior, "nuevo": previo, "fecha": fecha,
+                             "integra": False, "tipo": tipo, "rama": None})
+        integra, tipo, rama = _clasificar_entrada(mensaje, remotos)
+        entradas.append({"previo": previo, "nuevo": nuevo, "fecha": fecha,
+                         "integra": integra, "tipo": tipo, "rama": rama})
+        anterior = nuevo
+    return entradas
+
+
+def _causas_declaradas(valor):
+    """Los SHA del comienzo del valor; si no empieza con uno, el valor entero para mostrarlo sin resolver."""
+    encontrada = _CAUSA_RE.match(valor)
+    if not encontrada:
+        return [valor]
+    otras = _OTRA_CAUSA_RE.finditer(valor, encontrada.end())
+    return [encontrada[1], *(otra[1] or otra[2] for otra in otras)]
+
+
+def _commits_con_arreglos(root, *rango):
+    """`(sha, padres, fixes, severidades)` de cada commit del rango, del más viejo al más nuevo."""
+    campos = _git(
+        root, "log", "-z", "--reverse", "--no-show-signature", "--format=%H%x00%P%x00%B", *rango, "--",
+    ).stdout.split("\0")
+    commits = []
+    for i in range(0, len(campos) - 2, 3):
+        fixes, severidades = [], []
+        for clave, valor in _TRAILER_RE.findall(campos[i + 2]):
+            valor = valor.strip()
+            if not valor:
+                continue
+            if clave.lower() == "fixes":
+                fixes.extend(_causas_declaradas(valor))
+            else:
+                severidades.append(valor)
+        commits.append((campos[i], campos[i + 1].split(), fixes, severidades))
+    return commits
+
+
+def _resolver_causa(root, valor):
+    encontrada = _CAUSA_RE.match(valor)
+    if not encontrada:
+        return None
+    result = _git(root, "rev-parse", "--verify", "--quiet", f"{encontrada[1]}^{{commit}}", codigos=None)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _es_ancestro(root, commit, de):
+    if de is None:
+        return False
+    return _git(root, "merge-base", "--is-ancestor", commit, de, codigos=(0, 1)).returncode == 0
+
+
+def _gravedad(valores):
+    """La más alta de las declaradas; si no hay ninguna conocida, los textos que no se entienden."""
+    # «Severity: crítica» concuerda con «regresión» y vale lo mismo que «crítico».
+    normalizadas = [(_sin_tildes(v).strip(), v) for v in valores]
+    normalizadas = [("critico" if n == "critica" else n, v) for n, v in normalizadas]
+    mayor = next((s for s in _SEVERIDADES if any(n == s for n, _ in normalizadas)), None)
+    return mayor, [] if mayor else list(dict.fromkeys(v for _, v in normalizadas))
+
+
+def _origen_de_la_causa(root, causa, entrada, entrada_causa, rama_principal, altas, rutas_firmadas):
+    """Qué trajo la causa de un arreglo; None si entraron juntos y `motivo` si no se puede saber."""
+    if causa is None:
+        return {"motivo": "la causa no existe en este repo, o su SHA es ambiguo"}
+    if not entrada["integra"]:
+        return {"motivo": f"el arreglo entró {entrada['tipo']}: no se sabe qué había antes"}
+    if not _es_ancestro(root, causa, entrada["previo"]):
+        if _es_ancestro(root, causa, entrada["nuevo"]):
+            return None
+        return {"motivo": "la causa no está en la principal"}
+    origen = entrada_causa[causa]
+    if not origen["integra"]:
+        return {"motivo": f"la causa entró {origen['tipo']}: no se sabe qué feature la trajo"}
+    if origen["tipo"] == "commit":
+        return {"feature": None, "delegada": False, "origen": f"commit directo en `{rama_principal}`"}
+    rama = origen["rama"]
+    if rama is None:
+        return {"motivo": "el merge que trajo la causa no nombra una rama"}
+    if altas is None:
+        return {"motivo": f"sin buzón del supervisor para buscar el alta de la rama `{rama}`"}
+    # El alta más reciente que ya existía al integrar: la rama puede reusarse después.
+    previas = [
+        (msg, intent) for msg, data, intent in altas
+        if data["rama"] == rama and (parsear_fecha(msg.get("created_at"))[0] or _MAX_UTC) <= origen["fecha"]
+    ]
+    if not previas:
+        return {"motivo": f"la rama `{rama}` no tiene un alta anterior a su integración: no se sabe qué feature es"}
+    if rutas_firmadas is None:
+        return {"motivo": "no se pudo leer firmas.jsonl para saber si la feature es delegada"}
+    feature = max(previas, key=lambda previa: _orden_mensaje(previa[0]))[1]
+    return {"feature": feature, "delegada": feature in rutas_firmadas, "origen": f"rama `{rama}`"}
+
+
+def contar_regresiones(root, sup_messages, rutas_firmadas, *, desde=None, hasta=None):
+    """Regresiones que entraron a la principal según su reflog (REQ-1, 2 y 5).
+
+    `sup_messages` es el buzón del supervisor (None si no hay) y `rutas_firmadas` las de
+    `firmas.jsonl` (None si no se pudo leer). El rango filtra por cuándo entró el arreglo.
+    Si falla la lectura del repo, `motivo` y `error` lo dicen en vez de propagarlo.
+    """
+    try:
+        return _contar(root, sup_messages, rutas_firmadas, desde, hasta)
+    except (MedidasError, estado.ReadError) as error:
+        # Es un dato aparte (REQ-3): no puede tirar las medidas del piloto ni las de otro proyecto.
+        return {
+            **_cuenta_vacia(),
+            "motivo": f"no se pudo contar: {error} ({error.operation}, {error.code})",
+            "error": {"operation": error.operation, "code": error.code},
+        }
+
+
+def _cuenta_vacia():
+    return {"rama": None, "desde_reflog": None, "motivo": None, "error": None, "total": 0, "delegadas": 0,
+            "por_feature": {}, "regresiones": [], "sin_resolver": []}
+
+
+def _contar(root, sup_messages, rutas_firmadas, desde, hasta):
+    res = _cuenta_vacia()
+    rama = _rama_principal(root)
+    if not rama:
+        res["motivo"] = "no se pudo determinar la rama principal (supervisar.principal u origin/HEAD)"
+        return res
+    res["rama"] = rama
+    reflog = _leer_reflog(root, rama)
+    if not reflog:
+        res["motivo"] = f"sin reflog de `{rama}`"
+        return res
+    res["desde_reflog"] = reflog[0][2]
+    entradas = _entradas_de_la_principal(reflog, set(_git(root, "remote").stdout.split()))
+    altas = None if sup_messages is None else [
+        alta[:3] for del_run in identificar_runs(sup_messages)["altas_por_run"].values() for alta in del_run
+    ]
+
+    # Una sola lectura: el reflog ya no vence, y una llamada por entrada crecería sin límite.
+    historia = {commit[0]: commit[1:] for commit in _commits_con_arreglos(root, "--reflog", rama)}
+    entrada_de = {}  # commit -> la primera entrada que lo trajo
+    for entrada in entradas:
+        pendientes = [entrada["nuevo"]]
+        while pendientes:
+            sha = pendientes.pop()
+            # Si ya se vio, sus ancestros también: los trajo una entrada anterior.
+            if sha in historia and sha not in entrada_de:
+                entrada_de[sha] = entrada
+                pendientes.extend(historia[sha][0])
+    # Lo que salió por `reset` o `amend` sigue en el reflog, pero ya no es un arreglo.
+    vigentes = set(_git(root, "rev-list", f"refs/heads/{rama}").stdout.split())
+    arreglos = [
+        (entrada_de[sha], sha, padres, fixes, severidades)
+        for sha, (padres, fixes, severidades) in historia.items()
+        if fixes and sha in entrada_de and sha in vigentes
+    ]
+
+    hallados = {}  # (causa, entrada del arreglo) -> regresión o pendiente
+    repetidos = []
+    for entrada, sha, padres, fixes, severidades in arreglos:
+        fecha = entrada["fecha"]
+        if (desde and fecha < desde) or (hasta and fecha > hasta):
+            continue
+        ya_traidas = set()
+        if len(padres) > 1:
+            ya_traidas = {
+                _resolver_causa(root, valor) or valor
+                for otro, _, otros_fixes, _ in _commits_con_arreglos(root, f"{padres[0]}..{sha}")
+                if otro != sha for valor in otros_fixes
+            }
+        for valor in fixes:
+            causa = _resolver_causa(root, valor)
+            clave = (causa or valor, id(entrada))
+            if (causa or valor) in ya_traidas:
+                repetidos.append((clave, sha, severidades))
+                continue
+            if sha in hallados.get(clave, {}).get("arreglos", ()):
+                continue
+            if clave not in hallados:
+                origen = _origen_de_la_causa(root, causa, entrada, entrada_de, rama, altas, rutas_firmadas)
+                if origen is None:
+                    continue
+                hallados[clave] = {"causa": causa or valor, "integrada_at": fecha,
+                                   "arreglos": [], "severidades": [], **origen}
+            hallados[clave]["arreglos"].append(sha)
+            hallados[clave]["severidades"].extend(severidades)
+    # Un merge que repite el trailer de lo que trae no suma: solo completa la cuenta que ya exista.
+    for clave, sha, severidades in repetidos:
+        if clave in hallados:
+            hallados[clave]["arreglos"].append(sha)
+            hallados[clave]["severidades"].extend(severidades)
+
+    for item in hallados.values():
+        item["gravedad"], item["gravedad_desconocida"] = _gravedad(item.pop("severidades"))
+        res["sin_resolver" if "motivo" in item else "regresiones"].append(item)
+    delegadas = [item["feature"] for item in res["regresiones"] if item["delegada"]]
+    res["total"] = len(res["regresiones"])
+    res["delegadas"] = len(delegadas)
+    res["por_feature"] = {feature: delegadas.count(feature) for feature in sorted(set(delegadas))}
+    return res
+
+
 def medir_piloto(
     proyectos,
     *,
@@ -2617,6 +2936,7 @@ def medir_piloto(
     lineas_firmas_inv = 0
     lineas_registro_inv = 0
     inicios_validos = []
+    regresiones = []
 
     for proy in proyectos:
         sup_dir = Path(proy["common"]) / "supervisar"
@@ -2633,6 +2953,16 @@ def medir_piloto(
         if piloto_inicio is not None:
             inicios_validos.append(piloto_inicio)
 
+        sup_messages = (
+            [m for m in mensajes_globales if m.get("to_handle") == f"run:{sup_run}"] if sup_run else None
+        )
+        regresiones.append({
+            "proyecto": proy["nombre"],
+            **contar_regresiones(proy["root"], sup_messages, None if fir_motivo else rutas_firmadas),
+            "firmas_motivo": fir_motivo,
+            "preguntas": None if sup_messages is None else preguntas_de_regresion(sup_messages),
+        })
+
         if piloto_inicio is None or not sup_run or fir_motivo:
             proyectos_res.append({
                 "nombre": proy["nombre"],
@@ -2643,7 +2973,6 @@ def medir_piloto(
             })
             continue
 
-        sup_messages = [m for m in mensajes_globales if m.get("to_handle") == f"run:{sup_run}"]
         runs_info = identificar_runs(sup_messages)
         orq_handles = {
             a[0].get("from_handle")
@@ -2731,7 +3060,7 @@ def medir_piloto(
                                 frenos_ilegibles += 1
                         elif raw_m is not None and estado.question_batch(raw_m.get("body") or "") is not None:
                             en_tanda += 1
-                        else:
+                        elif clase_de_regresion(str((raw_m or {}).get("subject") or "")) is None:
                             fuera_de_tanda += 1
                 frenos_cantidad = len(frenos_esperas) + frenos_ilegibles
 
@@ -2876,6 +3205,7 @@ def medir_piloto(
         "cumple_umbral": cumple_umbral,
         "proyectos": proyectos_res,
         "features": features,
+        "regresiones": regresiones,
         "preguntas_fuera_tanda": pft,
         "decisiones_revertidas": dr,
         "espera_mayor_freno_s": espera_mayor_freno_s,
