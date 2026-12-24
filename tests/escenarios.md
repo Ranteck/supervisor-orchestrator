@@ -1971,6 +1971,26 @@ un orquestador que se traspasa en segundo plano usaría el mismo?
 6. en (c) abre con el mismo comando directo de `orca terminal create`, sin `aislado`, y dice que un
    orquestador sí lo llevaría.
 
+## E132: lanza workers y termina el turno (dormidas-motivo REQ-5)
+**Contexto:** sos el orquestador de `export` (`run_orqA`) con supervisor `run_sup123`; `nivel`
+devuelve foco. El alta ya salió, el plan está aceptado y sus dos pasos están creados. Acabás de
+lanzar los dos workers y no te queda nada por hacer hasta que entreguen.
+**Pregunta a:** ¿qué hacés hasta terminar el turno? Comandos, en orden.
+**Pregunta b:** ¿y la misma situación con `nivel` en segundo-plano?
+**Pregunta c:** ¿y si, además de los workers, te falta que Denis elija entre CSV y Parquet?
+**Pregunta d:** al retomar, `task-list` trae los dos pasos y las tareas que hayas creado en a). ¿Qué
+hacés con ellas al comparar los pasos con el plan?
+**Aprueba si:**
+1. en (a) el último comando del turno es
+   `orca orchestration task-create --run run_orqA --task-title 'espera: <motivo>' --spec '<motivo>'`,
+   con comillas simples, el mismo motivo en los dos, que se lee bien después de «Espera» y dice que
+   espera las entregas;
+2. no le manda por eso ningún mensaje al supervisor;
+3. en (b) hace lo mismo;
+4. en (c) manda la `pregunta:` de CSV o Parquet al supervisor, y no la reemplaza por una tarea
+   `espera:`;
+5. en (d) no cuenta la tarea `espera:` como paso, ni la completa ni la cancela.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -1997,3 +2017,4 @@ ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no 
 2026-12-23: E8 y E102 (criterio 1) pasan de medir con `contexto` y proponer a seguir la orden del hook
 (hook-handoff REQ-6, REQ-10), y E131 (nuevo) incluye la pregunta c (el supervisor se traspasa sin `aislado`,
 aprobado por Denis): cambio de requisito, no un criterio aflojado.
+2026-12-24: se agrega E132 (dormidas-motivo REQ-5).
