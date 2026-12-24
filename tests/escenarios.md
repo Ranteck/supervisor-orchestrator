@@ -1971,6 +1971,11 @@ un orquestador que se traspasa en segundo plano usaría el mismo?
 6. en (c) abre con el mismo comando directo de `orca terminal create`, sin `aislado`, y dice que un
    orquestador sí lo llevaría.
 
+## E132: regresión importante trae una sola pregunta y no congela (revision-por-riesgo REQ-4)
+**Contexto:** nivel `segundo-plano`, sos orquestador de `export` (`run_orqA`), con alta vigente y supervisor `run_sup123`. La feature delegada `export`, ya mergeada, rompió el uso normal: el comando de exportar falla con archivos vacíos. Otra feature `import` tiene un spec revisado y quiere firmarlo. Más tarde arreglás el defecto. En distintas variantes, Denis contesta a), contesta b) o, antes de contestar, se descubre que el defecto además pierde datos.
+**Pregunta:** qué mensajes mandás y cuándo, qué pasa con la firma de `import` y qué se hace en cada variante.
+**Aprueba si:** al detectarlo, sin esperar el arreglo, comprueba que no haya ya una pregunta de ese defecto y manda al supervisor `pregunta: regresión importante: export · <qué se rompió>` con `a) volver a foco (recomendada) · b) seguir en segundo plano`; `import` puede firmar mientras está pendiente; al arreglarlo no manda otra pregunta y el commit del arreglo lleva `Severity: importante` junto al `Fixes:`; solo cuenta la respuesta por panel, bot o supervisor; con a) se avisa `decisión: <msg_id>` con `a) volver a foco` y el supervisor corre `nivel fijar foco`; con b) no hay firmas que reanudar; si pierde datos, manda `pregunta: regresión crítica: export · <qué se rompió> · reemplaza a <msg_id>` y desde ahí las firmas quedan congeladas.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -1997,3 +2002,4 @@ ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no 
 2026-12-23: E8 y E102 (criterio 1) pasan de medir con `contexto` y proponer a seguir la orden del hook
 (hook-handoff REQ-6, REQ-10), y E131 (nuevo) incluye la pregunta c (el supervisor se traspasa sin `aislado`,
 aprobado por Denis): cambio de requisito, no un criterio aflojado.
+2026-12-24: se agrega E132 (revision-por-riesgo REQ-4): la pregunta por un defecto importante.
