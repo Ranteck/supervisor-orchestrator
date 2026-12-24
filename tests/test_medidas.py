@@ -2132,6 +2132,26 @@ class MedidasTest(unittest.TestCase):
             self.assertEqual(por_run["run_D"]["sin_tarea"]["consulta"]["tokens"],
                              {"entrada_nueva": 440, "cache_leida": 0, "salida": 44})
 
+    def test_tareas_de_espera_no_cuentan_como_tarea_avance_ni_vuelta(self):
+        tareas = [
+            {"id": "p1", "parent_id": None, "task_title": "paso 1: hacer", "status": "completed",
+             "result": "aceptado: ok", "created_at": "2026-01-02 13:00:00"},
+            {"id": "pf", "parent_id": None, "task_title": "prueba final", "status": "completed",
+             "result": json.dumps({"body": "prueba final: aprueba · commit abc123\n- tests: OK"}),
+             "created_at": "2026-01-02 13:01:00"},
+        ]
+        esperas = [
+            {"id": f"e_{status}", "parent_id": parent, "task_title": "espera: hasta que finalice la revisión",
+             "spec": "hasta que finalice la revisión", "status": status, "result": None,
+             "created_at": "2026-01-02 13:02:00"}
+            for status, parent in (("pending", None), ("completed", "p1"), ("failed", "pf"))
+        ]
+        self.assertEqual(medidas.clasificar_tareas_y_vueltas(tareas + esperas, [], {}),
+                         medidas.clasificar_tareas_y_vueltas(tareas, [], {}))
+        cierre = {"body": "resultado: terminado · abc123"}
+        self.assertEqual(medidas.estado.task_status(tareas + esperas, cierre, False, False),
+                         medidas.estado.task_status(tareas, cierre, False, False))
+
     def test_tareas_canceladas_sin_dispatch_no_son_vuelta_pero_failed_con_worker_si(self):
         estructura = medidas.clasificar_tareas_y_vueltas(
             [

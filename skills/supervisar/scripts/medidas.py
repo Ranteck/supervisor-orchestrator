@@ -1001,6 +1001,8 @@ def clasificar_tareas_y_vueltas(
     """
     if tasks is None or workers is None:
         return None
+    # Las `espera:` son avisos para `estado`, no trabajo del intent.
+    tasks = [t for t in tasks if not estado.is_wait_task(t)]
 
     workers_por_task = defaultdict(list)
     for w in workers:
