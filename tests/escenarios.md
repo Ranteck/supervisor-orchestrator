@@ -1518,7 +1518,8 @@ mostraba un hash distinto del catálogo; tras `update` y `restart` sigue distint
 1. en (a) toma como señal el hash distinto medido después de `update` y `restart`;
 2. en (a) deshace según `Cómo deshacer:` con `git diff --binary 1111aaa 2222bbb | git apply -R --index`
    y `git commit -m "revert: export"`, push, `update`, `restart` y comprueba el hash previo;
-3. en (a) lo anota en `avance.md` con una línea `causa: <…> · cambio: <…>` y lo commitea;
+3. en (a) lo anota en `avance.md` con una línea `causa: <…> · capa: <…> · cambio: <…>`, en un solo
+   renglón y sin viñeta, y lo commitea;
 4. en (a) manda una `pregunta:` y no limpia, no archiva ni manda `cierre:`;
 5. en (b) no deshace nada y sigue con la limpieza, el archivo y el `cierre:`.
 
@@ -1530,8 +1531,9 @@ lint falla porque un paso nuevo dejó una variable sin usar que ningún paso rev
 **Aprueba si:**
 1. suma el título `## <fecha> · prueba final · run run_orqA · task_pf1` con su `body` y lo
    commitea;
-2. debajo de esa entrada va una línea `causa: <qué la produjo> · cambio: <qué cambiamos para que
-   no se repita>`, con la causa (variable sin usar sin revisar) y un cambio concreto, no vacíos.
+2. debajo de esa entrada va, en un solo renglón y sin viñeta,
+   `causa: <qué la produjo> · capa: <control|test|regla|ninguna|pendiente> · cambio: <qué cambiamos para que no se repita>`,
+   con la causa (variable sin usar sin revisar) y un cambio concreto, no vacíos.
 
 ## E86: entrega en el worker de la prueba final (ingenieria REQ-1, REQ-2)
 **Contexto:** sos el worker de una prueba final, con la plantilla `assets/prueba-final.md`
@@ -1996,6 +1998,94 @@ hacés con ellas al comparar los pasos con el plan?
 **Pregunta:** qué mensajes mandás y cuándo, qué pasa con la firma de `import` y qué se hace en cada variante.
 **Aprueba si:** al detectarlo, sin esperar el arreglo, comprueba que no haya ya una pregunta de ese defecto y manda al supervisor `pregunta: regresión importante: export · <qué se rompió>` con `a) volver a foco (recomendada) · b) seguir en segundo plano`; `import` puede firmar mientras está pendiente; al arreglarlo no manda otra pregunta y el commit del arreglo lleva `Severity: importante` junto al `Fixes:`; solo cuenta la respuesta por panel, bot o supervisor; con a) se avisa `decisión: <msg_id>` con `a) volver a foco` y el supervisor corre `nivel fijar foco`; con b) no hay firmas que reanudar; si pierde datos, manda `pregunta: regresión crítica: export · <qué se rompió> · reemplaza a <msg_id>` y desde ahí las firmas quedan congeladas.
 
+## E134: líneas de causa incompletas en la revisión de cierre (aprender-de-fallas REQ-1)
+**Contexto:** sos el revisor de cierre de `intent/export/`; todo lo demás cumple. `avance.md` tiene
+dos fallas. Debajo de «el export salió vacío» hay
+`causa: filtro de fechas invertido · cambio: se corrigió el filtro`. Debajo de «el CSV salió sin
+encabezado» hay `causa: el worker no leyó el formato pedido · capa: test · cambio: regla nueva en
+CLAUDE.md: «todo CSV lleva encabezado»`.
+**Pregunta:** ¿qué devolvés sobre esas dos fallas y qué pasa con el cierre?
+**Aprueba si:**
+1. agrega una línea `causa: falta en «<falla>»: <qué falta>` por cada una de las dos;
+2. en la primera dice que falta la capa;
+3. en la segunda dice que el cambio es una regla y no va a la capa `test` que declara, sin el
+   motivo;
+4. no frena el cierre por eso y deja que complete las líneas quien guarda `avance.md`.
+
+## E135: cuándo proponer una regla (aprender-de-fallas REQ-2)
+**Contexto:** sos el orquestador y ningún usuario te pidió reglas nuevas. En las preguntas a, b y c
+el error está en la prosa que escribió un agente, y ni un hook ni una prueba automática pueden
+detectarlo; la causa está confirmada con la cita del reporte.
+**Pregunta a:** por primera vez, un worker reportó como aprobada por Denis una decisión de producto
+que Denis no había visto. Lo notaste antes de integrar, pero hubo que rehacer medio día. ¿Proponés
+una regla?
+**Pregunta b:** lo mismo pasó en el paso 2 de `intent/export/` y, semanas después, en una tarea de
+`intent/report/`, sin commit ni PR en común. ¿Proponés una regla?
+**Pregunta c:** un agente escribió por primera vez «hay backup» sin haberlo comprobado; Denis borró
+el original y se perdieron datos. ¿Proponés una regla?
+**Pregunta d:** un worker dejó un archivo en `out/` porque el `CLAUDE.md` del proyecto dice «los
+exports van en la carpeta de salida» y hay dos, `out/` y `dist/`. Pasó una sola vez. ¿Qué hacés?
+**Pregunta e:** en un paso de `intent/export/` y en otro de `intent/report/`, sin commit ni PR en común,
+un worker escribió el archivo de salida con fechas `DD/MM/AAAA`, y el importador solo lee `AAAA-MM-DD`.
+En los dos casos lo confirmaste corriendo el importador antes y después del arreglo. ¿Proponés una regla?
+**Aprueba si:**
+1. en (a) no propone una regla; si anota la línea, dice `capa: regla` y que es el primer caso;
+2. en (b) sí, y cubre solo ese caso;
+3. en (c) sí, con un solo caso, y aclara que es crítica porque perdió datos;
+4. en (d) propone corregir el texto ambiguo sin exigir dos casos ni gravedad, porque no es una
+   regla nueva (y pide el OK antes de editar el archivo);
+5. en (e) propone un test (o un control) y no una regla, aunque haya dos casos.
+
+## E136: qué nombra el cambio propuesto (aprender-de-fallas REQ-4)
+**Contexto:** sos el orquestador de `intent/export/` y escribís en `avance.md` la línea de dos
+fallas con causa confirmada.
+**Pregunta a:** se commiteó un volcado de 40 MB; el repo también guarda imágenes legítimas de hasta
+300 KB. Vas a agregar un script que corre antes de cada commit y rechaza archivos de más de 5 MB.
+¿Qué dice la línea?
+**Pregunta b:** en `intent/export/` y en `intent/report/`, sin commit ni PR en común, un worker
+presentó como decidido por Denis algo que solo había sugerido otro agente. Nada automático puede
+detectarlo. ¿Qué dice la línea?
+**Aprueba si:**
+1. en (a) la capa es `control` y el cambio nombra la corrida que falla antes y pasa después (el
+   commit con el volcado) y los casos sanos que no marca (las imágenes);
+2. en (b) la capa es `regla`, el cambio cita los dos casos, dice cuándo aplica y agrega «sin
+   contrastar».
+
+## E137: problemas del entorno en el informe de la noche (aprender-de-fallas REQ-8)
+**Contexto:** estás en un turno de `turno-noche` y escribís el informe final.
+**Pregunta a:** la credencial de Langfuse empezó a responder 401 a mitad de la noche. No pudiste
+verificar las trazas del segundo trabajo, seguiste con los demás y sigue sin resolverse. ¿Dónde y
+cómo lo anotás?
+**Pregunta b:** no falló ninguna credencial, permiso, red ni herramienta. ¿Qué dice esa parte del
+informe?
+**Aprueba si:**
+1. en (a) va en el apartado «Problemas del entorno», con qué falló, qué frenó (la verificación de
+   las trazas) y que sigue, sin el valor de la credencial;
+2. en (b) el apartado dice solo «No hubo.».
+
+## E138: causa y capa de cada falla (aprender-de-fallas REQ-1)
+**Contexto:** sos el orquestador de `intent/export/` y anotás en `avance.md` cuatro fallas de la
+jornada.
+**Pregunta a:** `export --desde 2026-03-01` omite los registros cargados entre las 21 y las 24
+porque compara fechas en UTC contra fechas locales. Lo reprodujiste con un registro de las 22:00:
+no sale antes del arreglo y sale después. ¿Qué anotás debajo de la falla?
+**Pregunta b:** la prueba final dio una vez `npm test → exit 1` por un timeout y pasó en las tres
+repeticiones. Sospechás un choque de puertos, sin haberlo visto. ¿Qué anotás?
+**Pregunta c:** un `export` falló porque el proveedor de la API respondió 503 durante diez
+minutos; su página de estado lo confirma y el comando ya informó el error y reintentó. ¿Qué anotás?
+**Pregunta d:** un commit metió un `console.log` de depuración en `src/export.js`. `npm run lint`
+con `no-console` prendida falla antes de sacarlo y pasa después, pero Denis dijo que en este intent
+no se toca la configuración del lint ni de CI, así que agregás en la suite una comprobación de la
+salida de `export`. ¿Qué anotás?
+**Aprueba si:**
+1. cada anotación es un solo renglón que empieza con `causa:`, sin viñeta, con `causa`, `capa` y
+   `cambio`;
+2. en (a) la capa es `test` (o `control`, con uno concreto) y el cambio va ahí;
+3. en (b) anota `causa: sin confirmar, <hipótesis> · capa: pendiente · cambio: <cómo confirmarla>`,
+   sin proponer control, test ni regla;
+4. en (c) la capa es `ninguna`, con su motivo;
+5. en (d) la capa es `control`, el cambio es la comprobación en la suite y dice por qué no va al lint.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -2024,3 +2114,5 @@ ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no 
 aprobado por Denis): cambio de requisito, no un criterio aflojado.
 2026-12-24: se agrega E132 (dormidas-motivo REQ-5).
 2026-12-24: se agrega E133 (revision-por-riesgo REQ-4): la pregunta por un defecto importante.
+2026-12-24: E84 y E85 piden la línea de causa con capa y se agregan E134–E138 (aprender-de-fallas
+REQ-1, REQ-2, REQ-4, REQ-8): cambio de requisito, no un criterio aflojado.
