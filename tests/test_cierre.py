@@ -938,6 +938,17 @@ class CierreTests(unittest.TestCase):
         [error] = self._errores_de_chequeos('grep "a" f → exit 1', 'grep "b" f → exit 0')
         self.assertTrue(error.endswith('grep "a" f → exit 1'), error)
 
+    def test_parser_lineas_de_causa_con_capa_no_cambian_el_veredicto(self):
+        causas = [
+            "causa: «npm test → exit 1» por timeout · capa: test · cambio: espera explícita",
+            "causa: la revisión marcó no cumple en «Flujo» · capa: ninguna, proveedor caído · cambio: reintentar",
+            "causa: sin confirmar, puertos → exit 1 · capa: pendiente · cambio: repetir 20 veces",
+            "causa: falta en «prueba final → exit 1 · no verificable»: falta la capa",
+        ]
+        self._assert_pasan({"cierre_sano": ["pytest → exit 0", *causas]})
+        [error] = self._errores_de_chequeos("pytest → exit 1", *causas)
+        self.assertTrue(error.endswith("pytest → exit 1"), error)
+
     def test_parser_falla_no_exige_chequeos(self):
         cierre = _load_cierre()
         for chequeos in ("", "pytest → exit 1\n"):
