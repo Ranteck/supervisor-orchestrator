@@ -58,8 +58,12 @@ _CAUSA_RE = re.compile(r"\s*([0-9a-fA-F]{4,64})(?![0-9A-Za-z])")
 _MERGE_CON_CONFLICTO_RE = re.compile(r"Merge (remote-tracking )?branch '([^']+)'( of )?")
 # No se usan los trailers de git: solo ve el último párrafo.
 _TRAILER_RE = re.compile(r"^(fixes|severity):(.*)$", re.IGNORECASE | re.MULTILINE | re.ASCII)
-# Desde 7 caracteres, la abreviatura de git: menos confundiría palabras del asunto con causas.
-_OTRA_CAUSA_RE = re.compile(r"(?:\s*,\s*|\s+)([0-9a-fA-F]{7,64})(?![0-9A-Za-z])")
+# Detrás del primer SHA: 7 o más es la abreviatura de git; de 4 a 6, solo tras un separador de lista, porque
+# suelto suele ser una palabra o un año del texto.
+_OTRA_CAUSA_RE = re.compile(
+    r"(?<![0-9A-Za-z])([0-9a-fA-F]{7,64})(?![0-9A-Za-z])"
+    r"|(?:[,;&]|\b(?:y|and)\b)\s*([0-9a-fA-F]{4,64})(?![0-9A-Za-z])"
+)
 
 
 class MedidasError(Exception):
@@ -2732,11 +2736,8 @@ def _causas_declaradas(valor):
     encontrada = _CAUSA_RE.match(valor)
     if not encontrada:
         return [valor]
-    causas = []
-    while encontrada:
-        causas.append(encontrada[1])
-        encontrada = _OTRA_CAUSA_RE.match(valor, encontrada.end())
-    return causas
+    otras = _OTRA_CAUSA_RE.finditer(valor, encontrada.end())
+    return [encontrada[1], *(otra[1] or otra[2] for otra in otras)]
 
 
 def _commits_con_arreglos(root, *rango):
@@ -2775,7 +2776,9 @@ def _es_ancestro(root, commit, de):
 
 def _gravedad(valores):
     """La más alta de las declaradas; si no hay ninguna conocida, los textos que no se entienden."""
+    # «Severity: crítica» concuerda con «regresión» y vale lo mismo que «crítico».
     normalizadas = [(_sin_tildes(v).strip(), v) for v in valores]
+    normalizadas = [("critico" if n == "critica" else n, v) for n, v in normalizadas]
     mayor = next((s for s in _SEVERIDADES if any(n == s for n, _ in normalizadas)), None)
     return mayor, [] if mayor else list(dict.fromkeys(v for _, v in normalizadas))
 
@@ -2956,6 +2959,7 @@ def medir_piloto(
         regresiones.append({
             "proyecto": proy["nombre"],
             **contar_regresiones(proy["root"], sup_messages, None if fir_motivo else rutas_firmadas),
+            "firmas_motivo": fir_motivo,
             "preguntas": None if sup_messages is None else preguntas_de_regresion(sup_messages),
         })
 

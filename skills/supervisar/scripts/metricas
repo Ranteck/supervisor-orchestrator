@@ -728,10 +728,14 @@ def _lineas_regresiones(proyectos):
         if p["motivo"]:
             lines.append(f"- Sin datos: {p['motivo']}")
         else:
+            delegadas = p["delegadas"]
+            if p["firmas_motivo"]:
+                delegadas = "sin datos"
+                lines.append(f"- Sin datos de firmas: {p['firmas_motivo']}; no se sabe qué features son delegadas.")
             lines.extend([
                 f"- Ve desde {_iso_utc(p['desde_reflog'])} (primera entrada del reflog de `{p['rama']}`)"
                 " y solo los arreglos con `Fixes:`.",
-                f"- Regresiones: {p['total']} · de features delegadas: {p['delegadas']}",
+                f"- Regresiones: {p['total']} · de features delegadas: {delegadas}",
             ])
             lines.extend(f"- Por feature delegada: `{feature}`: {n}" for feature, n in p["por_feature"].items())
             lines.extend(f"- {_fmt_regresion(item)}" for item in p["regresiones"])
@@ -959,6 +963,10 @@ def _serializar_json(obj):
     return obj
 
 
+def _regresiones_sin_datos(proyectos):
+    return [p["proyecto"] for p in proyectos if p["motivo"] or p["firmas_motivo"]]
+
+
 def _conteo_de_regresiones(proyectos):
     """Campos del evento: cuántas regresiones se contaron, cuántas quedaron sin resolver y qué falló."""
     campos = {
@@ -968,6 +976,9 @@ def _conteo_de_regresiones(proyectos):
     fallidas = [{"proyecto": p["proyecto"], **p["error"]} for p in proyectos if p["error"]]
     if fallidas:
         campos["regresiones_fallidas"] = fallidas
+    sin_datos = _regresiones_sin_datos(proyectos)
+    if sin_datos:
+        campos["regresiones_sin_datos"] = sin_datos
     return campos
 
 
@@ -1065,7 +1076,7 @@ def main(argv=None):
                 or res_piloto["decisiones_revertidas"].get("parcial")
                 or any(f.get("preguntas_sin_datos_motivo") for f in res_piloto["features"])
                 or res_piloto["espera_mayor_freno_s"] is None
-                or any(p["motivo"] for p in res_piloto["regresiones"])
+                or _regresiones_sin_datos(res_piloto["regresiones"])
             )
             print(salida)
             _log(
@@ -1143,6 +1154,7 @@ def main(argv=None):
             res["lineas_firmas_invalidas"] = firmas_invalidas
             res["regresiones"] = [{
                 "proyecto": repo["root"].name,
+                "firmas_motivo": firmas_motivo,
                 **medidas.contar_regresiones(
                     repo["root"],
                     [m for m in orca["mensajes_globales"] if m.get("to_handle") == f"run:{repo['supervisor_run']}"],
@@ -1166,7 +1178,7 @@ def main(argv=None):
                 or res["lineas_firmas_invalidas"]
                 or res["runs_fecha_ilegible"]
                 or any(r["cobertura"]["total_parcial"] for r in res["runs"])
-                or any(p["motivo"] for p in res["regresiones"])
+                or _regresiones_sin_datos(res["regresiones"])
             )
             print(salida)
             _log(

@@ -246,6 +246,28 @@ class MetricasTest(unittest.TestCase):
         self.assertEqual(evento["regresiones_fallidas"],
                          [{"proyecto": self.repo.name, "operation": "leer reflog", "code": "reflog_invalido"}])
 
+    def test_rango_regresiones_sin_datos_nombran_el_proyecto_y_quedan_parciales(self):
+        # Sin reflog de la principal o con firmas.jsonl ilegible no hay un cero.
+        self._git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        reflog = self.repo / ".git" / "logs" / "refs" / "heads" / "main"
+        firmas = self.sup_dir / "firmas.jsonl"
+        guardado = reflog.read_bytes()
+        for motivo in ("sin reflog de `main`", "no se pudo leer firmas.jsonl"):
+            with self.subTest(motivo=motivo):
+                if motivo.startswith("sin reflog"):
+                    reflog.unlink()
+                else:
+                    reflog.write_bytes(guardado)
+                    firmas.write_bytes(b"\xff\n")
+                res = self._correr_metricas("--desde", "2026-12-14")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                seccion = res.stdout.split("## Regresiones", 1)[1]
+                self.assertIn(motivo, seccion)
+                self.assertNotIn("de features delegadas: 0", seccion)
+                evento = json.loads(res.stderr.strip().splitlines()[-1])
+                self.assertEqual((evento["outcome"], evento["code"]), ("degraded", "partial_data"))
+                self.assertEqual(evento["regresiones_sin_datos"], [self.repo.name])
+
     def test_rango_avisa_las_lineas_ilegibles_de_firmas_y_queda_parcial(self):
         self._git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
         (self.sup_dir / "firmas.jsonl").write_text(
@@ -1402,6 +1424,31 @@ class PilotoMetricasTests(unittest.TestCase):
             cwd=repo, env=self.env, capture_output=True, text=True,
         )
         self.assertEqual(bad.returncode, 1)
+
+    def test_piloto_regresiones_sin_datos_nombran_el_proyecto_y_quedan_parciales(self):
+        repos = {}
+        for nombre in ("sin-reflog", "sin-firmas"):
+            repo = repos[nombre] = self._init_repo(
+                nombre, f"run_{nombre}",
+                nivel_events=[{"fecha": "2026-12-10T10:00:00Z", "anterior": "foco",
+                               "nuevo": "segundo-plano", "pestaña": "term_s"}],
+            )
+            subprocess.run(["git", "-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD",
+                            "refs/remotes/origin/main"], check=True)
+        (repos["sin-reflog"] / ".git" / "logs" / "refs" / "heads" / "main").unlink()
+        (repos["sin-firmas"] / ".git" / "supervisar" / "firmas.jsonl").write_bytes(b"\xff\n")
+        args = [arg for repo in repos.values() for arg in ("--proyecto", str(repo))]
+
+        res = self._run_piloto(*args, ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        seccion = res.stdout.split("## Regresiones", 1)[1]
+        sin_reflog, sin_firmas = seccion.split("### `sin-firmas`")
+        self.assertIn("sin reflog de `main`", sin_reflog)
+        self.assertIn("no se pudo leer firmas.jsonl", sin_firmas)
+        self.assertNotIn("de features delegadas: 0", sin_firmas)
+        evento = json.loads(res.stderr.strip().splitlines()[-1])
+        self.assertEqual((evento["outcome"], evento["code"]), ("degraded", "partial_data"))
+        self.assertEqual(evento["regresiones_sin_datos"], ["sin-reflog", "sin-firmas"])
 
     def test_piloto_regresiones_y_sus_preguntas_van_aparte_de_las_medidas(self):
         repo = self._init_repo(

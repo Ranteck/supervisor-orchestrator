@@ -3126,6 +3126,43 @@ class RegresionesTest(unittest.TestCase):
         self.assertEqual([len(r["arreglos"]) for r in res["regresiones"]], [1] * 4)
         self.assertEqual(self.causas(res["sin_resolver"]), ["#12", "https://example.test/issues/1"])
 
+    def test_req1_ningun_sha_detras_del_primero_desaparece(self):
+        uno, dos = self.repo.commit("una causa"), self.repo.commit("otra causa")
+        casos = {f" y {dos[:7]}": dos, f"; {dos[:7]}": dos, f" (x), {dos[:7]}": dos,
+                 ", ab12": "ab12", " y ab12": "ab12", "; ab12": "ab12"}
+        for resto, esperada in casos.items():
+            with self.subTest(resto=resto):
+                arreglo = self.repo.commit("arreglo", f"Fixes: {uno[:7]}{resto}")
+                res = self.contar()
+                vistas = [item["causa"] for item in res["regresiones"] + res["sin_resolver"]
+                          if arreglo in item["arreglos"]]
+                self.assertEqual(sorted(vistas), sorted([uno, esperada]))
+
+    def test_req1_severity_critica_en_femenino_es_critico(self):
+        for valor in ("crítica", "Critica"):
+            with self.subTest(valor=valor):
+                causa = self.repo.commit("causa")
+                self.repo.commit("arreglo", f"Fixes: {causa}", f"Severity: {valor}")
+                [item] = [r for r in self.contar()["regresiones"] if r["causa"] == causa]
+                self.assertEqual((item["gravedad"], item["gravedad_desconocida"]), ("critico", []))
+
+    def test_req1_la_principal_configurada_gana_a_origin_head(self):
+        self.repo.rama("trunk")
+        self.repo.git("config", "supervisar.principal", "trunk")
+        causa = self.repo.commit("causa")
+        self.repo.commit("arreglo", f"Fixes: {causa}")
+        res = self.contar()
+        self.assertEqual((res["rama"], res["total"]), ("trunk", 1))
+
+    def test_req1_un_merge_enmendado_despues_sigue_diciendo_que_feature_trajo_la_causa(self):
+        causa = self.repo.en_rama("feat/a", "causa")
+        self.repo.hora += 1
+        self.repo.git("commit", "-q", "--amend", "-m", "merge enmendado")
+        self.repo.commit("arreglo", f"Fixes: {causa}")
+        res = self.contar([_alta("m1", "a", "feat/a")])
+        self.assertEqual((res["total"], res["sin_resolver"]), (1, []))
+        self.assertEqual(res["regresiones"][0]["feature"], "intent/a/intent.md")
+
     def test_req1_un_arreglo_fuera_de_la_principal_tampoco_queda_sin_resolver(self):
         self.repo.commit("arreglo sin causa conocida", "Fixes: #12")
         self.repo.git("reset", "-q", "--hard", "HEAD~1")
