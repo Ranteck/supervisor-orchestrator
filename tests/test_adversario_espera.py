@@ -1,6 +1,6 @@
 """Adversario de dormidas-motivo: «En espera» (`en_espera` / `waiting`).
 
-`DefectosTest` falla por defectos del cambio. El resto pasa y cubre huecos que dejaban vivas
+`DefectosTest` reproduce defectos que tuvo el cambio. El resto cubre huecos que dejaban vivas
 mutaciones a mano.
 """
 from datetime import timedelta
@@ -67,6 +67,33 @@ class DefectosTest(Fixtures):
         self.waiting_fixtures(messages=messages)
         self.assertEqual(self.waiting_by_run(),
                          {"run_export": "Espera tu respuesta: ¿CSV o Parquet, con encabezado?"})
+
+
+class RepartoTest(Fixtures):
+    """Cada pregunta o motivo cae en su trabajo."""
+
+    def test_dos_trabajos_quietos_salen_cada_uno_con_lo_suyo(self):
+        self.waiting_fixtures(tasks=[self.wait_task()])
+        self.edit("terminal-list.json", lambda result: result["terminals"].append(dict(
+            handle="term_legacy", worktreePath=str(self.repo / "legacy"), tabId="tab_legacy",
+            leafId="leaf_legacy", connected=True, ptyId="pty", verdict="live")))
+        self.edit("worktree-ps.json", lambda result: result["worktrees"][1].update(
+            agents=[self.agent(pane="tab_legacy:leaf_legacy")]))
+        self.edit("orchestration-inbox-run_sup.json", lambda result: next(
+            row for row in result["messages"] if row["id"] == "msg_alta_6").update(
+                sender_pane_key="tab_legacy:leaf_legacy"))
+        self.assertEqual(self.waiting_by_run(),
+                         {"run_export": MOTIVE, "run_legacy": "Espera tu respuesta: ¿Qué sigue?"})
+
+    def test_pregunta_sin_run_de_otro_pane_no_se_atribuye(self):
+        stray = ask("msg_stray", 40, "¿Es mía?", sender="term_stray", sender_pane_key="tab_stray:leaf_stray")
+        self.waiting_fixtures(tasks=[self.wait_task()], messages=[stray])
+        self.edit("terminal-list.json", lambda result: result["terminals"].append(dict(
+            handle="term_stray", worktreePath=str(self.repo / "export"), tabId="tab_stray",
+            leafId="leaf_stray", connected=True, ptyId="pty", verdict="live")))
+        report, _ = self._json_report()
+        self.assertIn(("msg_stray", None), [(row["msg_id"], row["run"]) for row in report["questions"]])
+        self.assertEqual({row["run"]: row["waiting"] for row in report["en_espera"]}, {"run_export": MOTIVE})
 
 
 class HuecosDeFiltroTest(Fixtures):
