@@ -25,15 +25,20 @@ Todo lanzamiento va con:
   No alcanza con decisiones de diseño abiertas o un problema sin causa clara. Una tarea que Sonnet resuelve no
   se reserva para un modelo más caro.
 - **Sin padre:** omití `--parent`. Con la tarea ya creada y sin despachar, `--task <id>`. Al relanzar un
-  despacho, `--retry-of <ctx_…>`.
-- **Concilio** (`concilio` y `concilio-chico`): un `--worktree` por miembro. Si avisa que salió uno solo, decilo
-  al presentar el resultado.
+  despacho, `--task <tarea que falló> --retry-of <ctx_…>`, en lugar de `--spec-file` y `--parent`.
+- **Concilio** (`concilio` y `concilio-chico`): un `--worktree` por miembro. Claude personal reemplaza al que
+  falte solo con `--sonnet-alcanza`. Si avisa que salió uno solo, decilo al presentar el resultado.
 - **Modelo fijado** por Denis o por una regla (consultas de arquitectura, o un tope que pida Denis): sumá
   `--modelo <m> --esfuerzo <e> --fijado-por <quién>`. No se sustituye. Si es tope y no alcanza, no se lanza:
   salvo que su regla prevea otra cosa, mandá a Denis la `pregunta:` con el asunto y el cuerpo que devuelve.
-- **Reusar la terminal de un worker:** `--terminal <handle>` conserva su bolsa, modelo y esfuerzo.
+- **Reusar la terminal de un worker:** `--terminal <handle>` conserva su bolsa, modelo y esfuerzo, y comprueba
+  la cuota como con un modelo fijado. En segundo plano solo sirve una abierta con `aislado` y con el certificado
+  vigente; si no, lanzá en una terminal nueva.
 
-Si `despachar` falla, hacé lo que dice su salida y no lances a mano. Un menú abierto en la pestaña nueva lo
+`despachar` puede tardar varios minutos: corrélo con el timeout máximo de la herramienta y no lo cortes.
+
+Si `despachar` falla, hacé lo que dice su salida y no lances a mano. Con `outcome_unknown` o salida 5 el worker
+puede haber salido: no relances, mirá `orca orchestration worker-list --run <run>`. Un menú abierto en la pestaña nueva lo
 contesta una persona.
 
 ## Sin cuota
@@ -48,8 +53,8 @@ renovación y se avisa con ese motivo:
   borrando los crons al cerrar (`CronDelete`). Funciona mientras la sesión siga abierta (si se cierra, avisa la
   guardia).
 
-Si un worker se corta por cuota (fuera de una revisión cruzada de arquitectura), relanzalo con `despachar
---retry-of <ctx_…>`, en el mismo nivel o más bajo, sin preguntar.
+Si un worker se corta por cuota (fuera de una revisión cruzada de arquitectura), relanzalo sin preguntar con
+`despachar --task <tarea> --retry-of <ctx_…>` y el mismo `--tipo`: el nivel baja solo si el tipo lo admite.
 
 ## Subagentes (prueba hasta el 2027-01-05)
 
