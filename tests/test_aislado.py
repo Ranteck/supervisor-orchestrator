@@ -414,6 +414,71 @@ class AisladoTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), self._minimal_claude_config(case))
 
+    def test_claude_config_behind_a_symlink_gets_the_minimal_config(self):
+        self._require_bwrap()
+        case = self.case
+        host = self._claude_json(case)
+        target = case.home / 'dotfiles/claude.json'
+        target.parent.mkdir()
+        host.rename(target)
+        host.symlink_to(target)
+        original = target.read_bytes()
+        result = self._run_as(case, 'claude', 'cat "$HOME/.claude.json"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('fake value', result.stdout)
+        self.assertEqual(json.loads(result.stdout), self._minimal_claude_config(case))
+        self.assertEqual(target.read_bytes(), original)
+
+    def test_claude_sees_other_inventory_files_empty(self):
+        self._require_bwrap()
+        case = self.case
+        host = self._claude_json(case)
+        other = case.home / 'other-secret'
+        other.write_text('fake value')
+        case.inventory.write_text(f'{host}\n{other}\n')
+        result = self._run_as(case, 'claude', 'test -f "$HOME/other-secret" && test ! -s "$HOME/other-secret"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(other.read_text(), 'fake value')
+
+    def test_claude_config_backups_are_private_to_each_launch(self):
+        # Son copias de .claude.json: adentro no se ven ni se pueden alterar las del host.
+        self._require_bwrap()
+        case = self.case
+        self._claude_json(case)
+        folders = [case.home / profile / 'backups' for profile in ('.claude', '.claude-personal')]
+        for folder in folders:
+            folder.mkdir(parents=True)
+            (folder / '.claude.json.backup.1').write_text('fake value')
+        command = ' && '.join(
+            f'test -z "$(ls -A {folder})" && echo own > {folder}/own && test -s {folder}/own'
+            for folder in folders)
+        for executor in ('claude', 'claude-personal', 'codex'):
+            with self.subTest(executor=executor):
+                result = self._run_as(case, executor, command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for folder in folders:
+                    self.assertEqual([path.name for path in folder.iterdir()], ['.claude.json.backup.1'])
+                    self.assertEqual((folder / '.claude.json.backup.1').read_text(), 'fake value')
+
+    def test_missing_config_backup_folders_are_private_too(self):
+        # El host puede crearlas después del lanzamiento: se montan aunque todavía no existan.
+        self._require_bwrap()
+        case = self.case
+        self._claude_json(case)
+        folders = [case.home / profile / 'backups' for profile in ('.claude', '.claude-personal')]
+        for folder in folders:
+            folder.parent.mkdir()
+        command = ' && '.join(
+            f'test -d {folder} && test -z "$(ls -A {folder})" && echo own > {folder}/own && test -s {folder}/own'
+            for folder in folders)
+        for executor in ('claude', 'claude-personal', 'codex'):
+            with self.subTest(executor=executor):
+                result = self._run_as(case, executor, command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for folder in folders:
+                    self.assertEqual(list(folder.iterdir()), [])
+                    self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+
     def test_invalid_inventory_refuses(self):
         for contents in [None, 'relative\n', '/fake\tunknown\n']:
             with self.subTest(contents=contents):
