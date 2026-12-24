@@ -1,4 +1,4 @@
-"""Pruebas adversarias del conteo de regresiones: arreglos reales que `metricas` pierde o cuenta de más."""
+"""Pruebas adversarias del conteo de regresiones: protegen que `metricas` no pierda arreglos ni los cuente de más."""
 import unittest
 
 import test_medidas
@@ -24,7 +24,7 @@ class AdversarioRegresionesTest(unittest.TestCase):
         self.assertEqual((res["regresiones"] + res["sin_resolver"])[0]["gravedad"], "importante")
 
     def test_dos_fixes_en_parrafos_distintos_se_ven_los_dos(self):
-        # Así está en main 1e22521: hoy se pierde 7d0776a, cuya causa ya estaba en la principal.
+        # Así está en main 1e22521: protege que se vea 7d0776a, cuya causa ya estaba en la principal.
         uno, dos = self.repo.commit("una causa"), self.repo.commit("otra causa")
         self.commit_con_parrafos("arreglo", f"Fixes: {uno}",
                                  f"Fixes: {dos}\nCo-Authored-By: Agente <agente@example.test>")
@@ -49,13 +49,13 @@ class AdversarioRegresionesTest(unittest.TestCase):
         self.assertEqual(self.contar()["total"], 1)
 
     def test_una_fecha_imposible_en_el_reflog_no_tira_la_cuenta(self):
-        # Un archivo dañado: `fromtimestamp` da OSError, que `contar_regresiones` no captura.
+        # Un archivo dañado: el OSError de `fromtimestamp` tiene que salir como `reflog_invalido`.
         nulo = "0" * 40
         with (self.repo.raiz / ".git" / "logs" / "refs" / "heads" / "main").open("a") as reflog:
             reflog.write(f"{nulo} {nulo} a <a@example.test> {10**17} +0000\tx\n")
         self.assertEqual(self.contar()["error"], {"operation": "leer reflog", "code": "reflog_invalido"})
 
-    # Huecos: pasan hoy, pero ninguna otra prueba notaba que se rompiera esa línea.
+    # Huecos: ninguna otra prueba nota si se rompen estas líneas.
     def test_hueco_rama_reusada_e_integrada_como_lo_hace_freno(self):
         # `freno integrar` hace `merge --ff-only -- refs/heads/<rama>`; vale la última alta previa.
         self.repo.rama("x/orq")
