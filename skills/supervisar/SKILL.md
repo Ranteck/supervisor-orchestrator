@@ -373,7 +373,8 @@ sin crear un supervisor.
    `scripts/deuda agregar` de la carpeta de esa ruta (`--archivo intent/deuda.md --tipo <t>
    --impacto <n> --riesgo <n> --esfuerzo <n> --origen intent/<feature>/ --item "<ítem>"`),
    sin `vincular`, y commiteá `intent/deuda.md` con el registro.
-   Si falló, debajo va `causa: <qué la produjo> · cambio: <qué cambiamos para que no se repita>`.
+   Si falló, debajo va, en un solo renglón y como explica «Causa» en `ai-native-sdlc`,
+   `causa: <qué la produjo> · capa: <control|test|regla|ninguna|pendiente> · cambio: <qué cambiamos para que no se repita>`.
    Si falla, los arreglos son hijas de esa prueba final, aunque solo haya que limpiar la carpeta,
    con workers nuevos y revisados como un paso, y después va una prueba final nueva; los pasos no
    se reabren, porque `task-update` pisa su `result`.
