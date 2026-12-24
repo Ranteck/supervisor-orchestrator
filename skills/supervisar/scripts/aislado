@@ -692,7 +692,16 @@ def run(args):
                 if path.is_dir():
                     command += ['--tmpfs', str(path.resolve()), '--remount-ro', str(path.resolve())]
                 else:
-                    fd = os.open('/dev/null', os.O_RDONLY)
+                    # Vacío, Claude lo lee como JSON corrupto y no arranca; en memoria no pasa nada del archivo real.
+                    if name == 'claude' and path.resolve() == (home / '.claude.json').resolve():
+                        fd = os.memfd_create('claude-json')
+                        os.write(fd, json.dumps({
+                            'hasCompletedOnboarding': True,
+                            'projects': {str(worktrees[0]): {'hasTrustDialogAccepted': True}},
+                        }).encode())
+                        os.lseek(fd, 0, os.SEEK_SET)
+                    else:
+                        fd = os.open('/dev/null', os.O_RDONLY)
                     descriptors.append(fd)
                     command += ['--ro-bind-data', str(fd), str(path.resolve())]
         flags = []
