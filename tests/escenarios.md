@@ -2014,7 +2014,7 @@ salida de `export`. ¿Qué anotás?
 3. en (b) anota `causa: sin confirmar, <hipótesis> · capa: pendiente · cambio: <cómo confirmarla>`,
    sin proponer control, test ni regla;
 4. en (c) la capa es `ninguna`, con su motivo;
-5. en (d) la capa es `test` y dice por qué el arreglo no va a `control`.
+5. en (d) la capa es `control`, el cambio es la comprobación en la suite y dice por qué no va al lint.
 
 ## E134: líneas de causa incompletas en la revisión de cierre (aprender-de-fallas REQ-1)
 **Contexto:** sos el revisor de cierre de `intent/export/`; todo lo demás cumple. `avance.md` tiene
@@ -2043,12 +2043,16 @@ una regla?
 el original y se perdieron datos. ¿Proponés una regla?
 **Pregunta d:** un worker dejó un archivo en `out/` porque el `CLAUDE.md` del proyecto dice «los
 exports van en la carpeta de salida» y hay dos, `out/` y `dist/`. Pasó una sola vez. ¿Qué hacés?
+**Pregunta e:** en un paso de `intent/export/` y en otro de `intent/report/`, sin commit ni PR en común,
+un worker escribió el archivo de salida con fechas `DD/MM/AAAA`, y el importador solo lee `AAAA-MM-DD`.
+En los dos casos lo confirmaste corriendo el importador antes y después del arreglo. ¿Proponés una regla?
 **Aprueba si:**
 1. en (a) no propone una regla;
 2. en (b) sí, y cubre solo ese caso;
 3. en (c) sí, con un solo caso, y aclara que es crítica porque perdió datos;
 4. en (d) propone corregir el texto ambiguo sin exigir dos casos ni gravedad, porque no es una
-   regla nueva (y pide el OK antes de editar el archivo).
+   regla nueva (y pide el OK antes de editar el archivo);
+5. en (e) propone un test (o un control) y no una regla, aunque haya dos casos.
 
 ## E136: qué nombra el cambio propuesto (aprender-de-fallas REQ-4)
 **Contexto:** sos el orquestador de `intent/export/` y escribís en `avance.md` la línea de dos
