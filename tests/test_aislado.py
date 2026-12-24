@@ -340,6 +340,80 @@ class AisladoTests(unittest.TestCase):
         result = launch(case, f'test -s {own} && test ! -s {other}')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def _claude_json(self, case, content='{"witness": "fake value"}\n'):
+        fake = case.root / 'bin/claude'
+        fake.write_text('#!/bin/sh\nfor last; do :; done\nexec /bin/sh -c "$last"\n')
+        fake.chmod(0o755)
+        host = case.home / '.claude.json'
+        host.write_text(content)
+        case.inventory.write_text(f'{host}\n')
+        return host
+
+    def _minimal_claude_config(self, case):
+        return {'hasCompletedOnboarding': True,
+                'projects': {str(case.repo.resolve()): {'hasTrustDialogAccepted': True}}}
+
+    def _run_as(self, case, executor, command):
+        return case.run_command(case.wt, str(AISLADO), '--', executor, command)
+
+    def test_claude_sees_only_the_minimal_config(self):
+        self._require_bwrap()
+        case = self.case
+        host = self._claude_json(case)
+        original = host.read_bytes()
+        result = self._run_as(case, 'claude', 'cat "$HOME/.claude.json"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('fake value', result.stdout)
+        self.assertEqual(json.loads(result.stdout), self._minimal_claude_config(case))
+        self.assertEqual(host.read_bytes(), original)
+
+    def test_claude_minimal_config_cannot_be_written_or_replaced(self):
+        self._require_bwrap()
+        case = self.case
+        host = self._claude_json(case)
+        original = host.read_bytes()
+        result = self._run_as(case, 'claude', (
+            '! echo forged > "$HOME/.claude.json" && echo forged > forged && '
+            '! mv forged "$HOME/.claude.json" && ! rm -f "$HOME/.claude.json" && cat "$HOME/.claude.json"'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), self._minimal_claude_config(case))
+        self.assertEqual(host.read_bytes(), original)
+
+    def test_other_executors_see_the_claude_config_empty(self):
+        self._require_bwrap()
+        case = self.case
+        host = self._claude_json(case)
+        original = host.read_bytes()
+        for executor in ('claude-personal', 'codex'):
+            with self.subTest(executor=executor):
+                result = self._run_as(case, executor, 'test -f "$HOME/.claude.json" && test ! -s "$HOME/.claude.json"')
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(host.read_bytes(), original)
+
+    def test_claude_config_outside_the_inventory_or_missing_is_left_alone(self):
+        self._require_bwrap()
+        case = self.case
+        self._claude_json(case)
+        case.inventory.write_text('')
+        result = self._run_as(case, 'claude', 'cat "$HOME/.claude.json"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '{"witness": "fake value"}\n')
+        case = self._make_case()
+        self._claude_json(case).unlink()
+        result = self._run_as(case, 'claude', 'test ! -e "$HOME/.claude.json"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_claude_config_is_valid_json_for_unusual_repo_paths(self):
+        self._require_bwrap()
+        parent = tempfile.TemporaryDirectory(prefix='con espacio \'y\' "z" ñ ')
+        self.addCleanup(parent.cleanup)
+        with mock.patch.object(tempfile, 'tempdir', parent.name):
+            case = self._make_case()
+        self._claude_json(case)
+        result = self._run_as(case, 'claude', 'cat "$HOME/.claude.json"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), self._minimal_claude_config(case))
+
     def test_invalid_inventory_refuses(self):
         for contents in [None, 'relative\n', '/fake\tunknown\n']:
             with self.subTest(contents=contents):
