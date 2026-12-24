@@ -42,11 +42,18 @@ class AisladoTelemetria(unittest.TestCase):
         self.assertEqual(caught.exception.code, 'otel_reservado')
         self.assertNotIn('witness', str(caught.exception))
 
-    def test_config_que_codex_acepta_con_tabla_en_varias_lineas_se_lanza(self):
-        # TOML 1.1: Codex 0.180.0 lo lee (`codex mcp list` sale 0).
+    def test_config_que_codex_acepta_con_tabla_en_varias_lineas_se_rechaza_con_la_causa(self):
+        # TOML 1.1: Codex 0.180.0 lo lee, pero aislado no puede comprobar lo que no sabe leer.
         (self.home / '.codex/config.toml').write_text(
-            '[mcp_servers.x]\ncommand = "x"\nenv = {\n  A = "1",\n  B = "2",\n}\n')
-        self.assertIn('otel.exporter="none"', aislado._codex_telemetry(self.home, []))
+            '[mcp_servers.x]\ncommand = "x"\nenv = {\n  A = "witness",\n}\n')
+        with self.assertRaises(aislado.Denied) as caught:
+            aislado._codex_telemetry(self.home, [])
+        self.assertEqual(caught.exception.code, 'otel_reservado')
+        message = str(caught.exception)
+        self.assertIn('TOML 1.0', message)
+        self.assertIn('una sola línea', message)
+        for content in ('witness', 'mcp_servers'):
+            self.assertNotIn(content, message)
 
     def test_clave_parecida_a_otel_y_c_sin_valor_no_se_rechazan(self):
         for args in (['-c', 'otelx.a=1'], ['-c']):
