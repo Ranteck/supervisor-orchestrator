@@ -61,7 +61,7 @@
     ["claude-*", "claude-personal"]
   ],
   "topes": {
-    "modelos": ["gpt-6.3-astra", "gemini-4-neon-*", "gemini-4-carbon-high", "claude-fable-5-2"],
+    "modelos": ["gpt-6.3-astra*", "gemini-4-neon-*", "gemini-4-carbon-high*", "claude-fable-5-2*"],
     "esfuerzos": ["max", "ultra"]
   },
   "frase_codex": "si el sandbox de tu herramienta bloquea una operación, pedí la aprobación por la vía normal y reintentá"

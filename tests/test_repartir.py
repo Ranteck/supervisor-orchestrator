@@ -2,6 +2,8 @@
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -36,13 +38,15 @@ def out(data, rc=0):
     print(data if isinstance(data, str) else json.dumps(data))
     sys.exit(rc)
 cmd = " ".join(args[:2])
+if "--retry-of" in args and "--task" not in args:
+    out({"ok": False, "error": {"code": "invalid_argument"}}, 1)
 if cmd == "terminal create":
     with open(base / "calls") as f:
         n = sum('"create"' in line for line in f)
     out({"ok": True, "result": {"terminal": {"handle": f"term_{n}"}}})
 if cmd == "terminal wait":
     time.sleep(cfg.get("sleep", 0))
-    out({"ok": not cfg.get("wait_fail"), "result": {}})
+    out({"ok": not cfg.get("wait_fail"), "result": {}, "error": cfg.get("wait_error")})
 if cmd == "terminal read":
     out(cfg["screen"])
 if cmd == "orchestration run-current":
@@ -65,8 +69,25 @@ CLAUDE_SCREEN = screen("─" * 20, '❯\u00a0Try "fix lint errors"', "─" * 20,
 CODEX_SCREEN = screen("› Explain this codebase", "", "  gpt-6.2-sol low · 100% context left")
 
 
+def lectura(five, week=90, age=1):
+    return {"buena": {"hora": iso(minutes=-age), "ventanas": {
+        "5h": {"libre": five, "renueva": iso(hours=2)}, "semana": {"libre": week, "renueva": iso(days=3)}}},
+        "intento": {"hora": iso(), "codigo": "formato"}}
+
+
+def events(result):
+    return [json.loads(line) for line in result.stderr.splitlines() if line.startswith("{")]
+
+
 def iso(**delta):
     return (datetime.now(timezone.utc) + timedelta(**delta)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def cargar_estado():
+    loader = importlib.machinery.SourceFileLoader("estado_real", str(SCRIPTS / "estado"))
+    modulo = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(modulo)
+    return modulo
 
 
 class Base(unittest.TestCase):
@@ -298,6 +319,65 @@ class ElegirTests(Base):
         self.assertEqual(self.bags(alone), ["claude-personal"])
         self.assertTrue(alone["avisos"])
 
+    def reserve(self, age, count=1):
+        self.state.mkdir(parents=True, exist_ok=True)
+        with (self.state / "despachos.jsonl").open("a") as f:
+            for n in range(count):
+                f.write(json.dumps({"evento": "reserva", "hora": iso(minutes=-age), "id": f"r{age}-{n}",
+                                    "bolsa": "codex", "nivel": "medio"}) + "\n")
+
+    def quotas(self):
+        return json.loads(self.run_cli("cuotas", "--json").stdout)["bolsas"]["codex"]
+
+    def test_reservations_discount_both_windows_of_a_fresh_reading(self):
+        self.full(codex=(90, 9))
+        self.reserve(age=5, count=3)
+        self.assertEqual([w["libre"] for w in self.quotas()["ventanas"].values()], [90, 9])
+        self.reserve(age=0, count=2)
+        codex = self.quotas()
+        self.assertEqual([w["libre"] for w in codex["ventanas"].values()], [56, 3])
+        self.assertEqual(codex["estado"]["medio"], "no_alcanza")
+
+    def test_stale_reading_is_not_discounted(self):
+        self.full(codex=lectura(90, week=40, age=1200))
+        self.reserve(age=0, count=13)
+        codex = self.quotas()
+        self.assertEqual([w["libre"] for w in codex["ventanas"].values()], [90, 40])
+        self.assertEqual(codex["estado"]["medio"], "desconocida")
+        self.full(codex=lectura(90, week=4, age=1200))
+        self.assertEqual(self.quotas()["estado"]["medio"], "no_alcanza")
+
+    def test_council_member_drops_a_level_on_its_own(self):
+        self.full(codex=17, claude_personal=1, agy_claude_gpt=1)
+        chosen = self.choose("concilio")["elecciones"]
+        self.assertEqual([(e["bolsa"], e["nivel"]) for e in chosen], [("codex", "bajo"), ("gemini", "medio")])
+
+    def test_top_question_keeps_the_summary_whole(self):
+        self.full(codex=(20, 50))
+        refused = self.choose("arquitectura", "--modelo", "gpt-6.3-astra", "--esfuerzo", "max",
+                              "--fijado-por", "denis", rc=3)
+        summary = cargar_estado().fields(refused["cuerpo"])["resumen"]
+        for part in ("5h 20 %", "semana 50 %", "28 %", "5 % de la semana", "se renueva 2"):
+            self.assertIn(part, summary)
+
+    def test_top_model_variants_ask_too(self):
+        self.full(claude_personal=20)
+        refused = self.choose("arquitectura", "--modelo", "claude-fable-5-2[1m]", "--esfuerzo", "high",
+                              "--fijado-por", "denis", rc=3)
+        self.assertEqual(refused["codigo"], "pregunta")
+
+    def test_expired_certificate_is_logged(self):
+        self.full()
+        self.background("claude-personal", "codex")
+        path = self.control / "ejecutores.json"
+        registry = json.loads(path.read_text())
+        registry["claude-personal"]["version"] = "vieja"
+        path.write_text(json.dumps(registry))
+        result = self.run_cli("elegir", "--tipo", "implementar", "--sonnet-alcanza", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([(e["level"], e["code"], e["ejecutor"]) for e in events(result)],
+                         [("WARNING", "certificado_vencido", "claude-personal")])
+
     def test_table_comes_from_data(self):
         result = self.run_cli("tabla")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -332,7 +412,7 @@ class DespacharTests(Base):
 
     def test_foreground_others_use_agent(self):
         self.full(claude_personal=1, codex=1)
-        self.dispatch("implementar", "--retry-of", "ctx_old")
+        self.dispatch("implementar", "--task", "task_old", "--retry-of", "ctx_old")
         self.assertEqual(self.calls("terminal create"), [])
         [start] = self.calls("orchestration worker-start")
         self.assertEqual(self.flag(start, "--agent"), "antigravity")
@@ -412,7 +492,6 @@ class DespacharTests(Base):
     def test_reused_terminal_keeps_model(self):
         self.full()
         self.dispatch("implementar")
-        self.full(claude_personal=1)
         self.dispatch("arreglo", "--terminal", "term_agent", worktrees=0, sonnet=False)
         self.assertEqual(len(self.calls("terminal create")), 1)
         first, second = self.lines("despacho")
@@ -422,6 +501,135 @@ class DespacharTests(Base):
         self.assertEqual(self.lines("reserva")[-1]["nivel"], "bajo")
         result = self.dispatch("arreglo", "--terminal", "term_nueva", worktrees=0, rc=1)
         self.assertIn("term_nueva", result.stdout)
+
+    def test_reused_terminal_checks_quota(self):
+        self.full()
+        self.dispatch("implementar")
+        self.full(claude_personal=1)
+        result = self.dispatch("arreglo", "--terminal", "term_agent", worktrees=0, rc=3)
+        self.assertEqual(json.loads(result.stdout)["codigo"], "sin_cuota")
+        self.assertEqual(len(self.calls("orchestration worker-start")), 1)
+        self.assertEqual(len(self.lines("reserva")), 1)
+        [wait] = self.lines("espera")
+        self.assertEqual((wait["bolsa"], wait["nivel"]), ("claude-personal", "bajo"))
+
+    def test_reused_top_terminal_asks(self):
+        self.full(codex=99)
+        self.orca(screen=CODEX_SCREEN)
+        fixed = ("--modelo", "gpt-6.3-astra", "--esfuerzo", "max", "--fijado-por", "denis")
+        self.dispatch("arquitectura", *fixed)
+        self.dispatch("implementar", "--terminal", "term_agent", worktrees=0)
+        self.assertEqual(self.lines("despacho")[-1]["nivel"], "tope")
+        self.full(codex=20)
+        result = self.dispatch("implementar", "--terminal", "term_agent", worktrees=0, rc=3)
+        refused = json.loads(result.stdout)
+        self.assertEqual(refused["codigo"], "pregunta")
+        self.assertIn("gpt-6.3-astra", refused["asunto"])
+        self.assertEqual(self.lines("espera")[-1]["nivel"], "tope")
+
+    def test_background_reuse_needs_isolated_terminal_and_certificate(self):
+        self.full()
+        self.orca(screen=CODEX_SCREEN)
+        self.background("codex")
+        self.dispatch("implementar")
+        self.dispatch("implementar", "--terminal", "term_agent", worktrees=0)
+        self.assertEqual([r["aislado"] for r in self.lines("despacho")], [True, True])
+        self.background()
+        result = self.dispatch("implementar", "--terminal", "term_agent", worktrees=0, rc=3)
+        self.assertIn("terminal nueva", result.stdout)
+        self.background("codex")
+        path = self.state / "despachos.jsonl"
+        for value in ({"aislado": False}, {}):
+            with self.subTest(value=value):
+                row = {k: v for k, v in self.lines("despacho")[0].items() if k != "aislado"}
+                with path.open("a") as f:
+                    f.write(json.dumps({**row, **value}) + "\n")
+                result = self.dispatch("implementar", "--terminal", "term_agent", worktrees=0, rc=3)
+                self.assertIn("terminal nueva", result.stdout)
+        self.assertEqual(len(self.calls("orchestration worker-start")), 2)
+
+    def test_foreground_line_is_not_isolated(self):
+        self.full()
+        self.dispatch("implementar")
+        self.assertIs(self.lines("despacho")[0]["aislado"], False)
+
+    def test_background_claude_goes_through_aislado(self):
+        self.full()
+        self.background("claude-personal")
+        self.dispatch("implementar")
+        command = self.flag(self.calls("terminal create")[0], "--command")
+        self.assertTrue(command.startswith("sh -c "), command)
+        self.assertIn(f"{SCRIPTS / 'aislado'} -- claude-personal --model claude-sonnet-5-6", command)
+
+    def test_retry_needs_task(self):
+        self.full()
+        result = self.dispatch("implementar", "--retry-of", "ctx_old", rc=2)
+        self.assertIn("--task", result.stderr)
+        self.assertEqual((self.lines(), self.calls()), ([], []))
+
+    def test_orca_code_is_reported_without_its_message(self):
+        self.full()
+        for error, shown in (({"code": "invalid_argument", "message": "secreto"}, "invalid_argument"),
+                             ({"code": "Secreto con espacios", "message": "secreto"}, None),
+                             ({"code": "x" * 65}, None)):
+            for cfg in ({"start": {"ok": False, "error": error}, "start_rc": 1},
+                        {"wait_fail": True, "wait_error": error}):
+                with self.subTest(shown=shown, cfg=list(cfg)):
+                    self.orca(**cfg)
+                    result = self.dispatch("implementar", rc=1)
+                    self.assertEqual(json.loads(result.stdout).get("codigo_orca"), shown)
+                    self.assertEqual([e.get("codigo_orca") for e in events(result) if e["level"] == "ERROR"],
+                                     [shown])
+                    self.assertNotIn("secreto", (result.stdout + result.stderr).lower())
+
+    def test_unknown_outcome_and_failed_record_say_not_to_relaunch(self):
+        self.full()
+        self.orca(start="no es json", start_rc=1)
+        unknown = json.loads(self.dispatch("implementar", rc=1).stdout)["mensaje"]
+        self.orca(start={"ok": True, "result": {"dispatchId": "ctx_live", "runId": "run_9"}})
+        fake = (self.bin / "orca").read_text().replace(
+            "    reply = cfg.get", "    p = Path(os.environ['HOME']) / '.local/state/supervisar/despachos.jsonl'\n"
+            "    p.unlink(); p.mkdir()\n    reply = cfg.get")
+        self.script("orca", fake)
+        unrecorded = json.loads(self.dispatch("implementar", rc=5).stdout)["mensaje"]
+        for message, run in ((unknown, "run_1"), (unrecorded, "run_9")):
+            self.assertIn("No relances", message)
+            self.assertIn(f"orca orchestration worker-list --run {run}", message)
+
+    def test_spec_that_is_not_utf8_returns_the_reservation(self):
+        self.full()
+        self.background("codex")
+        self.orca(screen=CODEX_SCREEN)
+        self.spec.write_bytes(b"hac\xe9\n")
+        result = self.dispatch("implementar", rc=1)
+        self.assertEqual(json.loads(result.stdout)["terminal"], "term_1")
+        self.assertEqual([r["evento"] for r in self.lines()], ["reserva", "anulada"])
+
+    def test_half_council_is_one_json_and_events_carry_ids(self):
+        self.full(codex=1)
+        self.orca(screen=screen("❯ 1. Yes", "  2. No"))
+        result = self.dispatch("concilio", worktrees=2, rc=4)
+        out = json.loads(result.stdout)
+        self.assertEqual((out["ok"], [e["bolsa"] for e in out["elecciones"]]), (False, ["gemini"]))
+        self.assertEqual(([f["codigo"] for f in out["fallos"]], out["avisos"]), (["pantalla"], []))
+        claude, gemini = self.lines("reserva")
+        done = {e["level"]: e for e in events(result)}
+        self.assertEqual((done["INFO"]["reserva"], done["INFO"]["despacho"]),
+                         (gemini["id"], out["elecciones"][0]["despacho"]))
+        self.assertEqual(done["ERROR"]["reserva"], claude["id"])
+
+    def test_other_errors_name_operation_and_code(self):
+        self.full()
+        plain = self.root / "sin-git"
+        plain.mkdir()
+        result = self.run_cli("elegir", "--tipo", "docs", "--sonnet-alcanza", "--proyecto", str(plain), "--json")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["codigo"], "not_a_git_repo")
+        self.assertIn(("git rev-parse", "not_a_git_repo"),
+                      [(e["operation"], e["code"]) for e in events(result)])
+        (self.state / "despachos.lock").mkdir(parents=True)
+        result = self.dispatch("docs", rc=1)
+        self.assertIn(("despachar", "EISDIR"), [(e["operation"], e["code"]) for e in events(result)])
 
     def test_council_uses_one_worktree_per_member(self):
         self.full()
@@ -435,8 +643,18 @@ class DespacharTests(Base):
     def test_two_concurrent_dispatches_do_not_count_the_same_quota(self):
         self.background("codex")
         self.quota(codex=30)
-        self.orca(screen=CODEX_SCREEN, sleep=1)
-        command = [sys.executable, "-B", str(REPARTIR), *self.dispatch_args("prueba-final")]
+        self.orca(screen=CODEX_SCREEN)
+        # Alarga la sección crítica: sin el candado, los dos leen antes de que alguno reserve.
+        slow = self.root / "lento.py"
+        slow.write_text(
+            "import importlib.machinery, importlib.util, sys, time\n"
+            f"loader = importlib.machinery.SourceFileLoader('r', {str(REPARTIR)!r})\n"
+            "r = importlib.util.module_from_spec(importlib.util.spec_from_loader('r', loader))\n"
+            "loader.exec_module(r)\n"
+            "read = r.Cuotas.__init__\n"
+            "r.Cuotas.__init__ = lambda self, datos: (read(self, datos), time.sleep(1))[0]\n"
+            "sys.exit(r.main())\n")
+        command = [sys.executable, "-B", str(slow), *self.dispatch_args("prueba-final")]
         procs = [subprocess.Popen(command, cwd=self.repo, env=self.env, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL) for _ in range(2)]
         self.assertEqual(sorted(p.wait(30) for p in procs), [0, 3])
