@@ -233,7 +233,7 @@ sin crear un supervisor.
    `CLAUDE_CONFIG_DIR`: si termina en `.claude-personal` es
    `claude-personal`; si no está o es `~/.claude`, `claude`. En tu pestaña, preguntá con texto y
    terminá el turno, sin AskUserQuestion: bloquea la pestaña y no deja entrar la respuesta del
-   supervisor.
+   supervisor. Ahí el `msg_…` de la pregunta va en la misma línea: sin él, un hook frena el turno.
 3. Si un envío da `run_not_found`, avisale al usuario y seguí sin supervisor. Con el alta enviada
    sin ese error, renombrá tu pestaña con
    `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-<slug>"` (si falla, avisá

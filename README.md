@@ -15,6 +15,7 @@ which `orca` commands to run.
 - [Related repos](#related-repos)
 - [Installation](#installation)
 - [Usage](#usage)
+- [Unsent questions](#unsent-questions)
 - [Question channels](#question-channels)
 - [Telegram questions](#telegram-questions)
 - [Common problems](#common-problems)
@@ -290,6 +291,29 @@ To authorize that merge:
 The approval is valid once, for that destination and that exact content: if either branch changes, ask again. It is also spent if the push does not reach the remote. When the result is «Resultado desconocido», look at the remote before you repeat the push.
 
 `scripts/freno desinstalar` removes the hooks and restores those three settings. Run it before you revert or uninstall the plugin: without the script, the hooks refuse any commit on the main branch, the revert included.
+
+## Unsent questions
+
+A `Stop` hook (`scripts/sin-mandar`) keeps a question for you from ending a turn without reaching the panel. It ships with the `project-supervisor` plugin; the standalone plugins have no hook.
+
+It acts only in the tabs of the flow, in a repo with a supervisor: the supervisor's and those of orchestrators that have not sent `cierre`. It does nothing in workers, subagents, SDK or loose sessions, or during `turno-noche`.
+
+**What counts as a question,** in the final text of the turn:
+
+- every sentence with `?`, rhetorical ones included, outside code and quotes (a `?` inside a URL does not count);
+- these requests, with or without `?`, in any case: `decime`, `avisame`, `confirmame`, `contestame`, `respondeme`, `necesito tu`, `necesito que`, `falta tu`, `espero tu` and `esperando tu`;
+- these orders, only with their accent and only at the start of a sentence or list item, or after a comma, a colon or «y»: `corré`, `corrélo`, `corrélos`, `ejecutá`, `abrí`, `entrá a`, `entrá en`, `tocá`, `pegá` and `hacé clic`.
+
+A question is in the panel when an open one has the same text, or the line carries the `msg_…` of an open one.
+
+**What happens otherwise.** The agent gets the turn back once, with the sentence and the command to send it as `pregunta:`. A supervisor that repeats an answered question also gets the answer. If the agent ends the turn again, the turn ends and the panel shows a tab notice without the question's text, which goes away when the tab goes back to work. If the hook cannot check the panel, the turn ends and the tab says so. The panel also shows a notice for a flow tab stopped at a permission or auto mode prompt, without the command or file.
+
+**Where it records.** Neither file holds the text of a question:
+
+- `~/.local/state/supervisar/sin-mandar.log`: one line per turn with questions (time, session, role, run, outcome, count, duration).
+- `~/.local/state/supervisar/avisos-pestana/<terminal>.json`: one file per tab, read by `scripts/estado`.
+
+**Removing it.** Delete the `sin-mandar` entry from the `Stop` hooks in the plugin's `.claude-plugin/plugin.json`, update the plugin in each profile and open new sessions. `pregunta:`, the panel's questions and `estado` keep working. Both paths above can then be deleted.
 
 ## Question channels
 
