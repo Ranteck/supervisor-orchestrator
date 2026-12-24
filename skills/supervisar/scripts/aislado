@@ -475,6 +475,11 @@ def run(args):
     if not refs.resolve().is_relative_to(common / 'refs/heads'):
         raise Denied('Prefijo de referencias inválido', 'invalid_branch_prefix')
     refs.mkdir(parents=True, exist_ok=True)
+    # Vacía, el pack-refs del host borra la carpeta y con ella el montaje; git ignora los .lock.
+    try:
+        os.close(os.open(refs / 'montaje-de-aislado.lock', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+    except FileExistsError:
+        pass  # de un lanzamiento anterior; O_EXCL tampoco sigue un symlink
     freno = load('freno')
     _incorporate(freno, common, [git_dir.name])
     # Los ajenos (cortes, worktrees que ya no están) con tope y sin esperar: no frenan el lanzamiento.

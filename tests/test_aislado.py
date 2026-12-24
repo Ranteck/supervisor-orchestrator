@@ -450,6 +450,31 @@ class AisladoTests(unittest.TestCase):
         self.assertTrue((location / 'frenos.jsonl').exists())
         self.assertFalse((case.state / 'frenos.jsonl').exists())
 
+    def test_host_pack_refs_keeps_live_session_able_to_commit(self):
+        self._require_bwrap()
+        case = self.case
+        ready = case.wt / 'ready'
+        go = case.wt / 'go'
+        script = (f'touch {ready}; n=0; while [ ! -e {go} ] && [ $n -lt 1500 ]; do sleep 0.02; n=$((n+1)); done; '
+                  f'test -e {go} && echo fixture > after-pack && git add after-pack && git commit -qm after-pack')
+        proc = subprocess.Popen(
+            [str(AISLADO), '--', 'codex', script],
+            cwd=case.wt, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(proc.communicate)
+        self.addCleanup(proc.kill)
+        deadline = time.monotonic() + 30
+        while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertTrue(ready.exists(), 'sandbox no arrancó')
+        case.git(case.repo, 'pack-refs', '--all', '--prune')
+        self.assertFalse((case.repo / '.git/refs/heads/feat/fixture').exists(), 'la rama no quedó empaquetada')
+        go.touch()
+        _, stderr = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, stderr)
+        self.assertEqual(case.git(case.repo, 'log', '-1', '--format=%s', 'feat/fixture').stdout.strip(), 'after-pack')
+        case.git(case.repo, 'fsck')
+
     def test_servir_integrates_only_after_approval(self):
         case = self.case
         case.commit(case.wt, 'skills/fixture.md', 'protected')

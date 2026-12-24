@@ -133,7 +133,8 @@ revisor, prueba final y traspaso, usa `aislado` en el worktree destino. No hay f
 normal. Única excepción: el supervisor que se traspasa a sí mismo abre directo, sin `aislado`, con el comando de «Contexto» de `supervisar`, en los dos niveles; orquestadores, workers, revisores y retomas siguen con `aislado`, y si frena no se lanza. Antes de lanzar verificá nivel y la puerta aplicable arriba, y que el ejecutor tenga prueba
 vigente; `aislado` rechaza si no, si falta el socket de `freno` en segundo plano (`missing_freno_socket`),
 si detecta secretos versionados, si el nivel es inválido o si frena la activación. Adentro, git no hace
-`gc` ni `repack`, y `uv` anda sin red con la caché del host. Si ningún ejecutor apto está certificado o
+`gc` ni `repack`, y `uv` anda sin red con la caché del host. En la carpeta de ramas del prefijo, `aislado` deja
+`montaje-de-aislado.lock`, vacío, para que el `pack-refs` del host no la borre y la sesión pueda seguir commiteando: no lo borres. Si ningún ejecutor apto está certificado o
 falta el socket, avisá a Denis y frená. Nunca modifiques la configuración de agentes
 para sortearlo. El supervisor que trabaja fuera del aislamiento prepara el worktree `<slug>/orq`
 cuando haga falta y autoriza solo con la respuesta de Denis. Para worktree nuevo de worker o
