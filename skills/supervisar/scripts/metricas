@@ -861,6 +861,8 @@ def _render_rango_markdown(res):
         lines.append(f"- **Líneas inválidas en registro de respuestas:** {res['lineas_registro_invalidas']}")
     if res["lineas_hallazgos_invalidas"]:
         lines.append(f"- **Líneas inválidas en registro de hallazgos (sin datos):** {res['lineas_hallazgos_invalidas']}")
+    if res["lineas_firmas_invalidas"]:
+        lines.append(f"- **Líneas inválidas en firmas.jsonl:** {res['lineas_firmas_invalidas']}")
 
     lines.extend(_lineas_regresiones(res["regresiones"]))
     return "\n".join(lines)
@@ -1137,7 +1139,8 @@ def main(argv=None):
             )
         else:
             res = medidas.medir_rango(desde=desde_dt, hasta=hasta_dt, **comun_kwargs)
-            firmadas, _, firmas_motivo = medidas.leer_rutas_firmadas(repo["firmas_path"])
+            firmadas, firmas_invalidas, firmas_motivo = medidas.leer_rutas_firmadas(repo["firmas_path"])
+            res["lineas_firmas_invalidas"] = firmas_invalidas
             res["regresiones"] = [{
                 "proyecto": repo["root"].name,
                 **medidas.contar_regresiones(
@@ -1160,6 +1163,7 @@ def main(argv=None):
                 res["lineas_telemetria_invalidas"]
                 or res["lineas_registro_invalidas"]
                 or res["lineas_hallazgos_invalidas"]
+                or res["lineas_firmas_invalidas"]
                 or res["runs_fecha_ilegible"]
                 or any(r["cobertura"]["total_parcial"] for r in res["runs"])
                 or any(p["motivo"] for p in res["regresiones"])

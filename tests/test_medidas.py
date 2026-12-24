@@ -3102,6 +3102,45 @@ class RegresionesTest(unittest.TestCase):
         self.assertEqual(self.contar(hasta=corte)["total"], 1)
         self.assertEqual(self.contar()["total"], 2)
 
+    def test_req1_fixes_solo_en_la_primera_columna_sin_distinguir_mayusculas(self):
+        causa = self.repo.commit("causa")
+        self.repo.commit("sangrado y citado", f"    Fixes: {causa}", f"> Fixes: {causa}", "    Severity: critico")
+        res = self.contar()
+        self.assertEqual((res["regresiones"], res["sin_resolver"]), ([], []))
+
+        self.repo.commit("arreglo", f"fIXES: {causa}", "SEVERITY: menor")
+        [regresion] = self.contar()["regresiones"]
+        self.assertEqual((regresion["causa"], regresion["gravedad"]), (causa, "menor"))
+
+    def test_req1_texto_detras_del_sha_no_suma_causas_y_sin_sha_queda_sin_resolver(self):
+        causa = self.repo.commit("causa")
+        for resto in (" (added face to the decade)", " added a face", ", see the 2024 notes"):
+            self.repo.commit("arreglo", f"Fixes: {causa[:8]}{resto}")
+        self.repo.commit("repetida", f"Fixes: {causa} {causa[:8]}")
+        self.repo.commit("sin sha", "Fixes: #12")
+        self.repo.commit("url", "Fixes: https://example.test/issues/1")
+
+        res = self.contar()
+
+        self.assertEqual(self.causas(res["regresiones"]), [causa] * 4)
+        self.assertEqual([len(r["arreglos"]) for r in res["regresiones"]], [1] * 4)
+        self.assertEqual(self.causas(res["sin_resolver"]), ["#12", "https://example.test/issues/1"])
+
+    def test_req1_un_arreglo_fuera_de_la_principal_tampoco_queda_sin_resolver(self):
+        self.repo.commit("arreglo sin causa conocida", "Fixes: #12")
+        self.repo.git("reset", "-q", "--hard", "HEAD~1")
+        res = self.contar()
+        self.assertEqual((res["total"], res["sin_resolver"]), (0, []))
+
+    def test_req1_un_mensaje_que_no_es_utf8_no_tira_la_cuenta(self):
+        causa = self.repo.commit("causa")
+        mensaje = self.base / "mensaje"
+        mensaje.write_bytes(b"arreglo de la se\xf1al\n\n" + f"Fixes: {causa}\n".encode())
+        self.repo.git("commit", "-q", "--allow-empty", "-F", str(mensaje))
+        res = self.contar()
+        self.assertIsNone(res["error"])
+        self.assertEqual(self.causas(res["regresiones"]), [causa])
+
     def test_req5_gravedad_del_trailer(self):
         casos = {
             "ausente": ((), None, []),

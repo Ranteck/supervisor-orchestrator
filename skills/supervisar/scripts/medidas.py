@@ -56,10 +56,10 @@ _SHA_NULO_RE = re.compile(r"0+")
 _SHA_RE = re.compile(r"[0-9a-fA-F]{7,64}")
 _CAUSA_RE = re.compile(r"\s*([0-9a-fA-F]{4,64})(?![0-9A-Za-z])")
 _MERGE_CON_CONFLICTO_RE = re.compile(r"Merge (remote-tracking )?branch '([^']+)'( of )?")
-_FORMATO_ARREGLOS = (
-    "%H%x00%P%x00%(trailers:key=Fixes,valueonly,unfold,separator=%x1f)"
-    "%x00%(trailers:key=Severity,valueonly,unfold,separator=%x1f)"
-)
+# No se usan los trailers de git: solo ve el último párrafo.
+_TRAILER_RE = re.compile(r"^(fixes|severity):(.*)$", re.IGNORECASE | re.MULTILINE | re.ASCII)
+# Desde 7 caracteres, la abreviatura de git: menos confundiría palabras del asunto con causas.
+_OTRA_CAUSA_RE = re.compile(r"(?:\s*,\s*|\s+)([0-9a-fA-F]{7,64})(?![0-9A-Za-z])")
 
 
 class MedidasError(Exception):
@@ -2643,9 +2643,11 @@ def _git(root, *args, codigos=(0,)):
     """git en `root`; el error nombra el subcomando, no la ruta. `codigos=None` acepta cualquiera."""
     operacion = f"git {args[0]}"
     try:
-        result = estado.run(["git", "-C", str(root), *args])
-    except estado.ReadError as error:
-        raise MedidasError(operacion, error.code, "no se pudo ejecutar git") from error
+        # `estado.run` decodifica estricto, y un solo mensaje viejo en otra codificación tiraría la cuenta.
+        result = estado.subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                                       encoding="utf-8", errors="replace", timeout=30)
+    except (OSError, estado.subprocess.TimeoutExpired) as error:
+        raise MedidasError(operacion, type(error).__name__, "no se pudo ejecutar git") from error
     if codigos is not None and result.returncode not in codigos:
         raise MedidasError(operacion, "git_failed", "no se pudo consultar el repositorio")
     return result
@@ -2679,7 +2681,7 @@ def _leer_reflog(root, rama):
         try:
             fecha = datetime.fromtimestamp(int(campos[-2]), timezone.utc)
             entradas.append((campos[0], campos[1], fecha, mensaje))
-        except (IndexError, ValueError, OverflowError) as error:
+        except (IndexError, ValueError, OverflowError, OSError) as error:
             raise MedidasError("leer reflog", "reflog_invalido", f"el reflog de {rama} tiene una línea inválida") from error
     return entradas
 
@@ -2725,17 +2727,36 @@ def _entradas_de_la_principal(reflog, remotos):
     return entradas
 
 
-def _commits_con_trailers(root, *rango):
+def _causas_declaradas(valor):
+    """Los SHA del comienzo del valor; si no empieza con uno, el valor entero para mostrarlo sin resolver."""
+    encontrada = _CAUSA_RE.match(valor)
+    if not encontrada:
+        return [valor]
+    causas = []
+    while encontrada:
+        causas.append(encontrada[1])
+        encontrada = _OTRA_CAUSA_RE.match(valor, encontrada.end())
+    return causas
+
+
+def _commits_con_arreglos(root, *rango):
     """`(sha, padres, fixes, severidades)` de cada commit del rango, del más viejo al más nuevo."""
     campos = _git(
-        root, "log", "-z", "--reverse", "--no-show-signature",
-        f"--format={_FORMATO_ARREGLOS}", *rango, "--",
+        root, "log", "-z", "--reverse", "--no-show-signature", "--format=%H%x00%P%x00%B", *rango, "--",
     ).stdout.split("\0")
-    return [
-        (campos[i], campos[i + 1].split(), list(filter(None, campos[i + 2].split("\x1f"))),
-         list(filter(None, campos[i + 3].split("\x1f"))))
-        for i in range(0, len(campos) - 3, 4)
-    ]
+    commits = []
+    for i in range(0, len(campos) - 2, 3):
+        fixes, severidades = [], []
+        for clave, valor in _TRAILER_RE.findall(campos[i + 2]):
+            valor = valor.strip()
+            if not valor:
+                continue
+            if clave.lower() == "fixes":
+                fixes.extend(_causas_declaradas(valor))
+            else:
+                severidades.append(valor)
+        commits.append((campos[i], campos[i + 1].split(), fixes, severidades))
+    return commits
 
 
 def _resolver_causa(root, valor):
@@ -2833,7 +2854,7 @@ def _contar(root, sup_messages, rutas_firmadas, desde, hasta):
     ]
 
     # Una sola lectura: el reflog ya no vence, y una llamada por entrada crecería sin límite.
-    historia = {commit[0]: commit[1:] for commit in _commits_con_trailers(root, "--reflog", rama)}
+    historia = {commit[0]: commit[1:] for commit in _commits_con_arreglos(root, "--reflog", rama)}
     entrada_de = {}  # commit -> la primera entrada que lo trajo
     for entrada in entradas:
         pendientes = [entrada["nuevo"]]
@@ -2843,10 +2864,12 @@ def _contar(root, sup_messages, rutas_firmadas, desde, hasta):
             if sha in historia and sha not in entrada_de:
                 entrada_de[sha] = entrada
                 pendientes.extend(historia[sha][0])
+    # Lo que salió por `reset` o `amend` sigue en el reflog, pero ya no es un arreglo.
+    vigentes = set(_git(root, "rev-list", f"refs/heads/{rama}").stdout.split())
     arreglos = [
         (entrada_de[sha], sha, padres, fixes, severidades)
         for sha, (padres, fixes, severidades) in historia.items()
-        if fixes and sha in entrada_de
+        if fixes and sha in entrada_de and sha in vigentes
     ]
 
     hallados = {}  # (causa, entrada del arreglo) -> regresión o pendiente
@@ -2859,7 +2882,7 @@ def _contar(root, sup_messages, rutas_firmadas, desde, hasta):
         if len(padres) > 1:
             ya_traidas = {
                 _resolver_causa(root, valor) or valor
-                for otro, _, otros_fixes, _ in _commits_con_trailers(root, f"{padres[0]}..{sha}")
+                for otro, _, otros_fixes, _ in _commits_con_arreglos(root, f"{padres[0]}..{sha}")
                 if otro != sha for valor in otros_fixes
             }
         for valor in fixes:
@@ -2867,6 +2890,8 @@ def _contar(root, sup_messages, rutas_firmadas, desde, hasta):
             clave = (causa or valor, id(entrada))
             if (causa or valor) in ya_traidas:
                 repetidos.append((clave, sha, severidades))
+                continue
+            if sha in hallados.get(clave, {}).get("arreglos", ()):
                 continue
             if clave not in hallados:
                 origen = _origen_de_la_causa(root, causa, entrada, entrada_de, rama, altas, rutas_firmadas)

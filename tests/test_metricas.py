@@ -246,6 +246,20 @@ class MetricasTest(unittest.TestCase):
         self.assertEqual(evento["regresiones_fallidas"],
                          [{"proyecto": self.repo.name, "operation": "leer reflog", "code": "reflog_invalido"}])
 
+    def test_rango_avisa_las_lineas_ilegibles_de_firmas_y_queda_parcial(self):
+        self._git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        (self.sup_dir / "firmas.jsonl").write_text(
+            '{"tipo": "firma", "ruta": "intent/demo/intent.md"}\nbasura\n[1]\n', encoding="utf-8")
+
+        md = self._correr_metricas("--desde", "2026-12-14")
+        self.assertEqual(md.returncode, 0, md.stderr)
+        self.assertIn("**Líneas inválidas en firmas.jsonl:** 2", md.stdout)
+        evento = json.loads(md.stderr.strip().splitlines()[-1])
+        self.assertEqual((evento["outcome"], evento["code"]), ("degraded", "partial_data"))
+
+        data = json.loads(self._correr_metricas("--desde", "2026-12-14", "--json").stdout)
+        self.assertEqual(data["lineas_firmas_invalidas"], 2)
+
     def _fixture_workers_cerrados(self, casos, *, medir_orquestador=True):
         mensajes = [_msg(
             "m_alta", "alta: intent/demo/intent.md",
