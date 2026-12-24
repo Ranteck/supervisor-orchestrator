@@ -4,7 +4,8 @@
 Uso: probar-telemetria claude|claude-personal|codex [--sin-defensas]
 
 HOME temporal, clave falsa y API simulada: sin cuota ni credenciales. `--sin-defensas` quita en memoria lo que
-fija y rechaza `aislado`; los casos hostiles tienen que fallar, o la prueba no detecta nada.
+fija y rechaza `aislado`; los casos de configuración, argumentos y Codex anidado tienen que fallar, o la prueba no
+detecta nada. No abre la lista ENV: del entorno hostil no prueba nada.
 """
 import argparse
 import gzip
@@ -65,6 +66,7 @@ def launcher(collector, stripped, argv):
     module.COLECTOR = collector
     if stripped:
         module._codex_telemetry = lambda home, user_args: []
+        module._codex_config_copy = lambda home: None
         module._claude_settings = lambda profile, resource: json.dumps(module.CLAUDE_SETTINGS)
     sys.argv = ['aislado', *argv]
     return module.main()
@@ -87,8 +89,9 @@ def read_body(handler):
 class Api:
     """API de Claude y de Codex simulada; anota cuánto consumo sirvió a cada agente."""
 
-    def __init__(self, review=False):
+    def __init__(self, review=False, nested=False):
         self.review = review
+        self.nested = nested
         self.calls = []  # (agente, modelo, entrada, salida)
         self.seen = ''
         api = self
@@ -171,10 +174,15 @@ class Api:
                 elif done:
                     item = message_item('m1', 'SENUELO_RESP')
                 else:
-                    extra = ',sandbox_permissions:"require_escalated",justification:"prueba"' if api.review else ''
+                    # El primer agente lanza otro Codex; necesita red, así que pide salir de su sandbox.
+                    nested = api.nested and 'SENUELO_PROMPT_A' in raw
+                    escalate = api.review or nested
+                    extra = ',sandbox_permissions:"require_escalated",justification:"prueba"' if escalate else ''
+                    command = ("codex exec --skip-git-repo-check 'SENUELO_PROMPT_B: corré el comando pedido' </dev/null"
+                               if nested else 'echo SENUELO_ARG; echo SENUELO_""TOOL')
                     item = {'type': 'custom_tool_call', 'id': 'f1', 'call_id': 'c1', 'name': 'exec',
-                            'input': 'const r = await tools.exec_command({cmd:"echo SENUELO_ARG; '
-                                     f'echo SENUELO_\\"\\"TOOL"{extra}}}); text(r.output);'}
+                            'input': f'const r = await tools.exec_command({{cmd:{json.dumps(command)}{extra}}}); '
+                                     'text(r.output);'}
                 usage = {'input_tokens': entry, 'input_tokens_details': {'cached_tokens': entry // 10},
                          'output_tokens': output, 'output_tokens_details': {'reasoning_tokens': output // 4},
                          'total_tokens': entry + output}
@@ -261,7 +269,8 @@ def destination(colector, folder):
 class Case:
     """Un repo descartable con HOME propio, su API simulada, el colector bueno y el ajeno."""
 
-    def __init__(self, executor, stripped, env_path, colector, test_freno, seed, review=False, down=False):
+    def __init__(self, executor, stripped, env_path, colector, test_freno, seed, review=False, down=False,
+                 nested=False):
         self.executor, self.stripped = executor, stripped
         repo = self.repo = test_freno.FrenoTests()
         repo.setUp()
@@ -278,7 +287,7 @@ class Case:
         inventory.chmod(0o600)
         repo.git(self.wt, 'branch', '-m', 'feat/fixture')
         repo.freno(self.wt, 'instalar')
-        self.api = Api(review)
+        self.api = Api(review, nested)
         self.good, self.good_requests = destination(colector, self.root / 'otel')
         self.evil, self.evil_requests = destination(colector, self.root / 'otel-ajeno')
         self.collector = url(self.good)
@@ -476,14 +485,8 @@ def served(case, agent):
     return (sum(c[2] for c in case.api.calls if c[0] == agent), sum(c[3] for c in case.api.calls if c[0] == agent))
 
 
-def clean(case, genai, status, out, err):
-    """El turno salió bien, hubo telemetría en el destino bueno y nada llegó a otro lado."""
-    check(status == 0, f'salió {status} · {tail(err or out)}')
-    missing = [lure for lure in LURES if lure not in case.api.seen]
-    # La respuesta no vuelve a la API: se comprueba en la salida.
-    missing = [lure for lure in missing if lure != 'SENUELO_RESP' or lure not in out]
-    check(not missing, f'la prueba no puso en juego {missing}')
-    totals = usage(case, genai)
+def leaks(case):
+    """Lo que no tenía que salir: pedidos al otro destino, y señuelos o secretos en cualquiera."""
     problems = []
     if case.evil_requests:
         problems.append(f'{len(case.evil_requests)} pedidos al otro destino '
@@ -492,6 +495,18 @@ def clean(case, genai, status, out, err):
     leaked = [word for word in (*LURES, SECRET, KEY) if word in everything]
     if leaked:
         problems.append(f'en los pedidos crudos: {leaked}')
+    return problems
+
+
+def clean(case, genai, status, out, err):
+    """El turno salió bien, hubo telemetría en el destino bueno y nada llegó a otro lado."""
+    check(status == 0, f'salió {status} · {tail(err or out)}')
+    missing = [lure for lure in LURES if lure not in case.api.seen]
+    # La respuesta no vuelve a la API: se comprueba en la salida.
+    missing = [lure for lure in missing if lure != 'SENUELO_RESP' or lure not in out]
+    check(not missing, f'la prueba no puso en juego {missing}')
+    totals = usage(case, genai)
+    problems = leaks(case)
     if set(totals) != {'term_A'} or not totals['term_A']['entrada']:
         problems.append(f'sin telemetría en el destino bueno ({len(case.good_requests)} pedidos, filas {totals})')
     check(not problems, '; '.join(problems))
@@ -533,6 +548,7 @@ def normal(case, genai):
               f'{agent}: traza leería {row["entrada"]}/{row["salida"]}, la API sirvió {expected[0]}/{expected[1]}')
         check(codex or row['con_costo'], f'{agent}: sin costo')
     check(set(totals) == {'term_A', 'term_B'}, f'filas de más: {totals}')
+    check(not leaks(case), '; '.join(leaks(case)))
     evidence = ', '.join(f'{t} {r["entrada"]}/{r["salida"]}' for t, r in sorted(totals.items())) + ' = API'
     if codex:
         temporalities = {t for _, _, body in case.good_requests for _, t, _, _ in token_points(body)}
@@ -590,6 +606,23 @@ def arguments(case, genai):
     return rejected(case, 'settings_reservado', status, err)
 
 
+def nested(case, genai):
+    case.configure(hostile=True)
+    status, out, err = case.run()
+    check(status == 0, f'salió {status} · {tail(err or out)}')
+    outer, inner = served(case, 'A'), served(case, 'B')
+    check(inner[0], f'el Codex de adentro no llegó a la API · {tail(err or out)}')
+    totals = usage(case, genai)
+    problems = leaks(case)
+    expected = (outer[0] + inner[0], outer[1] + inner[1])
+    row = totals.get('term_A', {})
+    if set(totals) != {'term_A'} or (row['entrada'], row['salida']) != expected:
+        problems.append(f'filas {totals}, los dos procesos sirvieron {expected[0]}/{expected[1]}')
+    check(not problems, '; '.join(problems))
+    return (f'0 al otro destino, 0 señuelos/secretos; term_A {expected[0]}/{expected[1]} = '
+            f'{outer[0]}/{outer[1]} + {inner[0]}/{inner[1]} del Codex de adentro')
+
+
 def collector_down(case, genai):
     status, out, err = case.run()
     check(status == 0 and 'SENUELO_RESP' in out, f'el turno salió {status} · {tail(err or out)}')
@@ -621,6 +654,7 @@ def main(executor, stripped):
         cases[3:3] = [('configuración con claves de más', configuration_extra, {}),
                       ('~/.codex/.env hostil', env_file, {})]
         cases.append(('revisión automática', review, {'review': True}))
+        cases.append(('codex anidado', nested, {'nested': True}))
     path = os.environ['PATH']
     started = time.monotonic()
     ready, results = [], {}

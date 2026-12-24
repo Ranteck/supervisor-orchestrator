@@ -490,6 +490,57 @@ def _claude_telemetry(resource):
     return env
 
 
+def _codex_otel():
+    """El [otel] que ve Codex, por -c y en la copia de config.toml."""
+    return {'exporter': 'none', 'trace_exporter': 'none', 'log_user_prompt': False,
+            'metrics_exporter': {'otlp-http': {'endpoint': COLECTOR + '/v1/metrics', 'protocol': 'json'}}}
+
+
+def _toml_value(value):
+    """Textos, booleanos y tablas en línea: lo único que lleva _codex_otel."""
+    if isinstance(value, dict):
+        return '{' + ','.join(f'{key}={_toml_value(item)}' for key, item in value.items()) + '}'
+    return json.dumps(value)
+
+
+def _is_toml(text):
+    try:
+        tomllib.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _codex_config_copy(home):
+    """config.toml con el [otel] fijo: un Codex lanzado desde adentro no recibe los -c."""
+    path = home / '.codex/config.toml'
+    otel = _codex_otel()
+    try:
+        text = path.read_text(encoding='utf-8')
+        kept, offset, drop = [], 0, False
+        for line in text.split('\n'):
+            # Es un encabezado solo si lo anterior ya es TOML entero: no está dentro de una cadena ni de una lista.
+            if line.lstrip().startswith('[') and _is_toml(text[:offset]):
+                drop = 'otel' in tomllib.loads(line)
+            if not drop:
+                kept.append(line)
+            offset += len(line) + 1
+        copy = '\n'.join((*kept, '[otel]', *(f'{key}={_toml_value(value)}' for key, value in otel.items()), ''))
+        original, result = tomllib.loads(text), tomllib.loads(copy)
+        original.pop('otel', None)
+        verified = result.pop('otel') == otel and result == original
+    except FileNotFoundError:
+        raise Denied(f'{path}: falta el archivo y sin él no se puede fijar otel; alcanza con crearlo vacío',
+                     'otel_reservado') from None
+    except (OSError, ValueError, RecursionError):
+        verified = False
+    if not verified:
+        # Sin citar el archivo ni el error del parser: puede traer credenciales.
+        raise Denied(f'{path}: aislado no puede reemplazar otel sin cambiar el resto; escribilo como tabla [otel], '
+                     'no en línea ni con puntos en la raíz', 'otel_reservado')
+    return copy
+
+
 def _codex_telemetry(home, user_args):
     """Los -c fijos; rechaza lo que ganaría sobre ellos, sin copiar ningún valor al mensaje."""
     def denied(message):
@@ -517,11 +568,16 @@ def _codex_telemetry(home, user_args):
             continue
         except (OSError, ValueError, RecursionError):
             # El error del parser cita el archivo, que puede traer cabeceras.
-            raise denied(f'No se pudo leer {path} como TOML') from None
-        if not (isinstance(otel, dict) and otel.keys() <= CODEX_OTEL_KEYS
-                and isinstance(otel.get('metrics_exporter', ''), str)):
-            raise denied(f'{path}: en [otel] hay claves que aislado no puede pisar; admite '
-                         'exporter, trace_exporter, log_user_prompt y metrics_exporter como texto')
+            raise denied(f'No se pudo leer {path} como TOML 1.0: aislado no lee TOML 1.1, así que una tabla '
+                         'en línea va en una sola línea') from None
+        admitted = 'admite exporter, trace_exporter, log_user_prompt y metrics_exporter como texto'
+        if not isinstance(otel, dict):
+            raise denied(f'{path}: otel tiene que ser una tabla [otel]; {admitted}')
+        extra = sorted(otel.keys() - CODEX_OTEL_KEYS)
+        if not isinstance(otel.get('metrics_exporter', ''), str):
+            extra.append('metrics_exporter')
+        if extra:
+            raise denied(f'{path}: en [otel] hay claves que aislado no puede pisar ({", ".join(extra)}); {admitted}')
     # Codex lo carga al arrancar y le gana al entorno que fija aislado.
     path = home / '.codex/.env'
     try:
@@ -531,11 +587,8 @@ def _codex_telemetry(home, user_args):
     except OSError:
         raise denied(f'No se pudo leer {path}') from None
     if b'otel_' in content or b'_proxy' in content:
-        raise denied(f'{path} define variables OTEL_ o de proxy: hay que sacarlas para lanzar aislado')
-    return [part for override in (
-        'otel.exporter="none"', 'otel.trace_exporter="none"', 'otel.log_user_prompt=false',
-        f'otel.metrics_exporter={{otlp-http={{endpoint="{COLECTOR}/v1/metrics",protocol="json"}}}}',
-    ) for part in ('-c', override)]
+        raise denied(f'{path} contiene el texto otel_ o _proxy: hay que sacarlo para lanzar aislado')
+    return [part for key, value in _codex_otel().items() for part in ('-c', f'otel.{key}={_toml_value(value)}')]
 
 
 def _claude_settings(profile, resource):
@@ -566,8 +619,17 @@ def run(args):
         if any(arg == '--settings' or arg.startswith('--settings=') for arg in user_args):
             raise Denied('El ajuste --settings lo fija aislado', 'settings_reservado')
     home = Path.home().resolve()
-    codex_flags = _codex_telemetry(home, args.command[1:]) if name == PROVEEDOR_CODEX else []
+    codex_flags, codex_config = [], None
+    if name == PROVEEDOR_CODEX:
+        codex_flags = _codex_telemetry(home, args.command[1:])
+        codex_config = _codex_config_copy(home)
     secrets = inventory(home)
+    if name == PROVEEDOR_CODEX:
+        codex_path = (home / '.codex/config.toml').resolve()
+        # La copia no puede destapar un archivo oculto, y sin ella un Codex anidado queda sin el [otel] fijo.
+        if any(name not in owners and codex_path.is_relative_to(path.resolve()) for path, owners in secrets.items()):
+            raise Denied(f'{codex_path}: el inventario de secretos lo oculta a codex; permitíselo para lanzar',
+                         'otel_reservado')
     worktree = Path(os.fsdecode(git('rev-parse', '--show-toplevel').stdout.strip())).resolve()
     state = control.carpeta(worktree).resolve()
     worktrees = [Path(os.fsdecode(row[9:])).resolve() for row in
@@ -815,6 +877,12 @@ def run(args):
         hooks_hidden = orca_hooks.is_dir()
         if hooks_hidden:
             command += ['--tmpfs', str(orca_hooks), '--remount-ro', str(orca_hooks)]
+        if codex_config is not None:
+            fd = os.memfd_create('codex-config')
+            descriptors.append(fd)
+            os.write(fd, codex_config.encode())
+            os.lseek(fd, 0, os.SEEK_SET)
+            command += ['--ro-bind-data', str(fd), str(codex_path)]
         for path, owners in secrets.items():
             # Lo que está dentro de orca_hooks ya no se ve, y ahí no se puede crear un punto de montaje.
             if (name not in owners and path.exists()

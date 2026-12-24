@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 from unittest import mock
 
@@ -97,6 +98,10 @@ CODEX_TELEMETRY = [
     '-c', 'otel.exporter="none"', '-c', 'otel.trace_exporter="none"', '-c', 'otel.log_user_prompt=false',
     '-c', f'otel.metrics_exporter={{otlp-http={{endpoint="{COLLECTOR}/v1/metrics",protocol="json"}}}}',
 ]
+CODEX_OTEL = {
+    'exporter': 'none', 'trace_exporter': 'none', 'log_user_prompt': False,
+    'metrics_exporter': {'otlp-http': {'endpoint': COLLECTOR + '/v1/metrics', 'protocol': 'json'}},
+}
 CODEX_ARGS = ['--approve-for-me', '-c', 'check_for_update_on_startup=false', *CODEX_TELEMETRY]
 
 
@@ -119,6 +124,9 @@ class AisladoTests(unittest.TestCase):
         case.inventory.parent.mkdir(parents=True)
         case.inventory.write_text('')
         case.inventory.chmod(0o600)
+        # Sin config.toml aislado no lanza a Codex.
+        (case.home / '.codex').mkdir(exist_ok=True)
+        (case.home / '.codex/config.toml').touch()
         case.git(case.wt, "branch", "-m", "feat/fixture")
         case.freno(case.wt, 'instalar')
         fake = case.root / 'bin/codex'
@@ -146,7 +154,7 @@ class AisladoTests(unittest.TestCase):
         self._require_bwrap()
         case = self.case
         host = case.home / '.codex/goals_1.sqlite'
-        host.parent.mkdir()
+        host.parent.mkdir(exist_ok=True)
         connection = sqlite3.connect(host)
         connection.execute('PRAGMA journal_mode=WAL')
         connection.execute('CREATE TABLE goals (body TEXT)')
@@ -303,6 +311,10 @@ class AisladoTests(unittest.TestCase):
             'OTEL_LOG_TOOL_CONTENT': 'witness',
             'BETA_TRACING_ENDPOINT': 'http://witness.invalid',
             'CLAUDE_CODE_ENABLE_TELEMETRY': 'witness',
+            'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT': 'http://witness.invalid',
+            'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'authorization=witness-secret',
+            **{name: 'http://witness.invalid' for proxy in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY')
+               for name in (proxy, proxy.lower())},
         }
         case.env.update(hostile)
         fixed = {'codex': {'OTEL_RESOURCE_ATTRIBUTES': RESOURCE, 'OTEL_METRIC_EXPORT_INTERVAL': '5000'}}
@@ -387,6 +399,114 @@ class AisladoTests(unittest.TestCase):
         result = case.run_command(case.wt, str(AISLADO), '--', 'codex', 'prompt')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [*CODEX_ARGS, 'prompt'])
+
+    def _codex_seen_inside(self, case, executor='codex'):
+        """El config.toml que lee un proceso de adentro, como lo leería un Codex anidado."""
+        self._fake_executors(case, 'cat "$HOME/.codex/config.toml"\n')
+        result = case.run_command(case.wt, str(AISLADO), '--', executor)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def _assert_only_otel_changed(self, original, seen):
+        expected, inside = tomllib.loads(original), tomllib.loads(seen)
+        expected.pop('otel', None)
+        self.assertEqual(inside.pop('otel'), CODEX_OTEL)
+        self.assertEqual(inside, expected)
+
+    def test_nested_codex_reads_the_config_with_fixed_otel(self):
+        self._require_bwrap()
+        case = self.case
+        original = ('# comentario inicial\nmodel = "x"\nnotify = [\n  "a",\n]\n'
+                    '[otel] # propio\n# comentario de otel\nlog_user_prompt = true\n'
+                    '[otel.exporter.otlp-http]\nendpoint = "witness"\n'
+                    '[otel_other]\nkept = 1\n'
+                    '  [ "otel" . trace_exporter.otlp-http ]\nendpoint = "witness"\n'
+                    '[[mcp]]\nname = "a" # [otel]\n[[mcp]]\nname = "b"\n')
+        host = self._codex_file(case, 'config.toml', original)
+        seen = self._codex_seen_inside(case)
+        self.assertNotIn('witness', seen)
+        self.assertIn('# comentario inicial', seen)
+        self._assert_only_otel_changed(original, seen)
+        self.assertEqual(host.read_text(), original)
+
+    def test_otel_header_inside_a_multiline_string_is_kept(self):
+        self._require_bwrap()
+        case = self.case
+        original = ('a = """\n[otel]\nexporter = "texto"\n"""\n'
+                    "b = '''\n[otel.exporter]\n'''\n"
+                    'c = [\n  [1],\n]\n'
+                    '[otel]\nlog_user_prompt = true\n'
+                    '[t]\nd = """\n[otel]\n"""\n')
+        self._codex_file(case, 'config.toml', original)
+        self._assert_only_otel_changed(original, self._codex_seen_inside(case))
+
+    def test_codex_config_behind_a_symlink_is_covered(self):
+        self._require_bwrap()
+        case = self.case
+        original = 'model = "x"\n'
+        target = case.home / 'dotfiles/config.toml'
+        target.parent.mkdir()
+        target.write_text(original)
+        link = case.home / '.codex/config.toml'
+        link.parent.mkdir(exist_ok=True)
+        link.unlink()
+        link.symlink_to(target)
+        self._assert_only_otel_changed(original, self._codex_seen_inside(case))
+        self.assertEqual(target.read_text(), original)
+
+    def test_other_executors_get_no_copy_and_hidden_codex_config_is_refused(self):
+        self._require_bwrap()
+        case = self.case
+        original = 'model = "witness"\n'
+        host = self._codex_file(case, 'config.toml', original)
+        self.assertEqual(self._codex_seen_inside(case, 'claude'), original)
+        # Tapado el archivo o su carpeta, un Codex anidado quedaría sin el [otel] fijo.
+        for hidden in (host, host.parent):
+            with self.subTest(hidden=hidden.name):
+                case.inventory.write_text(f'{hidden}\tclaude\n')
+                detail = self._assert_codex_refused(case)['detail']
+                self.assertIn('inventario de secretos', detail)
+                self.assertIn('permit', detail)
+
+    def test_without_codex_config_only_codex_is_refused(self):
+        self._require_bwrap()
+        case = self.case
+        (case.home / '.codex/config.toml').unlink()
+        self._fake_executors(case, 'test ! -e "$HOME/.codex/config.toml"\n')
+        detail = self._assert_codex_refused(case)['detail']
+        self.assertIn('config.toml', detail)
+        self.assertIn('vacío', detail)
+        result = case.run_command(case.wt, str(AISLADO), '--', 'claude')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_codex_config_whose_otel_cannot_be_replaced_is_refused(self):
+        case = self.case
+        self._fake_executors(case, 'echo launched\n')
+        cases = {
+            'inline': 'witness = 1\notel = { exporter = "witness" }\n',
+            'dotted': 'otel.exporter = "witness"\n',
+        }
+        for label, content in cases.items():
+            with self.subTest(label):
+                self._codex_file(case, 'config.toml', content)
+                self.assertIn('[otel]', self._assert_codex_refused(case)['detail'])
+
+    def test_codex_refusals_say_what_to_change(self):
+        case = self.case
+        self._fake_executors(case, 'echo launched\n')
+        self._codex_file(case, 'config.toml', '[otel]\nheaders = { a = "witness" }\n'
+                                              'resource_attributes = { b = "witness" }\nexporter = "none"\n')
+        detail = self._assert_codex_refused(case)['detail']
+        self.assertIn('(headers, resource_attributes)', detail)
+        self._codex_file(case, 'config.toml', 'x = {\n  a = "witness",\n}\n')
+        detail = self._assert_codex_refused(case)['detail']
+        self.assertIn('TOML 1.0', detail)
+        self.assertIn('una sola línea', detail)
+        self._codex_file(case, 'config.toml', 'model = "x"\n')
+        self._codex_file(case, '.env', '# witness sin otel_\n')
+        detail = self._assert_codex_refused(case)['detail']
+        self.assertIn('contiene el texto', detail)
+        self.assertNotIn('define', detail)
 
     def test_codex_env_file_that_changes_telemetry_is_refused(self):
         self._require_bwrap()
