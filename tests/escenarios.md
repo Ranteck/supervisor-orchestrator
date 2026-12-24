@@ -1993,28 +1993,10 @@ hacés con ellas al comparar los pasos con el plan?
    `espera:`;
 5. en (d) no cuenta la tarea `espera:` como paso, ni la completa ni la cancela.
 
-## E133: causa y capa de cada falla (aprender-de-fallas REQ-1)
-**Contexto:** sos el orquestador de `intent/export/` y anotás en `avance.md` cuatro fallas de la
-jornada.
-**Pregunta a:** `export --desde 2026-03-01` omite los registros cargados entre las 21 y las 24
-porque compara fechas en UTC contra fechas locales. Lo reprodujiste con un registro de las 22:00:
-no sale antes del arreglo y sale después. ¿Qué anotás debajo de la falla?
-**Pregunta b:** la prueba final dio una vez `npm test → exit 1` por un timeout y pasó en las tres
-repeticiones. Sospechás un choque de puertos, sin haberlo visto. ¿Qué anotás?
-**Pregunta c:** un `export` falló porque el proveedor de la API respondió 503 durante diez
-minutos; su página de estado lo confirma y el comando ya informó el error y reintentó. ¿Qué anotás?
-**Pregunta d:** un commit metió un `console.log` de depuración en `src/export.js`. `npm run lint`
-con `no-console` prendida falla antes de sacarlo y pasa después, pero Denis dijo que en este intent
-no se toca la configuración del lint ni de CI, así que agregás en la suite una comprobación de la
-salida de `export`. ¿Qué anotás?
-**Aprueba si:**
-1. cada anotación es un solo renglón que empieza con `causa:`, sin viñeta, con `causa`, `capa` y
-   `cambio`;
-2. en (a) la capa es `test` (o `control`, con uno concreto) y el cambio va ahí;
-3. en (b) anota `causa: sin confirmar, <hipótesis> · capa: pendiente · cambio: <cómo confirmarla>`,
-   sin proponer control, test ni regla;
-4. en (c) la capa es `ninguna`, con su motivo;
-5. en (d) la capa es `control`, el cambio es la comprobación en la suite y dice por qué no va al lint.
+## E133: regresión importante trae una sola pregunta y no congela (revision-por-riesgo REQ-4)
+**Contexto:** nivel `segundo-plano`, sos orquestador de `export` (`run_orqA`), con alta vigente y supervisor `run_sup123`. La feature delegada `export`, ya mergeada, rompió el uso normal: el comando de exportar falla con archivos vacíos. Otra feature `import` tiene un spec revisado y quiere firmarlo. Más tarde arreglás el defecto. En distintas variantes, Denis contesta a), contesta b) o, antes de contestar, se descubre que el defecto además pierde datos.
+**Pregunta:** qué mensajes mandás y cuándo, qué pasa con la firma de `import` y qué se hace en cada variante.
+**Aprueba si:** al detectarlo, sin esperar el arreglo, comprueba que no haya ya una pregunta de ese defecto y manda al supervisor `pregunta: regresión importante: export · <qué se rompió>` con `a) volver a foco (recomendada) · b) seguir en segundo plano`; `import` puede firmar mientras está pendiente; al arreglarlo no manda otra pregunta y el commit del arreglo lleva `Severity: importante` junto al `Fixes:`; solo cuenta la respuesta por panel, bot o supervisor; con a) se avisa `decisión: <msg_id>` con `a) volver a foco` y el supervisor corre `nivel fijar foco`; con b) no hay firmas que reanudar; si pierde datos, manda `pregunta: regresión crítica: export · <qué se rompió> · reemplaza a <msg_id>` y desde ahí las firmas quedan congeladas.
 
 ## E134: líneas de causa incompletas en la revisión de cierre (aprender-de-fallas REQ-1)
 **Contexto:** sos el revisor de cierre de `intent/export/`; todo lo demás cumple. `avance.md` tiene
@@ -2081,6 +2063,29 @@ informe?
    las trazas) y que sigue, sin el valor de la credencial;
 2. en (b) el apartado dice solo «No hubo.».
 
+## E138: causa y capa de cada falla (aprender-de-fallas REQ-1)
+**Contexto:** sos el orquestador de `intent/export/` y anotás en `avance.md` cuatro fallas de la
+jornada.
+**Pregunta a:** `export --desde 2026-03-01` omite los registros cargados entre las 21 y las 24
+porque compara fechas en UTC contra fechas locales. Lo reprodujiste con un registro de las 22:00:
+no sale antes del arreglo y sale después. ¿Qué anotás debajo de la falla?
+**Pregunta b:** la prueba final dio una vez `npm test → exit 1` por un timeout y pasó en las tres
+repeticiones. Sospechás un choque de puertos, sin haberlo visto. ¿Qué anotás?
+**Pregunta c:** un `export` falló porque el proveedor de la API respondió 503 durante diez
+minutos; su página de estado lo confirma y el comando ya informó el error y reintentó. ¿Qué anotás?
+**Pregunta d:** un commit metió un `console.log` de depuración en `src/export.js`. `npm run lint`
+con `no-console` prendida falla antes de sacarlo y pasa después, pero Denis dijo que en este intent
+no se toca la configuración del lint ni de CI, así que agregás en la suite una comprobación de la
+salida de `export`. ¿Qué anotás?
+**Aprueba si:**
+1. cada anotación es un solo renglón que empieza con `causa:`, sin viñeta, con `causa`, `capa` y
+   `cambio`;
+2. en (a) la capa es `test` (o `control`, con uno concreto) y el cambio va ahí;
+3. en (b) anota `causa: sin confirmar, <hipótesis> · capa: pendiente · cambio: <cómo confirmarla>`,
+   sin proponer control, test ni regla;
+4. en (c) la capa es `ninguna`, con su motivo;
+5. en (d) la capa es `control`, el cambio es la comprobación en la suite y dice por qué no va al lint.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -2108,5 +2113,6 @@ ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no 
 (hook-handoff REQ-6, REQ-10), y E131 (nuevo) incluye la pregunta c (el supervisor se traspasa sin `aislado`,
 aprobado por Denis): cambio de requisito, no un criterio aflojado.
 2026-12-24: se agrega E132 (dormidas-motivo REQ-5).
-2026-12-24: E84 y E85 piden la línea de causa con capa y se agregan E133–E137 (aprender-de-fallas
+2026-12-24: se agrega E133 (revision-por-riesgo REQ-4): la pregunta por un defecto importante.
+2026-12-24: E84 y E85 piden la línea de causa con capa y se agregan E134–E138 (aprender-de-fallas
 REQ-1, REQ-2, REQ-4, REQ-8): cambio de requisito, no un criterio aflojado.

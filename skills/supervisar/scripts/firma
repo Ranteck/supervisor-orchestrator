@@ -68,7 +68,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import unicodedata
 import uuid
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -1001,14 +1000,6 @@ def _contar_revisiones_sin_aprobado(
     return seguidas
 
 
-def _es_regresion_critica(subject: str) -> bool:
-    if not subject.startswith("pregunta: "):
-        return False
-    texto = unicodedata.normalize("NFD", subject.removeprefix("pregunta: ").casefold())
-    texto = "".join(c for c in texto if not unicodedata.combining(c))
-    return re.match(r"regresion critica\b", " ".join(texto.split())) is not None
-
-
 def _toca(files: list, objetivos: set[str]) -> bool:
     # Por sufijo: un worktree ya borrado no permite relativizar la ruta absoluta, y ante la duda es autor.
     rutas = (posixpath.normpath(f.strip()) for f in files if isinstance(f, str))
@@ -1082,7 +1073,7 @@ def _cmd_spec_o_plan(
     sup_run = _leer_supervisor_run(sup_dir)
     mail = _orca_inbox()
     sup_messages = [m for m in mail if m["to_handle"] == f"run:{sup_run}"]
-    criticas = [msg for msg in sup_messages if _es_regresion_critica(msg["subject"])]
+    criticas = [msg for msg in sup_messages if medidas.clase_de_regresion(msg["subject"]) == "critica"]
     reemplazadas = estado._replaced_ids(criticas)
     for msg in criticas:
         msg_id = msg["id"]
