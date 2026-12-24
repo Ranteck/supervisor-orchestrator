@@ -93,7 +93,9 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "sup-<repo>"` (`<repo>`:
    nombre de la carpeta que contiene el `--git-common-dir`; si falla, avisá y seguí) y, si tu
    prompt no trae `run-use --id`, incluí `/rename sup-<repo>` en tu primera respuesta para el
-   Remote Control.
+   Remote Control. Si tomás el run de otro supervisor, reenviá a tu run cada `pregunta:` propia de
+   él que tu prompt traiga sin respuesta, con el mismo cuerpo y el mismo asunto más
+   ` · reemplaza a <msg_id>`: al cerrarse su pestaña, el panel deja de mostrarlas.
 2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox. `alta:` y `decisión:`
    no llevan `PushNotification`. Por cada `cierre:` (en cualquier canal), si
    `PushNotification` es diferida y no está disponible, cargala con `ToolSearch`
