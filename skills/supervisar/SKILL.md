@@ -409,8 +409,8 @@ sin crear un supervisor.
     `critico|importante|menor` (sin tilde); desenlace `aplicado|riesgo|descartado`. `<clave>` es
     `dispatch:ctx_…` (worker), `terminal:term_…` (consulta, p. ej. Fable), `agente:<agentId>`
     (subagente) o `workflow:<id>`.
-11. **Al quedarte esperando:** con cualquier nivel, cada vez que vos (no tus workers) terminás el
-    turno esperando algo ajeno a Denis, incluidos tus workers, el último comando es este aviso:
+11. **Al quedarte esperando:** con cualquier nivel, cada vez que terminás el turno esperando algo
+    ajeno a Denis (también una entrega de tus workers), el último comando es este aviso, tuyo y no de ellos:
     `orca orchestration task-create --run <run> --task-title 'espera: <motivo>' --spec '<motivo>'`
     Escribí el motivo para que «Espera <motivo>» se lea bien (p. ej. `hasta que finalice la
     revisión`), sin comillas simples, secretos ni datos personales. Lo de Denis va como
