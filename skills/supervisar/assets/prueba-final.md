@@ -44,6 +44,8 @@ todos los escenarios pasan y la revisión no tiene líneas `no cumple`, o
 `prueba final: falla · commit <sha completo>` si no. Debajo de esa primera línea, agregá
 `repo <carpeta> · commit <sha>` por cada repo adicional, con el SHA indicado en esta plantilla.
 Después va una línea por chequeo:
-`<comando> → exit <n>` o `<escenario> → pasa|falla`, con el motivo si falla. Agregá las líneas
+`<comando> → exit <n>` o `<escenario> → pasa|falla`, con el motivo si falla. Con `aprueba`, un
+chequeo fallido solo se admite si el mismo comando o escenario pasa en una línea posterior o, en una
+prueba negativa, como `<comando> → exit <n> (esperado)`. Agregá las líneas
 de revisión con su evidencia después de los chequeos. Usá
 `--outcome succeeded` solo si aprueba; si no, `failed`.

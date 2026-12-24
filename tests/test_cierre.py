@@ -318,6 +318,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f"Resultado esperado · \"Funciona\" → cumple · app.py:1\n",
         )
         # Actualizar plan sin re-firmar invalida firma verificar --hasta plan
@@ -345,6 +346,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf1\n\n"
             f"prueba final: aprueba · commit {sha1}\n"
+            f"pytest → exit 0\n"
             f"Resultado esperado · \"Funciona\" → cumple · app.py:1\n\n"
             f"## 2026-12-20 · prueba final · run run_1 · task_pf2\n\n"
             f"prueba final: falla · commit {sha2}\n"
@@ -370,6 +372,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f"Resultado esperado · \"Funciona\" → dudoso · sin evidencia clara\n",
         )
         res = self._run("frena", "demo")
@@ -384,6 +387,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f"Resultado esperado · \"Funciona\" → cumple · app.py:1\n",
         )
         res = self._run("frena", "demo")
@@ -404,6 +408,7 @@ class CierreTests(unittest.TestCase):
                     base,
                     f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
                     f"prueba final: aprueba · commit {sha}\n"
+                    f"pytest → exit 0\n"
                     f"{linea}\n",
                 )
                 res = self._run("frena", "demo")
@@ -421,6 +426,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Punto A" → no cumple · falta A\n'
             f'Restricciones · "Punto B" → no verificable · falta B\n',
         )
@@ -438,6 +444,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Restricciones · "Sin secretos en disco" → no verificable · falta probar\n',
         )
         self._set_inbox([
@@ -476,6 +483,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Restricciones · "Sin secretos en disco" → no verificable · falta probar\n'
             f'Flujo · "Cierre limpio" → no verificable · sin probar\n',
         )
@@ -492,6 +500,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf2\n\n"
             f"prueba final: aprueba · commit {sha2}\n"
+            f"pytest → exit 0\n"
             f'Restricciones · "Sin secretos en disco" → no verificable · falta probar\n',
         )
         self.assertEqual(self._run("frena", "demo").returncode, 4)
@@ -502,6 +511,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Funciona" → cumple · app.py:1\n'
             f'Restricciones · "no publicar" → no cumple · bash t.sh → exit 1\n',
         )
@@ -514,6 +524,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Funciona" → cumple · pytest → exit 0\n',
         )
         ok = self._run("frena", "demo")
@@ -527,6 +538,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
         )
         res = self._run("frena", "demo")
@@ -542,6 +554,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Restricciones · "publicar" → no verificable · sin probar\n',
         )
         self._set_inbox([
@@ -621,6 +634,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f"Restricciones → no verificable · sin probar\n",
         )
         self._set_inbox([
@@ -652,6 +666,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Restricciones · "Sin secretos en disco" → no verificable · falta probar\n',
         )
         for bad_opts in (
@@ -691,6 +706,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Restricciones · "Sin secretos en disco" → no verificable · falta probar\n',
         )
         for idx, resp_bodies in enumerate((
@@ -745,6 +761,66 @@ class CierreTests(unittest.TestCase):
                     continue
                 self.assertTrue(parsed["revisiones"])
                 self.assertEqual(parsed["errores"], [])
+
+    def _frena_con_chequeos(self, base, sha, chequeos, veredicto="aprueba"):
+        self._escribir_avance(
+            base,
+            f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: {veredicto} · commit {sha}\n"
+            + "".join(f"{linea}\n" for linea in chequeos)
+            + 'Resultado esperado · "Funciona" → cumple · app.py:1\n',
+        )
+        return self._run("frena", "demo")
+
+    def test_frena_chequeos_fallidos_o_ausentes_con_aprueba(self):
+        base, sha = self._crear_feature_firmada("demo")
+        casos = {
+            "exit_1": ["pytest → exit 1"],
+            "falla": ["Escenario principal → falla · no responde"],
+            "lista_de_exits": ["corrida repetida → exit 0/1/0"],
+            "segundo_resultado": ["ruff → exit 0 · ok; mypy → exit 2"],
+            "exito_y_despues_fallo": ["pytest → exit 0", "pytest → exit 1"],
+            "otro_comando_no_repite": ["pytest tests → exit 1", "pytest → exit 0"],
+            "falla_esperado": ["Escenario negativo → falla (esperado)"],
+            "esperado_despegado": ["test ! -e x → exit 1 · salida vacía (esperado)"],
+        }
+        for nombre, chequeos in casos.items():
+            with self.subTest(nombre):
+                res = self._frena_con_chequeos(base, sha, chequeos)
+                self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+                self.assertIn("chequeo fallido", res.stdout)
+                self.assertIn(chequeos[0] if nombre == "otro_comando_no_repite" else chequeos[-1], res.stdout)
+        for nombre, chequeos in {
+            "ninguno": [],
+            "resultado_en_cita": ['nota: el log decía "pytest → exit 0"', "`pytest → exit 0`"],
+        }.items():
+            with self.subTest(nombre):
+                res = self._frena_con_chequeos(base, sha, chequeos)
+                self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+                self.assertIn("sin ninguna línea de chequeo", res.stdout)
+
+    def test_frena_admite_repeticion_que_pasa_prueba_negativa_y_citas(self):
+        base, sha = self._crear_feature_firmada("demo")
+        casos = {
+            "repeticion_exit": ["pytest → exit 1", "pytest → exit 0"],
+            "repeticion_escenario": ["Escenario principal → falla · timeout", "Escenario principal → pasa"],
+            "negativa_esperada": ["grep -q secreto app.py → exit 1 (esperado)"],
+            "fallo_solo_en_cita": ['E1 → pasa · el test espera "cmd → exit 1"'],
+            "comando_con_comillas": ['grep -q "a → b" app.py → exit 0'],
+        }
+        for nombre, chequeos in casos.items():
+            with self.subTest(nombre):
+                res = self._frena_con_chequeos(base, sha, chequeos)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_parser_falla_no_exige_chequeos(self):
+        cierre = _load_cierre()
+        for chequeos in ("", "pytest → exit 1\n"):
+            parsed = cierre.parsear_ultima_prueba_final(
+                "## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+                f"prueba final: falla · commit {'a' * 40}\n{chequeos}"
+            )
+            self.assertEqual(parsed["errores"], [])
 
     # --- Tests de cierre resumen ---
 
@@ -1046,6 +1122,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
         )
         # Modificar archivo con acentos/espacios dentro de intent/ (primera fila de git status empieza con " M ").
@@ -1065,6 +1142,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
         )
         (self.wt / "extra.py").write_text("x = 1\n", encoding="utf-8")
@@ -1080,6 +1158,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
         )
         self._git(self.wt, "mv", "app.py", "intent/app.py")
@@ -1099,6 +1178,7 @@ class CierreTests(unittest.TestCase):
                     base,
                     f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
                     f"prueba final: aprueba · commit {sha}\n"
+                    f"pytest → exit 0\n"
                     f"{line}\n",
                 )
                 res = self._run("frena", "demo")
@@ -1139,6 +1219,7 @@ class CierreTests(unittest.TestCase):
                 texto = (
                     f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
                     f"prueba final: aprueba · commit {sha}\n"
+                    f"pytest → exit 0\n"
                     f"{line}\n"
                 )
                 parsed = cierre.parsear_ultima_prueba_final(texto)
@@ -1148,6 +1229,7 @@ class CierreTests(unittest.TestCase):
         parsed_cita = cierre.parsear_ultima_prueba_final(
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "de A → B" → cumple · app.py:1\n'
         )
         self.assertEqual(parsed_cita["errores"], [])
@@ -1157,6 +1239,7 @@ class CierreTests(unittest.TestCase):
         parsed_rev = cierre.parsear_ultima_prueba_final(
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Revisión: Restricciones · "X" → no verificable · sin probar\n'
         )
         self.assertEqual(parsed_rev["errores"], [])
@@ -1169,6 +1252,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Funciona" → cumple · app.py:1\n'
             f"causa: el test marcó no cumple por fixture vieja\n"
             f"deuda · pruebas · impacto 2 · riesgo 1 · esfuerzo 1 · no verificable sin red\n"
@@ -1186,6 +1270,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
         )
         wrapper = (
@@ -1221,6 +1306,7 @@ class CierreTests(unittest.TestCase):
             base_f,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha_f}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
         )
         ok = self._run("frena", "foco-feat")
@@ -1232,6 +1318,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
         )
         for label, raw in (("basura", b"otra-cosa\n"), ("utf8_roto", b"\xff\xfe\n")):
@@ -1411,6 +1498,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {other_sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
         )
         res = self._run("frena", "demo")
@@ -1424,6 +1512,7 @@ class CierreTests(unittest.TestCase):
             base,
             f"## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
             f"prueba final: aprueba · commit {sha}\n"
+            f"pytest → exit 0\n"
             f'Resultado esperado · "Funciona" → cumple · app.py:1\n',
             commit=True,
         )
