@@ -1619,6 +1619,106 @@ class TrazaTest(unittest.TestCase):
         self.assertIn("| codex | gpt-6.2-sol | 200 | 40 | $0.0008 (estimado) |", out)
         self.assertIn("| codex | gpt-6.3-astra | 400 | 80 | $0.0061 (estimado) |", out)
 
+    def _codex(self, nombre, recibido="2026-12-14T10:06:00Z", handle="term_w1", inicio=None, fin=None,
+               valor=None, **atributos):
+        """Agrega una línea de métricas de Codex como la deja el colector."""
+        with (self.otel_dir / "2026-12-14.jsonl").open("a", encoding="utf-8") as archivo:
+            archivo.write(json.dumps({
+                "recibido": recibido, "senal": "metrics", "servicio": "codex_exec",
+                "recurso": {"orca.terminal.handle": handle}, "nombre": nombre,
+                "inicio": inicio, "fin": fin or recibido, "valor": valor,
+                "atributos": {"model": "gpt-6.2-sol", **atributos},
+            }) + "\n")
+
+    def _tokens_codex(self, entrada=200, salida=40, **kwargs):
+        self._codex(genai.METRICA_TOKENS_CODEX, input_token_count=entrada, output_token_count=salida, **kwargs)
+
+    def _duracion_codex(self, ms=900, **kwargs):
+        self._codex("codex.turn.e2e_duration_ms", valor=ms, **kwargs)
+
+    def test_codex_terminal_reutilizada_cada_tarea_cobra_lo_suyo(self):
+        ruta = self.fix_dir / "task-list-run_demo.json"
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        segunda = dict(datos["result"]["tasks"][1], id="task_w2", task_title="impl paso 2: cli",
+                       display_name="impl paso 2: cli", dispatch_id="ctx_w2",
+                       created_at="2026-12-14 10:07:10", completed_at="2026-12-14T10:07:40Z")
+        datos["result"]["tasks"].append(segunda)
+        ruta.write_text(json.dumps(datos), encoding="utf-8")
+        ruta = self.fix_dir / "worker-list-run_demo.json"
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        segundo = json.loads(json.dumps(datos["result"]["workers"][0]))
+        segundo.update(dispatchId="ctx_w2", taskId="task_w2")
+        datos["result"]["workers"].append(segundo)
+        datos["result"]["page"]["total"] = 2
+        ruta.write_text(json.dumps(datos), encoding="utf-8")
+        self._metricas_codex()
+        self._tokens_codex(200, 40, recibido="2026-12-14T10:07:03Z")
+        self._tokens_codex(400, 80, recibido="2026-12-14T10:07:45Z")
+        filas = [l for l in self._salida_traza().splitlines() if l.startswith("| impl paso") and "codex" in l]
+        self.assertEqual(len(filas), 2, filas)
+        self.assertIn("impl paso 1", filas[0])
+        self.assertIn("| 200 | 40 |", filas[0])
+        self.assertIn("| 400 | 80 |", filas[1])
+
+    def test_codex_tokens_en_dos_senales_usa_una_y_avisa_parcial(self):
+        self._metricas_codex(("term_w1", "gpt-6.2-sol", 200, 20, 40))
+        self._evento_codex_worker(model="gpt-6.2-sol")
+        self.assertRegex(self._salida_traza(), r"\| 400 \| 80 \| \$[0-9.]+ \(estimado, parcial\)")
+
+    def test_codex_turno_completo_en_envios_separados_no_es_parcial(self):
+        self._metricas_codex()
+        self._duracion_codex(recibido="2026-12-14T10:06:00Z")
+        self._tokens_codex(recibido="2026-12-14T10:06:05Z")
+        self.assertIn("| 200 | 40 | $0.0008 (estimado) |", self._salida_traza())
+
+    def test_codex_turno_interrumpido_deja_el_total_parcial(self):
+        self._metricas_codex()
+        self._duracion_codex(recibido="2026-12-14T10:05:30Z")
+        self._tokens_codex(recibido="2026-12-14T10:05:30Z")
+        self._duracion_codex(recibido="2026-12-14T10:06:30Z")
+        self.assertIn("| 200 | 40 | $0.0008 (estimado, parcial) |", self._salida_traza())
+
+    def test_codex_solo_interrumpido_dice_sin_datos(self):
+        self._metricas_codex()
+        self._duracion_codex()
+        out = self._salida_traza()
+        self.assertIn("| sin datos | sin datos | sin datos | 900 ms |", out)
+        self.assertNotIn("parcial", out)
+
+    def test_codex_reintento_interrumpido_deja_el_total_parcial(self):
+        ruta = self.fix_dir / "worker-list-run_demo.json"
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        previo = json.loads(json.dumps(datos["result"]["workers"][0]))
+        previo.update(dispatchId="ctx_previo", agentTerminalHandle="term_previo",
+                      workerState="stopped", dispatchStatus="failed", projection={"outcome": "stopped"})
+        previo.pop("resource", None)
+        datos["result"]["workers"].append(previo)
+        datos["result"]["page"]["total"] = 2
+        ruta.write_text(json.dumps(datos), encoding="utf-8")
+        self._metricas_codex(("term_w1", "gpt-6.2-sol", 200, 20, 40))
+        self._duracion_codex(handle="term_previo")
+        self.assertIn("| 200 | 40 | $0.0008 (estimado, parcial) |", self._salida_traza())
+
+    def test_codex_la_reaccion_se_mide_desde_el_inicio_del_turno(self):
+        inbox = self.fix_dir / "inbox.json"
+        datos = json.loads(inbox.read_text(encoding="utf-8"))
+        mensaje = dict(datos["result"]["messages"][0], id="msg_lat", from_handle="term_orq_1",
+                       to_handle="term_w1", subject="seguí", body="seguí", sequence=200,
+                       created_at="2026-12-14T10:05:30Z", delivered_at="2026-12-14T10:05:30Z")
+        datos["result"]["messages"].append(mensaje)
+        inbox.write_text(json.dumps(datos), encoding="utf-8")
+        self._metricas_codex()
+        # El inicio de la línea es el de la ventana de exportación, no el del turno.
+        ventana = {"recibido": "2026-12-14T10:06:30Z", "inicio": "2026-12-14T10:06:25Z"}
+        self._duracion_codex(60000, **ventana)
+        self._tokens_codex(**ventana)
+        traza = _cargar_traza()
+        with patch.dict("os.environ", self.env, clear=False), \
+             patch.object(traza, "_resolver_repo", return_value=(self.repo, self.repo, "run_sup", "term_sup")):
+            modelo = traza._construir_modelo_traza("demo")
+        self.assertEqual(
+            [e["avisado_s"] for e in modelo["esperas_mensajes"] if e["id"] == "msg_lat" and e["avisado_s"]], [])
+
     def test_codex_sin_eventos_dice_sin_datos(self):
         self._metricas_codex()
         ruta = self.fix_dir / "worker-list-run_demo.json"

@@ -149,7 +149,7 @@ class ColectorTest(unittest.TestCase):
                                 {
                                     "metrics": [
                                         {
-                                            "name": "codex.turn.cost_microusd",
+                                            "name": "codex.turn.e2e_duration_ms",
                                             "sum": {
                                                 "dataPoints": [
                                                     {
@@ -263,7 +263,7 @@ class ColectorTest(unittest.TestCase):
 
             self.assertEqual(met_item["senal"], "metrics")
             self.assertEqual(met_item["valor"], 3200)
-            self.assertAlmostEqual(genai.uso(met_item)["costo_usd"], 0.0032)
+            self.assertAlmostEqual(genai.uso(met_item)["latencia_ms"], 3200.0)
 
             self.assertEqual(traza_item["senal"], "traces")
             uso_traza = genai.uso(traza_item)
@@ -554,7 +554,7 @@ class ColectorTest(unittest.TestCase):
         self.assertEqual(
             {n: len(v) for n, v in por_nombre.items()},
             {"codex.turn.token_usage": 2, "codex.turn.e2e_duration_ms": 1,
-             "codex.turn.cost_microusd": 1, "claude_code.token.usage": 2},
+             "claude_code.token.usage": 2},
         )
         principal, revision = por_nombre["codex.turn.token_usage"]
         self.assertIsNone(principal["valor"])

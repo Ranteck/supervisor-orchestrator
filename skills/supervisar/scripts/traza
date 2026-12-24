@@ -556,6 +556,19 @@ def _consumo_por_intento(eventos, agente, modelo, modelos_sin_tarifa):
         if costo is not None:
             costo_tipo = "estimado"
 
+    # Se suma una sola señal: si hay tokens en otra, puede quedar consumo afuera.
+    senales_con_tokens = {
+        senal for senal, u in usos
+        if u.get("tokens_entrada") is not None or u.get("tokens_salida") is not None
+    }
+    # Un turno interrumpido manda duración y no tokens; se cuentan envíos porque pueden llegar separados.
+    # No se ve una interrupción que viaja en el mismo envío que un turno completo.
+    envios = defaultdict(set)
+    for ev in eventos:
+        envios[ev.get("nombre")].add(ev.get("recibido"))
+    if len(senales_con_tokens) > 1 or len(envios[genai.METRICA_TURNO_CODEX]) > len(envios[genai.METRICA_TOKENS_CODEX]):
+        costo_parcial = True
+
     return {
         "tiene_telemetria": bool(eventos),
         "agente": agente,
@@ -1183,16 +1196,7 @@ def _construir_modelo_traza(slug_entrada):
         asignado = None
         if term and term in por_handle:
             candidatos = por_handle[term]
-            if len(candidatos) == 1:
-                asignado = candidatos[0]
-            else:
-                # Si el mismo handle tuvo varios tramos, elegir el tramo que contiene el timestamp.
-                for cand in candidatos:
-                    if cand["inicio"] and cand["fin"] and cand["inicio"] <= ev["_ts"] <= cand["fin"]:
-                        asignado = cand
-                        break
-                if asignado is None:
-                    asignado = candidatos[-1]
+            asignado = medidas._elegir_intervalo([(c["inicio"], c["fin"], c) for c in candidatos], ev["_ts"])
         elif term is None and wt_norm in worktrees_dedicados:
             candidatos_wt = [p for p in participantes if p.get("worktree") == wt_norm]
             if len(candidatos_wt) == 1:
@@ -1342,7 +1346,10 @@ def _construir_modelo_traza(slug_entrada):
                 for ev in telemetria_por_handle[dest_handle]:
                     u_ev = genai.uso(ev)
                     ev_ts = ev.get("_ts_inicio") or ev["_ts"]
-                    if ev.get("_ts_fin") is None and u_ev and u_ev.get("latencia_ms"):
+                    # La duración de un turno trae el fin: su "inicio" es el de la ventana de exportación.
+                    if ev.get("nombre") == genai.METRICA_TURNO_CODEX and u_ev and u_ev.get("latencia_ms"):
+                        ev_ts = ev["_ts"] - timedelta(milliseconds=u_ev["latencia_ms"])
+                    elif ev.get("_ts_fin") is None and u_ev and u_ev.get("latencia_ms"):
                         ev_ts = (ev.get("_ts_inicio") or ev["_ts"]) - timedelta(milliseconds=u_ev["latencia_ms"])
                     if ev_ts >= d_dt:
                         posteriores.append(ev_ts)

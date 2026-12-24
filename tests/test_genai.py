@@ -323,7 +323,7 @@ class GenAITest(unittest.TestCase):
             "atributos": {"conversation.id": "conv_1", "model": "gpt-6.2-sol"},
             "valor": 2500,
         }
-        self.assertAlmostEqual(genai.uso(costo_met)["costo_usd"], 0.0025)
+        self.assertIsNone(genai.uso(costo_met))
 
         herramienta = {
             "senal": "logs",
@@ -432,7 +432,7 @@ class GenAITest(unittest.TestCase):
 
     def test_metricas_codex_que_se_guardan(self):
         self.assertEqual(genai.METRICAS_CODEX, frozenset({
-            "codex.turn.token_usage", "codex.turn.e2e_duration_ms", "codex.turn.cost_microusd",
+            "codex.turn.token_usage", "codex.turn.e2e_duration_ms",
         }))
 
 
