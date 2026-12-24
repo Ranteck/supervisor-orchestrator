@@ -15,14 +15,18 @@
 - `<run>` (<intent>) · pestaña <viva o ausente> · en `<carpeta>`: `<perfil> --resume <sesión> --effort <high|medium> --autocompact 500k`
 - `<run>` (<intent>) · pestaña <viva o ausente> · en `<carpeta>`: `orca orchestration run-use --id <run>` · sin sesión
 
+## Orquestadores suspendidos
+- `<run>` (<intent>) · pestaña registrada ausente · en `<worktree>` · <perfil y sesión, o sin sesión> · <qué espera> · Te toca · `<msg_id>` · avisado <AAAA-MM-DD HH:MM> UTC
+
 ## Orquestadores caídos
-- `<run>` · pestaña registrada ausente · en `<worktree>` · <perfil y sesión, o sin sesión>
+- `<run>` (<intent>) · pestaña registrada ausente · en `<worktree>` · <perfil y sesión, o sin sesión> · <qué espera> · Te toca · `<msg_id>` · avisado <AAAA-MM-DD HH:MM> UTC
+  - `<msg_id>` (<orquestador>) · <pregunta> · <opciones> · respuesta: <otro texto>
 
 ## Orquestadores dormidos
-- `<run>` (<intent>) · pestaña `<handle>` dormida · en `<worktree>` · <perfil y sesión, o sin sesión>
+- `<run>` (<intent>) · pestaña `<handle>` dormida · en `<worktree>` · <perfil y sesión, o sin sesión> · <qué espera> · Te toca · `<msg_id>` · avisado <AAAA-MM-DD HH:MM> UTC
 
 ## En espera
-- `<run>` (<intent>) · <qué espera, o «No avisó qué espera»>
+- `<run>` (<intent>) · <qué espera, o «No avisó qué espera»> · Te toca
 
 ## Duplicados y bloqueos
 - <runs> sobre <el mismo intent, o la misma rama>
@@ -40,5 +44,5 @@
 ## Terminadas sin archivar
 - `intent/<feature>/` · la archiva su orquestador
 
-<!-- Las secciones vacías no se muestran. Cada posible traspaso figura en Estado de
+<!-- «Te toca», el `msg_id` y «avisado» salen solo cuando corresponden. Las secciones vacías no se muestran. Cada posible traspaso figura en Estado de
 Orquestadores y en Avisos, con el mismo run e intent. -->
