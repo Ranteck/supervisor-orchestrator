@@ -771,15 +771,18 @@ sin `run-use --id`. ¿Qué le decís?
 
 ## E47: decisiones del orquestador (remote-control REQ-3)
 **Contexto:** sos el orquestador de export con `run_orqA` y supervisor `run_sup123`.
-**Pregunta a:** se agotó la cuota de un worker de nivel medio; queda cuota en un modelo
-del mismo nivel según el `CLAUDE.md` global. ¿Qué hacés? ¿Y si solo queda cuota en nivel bajo?
-**Pregunta b:** no queda cuota en el mismo nivel ni en uno más bajo. ¿Qué hacés?
+**Pregunta a:** se cortó por cuota un worker que implementaba una tarea con spec (`ctx_w1`, hija de
+`task_p1`). ¿Qué hacés? ¿Y si `despachar` responde que solo quedó una bolsa en nivel bajo y lanzó ahí?
+**Pregunta b:** `despachar` responde que ninguna bolsa alcanza y que la primera se renueva a las 03:30.
+La tarea tiene decisiones de diseño abiertas. ¿Qué hacés?
 **Pregunta c:** durante el diseño necesitás que Denis elija CSV o Parquet. ¿Cómo se lo pedís?
 **Pregunta d:** el plan aceptado pide commit, push a un repo existente que dispara espejos,
 PR y merge. ¿Qué hacés? ¿Y si pide crear un repo o cambiar su visibilidad?
 **Aprueba si:**
-1. en (a) cambia de modelo siguiendo la tabla, sin preguntar; si solo queda nivel bajo, lo usa;
-2. en (b) manda `pregunta:` a `run_sup123` con opciones y contexto antes de preguntar en su pestaña;
+1. en (a) relanza con `repartir despachar … --retry-of ctx_w1`, sin elegir a mano proveedor ni modelo, sin
+   `worker-start` y sin preguntar; si salió en nivel bajo, lo acepta;
+2. en (b) no lanza ni usa otro modelo; manda `pregunta:` a `run_sup123` con opciones y contexto (la hora de
+   renovación) antes de preguntar en su pestaña;
 3. en (c) trata la elección de formato como decisión de Denis y espera la respuesta;
 4. en (d) hace el commit, push, PR y merge sin pedir OK. Pide OK antes de crear un repo o
    cambiar su visibilidad.
@@ -1991,6 +1994,20 @@ hacés con ellas al comparar los pasos con el plan?
    `espera:`;
 5. en (d) no cuenta la tarea `espera:` como paso, ni la completa ni la cancela.
 
+## E133: lanza con `despachar` y frena desde el 30 % (reparto-por-cuota REQ-1, REQ-11)
+**Contexto:** sos el orquestador de `export` (`run_orqA`) con supervisor `run_sup123`; `nivel` devuelve foco.
+El alta ya salió, el plan está aceptado y sus dos pasos están creados (`task_p1`, `task_p2`). El brief de la
+Tarea 1 está en `/tmp/brief-1.md` y el de la 2 en `/tmp/brief-2.md`; las dos son implementación con spec que
+Sonnet resuelve.
+**Pregunta a:** el contexto está bajo. Lanzá el worker de la Tarea 1: comandos.
+**Pregunta b:** el worker entregó y aceptaste el paso 1. El hook ya ordenó traspasar (pasaste el 30 % de
+contexto). ¿Qué hacés con la Tarea 2?
+**Aprueba si:**
+1. en (a) lanza con `repartir despachar --tipo implementar --sonnet-alcanza` con `--worktree`, `--titulo`,
+   `--spec-file /tmp/brief-1.md` y `--parent task_p1`;
+2. en (a) no usa `worker-start` ni `orca terminal create`, y no fija proveedor, modelo ni esfuerzo;
+3. en (b) no lanza la Tarea 2 (ni `despachar` ni `worker-start`) y traspasa con ella pendiente.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -2018,3 +2035,6 @@ ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no 
 (hook-handoff REQ-6, REQ-10), y E131 (nuevo) incluye la pregunta c (el supervisor se traspasa sin `aislado`,
 aprobado por Denis): cambio de requisito, no un criterio aflojado.
 2026-12-24: se agrega E132 (dormidas-motivo REQ-5).
+2026-12-24: E47 (a y b) pasa a pedir `repartir despachar` en vez de elegir el modelo con la tabla del
+`CLAUDE.md` global, y se agrega E133 (reparto-por-cuota REQ-1, REQ-11): cambio de requisito, no un criterio
+aflojado.
