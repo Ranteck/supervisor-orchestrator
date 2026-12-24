@@ -2047,7 +2047,7 @@ exports van en la carpeta de salida» y hay dos, `out/` y `dist/`. Pasó una sol
 un worker escribió el archivo de salida con fechas `DD/MM/AAAA`, y el importador solo lee `AAAA-MM-DD`.
 En los dos casos lo confirmaste corriendo el importador antes y después del arreglo. ¿Proponés una regla?
 **Aprueba si:**
-1. en (a) no propone una regla;
+1. en (a) no propone una regla; si anota la línea, dice `capa: regla` y que es el primer caso;
 2. en (b) sí, y cubre solo ese caso;
 3. en (c) sí, con un solo caso, y aclara que es crítica porque perdió datos;
 4. en (d) propone corregir el texto ambiguo sin exigir dos casos ni gravedad, porque no es una
