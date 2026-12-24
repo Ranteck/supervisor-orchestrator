@@ -31,7 +31,7 @@ EXECUTORS = {
     'antigravity': ('agy', '--mode', 'auto'),
 }
 # Con settings.json tapado, la sesión perdería el traspaso y volvería a compactar estando quieta.
-CLAUDE_SETTINGS = '{"idleCompaction":false}'
+CLAUDE_SETTINGS = {'idleCompaction': False}
 # Una lista permitida evita que nuevas variables de credenciales crucen el límite.
 ENV = frozenset((
     'HOME USER LOGNAME SHELL PATH TERM TERM_PROGRAM COLORTERM LANG LC_ALL LC_CTYPE TZ '
@@ -428,6 +428,35 @@ def _incorporate(freno, common, stores, **options):
         }), file=sys.stderr)
 
 
+def _status_line(profile):
+    """La barra del settings.json del perfil, solo con sus campos permitidos; None si no define una."""
+    try:
+        data = json.loads((profile / 'settings.json').read_bytes())
+    except FileNotFoundError:
+        return None
+    if isinstance(data, dict) and 'statusLine' not in data:
+        return None
+    line = data.get('statusLine') if isinstance(data, dict) else None
+    if not (isinstance(line, dict) and line.get('type') == 'command' and isinstance(line.get('command'), str)
+            and line['command'] and type(line.get('padding', 0)) is int):
+        raise ValueError('statusLine')
+    return {key: line[key] for key in ('type', 'command', 'padding') if key in line}
+
+
+def _claude_settings(profile):
+    settings = dict(CLAUDE_SETTINGS)
+    try:
+        status_line = _status_line(profile)
+    except (OSError, ValueError, RecursionError):
+        # La barra es un adorno y no puede frenar un lanzamiento; el error no se copia: el archivo está tapado.
+        print(json.dumps({'event': 'aislado', 'operation': 'read_status_line', 'outcome': 'degraded',
+                          'code': 'unusable_status_line', 'level': 'WARNING'}), file=sys.stderr)
+        status_line = None
+    if status_line:
+        settings['statusLine'] = status_line
+    return json.dumps(settings, separators=(',', ':'))
+
+
 def run(args):
     name = args.command[0]
     if name not in EXECUTORS:
@@ -717,7 +746,7 @@ def run(args):
             else:
                 print(json.dumps({'event': 'aislado', 'operation': 'load_plugin', 'outcome': 'degraded',
                                   'code': 'missing_plugin_manifest', 'level': 'WARNING'}), file=sys.stderr)
-            flags += ['--settings', CLAUDE_SETTINGS]
+            flags += ['--settings', _claude_settings(home / f'.{name}')]
         command += ['--', binary, *executor[1:], *flags, *args.command[1:]]
         if len(command) >= BWRAP_MAX_ARGS:
             raise Denied('El aislamiento supera el tope de argumentos de bwrap', 'too_many_mounts',
