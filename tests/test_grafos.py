@@ -234,26 +234,41 @@ class GrafosTest(unittest.TestCase):
         hooks = [hook for entry in entries if entry["matcher"] == "startup|resume"
                  for hook in entry["hooks"] if "grafos" in hook["command"]]
         self.assertEqual(len(hooks), 1, "falta el hook de grafos")
-        # Acortamos el plazo sin cambiar el comando del hook ni su aislamiento.
+        # La compuerta retiene a grafos hasta que el hook vuelva: si el hook lo
+        # esperara, no volvería, sin depender de cuánto tarde la máquina.
+        gate = self.root / "compuerta"
+        # Acortamos el plazo sin cambiar el comando del hook ni su aislamiento. También
+        # limita a git, así que no puede ser tan corto que una máquina cargada lo agote.
         wrapper = self.bin / "python3"
         wrapper.write_text(f"#!{sys.executable}\n"
-                           "import runpy, sys\n"
+                           "import os, pathlib, runpy, sys, time\n"
+                           # Dentro de aislado git también es un script de python3.
+                           "if not sys.argv[1].endswith('/grafos'):\n"
+                           "    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
+                           "end = time.monotonic() + 60\n"
+                           f"while not pathlib.Path({str(gate)!r}).exists():\n"
+                           "    assert time.monotonic() < end\n"
+                           "    time.sleep(0.02)\n"
                            "m=runpy.run_path(sys.argv[1]); sys.argv=sys.argv[1:]\n"
                            "assert m['TIMEOUT']==120\n"
-                           "m['main'].__globals__['TIMEOUT']=1; m['main']()\n")
+                           "m['main'].__globals__['TIMEOUT']=10; m['main']()\n")
         wrapper.chmod(0o755)
-        start = time.monotonic()
         self.run_command(self.tree, "sh", "-c", hooks[0]["command"])
-        self.assertLess(time.monotonic() - start, 0.8)
+        gate.touch()
         pidfile = Path(str(self.calls) + ".pid")
-        deadline = time.monotonic() + 5
-        while not pidfile.exists() and time.monotonic() < deadline:
+        deadline = time.monotonic() + 60
+        while not (pidfile.exists() and pidfile.read_text()) and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertTrue(pidfile.exists(), "el hook no inició graphify")
         pid = int(pidfile.read_text())
         while Path(f"/proc/{pid}").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertFalse(Path(f"/proc/{pid}").exists(), "graphify quedó colgado")
+        # grafos sigue después de matar a graphify: hay que dejarlo terminar antes
+        # de que la limpieza borre su carpeta.
+        log = Path(self.env["HOME"]) / ".local/state/supervisar/grafos.log"
+        while not log.read_text().endswith("\n") and time.monotonic() < deadline:
+            time.sleep(0.05)
 
     def hook(self):
         entries = json.loads(PLUGIN.read_text())["hooks"]["SessionStart"]
