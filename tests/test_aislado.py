@@ -70,6 +70,40 @@ def certify(case, *, socket=True):
         _start_socket(case)
 
 
+COLLECTOR = 'http://127.0.0.1:4318'
+TERMINAL = 'term_fixture'
+WORKTREE = 'repo-fixture::/tmp/fixture-worktree'
+RESOURCE = f'orca.terminal.handle={TERMINAL},orca.worktree.id={WORKTREE}'
+CLAUDE_TELEMETRY = {
+    'CLAUDE_CODE_ENABLE_TELEMETRY': '1',
+    'OTEL_LOGS_EXPORTER': 'otlp',
+    'OTEL_METRICS_EXPORTER': 'none',
+    'OTEL_TRACES_EXPORTER': 'none',
+    'OTEL_EXPORTER_OTLP_PROTOCOL': 'http/json',
+    'OTEL_EXPORTER_OTLP_LOGS_PROTOCOL': 'http/json',
+    'OTEL_EXPORTER_OTLP_ENDPOINT': COLLECTOR,
+    'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT': COLLECTOR + '/v1/logs',
+    'OTEL_EXPORTER_OTLP_HEADERS': '',
+    'OTEL_EXPORTER_OTLP_LOGS_HEADERS': '',
+    'BETA_TRACING_ENDPOINT': '',
+    'OTEL_RESOURCE_ATTRIBUTES': RESOURCE,
+    'OTEL_SERVICE_NAME': 'claude-code',
+    **dict.fromkeys((
+        'OTEL_LOG_SYSTEM_PROMPTS', 'OTEL_LOG_TOOL_NAMES', 'OTEL_LOG_USER_PROMPTS', 'OTEL_LOG_ASSISTANT_RESPONSES',
+        'OTEL_LOG_TOOL_DETAILS', 'OTEL_LOG_TOOL_CONTENT', 'OTEL_LOG_RAW_API_BODIES', 'OTEL_LOG_MANAGED_SETTINGS',
+        'OTEL_RESOURCE_INCLUDE_HOST', 'ENABLE_BETA_TRACING_DETAILED', 'CLAUDE_CODE_ENHANCED_TELEMETRY_BETA'), '0'),
+}
+CODEX_TELEMETRY = [
+    '-c', 'otel.exporter="none"', '-c', 'otel.trace_exporter="none"', '-c', 'otel.log_user_prompt=false',
+    '-c', f'otel.metrics_exporter={{otlp-http={{endpoint="{COLLECTOR}/v1/metrics",protocol="json"}}}}',
+]
+CODEX_ARGS = ['--approve-for-me', '-c', 'check_for_update_on_startup=false', *CODEX_TELEMETRY]
+
+
+def claude_settings(**extra):
+    return {'idleCompaction': False, 'env': CLAUDE_TELEMETRY, 'otelHeadersHelper': '', **extra}
+
+
 class AisladoTests(unittest.TestCase):
     def setUp(self):
         self.case = self._make_case()
@@ -79,6 +113,8 @@ class AisladoTests(unittest.TestCase):
         case.setUp()
         self.addCleanup(case.doCleanups)
         case.home = Path(case.env['HOME'])
+        # La sesión que corre los tests no aporta sus propios identificadores.
+        case.env.update(ORCA_TERMINAL_HANDLE=TERMINAL, ORCA_WORKTREE_ID=WORKTREE)
         case.inventory = case.home / '.config/supervisar/secretos'
         case.inventory.parent.mkdir(parents=True)
         case.inventory.write_text('')
@@ -86,7 +122,7 @@ class AisladoTests(unittest.TestCase):
         case.git(case.wt, "branch", "-m", "feat/fixture")
         case.freno(case.wt, 'instalar')
         fake = case.root / 'bin/codex'
-        fake.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo fake-v1; exit; fi\nexec /bin/sh -c "$4"\n')
+        fake.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo fake-v1; exit; fi\nexec /bin/sh -c "${12}"\n')
         fake.chmod(0o755)
         case.registry = case.home / '.local/state/supervisar-control/ejecutores.json'
         case.registry.parent.mkdir(parents=True, exist_ok=True)
@@ -178,9 +214,10 @@ class AisladoTests(unittest.TestCase):
             with self.subTest(executor=executor):
                 result = case.run_command(case.wt, str(AISLADO), '--', executor, '--effort', 'medium')
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), [
-                    '--permission-mode', 'auto', '--plugin-dir', str(root),
-                    '--settings', '{"idleCompaction":false}', '--effort', 'medium'])
+                lines = result.stdout.splitlines()
+                self.assertEqual(json.loads(lines.pop(5)), claude_settings())
+                self.assertEqual(lines, [
+                    '--permission-mode', 'auto', '--plugin-dir', str(root), '--settings', '--effort', 'medium'])
 
     def test_claude_executors_find_the_plugin_data_folder(self):
         self._require_bwrap()
@@ -204,8 +241,7 @@ class AisladoTests(unittest.TestCase):
         fake.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@"\n')
         result = case.run_command(case.wt, str(AISLADO), '--', 'codex', 'prompt')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [
-            '--approve-for-me', '-c', 'check_for_update_on_startup=false', 'prompt'])
+        self.assertEqual(result.stdout.splitlines(), [*CODEX_ARGS, 'prompt'])
 
     def test_claude_own_settings_are_refused(self):
         case = self.case
@@ -226,6 +262,167 @@ class AisladoTests(unittest.TestCase):
         result = case.run_command(case.wt, str(AISLADO), '--', 'claude', '--', '--settings', '--settings={}')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[-3:], ['--', '--settings', '--settings={}'])
+
+    def _fake_executors(self, case, body):
+        for name in ('claude', 'codex', 'agy'):
+            fake = case.root / 'bin' / name
+            fake.write_text('#!/bin/sh\n' + body)
+            fake.chmod(0o755)
+
+    def test_claude_executors_send_fixed_telemetry(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_claude(case)
+        for executor in ('claude', 'claude-personal'):
+            with self.subTest(executor=executor):
+                result = case.run_command(case.wt, str(AISLADO), '--', executor)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = result.stdout.splitlines()
+                settings = json.loads(lines[lines.index('--settings') + 1])
+                self.assertEqual(settings['env'], CLAUDE_TELEMETRY)
+                self.assertEqual(settings['otelHeadersHelper'], '')
+
+    def test_codex_sends_only_metrics_to_the_collector(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_executors(case, 'printf \'%s\\n\' "$@"\n'
+                                   'printf \'%s\\n\' "$OTEL_RESOURCE_ATTRIBUTES" "$OTEL_METRIC_EXPORT_INTERVAL"\n')
+        result = case.run_command(case.wt, str(AISLADO), '--', 'codex', '-c', 'model="x"', 'prompt')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [*CODEX_ARGS, '-c', 'model="x"', 'prompt', RESOURCE, '5000'])
+
+    def test_caller_telemetry_variables_do_not_cross(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_executors(case, 'env\n')
+        hostile = {
+            'OTEL_EXPORTER_OTLP_ENDPOINT': 'http://witness.invalid',
+            'OTEL_EXPORTER_OTLP_HEADERS': 'authorization=witness-secret',
+            'OTEL_RESOURCE_ATTRIBUTES': 'orca.terminal.handle=witness',
+            'OTEL_LOG_USER_PROMPTS': 'witness',
+            'OTEL_LOG_TOOL_CONTENT': 'witness',
+            'BETA_TRACING_ENDPOINT': 'http://witness.invalid',
+            'CLAUDE_CODE_ENABLE_TELEMETRY': 'witness',
+        }
+        case.env.update(hostile)
+        fixed = {'codex': {'OTEL_RESOURCE_ATTRIBUTES': RESOURCE, 'OTEL_METRIC_EXPORT_INTERVAL': '5000'}}
+        for executor in ('claude', 'codex', 'antigravity'):
+            with self.subTest(executor=executor):
+                result = case.run_command(case.wt, str(AISLADO), '--', executor)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn('witness', result.stdout)
+                inside = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+                self.assertEqual({key: value for key, value in inside.items()
+                                  if key.startswith('OTEL_') or key in hostile}, fixed.get(executor, {}))
+
+    def test_codex_telemetry_arguments_are_refused(self):
+        case = self.case
+        self._fake_executors(case, 'echo launched\n')
+        value = 'otel.exporter="witness"'
+        forms = [
+            ['-c', value], [f'-c{value}'], [f'-c={value}'], ['--config', value], [f'--config={value}'],
+            ['-c', f' {value}'], ['-c', 'otel ="witness"'], ['-c', 'otel={log_user_prompt="witness"}'],
+            ['-p', 'witness'], ['-pwitness'], ['-p=witness'], ['--profile', 'witness'], ['--profile=witness'],
+        ]
+        for extra in forms:
+            with self.subTest(extra=extra):
+                result = case.run_command(case.wt, str(AISLADO), '--', 'codex', 'exec', *extra, 'prompt')
+                self.assertEqual(result.returncode, 4, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertNotIn('witness', result.stderr)
+                event = json.loads(result.stderr.splitlines()[-1])
+                self.assertEqual((event['outcome'], event['code']), ('denied', 'otel_reservado'))
+
+    def test_telemetry_text_after_separator_is_part_of_the_prompt(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_executors(case, 'printf \'%s\\n\' "$@"\n')
+        prompt = ['--', '-c', 'otel.exporter="x"', '--profile=x', '-p']
+        result = case.run_command(case.wt, str(AISLADO), '--', 'codex', *prompt)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [*CODEX_ARGS, *prompt])
+
+    def _codex_file(self, case, name, content):
+        path = case.home / '.codex' / name
+        path.parent.mkdir(exist_ok=True)
+        path.unlink(missing_ok=True)
+        path.write_text(content)
+        return path
+
+    def _assert_codex_refused(self, case):
+        result = case.run_command(case.wt, str(AISLADO), '--', 'codex', 'prompt')
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertNotIn('witness', result.stderr)
+        event = json.loads(result.stderr.splitlines()[-1])
+        self.assertEqual((event['outcome'], event['code']), ('denied', 'otel_reservado'))
+        return event
+
+    def test_codex_config_that_cannot_be_overridden_is_refused(self):
+        case = self.case
+        self._fake_executors(case, 'echo launched\n')
+        cases = {
+            'headers': '[otel]\nheaders = { authorization = "witness" }\n',
+            'resource_attributes': '[otel]\nresource_attributes = { key = "witness" }\n',
+            'nested metrics_exporter': '[otel.metrics_exporter.otlp-http]\nendpoint = "witness"\n',
+            'otel not a table': 'otel = "witness"\n',
+            'broken toml': '[otel\nwitness',
+            'too deep': 'witness = ' + '[' * 100000,
+        }
+        for label, content in cases.items():
+            with self.subTest(label):
+                self._codex_file(case, 'config.toml', content)
+                self._assert_codex_refused(case)
+        with self.subTest('unreadable'):
+            self._codex_file(case, 'config.toml', 'witness = 1\n').chmod(0)
+            self._assert_codex_refused(case)
+
+    def test_codex_config_with_replaceable_exporters_launches(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_executors(case, 'printf \'%s\\n\' "$@"\n')
+        self._codex_file(case, 'config.toml', 'model = "x"\n[otel]\nlog_user_prompt = true\n'
+                         'metrics_exporter = "statsig"\n[otel.exporter.otlp-http]\nendpoint = "witness"\n'
+                         '[otel.trace_exporter.otlp-http]\nendpoint = "witness"\n')
+        result = case.run_command(case.wt, str(AISLADO), '--', 'codex', 'prompt')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [*CODEX_ARGS, 'prompt'])
+
+    def test_codex_env_file_that_changes_telemetry_is_refused(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_executors(case, 'echo launched\n')
+        for content in ('OTEL_EXPORTER_OTLP_HEADERS=authorization=witness\n',
+                        'export otel_resource_attributes=key=witness\n',
+                        'HTTP_PROXY=http://witness\n', 'http_proxy=http://witness\n'):
+            with self.subTest(content=content):
+                self._codex_file(case, '.env', content)
+                self._assert_codex_refused(case)
+        with self.subTest('unreadable'):
+            self._codex_file(case, '.env', 'witness=1\n').chmod(0)
+            self._assert_codex_refused(case)
+        with self.subTest('other keys'):
+            self._codex_file(case, '.env', 'OPENAI_BASE_URL=http://fixture.invalid\n')
+            result = case.run_command(case.wt, str(AISLADO), '--', 'codex', 'prompt')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, 'launched\n')
+
+    def test_unsafe_worktree_id_is_left_out(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_claude(case)
+        for worktree in ('repo::/tmp/a,b', 'repo::/tmp/a b', 'repo::/tmp/a=b'):
+            with self.subTest(worktree=worktree):
+                case.env['ORCA_WORKTREE_ID'] = worktree
+                result = case.run_command(case.wt, str(AISLADO), '--', 'claude')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = result.stdout.splitlines()
+                settings = json.loads(lines[lines.index('--settings') + 1])
+                self.assertEqual(settings['env']['OTEL_RESOURCE_ATTRIBUTES'], f'orca.terminal.handle={TERMINAL}')
+                events = [json.loads(line) for line in result.stderr.splitlines() if line.startswith('{')]
+                self.assertIn(('degraded', 'unusable_resource', 'WARNING'), [
+                    (row.get('outcome'), row.get('code'), row.get('level')) for row in events])
+                self.assertNotIn(worktree, result.stderr)
 
     def _status_line_launch(self, case, executor):
         result = case.run_command(case.wt, str(AISLADO), '--', executor)
@@ -252,7 +449,7 @@ class AisladoTests(unittest.TestCase):
         for executor, status_line in lines.items():
             with self.subTest(executor=executor):
                 _, settings = self._status_line_launch(case, executor)
-                self.assertEqual(json.loads(settings), {'idleCompaction': False, 'statusLine': status_line})
+                self.assertEqual(json.loads(settings), claude_settings(statusLine=status_line))
 
     def test_status_line_is_the_only_setting_that_leaves_the_masked_file(self):
         self._require_bwrap()
@@ -271,7 +468,7 @@ class AisladoTests(unittest.TestCase):
         for executor in ('claude', 'claude-personal'):
             with self.subTest(executor=executor):
                 result, settings = self._status_line_launch(case, executor)
-                self.assertEqual(json.loads(settings), {'idleCompaction': False, 'statusLine': status_line})
+                self.assertEqual(json.loads(settings), claude_settings(statusLine=status_line))
                 self.assertNotIn('witness', result.stdout + result.stderr)
 
     def test_claude_launches_with_fixed_settings_without_a_usable_status_line(self):
@@ -303,7 +500,7 @@ class AisladoTests(unittest.TestCase):
                 if label == 'unreadable':
                     path.chmod(0)
                 result, settings = self._status_line_launch(case, 'claude')
-                self.assertEqual(settings, '{"idleCompaction":false}')
+                self.assertEqual(json.loads(settings), claude_settings())
                 self.assertNotIn('witness', result.stdout + result.stderr)
                 codes = [json.loads(line).get('code') for line in result.stderr.splitlines()
                          if line.startswith('{')]
@@ -317,8 +514,9 @@ class AisladoTests(unittest.TestCase):
         shutil.copytree(SCRIPTS, copied)
         result = case.run_command(case.wt, str(copied / 'aislado'), '--', 'claude')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [
-            '--permission-mode', 'auto', '--settings', '{"idleCompaction":false}'])
+        lines = result.stdout.splitlines()
+        self.assertEqual(json.loads(lines.pop()), claude_settings())
+        self.assertEqual(lines, ['--permission-mode', 'auto', '--settings'])
         events = [json.loads(line) for line in result.stderr.splitlines() if line.startswith('{')]
         self.assertIn(('load_plugin', 'degraded', 'missing_plugin_manifest', 'WARNING'), [
             (row.get('operation'), row.get('outcome'), row.get('code'), row.get('level')) for row in events])
