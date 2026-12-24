@@ -169,6 +169,8 @@ class MetricasTest(unittest.TestCase):
             FIXTURE_REPO=str(self.repo),
             SUPERVISAR_OTEL_DIR=str(self.otel_dir),
             SUPERVISAR_AGY_DIR=str(self.base / "agy_vacio"),  # sin leer las bases reales de la máquina
+            HOME=str(self.base / "home"),  # ni su registro de despachos
+            SUPERVISAR_CONTROL_DIR=str(self.base / "control"),
         )
 
     def _git(self, cwd, *args, date=None):
@@ -631,6 +633,32 @@ class MetricasTest(unittest.TestCase):
         self.assertIn("tokens (total parcial):", res_rango.stdout)
         self.assertIn("supervisor", res_rango.stdout.lower())
         self.assertIn("sin atribuir", res_rango.stdout.lower())
+
+    def test_despachos_sin_registro_solo_agrega_el_aviso(self):
+        for args in (["demo"], ["--desde", "2026-12-14", "--hasta", "2026-12-14"]):
+            with self.subTest(args=args):
+                res = self._correr_metricas(*args)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                hoy, _, seccion = res.stdout.partition("\n\n## Despachos\n")
+                self.assertTrue(hoy.startswith("# "))
+                self.assertEqual(seccion.count("\n"), 1)
+                self.assertIn("Sin registro de despachos", seccion)
+                datos = json.loads(self._correr_metricas(*args, "--json").stdout)
+                self.assertEqual(list(datos["despachos"]), ["aviso"])
+
+    def test_despachos_con_registro_sale_por_slug_y_rango(self):
+        registro = self.base / "home/.local/state/supervisar/despachos.jsonl"
+        registro.parent.mkdir(parents=True)
+        registro.write_text(json.dumps({
+            "evento": "espera", "hora": "2026-12-14T10:00:00Z", "run": "run_demo", "bolsa": "codex",
+        }) + "\n", encoding="utf-8")
+        # El run-list falso no existe: por rango se avisa, y el resto de la salida sigue.
+        rango = self._correr_metricas("--desde", "2026-12-14", "--hasta", "2026-12-14")
+        self.assertEqual(rango.returncode, 0, rango.stderr)
+        self.assertIn("Orca no devolvió la lista de runs", rango.stdout)
+        slug = self._correr_metricas("demo")
+        self.assertEqual(slug.returncode, 0, slug.stderr)
+        self.assertIn("**Esperas por cuota:** codex: 1", slug.stdout)
 
     def test_errores_stderr_con_operacion_codigo_y_salida_distinta_de_cero(self):
         casos = [

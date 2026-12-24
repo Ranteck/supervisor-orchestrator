@@ -17,6 +17,9 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import medidas  # noqa: E402
 
+sys.path.append(str(SCRIPTS_DIR.parents[1] / "repartir" / "scripts"))
+import despachos  # noqa: E402
+
 estado = medidas.estado
 
 _SLUG_INVALIDO_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -1025,8 +1028,9 @@ def main(argv=None):
             "ahora": ahora,
         }
 
+        run_ids = _runs_para_slug(slug, orca["runs_info"], repo["root"].name) if modo == "slug" else None
+        despachos_md, despachos_datos = despachos.seccion(run_ids, desde_dt, hasta_dt, orca["mensajes_globales"])
         if modo == "slug":
-            run_ids = _runs_para_slug(slug, orca["runs_info"], repo["root"].name)
             reportes = []
             for run_id in run_ids:
                 t_min, t_max = _ventana_run(run_id, orca["runs_info"], ahora)
@@ -1040,11 +1044,11 @@ def main(argv=None):
                 )
                 _enriquecer_agentes_tareas(rep, orca["workers_por_run"].get(run_id), modelos_worker_done)
                 reportes.append(rep)
-            payload_json = {"modo": "slug", "slug": slug, "runs": reportes}
+            payload_json = {"modo": "slug", "slug": slug, "runs": reportes, "despachos": despachos_datos}
             salida = (
                 json.dumps(_serializar_json(payload_json), ensure_ascii=False, indent=2)
                 if args.json
-                else _render_slug_markdown(slug, reportes)
+                else f"{_render_slug_markdown(slug, reportes)}\n\n{despachos_md}"
             )
             degraded = any(
                 r["cobertura"]["total_parcial"]
@@ -1067,11 +1071,11 @@ def main(argv=None):
             res = medidas.medir_rango(desde=desde_dt, hasta=hasta_dt, **comun_kwargs)
             for rep in res["runs"]:
                 _enriquecer_agentes_tareas(rep, orca["workers_por_run"].get(rep["run_id"]), modelos_worker_done)
-            payload_json = {"modo": "rango", **res}
+            payload_json = {"modo": "rango", **res, "despachos": despachos_datos}
             salida = (
                 json.dumps(_serializar_json(payload_json), ensure_ascii=False, indent=2)
                 if args.json
-                else _render_rango_markdown(res)
+                else f"{_render_rango_markdown(res)}\n\n{despachos_md}"
             )
             degraded = bool(
                 res["lineas_telemetria_invalidas"]
