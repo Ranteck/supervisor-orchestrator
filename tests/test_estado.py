@@ -2361,5 +2361,244 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(single["batch"], {})
         self.assertEqual(single["notices"], [])
 
+    # «En espera»: run_export queda quieto en su pestaña (pane tab_alta:leaf_alta).
+
+    def waiting_fixtures(self, agents=None, tasks=(), dormant=False, answered=True, messages=(), handle="term_new"):
+        """Deja la pestaña de run_export quieta; `answered` cierra sus dos preguntas de fábrica."""
+        fixtures = self.repo / "fixtures/orca"
+        if not fixtures.exists():
+            self.local_fixtures()
+        for name in ("terminal-list.json", "worktree-ps.json", "orchestration-task-list-run_export.json",
+                     "orchestration-inbox-run_sup.json"):
+            payload = json.loads((TESTS / "orca" / name).read_text())
+            result = payload["result"]
+            if name == "terminal-list.json":
+                result["terminals"][0].update(handle=handle, tabId="tab_alta", leafId="leaf_alta", connected=True,
+                                              ptyId=None if dormant else "pty", verdict="exited" if dormant else "live")
+            elif name == "worktree-ps.json":
+                result["worktrees"][0]["agents"] = [self.agent()] if agents is None else agents
+            elif name == "orchestration-task-list-run_export.json":
+                result["tasks"].extend(tasks)
+            else:
+                alta = next(row for row in result["messages"] if row["id"] == "msg_alta_11")
+                alta["sender_pane_key"] = "tab_alta:leaf_alta"
+                if answered:
+                    result["messages"].extend(
+                        dict(id=f"msg_done_{target}", created_at="2026-01-02T12:20:00Z", subject=f"decisión: {target}",
+                             body="ya resuelta (panel)", from_handle="term_panel")
+                        for target in ("msg_oldest", "msg_conflict"))
+                result["messages"].extend(messages)
+            (fixtures / name).write_text(json.dumps(payload))
+        return fixtures
+
+    QUIET = datetime(2026, 1, 2, 13, 0, tzinfo=timezone.utc)
+
+    def agent(self, state="done", started=QUIET, main=..., pane="tab_alta:leaf_alta"):
+        """Agente como lo da `worktree ps`; `main=None` imita una versión sin mainAgent."""
+        millis = lambda moment: int(moment.timestamp() * 1000)  # noqa: E731
+        row = dict(paneKey=pane, state=state, stateStartedAt=millis(started))
+        if main is ...:
+            main = (state, started)
+        if main is not None:
+            row["mainAgent"] = dict(state=main[0], stateStartedAt=millis(main[1]))
+        return row
+
+    def wait_task(self, motive="hasta que finalice la revisión", before=0, status="pending", name="task_wait"):
+        created = self.QUIET - timedelta(seconds=before)
+        # Orca corta el título a 80 caracteres y no pone zona en created_at.
+        return dict(id=name, created_at=created.strftime("%Y-%m-%d %H:%M:%S"), task_title=f"espera: {motive}"[:80],
+                    spec=motive, status=status, parent_id=None, result=None)
+
+    def waiting_by_run(self):
+        report, _ = self._json_report()
+        return {row["run"]: row["waiting"] for row in report.get("en_espera", [])}
+
+    def test_en_espera_con_motivo_despierto_y_dormido(self):
+        expected = [{"run": "run_export", "intent": "intent/export/intent.md",
+                     "waiting": "Espera hasta que finalice la revisión"}]
+        for dormant in (False, True):
+            with self.subTest(dormant=dormant):
+                self.waiting_fixtures(tasks=[self.wait_task()], dormant=dormant)
+                report, stderr = self._json_report()
+                self.assertEqual(report["en_espera"], expected)
+                self.assertEqual(json.loads(stderr)["en_espera"], 1)
+                output = self.estado()
+                self.assertEqual(output.returncode, 0, output.stderr)
+                self.assertIn("## En espera\n- `run_export` (intent/export/intent.md) · "
+                              "Espera hasta que finalice la revisión", output.stdout)
+                single = self.estado("--json", "--pregunta", "msg_open")
+                self.assertNotIn("en_espera", json.loads(single.stdout))
+
+    def test_en_espera_la_pregunta_gana_al_motivo(self):
+        tasks = [self.wait_task()]
+        ask = lambda name, minute, text: dict(  # noqa: E731
+            id=name, created_at=f"2026-01-02T12:{minute}:00Z", subject=f"pregunta: {text}",
+            body="opciones: a) sí · b) no", from_handle="term_new")
+        reply = dict(id="msg_free", created_at="2026-01-02T12:25:00Z", subject="Re: pregunta",
+                     thread_id="msg_free_q", from_handle="term_other", body="consultalo mañana")
+        free = [ask("msg_free_q", 15, "¿Libre?"), reply]
+        decide = lambda target: dict(  # noqa: E731
+            id=f"msg_only_{target}", created_at="2026-01-02T12:20:00Z", subject=f"decisión: {target}",
+            body="ya resuelta (panel)", from_handle="term_panel")
+        cases = [
+            ("sin contestar y conflicto", False, [], "Espera tu respuesta: ¿Qué formato? (y 1 más)"),
+            ("contestada con otro texto y dos sin contestar", True,
+             [*free, ask("msg_two", 21, "¿Dos?"), ask("msg_three", 22, "¿Tres?")],
+             "Espera tu respuesta: ¿Dos? (y 1 más)"),
+            ("conflicto", False, [decide("msg_oldest")],
+             "Espera que elijas cuál de tus respuestas vale: ¿Lo aprobás?"),
+            ("solo la contestada", True, free, "Espera que el orquestador lea tu respuesta a: ¿Libre?"),
+        ]
+        for label, answered, messages, expected in cases:
+            with self.subTest(label):
+                self.waiting_fixtures(tasks=tasks, answered=answered, messages=messages)
+                self.assertEqual(self.waiting_by_run(), {"run_export": expected})
+
+    def test_en_espera_una_linea_de_hasta_200_caracteres(self):
+        long = "primera línea\n\tsegunda " + "x" * 300
+        clipped = " ".join(long.split())[:199] + "…"
+        self.waiting_fixtures(tasks=[self.wait_task(long)])
+        self.assertEqual(self.waiting_by_run(), {"run_export": f"Espera {clipped}"})
+        self.waiting_fixtures(messages=[dict(
+            id="msg_long", created_at="2026-01-02T12:21:00Z", subject=f"pregunta: {long}",
+            body="", from_handle="term_new")])
+        self.assertEqual(self.waiting_by_run(), {"run_export": f"Espera tu respuesta: {clipped}"})
+
+    def test_en_espera_no_incluye_al_que_trabaja(self):
+        listed = {"run_export": "Espera hasta que finalice la revisión"}
+        other = "tab_alta:leaf_other"
+        cases = [
+            ("trabajando sin mainAgent", [self.agent("working", main=None)], {}),
+            ("mainAgent trabajando", [self.agent("done", main=("working", self.QUIET))], {}),
+            ("mainAgent done con un hijo trabajando", [self.agent("working", main=("done", self.QUIET))], listed),
+            ("otro agente trabajando no lo tapa", [self.agent("working", pane=other), self.agent()], listed),
+            ("trabaja él y otro está quieto", [self.agent(pane=other), self.agent("working")], {}),
+            ("despierto sin agente a la vista", [], {}),
+        ]
+        for label, agents, expected in cases:
+            with self.subTest(label):
+                self.waiting_fixtures(agents=agents, tasks=[self.wait_task()])
+                self.assertEqual(self.waiting_by_run(), expected)
+
+    def test_en_espera_motivo_vence_a_los_cinco_minutos(self):
+        motive = {"run_export": "Espera hasta que finalice la revisión"}
+        silent = {"run_export": "No avisó qué espera"}
+        long = "hasta que Denis conteste si sigo con el plan corregido después de la tercera revisión del día"
+        cases = [
+            ("5 minutos antes", self.wait_task(before=300), motive),
+            ("5 minutos y 1 segundo", self.wait_task(before=301), silent),
+            ("después de quedar quieto", self.wait_task(before=-60), motive),
+            ("completada", self.wait_task(status="completed"), silent),
+            ("título cortado", self.wait_task(long), {"run_export": f"Espera {long}"}),
+        ]
+        for zone in (None, "UTC+3", "UTC-3"):
+            if zone:
+                self.env["TZ"] = zone
+            for label, task, expected in cases:
+                with self.subTest(label, zone=zone):
+                    self.waiting_fixtures(tasks=[task])
+                    self.assertEqual(self.waiting_by_run(), expected)
+
+    def test_en_espera_con_dos_horas_de_quietud_decide_la_mayor(self):
+        earlier = self.QUIET - timedelta(hours=1)
+        orders = {"mainAgent más reciente": self.agent(started=earlier, main=("done", self.QUIET)),
+                  "estado más reciente": self.agent(started=self.QUIET, main=("done", earlier))}
+        for label, agent in orders.items():
+            for before, expected in ((300, "Espera hasta que finalice la revisión"), (301, "No avisó qué espera")):
+                with self.subTest(label, before=before):
+                    self.waiting_fixtures(agents=[agent], tasks=[self.wait_task(before=before)])
+                    self.assertEqual(self.waiting_by_run(), {"run_export": expected})
+
+    def test_en_espera_vale_la_tarea_mas_nueva_sin_completar(self):
+        old = self.wait_task("viejo", before=120, name="task_old")
+        new = self.wait_task("nuevo", before=60, name="task_new")
+        done = self.wait_task("completado", status="completed", name="task_done")
+        for tasks in ([old, new, done], [done, new, old]):
+            with self.subTest(order=[task["id"] for task in tasks]):
+                self.waiting_fixtures(tasks=tasks)
+                self.assertEqual(self.waiting_by_run(), {"run_export": "Espera nuevo"})
+
+    def test_en_espera_sin_motivo_o_dormido_sin_agente(self):
+        for label, agents, dormant, tasks in (("sin motivo", None, False, []),
+                                              ("sin motivo, dormido", None, True, []),
+                                              ("dormido sin agente", [], True, [self.wait_task()])):
+            with self.subTest(label):
+                self.waiting_fixtures(agents=agents, tasks=tasks, dormant=dormant)
+                self.assertEqual(self.waiting_by_run(), {"run_export": "No avisó qué espera"})
+
+    def test_en_espera_no_cambia_dormida_avance_ni_la_salida_sin_quietos(self):
+        dormant = []
+        for agents in ([], [self.agent("blocked")]):
+            self.waiting_fixtures(agents=agents, dormant=True)
+            report, _ = self._json_report()
+            self.assertEqual([(row["run"], row["terminal"]) for row in report["dormidas"]],
+                             [("run_export", "term_new")])
+            self.assertEqual(len(report["en_espera"]), 1)
+            dormant.append(report["dormidas"])
+        self.assertEqual(*dormant)
+
+        self.waiting_fixtures(agents=[self.agent("working")])
+        plain, stderr = self._json_report()
+        self.assertNotIn("en_espera", plain)
+        self.assertEqual(json.loads(stderr)["en_espera"], 0)
+        self.assertNotIn("En espera", self.estado().stdout)
+        self.waiting_fixtures(agents=[self.agent("working")], tasks=[self.wait_task()])
+        self.assertEqual(self._json_report()[0], plain)
+
+    def test_en_espera_no_entra_cerrado_ni_sin_pestana_y_pausado_si(self):
+        fixtures = self.waiting_fixtures()
+        terminals = fixtures / "terminal-list.json"
+        ps = fixtures / "worktree-ps.json"
+        payload, trees = json.loads(terminals.read_text()), json.loads(ps.read_text())
+        # El cerrado conserva una pestaña quieta, con su agente.
+        payload["result"]["terminals"][2].update(tabId="tab_closed", leafId="leaf_closed")
+        trees["result"]["worktrees"][2]["agents"] = [self.agent(pane="tab_closed:leaf_closed")]
+        ps.write_text(json.dumps(trees))
+        terminals.write_text(json.dumps(payload))
+        silent = {"run_export": "No avisó qué espera"}
+        self.assertEqual(self.waiting_by_run(), silent)
+
+        pauses = self.repo / ".git/supervisar/pausas"
+        pauses.write_text("export\n")
+        self.assertEqual(self.waiting_by_run(), silent)
+
+        del payload["result"]["terminals"][0]
+        terminals.write_text(json.dumps(payload))
+        for paused in (True, False):
+            with self.subTest("sin pestaña", paused=paused):
+                if not paused:
+                    pauses.unlink()
+                self.assertEqual(self.waiting_by_run(), {})
+
+        close = dict(id="msg_close_export", created_at="2026-01-02T12:30:00Z",
+                     subject="cierre: intent/export/intent.md", body="resultado: abandonado · ya no",
+                     from_handle="term_new")
+        self.waiting_fixtures(messages=[close])
+        self.assertEqual(self.waiting_by_run(), {})
+
+    def test_en_espera_pestana_despertada_con_handle_nuevo(self):
+        self.waiting_fixtures(tasks=[self.wait_task()], handle="term_woken")
+        self.assertEqual(self.waiting_by_run(), {"run_export": "Espera hasta que finalice la revisión"})
+
+    def test_en_espera_un_solo_renglon_por_intent(self):
+        newer = dict(id="msg_alta_newer", created_at="2026-01-02T12:30:00Z",
+                     subject="alta: intent/export/intent.md", from_handle="term_new",
+                     body="proyecto: $REPO/export · rama: feat/export · run: run_export_new",
+                     sender_pane_key="tab_alta:leaf_alta")
+        self.waiting_fixtures(messages=[newer])
+        self.assertEqual(self.waiting_by_run(), {"run_export_new": "No avisó qué espera"})
+
+        fixtures = self.waiting_fixtures()
+        (fixtures / "orchestration-inbox-run_other.json").write_text(json.dumps(
+            {"result": {"messages": [newer]}}))
+        self.assertEqual(self.waiting_by_run(), {})
+
+    def test_en_espera_agentes_invalidos_fallan_como_una_lectura_de_orca(self):
+        self.waiting_fixtures(agents=["roto"])
+        output = self.estado("--json")
+        self.assertEqual(output.returncode, 1)
+        event = json.loads(output.stderr)
+        self.assertEqual((event["operation"], event["code"]), ("orca worktree ps", "invalid_rows"))
+
 if __name__ == "__main__":
     unittest.main()
