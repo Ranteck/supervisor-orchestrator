@@ -22,7 +22,7 @@ import uuid
 from urllib.parse import unquote, urlparse
 
 import control
-from genai import PROVEEDOR_CODEX
+from genai import PROVEEDOR_CLAUDE_CODE, PROVEEDOR_CODEX
 
 SCRIPTS = Path(__file__).resolve().parent
 EXECUTORS = {
@@ -481,7 +481,7 @@ def _claude_telemetry(resource):
         'OTEL_EXPORTER_OTLP_LOGS_HEADERS': '',
         'BETA_TRACING_ENDPOINT': '',
         'OTEL_RESOURCE_ATTRIBUTES': resource,
-        'OTEL_SERVICE_NAME': 'claude-code',
+        'OTEL_SERVICE_NAME': PROVEEDOR_CLAUDE_CODE,
     }
     env.update(dict.fromkeys((
         'OTEL_LOG_SYSTEM_PROMPTS', 'OTEL_LOG_TOOL_NAMES', 'OTEL_LOG_USER_PROMPTS', 'OTEL_LOG_ASSISTANT_RESPONSES',
