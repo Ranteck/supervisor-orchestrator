@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -41,7 +42,7 @@ if cmd == "terminal create":
     out({"ok": True, "result": {"terminal": {"handle": f"term_{n}"}}})
 if cmd == "terminal wait":
     time.sleep(cfg.get("sleep", 0))
-    out({"ok": True, "result": {}})
+    out({"ok": not cfg.get("wait_fail"), "result": {}})
 if cmd == "terminal read":
     out(cfg["screen"])
 if cmd == "orchestration run-current":
@@ -354,8 +355,9 @@ class DespacharTests(Base):
                   "por la vía normal y reintentá")
         self.assertIn("hacé el paso", start["spec"])
         self.assertIn(phrase, start["spec"])
-        doc = (SUPERVISAR / "skills/supervisar/assets/segundo-plano.md").read_text()
-        self.assertIn(phrase, " ".join(doc.split()))
+        # Se certifica en probar-frenos, con el texto partido en varios f-strings.
+        certified = re.sub(r"'\s*f'", "", (SUPERVISAR / "tests/probar-frenos").read_text())
+        self.assertIn(phrase, certified.replace("Si el sandbox", "si el sandbox"))
 
     def test_dialog_or_unreadable_screen_leaves_tab_untouched(self):
         self.full()
@@ -371,6 +373,14 @@ class DespacharTests(Base):
         self.assertEqual(self.calls("orchestration worker-start"), [])
         self.assertEqual(self.calls("terminal close"), [])
         self.assertEqual(len(self.lines("anulada")), 2)
+
+    def test_failure_before_start_names_the_open_tab(self):
+        self.full()
+        self.orca(wait_fail=True)
+        result = self.dispatch("implementar", rc=1)
+        self.assertIn("term_1", result.stdout)
+        self.assertEqual(self.calls("orchestration worker-start"), [])
+        self.assertEqual(len(self.lines("anulada")), 1)
 
     def test_failed_start(self):
         self.full()

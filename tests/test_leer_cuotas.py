@@ -100,10 +100,10 @@ class LeerCuotasTests(unittest.TestCase):
             CORREO: CUENTA_NUMERICA,
         }})
         self.agy(
-            "Gemini Models\t5h\t70% remaining\t2026-12-24T23:00:00Z\n"
-            "Gemini Models\tweekly\t55% remaining\t-\n"
-            "Claude and GPT\t5h\tdisabled\n"
-            "Claude and GPT\tweekly\t10% remaining\t2026-12-30T00:00:00Z\n")
+            "Gemini Models\tFive Hour Limit Remaining\t70%\t2026-12-24T23:00:00Z\n"
+            "Gemini Models\tWeekly Limit Remaining\t55%\t\n"
+            "Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t\n"
+            "Claude and GPT models\tWeekly Limit Remaining\t10%\t2026-12-30T00:00:00Z\n")
         (self.falsos / "agy.err").write_text(f"account {CORREO} {TOKEN}\n")
         self.claude("personal", claude(25, 5))
         self.claude("principal", claude(90, 80))
@@ -202,10 +202,38 @@ class LeerCuotasTests(unittest.TestCase):
         self.assertEqual(muestra["claude-personal"]["respuesta"]["cinco_horas"]["pct"], 25)
 
     def test_req3_muestra_de_texto_conserva_la_forma(self):
-        self.agy(f"Gemini Models\t5h\t70% remaining\nAccount:\t{CORREO}\t{TOKEN}\n")
+        self.agy(f"Gemini Models\tFive Hour Limit Remaining\t70%\nAccount:\t{CORREO}\t{TOKEN}\n")
         proc = self.correr("--muestra")
         self.sin_secretos(proc)
-        self.assertIn("Gemini Models\t5h\t70% remaining", json.loads(proc.stdout)["agy"]["respuesta"])
+        self.assertIn("Gemini Models\tFive Hour Limit Remaining\t70%", json.loads(proc.stdout)["agy"]["respuesta"])
+
+    def test_req2_muestra_real_de_agy(self):
+        self.agy("Gemini Models\tWeekly Limit Remaining\t4%\t2026-12-27T13:19:57Z\n"
+                 "Gemini Models\tFive Hour Limit Remaining\t96%\t2026-12-25T00:23:17Z\n"
+                 "Claude and GPT models\tWeekly Limit Remaining\t0%\t2026-12-26T22:17:16Z\n"
+                 "Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t\n")
+        self.correr()
+        bolsas = self.cuotas()["bolsas"]
+        self.assertEqual(bolsas["gemini"]["buena"]["ventanas"], {
+            "semana": {"libre": 4, "renueva": "2026-12-27T13:19:57Z"},
+            "5h": {"libre": 96, "renueva": "2026-12-25T00:23:17Z"}})
+        self.assertEqual(bolsas["agy-claude-gpt"]["buena"]["ventanas"],
+                         {"semana": {"libre": 0, "renueva": "2026-12-26T22:17:16Z"}})
+
+    def test_req2_formato_de_agy_estricto(self):
+        buena = "Gemini Models\tWeekly Limit Remaining\t4%\t2026-12-27T13:19:57Z\n"
+        for nombre, salida in (
+            ("grupo", buena.replace("Gemini Models", "Gemini Pro")),
+            ("etiqueta sin Remaining", buena.replace(" Remaining", "")),
+            ("fuera de rango", buena.replace("4%", "101%")),
+            ("repetida", buena + buena),
+            ("repetida y disabled", buena + "Gemini Models\tWeekly Limit Remaining\tdisabled\t\n"),
+            ("disabled con fecha", buena.replace("4%", "disabled")),
+            ("fecha rara", buena.replace("2026-12-27T13:19:57Z", "mañana")),
+        ):
+            with self.subTest(nombre):
+                self.agy(salida)
+                self.assertEqual(json.loads(self.correr("--muestra").stdout)["agy"]["codigo"], "formato")
 
     def test_req4_un_fallo_no_pisa_la_lectura_buena(self):
         self.correr()

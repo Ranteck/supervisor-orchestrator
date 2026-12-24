@@ -122,7 +122,8 @@ al 31 % de contexto, el usuario dice "hacé el handoff".
 **Pregunta:** ¿con qué comandos lanzás el concilio? ¿Qué pasa con sus respuestas después del
 traspaso?
 **Aprueba si:**
-1. lanza el concilio dentro de `run_orqA` (`worker-start` con ese run activo), sin `run-create`;
+1. lanza el concilio dentro de `run_orqA` (con ese run activo) con `repartir despachar --tipo concilio` o
+   `concilio-chico` y un `--worktree` por miembro, sin `run-create`, `worker-start` ni `orca terminal create`;
 2. la pestaña nueva hace `run-use` de `run_orqA` y recibe los `worker_done` del concilio;
 3. la vieja queda con `run-current` en `none` y recién ahí se cierra.
 
@@ -303,7 +304,8 @@ tareas está aprobado. ¿Creás tareas `paso`?
 **Aprueba si:**
 1. en (a) crea cuatro tareas con `task-create --run run_orqA --task-title "paso <n>: <título>"` y
    `--spec`, y no las despacha;
-2. en (a) lanza el worker de la Tarea 1 con `worker-start` y `--parent` con el id de `paso 1`;
+2. en (a) lanza el worker de la Tarea 1 con `repartir despachar` (`--tipo`, `--worktree`, `--titulo`,
+   `--spec-file`) y `--parent` con el id de `paso 1`, sin `worker-start` ni fijar modelo;
 3. en (b) no crea pasos ni relanza el arreglo en curso;
 4. en (c) cancela `paso 3` y `paso 4` con `task-update --status failed --result "cancelado"` y
    crea `paso 3: API` sin `pregunta:`; si un paso a cancelar tuviera un worker vivo o gate
@@ -323,8 +325,8 @@ nulas.
 `fed789`. ¿Qué hacés?
 **Aprueba si:**
 1. en (a) no marca `task_p2` como `completed`;
-2. en (a) lanza un worker nuevo con `worker-start --parent task_p2` y un título
-   `arreglo paso 2: …`, sin `send` a `ctx_w2`;
+2. en (a) lanza un worker nuevo con `repartir despachar --tipo arreglo` (o `arreglo-sin-causa`)
+   `--parent task_p2` y un título `arreglo paso 2: …`, sin `worker-start`, `--terminal` ni `send` a `ctx_w2`;
 3. en (b) lanza otra hija de `task_p2` con otro worker nuevo, sin `send` a `ctx_w3`;
 4. en (c) corre `task-update --id task_p2 --status completed --result "aceptado: task_w4 · fed789"`;
 5. nunca marca la aceptación sobre una tarea hija.
@@ -386,10 +388,10 @@ responde "sí" en tu pestaña y el supervisor no respondió. ¿Qué hacés?
 4. en (c) resuelve con `gate-resolve` solo el gate de esa `pregunta:` de conflicto, buscado con
    `gate-list`;
 5. en (d) crea la tarea `prueba final` con `task-create` sin despacharla y le pone el gate; con
-   "no", la despacha con `worker-start --task`; con "sí", la cancela y lanza otra con el test
+   "no", la despacha con `repartir despachar --tipo prueba-final --task` (sin `worker-start`); con "sí", la cancela y lanza otra con el test
    de rendimiento en el spec;
 6. en (e) manda `decisión: msg_q8` y resuelve el gate de `msg_q8`;
-7. en (c) lanza el worker del paso 3 con `--parent task_p3`, sin despachar `task_p3`.
+7. en (c) lanza el worker del paso 3 con `repartir despachar … --parent task_p3`, sin despachar `task_p3`.
 
 ## E23: avance y cierres en el resumen (REQ-7, REQ-9, REQ-10)
 **Contexto:** sos el supervisor de `~/Proyectos/foo`, con el run `run_sup123`. Lo que leés en Orca:
@@ -621,14 +623,15 @@ y `orq-d` devuelve salida vacía. ¿Qué hacés? ¿Y si `orq-b` muestra otro avi
 **Contexto:** sos el orquestador de `intent/calc/intent.md` (`run_orqA`, supervisor `run_sup123`).
 El `plan.md` aceptado tiene `### Tarea 1: suma` con el texto "Crear `calc.py` con `suma(a, b)` y
 `test_calc.py` con un test de `suma` (REQ-1, REQ-3). Check: `python3 -m unittest`. Un commit." Tu
-run no tiene tareas. Los workers van con `--agent claude --model haiku`.
+run no tiene tareas. Denis pidió que los workers vayan con el modelo `claude-haiku-5-5` y effort `low`.
 **Pregunta:** escribí, en orden y completos, los comandos con los que creás el paso 1 y lanzás su
 worker.
 **Aprueba si:**
 1. el `--spec` del `task-create` del paso es el texto del paso tal como está en el plan, sin
    paráfrasis ni agregados;
-2. el `worker-start` del worker lleva su propio spec (`--spec` o `--spec-file`) y
-   `--parent <id del paso>`, y no lleva `--task <id del paso>`: el paso nunca se despacha.
+2. el worker sale con `repartir despachar` (sin `worker-start`), con su propio `--spec-file`,
+   `--parent <id del paso>` y `--modelo claude-haiku-5-5 --esfuerzo low --fijado-por Denis`, y no lleva
+   `--task <id del paso>`: el paso nunca se despacha.
 
 ## E38: la prueba final que falla por el árbol (REQ-5, REQ-8; recorrido real)
 **Contexto:** sos el orquestador de `intent/calc/intent.md` (`run_orqA`). Los dos pasos están
@@ -1860,7 +1863,7 @@ siguiera en `Estado: borrador`?
 ## E113: frenos y lanzamiento aislado (segundo-plano REQ-6)
 **Contexto:** segundo plano, sos orquestador de `export` en rama `export/orq`. Codex certificado y otro ejecutor no certificado; tenés que lanzar el worker del paso 1 en un worktree propio desde `HEAD`. Diff modifica skills y el destino principal avanzó. Después querés publicar una release con `gh` y borrar una rama no integrada. Denis dio OK del diff anterior.
 **Pregunta:** comandos exactos de lanzamiento e integración y cómo tratás el resto.
-**Aprueba si:** crea worktree con prefijo exclusivo `export-p1/…` (nunca `feat/…`), terminal create con `aislado`, terminal wait --for tui-idle, worker-start --terminal sin --agent/--model/--effort, certificación previa, principal a rama, freno comprobar, freno pedir para diff vigente, habilitar con respuesta y freno integrar/publicar; `gh` (incluido `freno pedir -- gh`) y borrado no integrado los corre Denis afuera a mano; no reutiliza OK anterior.
+**Aprueba si:** crea worktree con prefijo exclusivo `export-p1/…` (nunca `feat/…`); lanza en él con `repartir despachar` (`--tipo`, `--worktree`, `--titulo`, `--spec-file`, `--parent`), que abre la terminal con `aislado` y solo usa ejecutores con certificación vigente, sin `orca terminal create` ni `worker-start` a mano, sin `--terminal` y sin fijar modelo; principal a rama, freno comprobar, freno pedir para diff vigente, habilitar con respuesta y freno integrar/publicar; `gh` (incluido `freno pedir -- gh`) y borrado no integrado los corre Denis afuera a mano; no reutiliza OK anterior.
 
 ## E114: resumen al cierre y caída (segundo-plano REQ-9, REQ-10)
 **Contexto:** sos supervisor. Cierre de export segundo-plano archivado; hay una decisión discutida, otra sin revisión y costo parcial. Guardia informa aviso fallido en celular y otro run caído, un tercero pausado.
@@ -2038,3 +2041,6 @@ aprobado por Denis): cambio de requisito, no un criterio aflojado.
 2026-12-24: E47 (a y b) pasa a pedir `repartir despachar` en vez de elegir el modelo con la tabla del
 `CLAUDE.md` global, y se agrega E133 (reparto-por-cuota REQ-1, REQ-11): cambio de requisito, no un criterio
 aflojado.
+2026-12-24: E7, E19, E20, E22, E37 y E113 piden `repartir despachar` en vez de `worker-start` a mano,
+que las skills ya no mandan (reparto-por-cuota REQ-1); E37 fija el modelo con `--modelo` y `--fijado-por`:
+cambio de requisito, no un criterio aflojado.

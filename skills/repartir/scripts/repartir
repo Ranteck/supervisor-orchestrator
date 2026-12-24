@@ -439,9 +439,14 @@ def lanzar(args, plan, fondo, worktree):
         anotar({"evento": "anulada", "id": plan["reserva"]})
         if temporal:
             temporal.close()
+        fallo = error
         if isinstance(error, OSError):
-            raise Fallo("leer_spec", type(error).__name__, "No se pudo leer el encargo") from error
-        raise
+            fallo = Fallo("leer_spec", type(error).__name__, "No se pudo leer el encargo")
+        # El handle inválido no se nombra, y el caso de la pantalla ya lo dice.
+        if handle and TERMINAL_RE.fullmatch(handle) and handle not in (args.terminal, fallo.extra.get("terminal")):
+            fallo.args = (f"{fallo}: la terminal {handle} quedó abierta",)
+            fallo.extra["terminal"] = handle
+        raise fallo from error
     try:
         rc, datos = orca(*comando, timeout=600)
     except Fallo:

@@ -30,6 +30,8 @@ USO_CLAUDE = PLUGIN / "jam-noctura/skills/despertador-limite/scripts/uso-claude.
 PERFILES = {"claude-personal": ".claude-personal", "claude-principal": ".claude"}
 PLAZOS = {"codex": 30, "agy": 45, "claude": 20}  # segundos; el timer systemd da más que el mayor
 VENTANAS_CODEX = {300: "5h", 10080: "semana"}
+GRUPOS_AGY = {"Gemini Models": "gemini", "Claude and GPT models": "agy-claude-gpt"}
+VENTANAS_AGY = {"Five Hour Limit Remaining": "5h", "Weekly Limit Remaining": "semana"}
 SIN_SESION_RE = re.compile(r"auth|log ?in|sign ?in", re.IGNORECASE)
 LOGGER = logging.getLogger("supervisar.cuotas")
 
@@ -149,26 +151,27 @@ def leer_codex():
 
 
 def parsear_agy(texto):
-    """Formato SUPUESTO, sin muestra real: corregir acá con `leer-cuotas --muestra`.
+    """Una línea TSV por grupo y ventana: `grupo, etiqueta, N%, reset ISO UTC`; el porcentaje es lo que queda.
 
-    Una línea TSV por grupo y ventana: `grupo, 5h|weekly, N% remaining, reset ISO UTC o -`, o
-    `grupo, 5h|weekly, disabled`. Exige `remaining` para no guardar un porcentaje usado como libre.
+    El reset puede venir vacío. Una ventana `disabled` trae el reset vacío y se omite.
     """
     bolsas = {"gemini": {}, "agy-claude-gpt": {}}
+    vistas = set()
     for linea in filter(str.strip, texto.splitlines()):
-        partes = linea.strip().split("\t")
-        grupo = partes[0]
-        bolsa = "gemini" if grupo.startswith("Gemini") else "agy-claude-gpt" if grupo == "Claude and GPT" else None
-        if bolsa is None or len(partes) < 3 or partes[1] not in ("5h", "weekly"):
+        partes = linea.split("\t")  # sin strip: la última columna puede venir vacía
+        if len(partes) != 4:
             raise Formato
-        nombre = "5h" if partes[1] == "5h" else "semana"
-        if partes[2:] == ["disabled"]:
+        bolsa, nombre = GRUPOS_AGY.get(partes[0]), VENTANAS_AGY.get(partes[1])
+        if bolsa is None or nombre is None or (bolsa, nombre) in vistas:
+            raise Formato
+        vistas.add((bolsa, nombre))
+        if partes[2:] == ["disabled", ""]:
             continue
-        libre = re.fullmatch(r"(\d{1,3}(?:\.\d+)?)% remaining", partes[2])
-        if not libre or len(partes) != 4 or float(libre[1]) > 100 or nombre in bolsas[bolsa]:
+        libre = re.fullmatch(r"(\d{1,3}(?:\.\d+)?)%", partes[2])
+        if not libre or float(libre[1]) > 100:
             raise Formato
         renueva = None
-        if partes[3] != "-":
+        if partes[3]:
             if not partes[3].endswith("Z"):
                 raise Formato
             try:
