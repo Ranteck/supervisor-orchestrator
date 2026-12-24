@@ -9,7 +9,8 @@ PROVEEDOR_ANTHROPIC = "anthropic"
 PROVEEDOR_OPENAI = "openai"
 PROVEEDOR_CLAUDE_CODE = "claude-code"
 PROVEEDOR_CODEX = "codex"
-PREFIJOS_BODY_LOG = ("claude_code.", "codex.")
+PREFIJO_CODEX = "codex."
+PREFIJOS_BODY_LOG = ("claude_code.", PREFIJO_CODEX)
 PROVEEDORES = frozenset({
     PROVEEDOR_ANTHROPIC,
     PROVEEDOR_OPENAI,
@@ -303,6 +304,14 @@ _EVENTOS_NO_LLM = frozenset({
     "codex.hooks.run",
     "codex.hooks.run.duration_ms",
     "codex.startup.phase.duration_ms",
+})
+
+# De las métricas de Codex solo estas sirven; el resto es ruido o repite sus cifras (turn.v2).
+METRICA_TOKENS_CODEX = "codex.turn.token_usage"
+METRICAS_CODEX = frozenset({
+    METRICA_TOKENS_CODEX,
+    "codex.turn.e2e_duration_ms",
+    "codex.turn.cost_microusd",
 })
 
 _METRICAS_LATENCIA_CODEX = frozenset({

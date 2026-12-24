@@ -1565,6 +1565,68 @@ class TrazaTest(unittest.TestCase):
         )
         self.assertEqual(sum_vueltas_out, rep_medidas["vueltas"]["tokens"]["salida"])
 
+    def _metricas_codex(self, *turnos):
+        """Líneas como las deja el colector: (terminal, modelo, entrada, caché, salida)."""
+        (self.otel_dir / "2026-12-14.jsonl").write_text("".join(
+            json.dumps({
+                "recibido": "2026-12-14T10:06:00Z", "senal": "metrics", "servicio": "codex_exec",
+                "recurso": {"orca.terminal.handle": handle}, "nombre": "codex.turn.token_usage",
+                "inicio": None, "fin": "2026-12-14T10:06:00Z", "valor": None,
+                "atributos": {"model": modelo, "input_token_count": entrada,
+                              "cached_token_count": cache, "output_token_count": salida},
+            }) + "\n"
+            for handle, modelo, entrada, cache, salida in turnos
+        ), encoding="utf-8")
+
+    def _salida_traza(self):
+        res = self._correr_traza("demo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout
+
+    def test_codex_revision_sin_tarifa_queda_parcial_y_no_cambia_el_modelo(self):
+        self._metricas_codex(("term_w1", "gpt-6.2-sol", 200, 20, 40),
+                             ("term_w1", "codex-auto-review", 400, 40, 80))
+        out = self._salida_traza()
+        self.assertIn("| codex | gpt-6.2-sol | 600 | 120 | $0.0008 (estimado, parcial)", out)
+        self.assertIn("- sin tarifa para codex-auto-review", out)
+
+    def test_codex_cada_modelo_a_su_tarifa(self):
+        self._metricas_codex(("term_w1", "gpt-6.3-astra", 400, 40, 80),
+                             ("term_w1", "gpt-6.2-sol", 200, 20, 40))
+        out = self._salida_traza()
+        self.assertIn("| codex | gpt-6.3-astra | 600 | 120 | $0.0069 (estimado)", out)
+        self.assertNotIn("sin tarifa para", out)
+
+    def test_codex_reintento_parcial_sigue_parcial(self):
+        ruta = self.fix_dir / "worker-list-run_demo.json"
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        previo = json.loads(json.dumps(datos["result"]["workers"][0]))
+        previo.update(dispatchId="ctx_previo", agentTerminalHandle="term_previo",
+                      workerState="stopped", dispatchStatus="failed", projection={"outcome": "stopped"})
+        previo.pop("resource", None)
+        datos["result"]["workers"].append(previo)
+        datos["result"]["page"]["total"] = len(datos["result"]["workers"])
+        ruta.write_text(json.dumps(datos), encoding="utf-8")
+        self._metricas_codex(("term_w1", "gpt-6.2-sol", 200, 20, 40),
+                             ("term_previo", "gpt-6.2-sol", 200, 20, 40),
+                             ("term_previo", "codex-auto-review", 400, 40, 80))
+        self.assertIn("| 800 | 160 | $0.0015 (estimado, parcial)", self._salida_traza())
+
+    def test_codex_dos_terminales_no_se_mezclan(self):
+        self._metricas_codex(("term_w1", "gpt-6.2-sol", 200, 20, 40),
+                             ("term_orq_2", "gpt-6.3-astra", 400, 40, 80))
+        out = self._salida_traza()
+        self.assertIn("| codex | gpt-6.2-sol | 200 | 40 | $0.0008 (estimado) |", out)
+        self.assertIn("| codex | gpt-6.3-astra | 400 | 80 | $0.0061 (estimado) |", out)
+
+    def test_codex_sin_eventos_dice_sin_datos(self):
+        self._metricas_codex()
+        ruta = self.fix_dir / "worker-list-run_demo.json"
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        datos["result"]["workers"][0]["projection"]["provider"] = {"id": "codex", "model": "gpt-6.2-sol"}
+        ruta.write_text(json.dumps(datos), encoding="utf-8")
+        self.assertIn("| codex | gpt-6.2-sol | sin datos | sin datos | sin datos |", self._salida_traza())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -430,5 +430,11 @@ class GenAITest(unittest.TestCase):
         self.assertIsNone(genai.estimar_costo("gemini-helium-high", 1000, 200, 600))
 
 
+    def test_metricas_codex_que_se_guardan(self):
+        self.assertEqual(genai.METRICAS_CODEX, frozenset({
+            "codex.turn.token_usage", "codex.turn.e2e_duration_ms", "codex.turn.cost_microusd",
+        }))
+
+
 if __name__ == "__main__":
     unittest.main()

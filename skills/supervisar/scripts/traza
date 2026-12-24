@@ -463,6 +463,52 @@ def _particionar_tiempo(t_ini, t_fin, trabajando_ivs, pregunta_ivs, quieto_ivs):
     }
 
 
+def _costo_codex(usos, modelo, modelos_sin_tarifa):
+    """Cobra cada modelo a su tarifa: devuelve (costo, modelo de la fila, si es parcial)."""
+    # Los tokens salen de una sola señal, igual que los totales de la fila.
+    senal_usada = next((
+        senal
+        for campo in ("tokens_entrada", "tokens_salida")
+        for senal in ("logs", "traces", "metrics")
+        if any(s == senal and u.get(campo) is not None for s, u in usos)
+    ), None)
+    por_modelo = defaultdict(lambda: defaultdict(int))
+    vistos = defaultdict(set)
+    for senal, u in usos:
+        if senal != senal_usada:
+            continue
+        for campo in ("tokens_entrada", "tokens_cache", "tokens_salida"):
+            if u.get(campo) is not None:
+                por_modelo[u.get("modelo") or modelo][campo] += u[campo]
+                vistos[u.get("modelo") or modelo].add(campo)
+
+    if not por_modelo:
+        if usos and modelo and modelo not in genai.TARIFAS_USD_POR_MILLON:
+            modelos_sin_tarifa.add(modelo)
+        return None, modelo, False
+
+    costos = []
+    for nombre, tokens in por_modelo.items():
+        costos.append(genai.estimar_costo(nombre, *(
+            tokens[campo] if campo in vistos[nombre] else None
+            for campo in ("tokens_entrada", "tokens_salida", "tokens_cache")
+        )))
+        if nombre and nombre not in genai.TARIFAS_USD_POR_MILLON:
+            modelos_sin_tarifa.add(nombre)
+
+    con_tarifa = [m for m in por_modelo if m in genai.TARIFAS_USD_POR_MILLON]
+    if con_tarifa:
+        modelo = max(con_tarifa, key=lambda m: por_modelo[m]["tokens_entrada"])
+    else:
+        modelo = max(
+            (m for m in por_modelo if m),
+            key=lambda m: por_modelo[m]["tokens_entrada"] + por_modelo[m]["tokens_salida"],
+            default=modelo,
+        )
+    validos = [c for c in costos if c is not None]
+    return (sum(validos) if validos else None), modelo, len(validos) < len(costos)
+
+
 def _consumo_por_intento(eventos, agente, modelo, modelos_sin_tarifa):
     """Agrega tokens, costo, latencia y reintentos sin duplicar logs y métricas."""
     usos = []
@@ -502,14 +548,13 @@ def _consumo_por_intento(eventos, agente, modelo, modelos_sin_tarifa):
     tokens_out = _sumar("tokens_salida")
     costo = _sumar("costo_usd")
     costo_tipo = None
+    costo_parcial = False
     if costo is not None:
         costo_tipo = "medido" if agente == genai.PROVEEDOR_CLAUDE_CODE else "estimado"
-    elif agente == genai.PROVEEDOR_CODEX and modelo:
-        costo = genai.estimar_costo(modelo, tokens_in, tokens_out, tokens_cache)
+    elif agente == genai.PROVEEDOR_CODEX:
+        costo, modelo, costo_parcial = _costo_codex(usos, modelo, modelos_sin_tarifa)
         if costo is not None:
             costo_tipo = "estimado"
-        elif eventos and modelo not in genai.TARIFAS_USD_POR_MILLON:
-            modelos_sin_tarifa.add(modelo)
 
     return {
         "tiene_telemetria": bool(eventos),
@@ -520,6 +565,7 @@ def _consumo_por_intento(eventos, agente, modelo, modelos_sin_tarifa):
         "tokens_salida": tokens_out,
         "costo_usd": costo,
         "costo_tipo": costo_tipo,
+        "costo_parcial": costo_parcial,
         "latencias_ms": _latencias(),
         "reintentos": _sumar("reintento"),
     }
@@ -1358,6 +1404,7 @@ def _construir_modelo_traza(slug_entrada):
             cons[campo] = sum(valores) if valores else None
         tipos_costo = {c["costo_tipo"] for c in consumos_intentos if c["costo_tipo"]}
         cons["costo_tipo"] = "mixto" if len(tipos_costo) > 1 else next(iter(tipos_costo), None)
+        cons["costo_parcial"] = any(c["costo_parcial"] for c in consumos_intentos)
         latencias = [ms for c in consumos_intentos for ms in c["latencias_ms"]]
         cons["latencia_ms"] = sum(latencias) / len(latencias) if latencias else None
         cons["tiene_telemetria"] = any(c["tiene_telemetria"] for c in consumos_intentos)
@@ -1577,7 +1624,7 @@ def render_markdown(modelo):
         tin = str(c["tokens_entrada"]) if c["tokens_entrada"] is not None else "sin datos"
         tout = str(c["tokens_salida"]) if c["tokens_salida"] is not None else "sin datos"
         costo_txt = (
-            f"${c['costo_usd']:.4f} ({c['costo_tipo']})"
+            f"${c['costo_usd']:.4f} ({c['costo_tipo']}{', parcial' if c['costo_parcial'] else ''})"
             if c["costo_usd"] is not None else "sin datos"
         )
         lat_txt = f"{c['latencia_ms']:.0f} ms" if c["latencia_ms"] is not None else "sin datos"

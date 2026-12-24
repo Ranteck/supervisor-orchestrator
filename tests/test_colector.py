@@ -517,5 +517,63 @@ class ColectorTest(unittest.TestCase):
             self.assertEqual(list(otel_dir.glob("*.jsonl")), [])
 
 
+    def test_metricas_codex_junta_tokens_por_modelo_y_descarta_el_resto(self):
+        def attrs(pares):
+            return [{"key": k, "value": {"stringValue": v}} for k, v in pares.items()]
+
+        def histograma(nombre, puntos):
+            return {"name": nombre, "histogram": {"dataPoints": [
+                {"attributes": attrs(a), "sum": v, "count": "1", "timeUnixNano": "1797000000000000000"}
+                for a, v in puntos
+            ]}}
+
+        def tokens(origen, modelo, cifras):
+            return [({"token_type": t, "model": modelo, "session_source": origen}, v) for t, v in cifras.items()]
+
+        cifras = {"input": 200, "cached_input": 20, "cache_write_input": 5, "output": 40,
+                  "reasoning_output": 7, "total": 240, "desconocido": 999}
+        puntos = tokens("exec", "gpt-6.2-sol", cifras) + tokens(
+            "subagent_guardian", "codex-auto-review", {"input": 400, "output": 80})
+        payload = {"resourceMetrics": [{
+            "resource": {"attributes": attrs({"service.name": "codex_exec", "orca.terminal.handle": "term_cx"})},
+            "scopeMetrics": [{"metrics": [
+                histograma("codex.turn.token_usage", puntos),
+                histograma("codex.turn.v2.token_usage", puntos),
+                histograma("codex.sqlite.init.count", [({}, 1)]),
+                histograma("codex.turn.e2e_duration_ms", [({"model": "gpt-6.2-sol"}, 900)]),
+                histograma("codex.turn.cost_microusd", [({"model": "gpt-6.2-sol"}, 5)]),
+                histograma("claude_code.token.usage", [({"type": "input"}, 3), ({"type": "output"}, 4)]),
+            ]}],
+        }]}
+
+        lineas, _ = _cargar_colector().parsear_otlp("metrics", payload)
+
+        por_nombre = {}
+        for linea in lineas:
+            por_nombre.setdefault(linea["nombre"], []).append(linea)
+        self.assertEqual(
+            {n: len(v) for n, v in por_nombre.items()},
+            {"codex.turn.token_usage": 2, "codex.turn.e2e_duration_ms": 1,
+             "codex.turn.cost_microusd": 1, "claude_code.token.usage": 2},
+        )
+        principal, revision = por_nombre["codex.turn.token_usage"]
+        self.assertIsNone(principal["valor"])
+        self.assertEqual(principal["atributos"], {
+            "model": "gpt-6.2-sol", "session_source": "exec",
+            "input_token_count": 200, "cached_token_count": 20, "cache_write_token_count": 5,
+            "output_token_count": 40, "reasoning_token_count": 7, "total_tokens": 240,
+        })
+        self.assertEqual(revision["atributos"], {
+            "model": "codex-auto-review", "session_source": "subagent_guardian",
+            "input_token_count": 400, "output_token_count": 80,
+        })
+        self.assertEqual([l["valor"] for l in por_nombre["claude_code.token.usage"]], [3, 4])
+        uso = genai.uso(principal)
+        self.assertEqual(
+            (uso["tokens_entrada"], uso["tokens_cache"], uso["tokens_salida"], uso["modelo"], uso["terminal"]),
+            (200, 20, 40, "gpt-6.2-sol", "term_cx"),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
