@@ -30,6 +30,8 @@ EXECUTORS = {
     PROVEEDOR_CODEX: (PROVEEDOR_CODEX, '--approve-for-me', '-c', 'check_for_update_on_startup=false'),
     'antigravity': ('agy', '--mode', 'auto'),
 }
+# Con settings.json tapado, la sesión perdería el traspaso y volvería a compactar estando quieta.
+CLAUDE_SETTINGS = '{"idleCompaction":false}'
 # Una lista permitida evita que nuevas variables de credenciales crucen el límite.
 ENV = frozenset((
     'HOME USER LOGNAME SHELL PATH TERM TERM_PROGRAM COLORTERM LANG LC_ALL LC_CTYPE TZ '
@@ -430,6 +432,14 @@ def run(args):
     name = args.command[0]
     if name not in EXECUTORS:
         raise Denied('Ejecutor desconocido', 'unknown_executor')
+    executor = EXECUTORS[name]
+    if executor[0] == 'claude':
+        user_args = args.command[1:]
+        if '--' in user_args:
+            user_args = user_args[:user_args.index('--')]
+        # Claude no combina dos --settings: gana el último y pisaría el de aislado.
+        if any(arg == '--settings' or arg.startswith('--settings=') for arg in user_args):
+            raise Denied('El ajuste --settings lo fija aislado', 'settings_reservado')
     home = Path.home().resolve()
     secrets = inventory(home)
     worktree = Path(os.fsdecode(git('rev-parse', '--show-toplevel').stdout.strip())).resolve()
@@ -465,6 +475,11 @@ def run(args):
     if not refs.resolve().is_relative_to(common / 'refs/heads'):
         raise Denied('Prefijo de referencias inválido', 'invalid_branch_prefix')
     refs.mkdir(parents=True, exist_ok=True)
+    # Vacía, el pack-refs del host borra la carpeta y con ella el montaje; git ignora los .lock.
+    try:
+        os.close(os.open(refs / 'montaje-de-aislado.lock', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+    except FileExistsError:
+        pass  # de un lanzamiento anterior; O_EXCL tampoco sigue un symlink
     freno = load('freno')
     _incorporate(freno, common, [git_dir.name])
     # Los ajenos (cortes, worktrees que ya no están) con tope y sin esperar: no frenan el lanzamiento.
@@ -487,7 +502,6 @@ def run(args):
         if path.exists():
             secrets[path] = set()
     registry = control.control_base()
-    executor = EXECUTORS[name]
     binary = shutil.which(executor[0])
     if not binary:
         raise Denied('Ejecutor no instalado', 'missing_executor')
@@ -681,7 +695,20 @@ def run(args):
                     fd = os.open('/dev/null', os.O_RDONLY)
                     descriptors.append(fd)
                     command += ['--ro-bind-data', str(fd), str(path.resolve())]
-        command += ['--', binary, *executor[1:], *args.command[1:]]
+        flags = []
+        if executor[0] == 'claude':
+            plugin_root = SCRIPTS.parents[3]
+            if (plugin_root / '.claude-plugin/plugin.json').is_file():
+                flags += ['--plugin-dir', str(plugin_root)]
+                profile = home / f'.{name}'
+                if profile.is_dir():
+                    # Claude la crea antes de cada hook; adentro daría EROFS y no correría ninguno.
+                    (profile / 'plugins/data/project-supervisor-inline').mkdir(parents=True, exist_ok=True)
+            else:
+                print(json.dumps({'event': 'aislado', 'operation': 'load_plugin', 'outcome': 'degraded',
+                                  'code': 'missing_plugin_manifest', 'level': 'WARNING'}), file=sys.stderr)
+            flags += ['--settings', CLAUDE_SETTINGS]
+        command += ['--', binary, *executor[1:], *flags, *args.command[1:]]
         if len(command) >= BWRAP_MAX_ARGS:
             raise Denied('El aislamiento supera el tope de argumentos de bwrap', 'too_many_mounts',
                          'build_sandbox')

@@ -133,7 +133,8 @@ revisor, prueba final y traspaso, usa `aislado` en el worktree destino. No hay f
 normal. Única excepción: el supervisor que se traspasa a sí mismo abre directo, sin `aislado`, con el comando de «Contexto» de `supervisar`, en los dos niveles; orquestadores, workers, revisores y retomas siguen con `aislado`, y si frena no se lanza. Antes de lanzar verificá nivel y la puerta aplicable arriba, y que el ejecutor tenga prueba
 vigente; `aislado` rechaza si no, si falta el socket de `freno` en segundo plano (`missing_freno_socket`),
 si detecta secretos versionados, si el nivel es inválido o si frena la activación. Adentro, git no hace
-`gc` ni `repack`, y `uv` anda sin red con la caché del host. Si ningún ejecutor apto está certificado o
+`gc` ni `repack`, y `uv` anda sin red con la caché del host. En la carpeta de ramas del prefijo, `aislado` deja
+`montaje-de-aislado.lock`, vacío, para que el `pack-refs` del host no la borre y la sesión pueda seguir commiteando: no lo borres. Si ningún ejecutor apto está certificado o
 falta el socket, avisá a Denis y frená. Nunca modifiques la configuración de agentes
 para sortearlo. El supervisor que trabaja fuera del aislamiento prepara el worktree `<slug>/orq`
 cuando haga falta y autoriza solo con la respuesta de Denis. Para worktree nuevo de worker o
@@ -156,7 +157,9 @@ ni --worktree a worker-start --terminal. Pasá modelo/esfuerzo al ejecutor detr�
 certificar: no lo uses en segundo plano, aunque la tabla del `CLAUDE.md` global lo ofrezca.
 Al brief de `codex` agregale: «si el sandbox de tu herramienta bloquea una operación, pedí la aprobación
 por la vía normal y reintentá»: se certificó con esa frase.
-`aislado` fija los modos permitidos; el perfil sale del nombre: `claude-personal` o `claude`. Los subagentes internos de orquestar
+`aislado` fija los modos permitidos; el perfil sale del nombre: `claude-personal` o `claude`. A esos dos les
+suma `--plugin-dir` con el plugin `project-supervisor` (aviso de traspaso) y `--settings` con
+`idleCompaction: false`; por eso niega un `--settings` propio (`settings_reservado`). Los subagentes internos de orquestar
 heredan el aislamiento. Adentro, cada worktree escribe en su propio almacén de objetos
 (`<common>/supervisar/objetos/<worktree>`) y el host incorpora los objetos tras recalcular su hash:
 los commits se ven afuera antes de que cambie la referencia cuando hay socket de `freno`, y lo
