@@ -21,6 +21,9 @@
 ## Orquestadores dormidos
 - `<run>` (<intent>) · pestaña `<handle>` dormida · en `<worktree>` · <perfil y sesión, o sin sesión>
 
+## En espera
+- `<run>` (<intent>) · <qué espera, o «No avisó qué espera»>
+
 ## Duplicados y bloqueos
 - <runs> sobre <el mismo intent, o la misma rama>
 - <run>: <qué lo bloquea>

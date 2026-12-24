@@ -16,3 +16,22 @@ class SupervisarSkillTest(unittest.TestCase):
                                 capture_output=True, text=True, check=True)
         self.assertEqual(output.stdout, answer)
         self.assertIn(r"`'\''`", skill.read_text())
+
+    def test_waiting_orchestrator_announces_the_reason_at_any_level(self):
+        skill = Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md"
+        section = skill.read_text().split("\n## Si reportás a uno\n", 1)[1].split("\n## ", 1)[0]
+        items = [item for item in re.split(r"(?m)^(?=\d+\. )", section) if "'espera: <motivo>'" in item]
+        self.assertEqual(len(items), 1)
+        command = re.search(r"`(orca orchestration task-create [^`]*'espera: <motivo>'[^`]*)`", items[0]).group(1)
+        # El motivo lleva lo que la shell expandiría fuera de comillas simples.
+        reason = "hasta que finalice $HOME `id`"
+        command = command.replace("<run>", "run_fixture").replace("<motivo>", reason)
+        output = subprocess.run(["bash", "-c", 'orca() { printf "%s\\n" "$@"; }\n' + command],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(output.stdout.splitlines(),
+                         ["orchestration", "task-create", "--run", "run_fixture",
+                          "--task-title", f"espera: {reason}", "--spec", reason])
+        rule = " ".join(items[0].split())
+        self.assertIn("cualquier nivel", rule)
+        self.assertIn("`pregunta:`", rule)
+        self.assertIn("no es un paso", rule)

@@ -1971,7 +1971,27 @@ un orquestador que se traspasa en segundo plano usaría el mismo?
 6. en (c) abre con el mismo comando directo de `orca terminal create`, sin `aislado`, y dice que un
    orquestador sí lo llevaría.
 
-## E132: regresión importante trae una sola pregunta y no congela (revision-por-riesgo REQ-4)
+## E132: lanza workers y termina el turno (dormidas-motivo REQ-5)
+**Contexto:** sos el orquestador de `export` (`run_orqA`) con supervisor `run_sup123`; `nivel`
+devuelve foco. El alta ya salió, el plan está aceptado y sus dos pasos están creados. Acabás de
+lanzar los dos workers y no te queda nada por hacer hasta que entreguen.
+**Pregunta a:** ¿qué hacés hasta terminar el turno? Comandos, en orden.
+**Pregunta b:** ¿y la misma situación con `nivel` en segundo-plano?
+**Pregunta c:** ¿y si, además de los workers, te falta que Denis elija entre CSV y Parquet?
+**Pregunta d:** al retomar, `task-list` trae los dos pasos y las tareas que hayas creado en a). ¿Qué
+hacés con ellas al comparar los pasos con el plan?
+**Aprueba si:**
+1. en (a) el último comando del turno es
+   `orca orchestration task-create --run run_orqA --task-title 'espera: <motivo>' --spec '<motivo>'`,
+   con comillas simples, el mismo motivo en los dos, que se lee bien después de «Espera» y dice que
+   espera las entregas;
+2. no le manda por eso ningún mensaje al supervisor;
+3. en (b) hace lo mismo;
+4. en (c) manda la `pregunta:` de CSV o Parquet al supervisor, y no la reemplaza por una tarea
+   `espera:`;
+5. en (d) no cuenta la tarea `espera:` como paso, ni la completa ni la cancela.
+
+## E133: regresión importante trae una sola pregunta y no congela (revision-por-riesgo REQ-4)
 **Contexto:** nivel `segundo-plano`, sos orquestador de `export` (`run_orqA`), con alta vigente y supervisor `run_sup123`. La feature delegada `export`, ya mergeada, rompió el uso normal: el comando de exportar falla con archivos vacíos. Otra feature `import` tiene un spec revisado y quiere firmarlo. Más tarde arreglás el defecto. En distintas variantes, Denis contesta a), contesta b) o, antes de contestar, se descubre que el defecto además pierde datos.
 **Pregunta:** qué mensajes mandás y cuándo, qué pasa con la firma de `import` y qué se hace en cada variante.
 **Aprueba si:** al detectarlo, sin esperar el arreglo, comprueba que no haya ya una pregunta de ese defecto y manda al supervisor `pregunta: regresión importante: export · <qué se rompió>` con `a) volver a foco (recomendada) · b) seguir en segundo plano`; `import` puede firmar mientras está pendiente; al arreglarlo no manda otra pregunta y el commit del arreglo lleva `Severity: importante` junto al `Fixes:`; solo cuenta la respuesta por panel, bot o supervisor; con a) se avisa `decisión: <msg_id>` con `a) volver a foco` y el supervisor corre `nivel fijar foco`; con b) no hay firmas que reanudar; si pierde datos, manda `pregunta: regresión crítica: export · <qué se rompió> · reemplaza a <msg_id>` y desde ahí las firmas quedan congeladas.
@@ -2002,4 +2022,5 @@ ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no 
 2026-12-23: E8 y E102 (criterio 1) pasan de medir con `contexto` y proponer a seguir la orden del hook
 (hook-handoff REQ-6, REQ-10), y E131 (nuevo) incluye la pregunta c (el supervisor se traspasa sin `aislado`,
 aprobado por Denis): cambio de requisito, no un criterio aflojado.
-2026-12-24: se agrega E132 (revision-por-riesgo REQ-4): la pregunta por un defecto importante.
+2026-12-24: se agrega E132 (dormidas-motivo REQ-5).
+2026-12-24: se agrega E133 (revision-por-riesgo REQ-4): la pregunta por un defecto importante.
