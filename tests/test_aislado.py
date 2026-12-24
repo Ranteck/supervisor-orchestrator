@@ -227,6 +227,88 @@ class AisladoTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[-3:], ['--', '--settings', '--settings={}'])
 
+    def _status_line_launch(self, case, executor):
+        result = case.run_command(case.wt, str(AISLADO), '--', executor)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[:-1], ['--permission-mode', 'auto', '--plugin-dir',
+                                      str(SCRIPTS.resolve().parents[3]), '--settings'])
+        return result, lines[-1]
+
+    def _profile_settings(self, case, executor, content):
+        path = case.home / f'.{executor}/settings.json'
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(content if isinstance(content, str) else json.dumps(content))
+        return path
+
+    def test_claude_executors_get_their_own_status_line(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_claude(case)
+        lines = {'claude': {'type': 'command', 'command': 'sh "$HOME/bar.sh" \'main\'', 'padding': 0},
+                 'claude-personal': {'type': 'command', 'command': 'personal-bar'}}
+        for executor, status_line in lines.items():
+            self._profile_settings(case, executor, {'statusLine': status_line})
+        for executor, status_line in lines.items():
+            with self.subTest(executor=executor):
+                _, settings = self._status_line_launch(case, executor)
+                self.assertEqual(json.loads(settings), {'idleCompaction': False, 'statusLine': status_line})
+
+    def test_status_line_is_the_only_setting_that_leaves_the_masked_file(self):
+        self._require_bwrap()
+        case = self.case
+        fake = case.root / 'bin/claude'
+        # Si adentro settings.json tuviera contenido, saldría después de los argumentos.
+        fake.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@"\n'
+                        'cat "$HOME/.claude/settings.json" "$HOME/.claude-personal/settings.json"\n')
+        fake.chmod(0o755)
+        status_line = {'type': 'command', 'command': 'bar', 'padding': 1}
+        paths = [self._profile_settings(case, executor, {
+            'env': {'TOKEN': 'witness-env'}, 'idleCompaction': 'witness-compaction',
+            'statusLine': {**status_line, 'extra': 'witness-extra'}})
+            for executor in ('claude', 'claude-personal')]
+        case.inventory.write_text(''.join(f'{path}\n' for path in paths))
+        for executor in ('claude', 'claude-personal'):
+            with self.subTest(executor=executor):
+                result, settings = self._status_line_launch(case, executor)
+                self.assertEqual(json.loads(settings), {'idleCompaction': False, 'statusLine': status_line})
+                self.assertNotIn('witness', result.stdout + result.stderr)
+
+    def test_claude_launches_with_fixed_settings_without_a_usable_status_line(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_claude(case)
+        valid = {'type': 'command', 'command': 'witness-bar'}
+        absent = {'missing file': None, 'missing key': {'env': 'witness'}}
+        invalid = {
+            'broken json': '{"statusLine": witness',
+            'top level list': ['witness'],
+            'not an object': {'statusLine': 'witness'},
+            'other type': {'statusLine': {**valid, 'type': 'witness'}},
+            'missing command': {'statusLine': {'type': 'command'}},
+            'empty command': {'statusLine': {**valid, 'command': ''}},
+            'command not text': {'statusLine': {**valid, 'command': ['witness']}},
+            'padding text': {'statusLine': {**valid, 'padding': 'witness'}},
+            'padding bool': {'statusLine': {**valid, 'padding': True}},
+            'padding float': {'statusLine': {**valid, 'padding': 1.5}},
+            'too deep': '[' * 100000,
+            'unreadable': {'statusLine': valid},
+        }
+        for label, content in [*absent.items(), *invalid.items()]:
+            with self.subTest(label):
+                path = case.home / '.claude/settings.json'
+                path.unlink(missing_ok=True)
+                if content is not None:
+                    self._profile_settings(case, 'claude', content)
+                if label == 'unreadable':
+                    path.chmod(0)
+                result, settings = self._status_line_launch(case, 'claude')
+                self.assertEqual(settings, '{"idleCompaction":false}')
+                self.assertNotIn('witness', result.stdout + result.stderr)
+                codes = [json.loads(line).get('code') for line in result.stderr.splitlines()
+                         if line.startswith('{')]
+                self.assertEqual('unusable_status_line' in codes, label in invalid, codes)
+
     def test_claude_launches_without_plugin_manifest(self):
         self._require_bwrap()
         case = self.case
@@ -339,6 +421,145 @@ class AisladoTests(unittest.TestCase):
         certify(case)
         result = launch(case, f'test -s {own} && test ! -s {other}')
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def _claude_json(self, case, content='{"witness": "fake value"}\n'):
+        fake = case.root / 'bin/claude'
+        fake.write_text('#!/bin/sh\nfor last; do :; done\nexec /bin/sh -c "$last"\n')
+        fake.chmod(0o755)
+        host = case.home / '.claude.json'
+        host.write_text(content)
+        case.inventory.write_text(f'{host}\n')
+        return host
+
+    def _minimal_claude_config(self, case):
+        return {'hasCompletedOnboarding': True,
+                'projects': {str(case.repo.resolve()): {'hasTrustDialogAccepted': True}}}
+
+    def _run_as(self, case, executor, command):
+        return case.run_command(case.wt, str(AISLADO), '--', executor, command)
+
+    def test_claude_sees_only_the_minimal_config(self):
+        self._require_bwrap()
+        case = self.case
+        host = self._claude_json(case)
+        original = host.read_bytes()
+        result = self._run_as(case, 'claude', 'cat "$HOME/.claude.json"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('fake value', result.stdout)
+        self.assertEqual(json.loads(result.stdout), self._minimal_claude_config(case))
+        self.assertEqual(host.read_bytes(), original)
+
+    def test_claude_minimal_config_cannot_be_written_or_replaced(self):
+        self._require_bwrap()
+        case = self.case
+        host = self._claude_json(case)
+        original = host.read_bytes()
+        result = self._run_as(case, 'claude', (
+            '! echo forged > "$HOME/.claude.json" && echo forged > forged && '
+            '! mv forged "$HOME/.claude.json" && ! rm -f "$HOME/.claude.json" && cat "$HOME/.claude.json"'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), self._minimal_claude_config(case))
+        self.assertEqual(host.read_bytes(), original)
+
+    def test_other_executors_see_the_claude_config_empty(self):
+        self._require_bwrap()
+        case = self.case
+        host = self._claude_json(case)
+        original = host.read_bytes()
+        for executor in ('claude-personal', 'codex'):
+            with self.subTest(executor=executor):
+                result = self._run_as(case, executor, 'test -f "$HOME/.claude.json" && test ! -s "$HOME/.claude.json"')
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(host.read_bytes(), original)
+
+    def test_claude_config_outside_the_inventory_or_missing_is_left_alone(self):
+        self._require_bwrap()
+        case = self.case
+        self._claude_json(case)
+        case.inventory.write_text('')
+        result = self._run_as(case, 'claude', 'cat "$HOME/.claude.json"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '{"witness": "fake value"}\n')
+        case = self._make_case()
+        self._claude_json(case).unlink()
+        result = self._run_as(case, 'claude', 'test ! -e "$HOME/.claude.json"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_claude_config_is_valid_json_for_unusual_repo_paths(self):
+        self._require_bwrap()
+        parent = tempfile.TemporaryDirectory(prefix='con espacio \'y\' "z" ñ ')
+        self.addCleanup(parent.cleanup)
+        with mock.patch.object(tempfile, 'tempdir', parent.name):
+            case = self._make_case()
+        self._claude_json(case)
+        result = self._run_as(case, 'claude', 'cat "$HOME/.claude.json"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), self._minimal_claude_config(case))
+
+    def test_claude_config_behind_a_symlink_gets_the_minimal_config(self):
+        self._require_bwrap()
+        case = self.case
+        host = self._claude_json(case)
+        target = case.home / 'dotfiles/claude.json'
+        target.parent.mkdir()
+        host.rename(target)
+        host.symlink_to(target)
+        original = target.read_bytes()
+        result = self._run_as(case, 'claude', 'cat "$HOME/.claude.json"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('fake value', result.stdout)
+        self.assertEqual(json.loads(result.stdout), self._minimal_claude_config(case))
+        self.assertEqual(target.read_bytes(), original)
+
+    def test_claude_sees_other_inventory_files_empty(self):
+        self._require_bwrap()
+        case = self.case
+        host = self._claude_json(case)
+        other = case.home / 'other-secret'
+        other.write_text('fake value')
+        case.inventory.write_text(f'{host}\n{other}\n')
+        result = self._run_as(case, 'claude', 'test -f "$HOME/other-secret" && test ! -s "$HOME/other-secret"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(other.read_text(), 'fake value')
+
+    def test_claude_config_backups_are_private_to_each_launch(self):
+        # Son copias de .claude.json: adentro no se ven ni se pueden alterar las del host.
+        self._require_bwrap()
+        case = self.case
+        self._claude_json(case)
+        folders = [case.home / profile / 'backups' for profile in ('.claude', '.claude-personal')]
+        for folder in folders:
+            folder.mkdir(parents=True)
+            (folder / '.claude.json.backup.1').write_text('fake value')
+        command = ' && '.join(
+            f'test -z "$(ls -A {folder})" && echo own > {folder}/own && test -s {folder}/own'
+            for folder in folders)
+        for executor in ('claude', 'claude-personal', 'codex'):
+            with self.subTest(executor=executor):
+                result = self._run_as(case, executor, command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for folder in folders:
+                    self.assertEqual([path.name for path in folder.iterdir()], ['.claude.json.backup.1'])
+                    self.assertEqual((folder / '.claude.json.backup.1').read_text(), 'fake value')
+
+    def test_missing_config_backup_folders_are_private_too(self):
+        # El host puede crearlas después del lanzamiento: se montan aunque todavía no existan.
+        self._require_bwrap()
+        case = self.case
+        self._claude_json(case)
+        folders = [case.home / profile / 'backups' for profile in ('.claude', '.claude-personal')]
+        for folder in folders:
+            folder.parent.mkdir()
+        command = ' && '.join(
+            f'test -d {folder} && test -z "$(ls -A {folder})" && echo own > {folder}/own && test -s {folder}/own'
+            for folder in folders)
+        for executor in ('claude', 'claude-personal', 'codex'):
+            with self.subTest(executor=executor):
+                result = self._run_as(case, executor, command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for folder in folders:
+                    self.assertEqual(list(folder.iterdir()), [])
+                    self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
 
     def test_invalid_inventory_refuses(self):
         for contents in [None, 'relative\n', '/fake\tunknown\n']:
