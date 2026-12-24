@@ -227,6 +227,88 @@ class AisladoTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[-3:], ['--', '--settings', '--settings={}'])
 
+    def _status_line_launch(self, case, executor):
+        result = case.run_command(case.wt, str(AISLADO), '--', executor)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[:-1], ['--permission-mode', 'auto', '--plugin-dir',
+                                      str(SCRIPTS.resolve().parents[3]), '--settings'])
+        return result, lines[-1]
+
+    def _profile_settings(self, case, executor, content):
+        path = case.home / f'.{executor}/settings.json'
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(content if isinstance(content, str) else json.dumps(content))
+        return path
+
+    def test_claude_executors_get_their_own_status_line(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_claude(case)
+        lines = {'claude': {'type': 'command', 'command': 'sh "$HOME/bar.sh" \'main\'', 'padding': 0},
+                 'claude-personal': {'type': 'command', 'command': 'personal-bar'}}
+        for executor, status_line in lines.items():
+            self._profile_settings(case, executor, {'statusLine': status_line})
+        for executor, status_line in lines.items():
+            with self.subTest(executor=executor):
+                _, settings = self._status_line_launch(case, executor)
+                self.assertEqual(json.loads(settings), {'idleCompaction': False, 'statusLine': status_line})
+
+    def test_status_line_is_the_only_setting_that_leaves_the_masked_file(self):
+        self._require_bwrap()
+        case = self.case
+        fake = case.root / 'bin/claude'
+        # Si adentro settings.json tuviera contenido, saldría después de los argumentos.
+        fake.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@"\n'
+                        'cat "$HOME/.claude/settings.json" "$HOME/.claude-personal/settings.json"\n')
+        fake.chmod(0o755)
+        status_line = {'type': 'command', 'command': 'bar', 'padding': 1}
+        paths = [self._profile_settings(case, executor, {
+            'env': {'TOKEN': 'witness-env'}, 'idleCompaction': 'witness-compaction',
+            'statusLine': {**status_line, 'extra': 'witness-extra'}})
+            for executor in ('claude', 'claude-personal')]
+        case.inventory.write_text(''.join(f'{path}\n' for path in paths))
+        for executor in ('claude', 'claude-personal'):
+            with self.subTest(executor=executor):
+                result, settings = self._status_line_launch(case, executor)
+                self.assertEqual(json.loads(settings), {'idleCompaction': False, 'statusLine': status_line})
+                self.assertNotIn('witness', result.stdout + result.stderr)
+
+    def test_claude_launches_with_fixed_settings_without_a_usable_status_line(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_claude(case)
+        valid = {'type': 'command', 'command': 'witness-bar'}
+        absent = {'missing file': None, 'missing key': {'env': 'witness'}}
+        invalid = {
+            'broken json': '{"statusLine": witness',
+            'top level list': ['witness'],
+            'not an object': {'statusLine': 'witness'},
+            'other type': {'statusLine': {**valid, 'type': 'witness'}},
+            'missing command': {'statusLine': {'type': 'command'}},
+            'empty command': {'statusLine': {**valid, 'command': ''}},
+            'command not text': {'statusLine': {**valid, 'command': ['witness']}},
+            'padding text': {'statusLine': {**valid, 'padding': 'witness'}},
+            'padding bool': {'statusLine': {**valid, 'padding': True}},
+            'padding float': {'statusLine': {**valid, 'padding': 1.5}},
+            'too deep': '[' * 100000,
+            'unreadable': {'statusLine': valid},
+        }
+        for label, content in [*absent.items(), *invalid.items()]:
+            with self.subTest(label):
+                path = case.home / '.claude/settings.json'
+                path.unlink(missing_ok=True)
+                if content is not None:
+                    self._profile_settings(case, 'claude', content)
+                if label == 'unreadable':
+                    path.chmod(0)
+                result, settings = self._status_line_launch(case, 'claude')
+                self.assertEqual(settings, '{"idleCompaction":false}')
+                self.assertNotIn('witness', result.stdout + result.stderr)
+                codes = [json.loads(line).get('code') for line in result.stderr.splitlines()
+                         if line.startswith('{')]
+                self.assertEqual('unusable_status_line' in codes, label in invalid, codes)
+
     def test_claude_launches_without_plugin_manifest(self):
         self._require_bwrap()
         case = self.case
