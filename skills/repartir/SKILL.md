@@ -35,7 +35,7 @@ Todo lanzamiento va con:
   la cuota como con un modelo fijado. En segundo plano solo sirve una abierta con `aislado` y con el certificado
   vigente; si no, lanzá en una terminal nueva.
 
-`despachar` puede tardar varios minutos: corrélo con el timeout máximo de la herramienta y no lo cortes.
+`despachar` puede tardar varios minutos: correlo con el timeout máximo de la herramienta y no lo cortes.
 
 Si `despachar` falla, hacé lo que dice su salida y no lances a mano. Con `outcome_unknown` o salida 5 el worker
 puede haber salido: no relances, mirá `orca orchestration worker-list --run <run>`. Un menú abierto en la pestaña nueva lo
@@ -55,6 +55,7 @@ renovación y se avisa con ese motivo:
 
 Si un worker se corta por cuota (fuera de una revisión cruzada de arquitectura), relanzalo sin preguntar con
 `despachar --task <tarea> --retry-of <ctx_…>` y el mismo `--tipo`: el nivel baja solo si el tipo lo admite.
+Un miembro de un concilio va con `--tipo revision`, porque un concilio no admite `--task`.
 
 ## Subagentes (prueba hasta el 2027-01-05)
 
