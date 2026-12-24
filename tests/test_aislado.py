@@ -157,11 +157,74 @@ class AisladoTests(unittest.TestCase):
         self._require_bwrap()
         case = self.case
         fake = case.root / 'bin/claude'
-        fake.write_text('#!/bin/sh\nexec /bin/sh -c "$3"\n')
+        fake.write_text('#!/bin/sh\nfor last; do :; done\nexec /bin/sh -c "$last"\n')
         fake.chmod(0o755)
         case.env['CODEX_SQLITE_HOME'] = str(case.root)
         result = case.run_command(case.wt, str(AISLADO), '--', 'claude', 'test -z "${CODEX_SQLITE_HOME+set}"')
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def _fake_claude(self, case):
+        fake = case.root / 'bin/claude'
+        fake.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@"\n')
+        fake.chmod(0o755)
+
+    def test_claude_executors_load_plugin_and_keep_idle_compaction_off(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_claude(case)
+        root = SCRIPTS.resolve().parents[3]
+        self.assertTrue((root / '.claude-plugin/plugin.json').is_file())
+        for executor in ('claude', 'claude-personal'):
+            with self.subTest(executor=executor):
+                result = case.run_command(case.wt, str(AISLADO), '--', executor, '--effort', 'medium')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [
+                    '--permission-mode', 'auto', '--plugin-dir', str(root),
+                    '--settings', '{"idleCompaction":false}', '--effort', 'medium'])
+
+    def test_codex_gets_no_claude_flags(self):
+        self._require_bwrap()
+        case = self.case
+        fake = case.root / 'bin/codex'
+        fake.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@"\n')
+        result = case.run_command(case.wt, str(AISLADO), '--', 'codex', 'prompt')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            '--approve-for-me', '-c', 'check_for_update_on_startup=false', 'prompt'])
+
+    def test_claude_own_settings_are_refused(self):
+        case = self.case
+        self._fake_claude(case)
+        for executor in ('claude', 'claude-personal'):
+            for extra in (['--settings', '{}'], ['--settings={}']):
+                with self.subTest(executor=executor, extra=extra):
+                    result = case.run_command(case.wt, str(AISLADO), '--', executor, *extra, '--', 'prompt')
+                    self.assertEqual(result.returncode, 4, result.stderr)
+                    self.assertEqual(result.stdout, '')
+                    event = json.loads(result.stderr.splitlines()[-1])
+                    self.assertEqual((event['outcome'], event['code']), ('denied', 'settings_reservado'))
+
+    def test_settings_text_after_separator_is_part_of_the_prompt(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_claude(case)
+        result = case.run_command(case.wt, str(AISLADO), '--', 'claude', '--', '--settings', '--settings={}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-3:], ['--', '--settings', '--settings={}'])
+
+    def test_claude_launches_without_plugin_manifest(self):
+        self._require_bwrap()
+        case = self.case
+        self._fake_claude(case)
+        copied = case.root / 'no-plugin/supervisar/skills/supervisar/scripts'
+        shutil.copytree(SCRIPTS, copied)
+        result = case.run_command(case.wt, str(copied / 'aislado'), '--', 'claude')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            '--permission-mode', 'auto', '--settings', '{"idleCompaction":false}'])
+        events = [json.loads(line) for line in result.stderr.splitlines() if line.startswith('{')]
+        self.assertIn(('load_plugin', 'degraded', 'missing_plugin_manifest', 'WARNING'), [
+            (row.get('operation'), row.get('outcome'), row.get('code'), row.get('level')) for row in events])
 
     def test_secret_only_in_history(self):
         case = self.case

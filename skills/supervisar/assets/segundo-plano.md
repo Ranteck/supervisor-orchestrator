@@ -156,7 +156,9 @@ ni --worktree a worker-start --terminal. Pasá modelo/esfuerzo al ejecutor detr�
 certificar: no lo uses en segundo plano, aunque la tabla del `CLAUDE.md` global lo ofrezca.
 Al brief de `codex` agregale: «si el sandbox de tu herramienta bloquea una operación, pedí la aprobación
 por la vía normal y reintentá»: se certificó con esa frase.
-`aislado` fija los modos permitidos; el perfil sale del nombre: `claude-personal` o `claude`. Los subagentes internos de orquestar
+`aislado` fija los modos permitidos; el perfil sale del nombre: `claude-personal` o `claude`. A esos dos les
+suma `--plugin-dir` con el plugin `project-supervisor` (aviso de traspaso) y `--settings` con
+`idleCompaction: false`; por eso niega un `--settings` propio (`settings_reservado`). Los subagentes internos de orquestar
 heredan el aislamiento. Adentro, cada worktree escribe en su propio almacén de objetos
 (`<common>/supervisar/objetos/<worktree>`) y el host incorpora los objetos tras recalcular su hash:
 los commits se ven afuera antes de que cambie la referencia cuando hay socket de `freno`, y lo
