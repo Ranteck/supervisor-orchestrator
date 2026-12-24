@@ -2895,7 +2895,7 @@ class RegresionesTest(unittest.TestCase):
         self.repo.merge("fix/b")
 
         # El arreglo de fix/c es otra integración de la misma causa; el merge que lo repite no suma otra.
-        res = self.contar()
+        res = self.contar([_alta("m1", "a", "feat/a")])
         self.assertEqual(self.causas(res["regresiones"]), [causa, causa])
         self.assertEqual(sorted(len(r["arreglos"]) for r in res["regresiones"]), [1, 2])
 
@@ -2933,9 +2933,10 @@ class RegresionesTest(unittest.TestCase):
                          ("intent/a/intent.md", True))
         self.assertEqual((por_causa[sin_firma]["feature"], por_causa[sin_firma]["delegada"]),
                          ("intent/b/intent.md", False))
-        self.assertEqual((por_causa[sin_alta]["feature"], por_causa[sin_alta]["delegada"]), (None, False))
-        self.assertIn("feat/c", por_causa[sin_alta]["origen"])
-        self.assertEqual((res["total"], res["delegadas"]), (3, 1))
+        [pendiente] = res["sin_resolver"]
+        self.assertEqual(pendiente["causa"], sin_alta)
+        self.assertIn("`feat/c` no tiene un alta", pendiente["motivo"])
+        self.assertEqual((res["total"], res["delegadas"]), (2, 1))
 
     def test_req1_merge_con_conflicto_conserva_la_rama(self):
         self.repo.commit("antes", archivo="comun")
@@ -2961,7 +2962,7 @@ class RegresionesTest(unittest.TestCase):
         self.repo.commit("arreglo", f"Fixes: {por_sha}")
         self.repo.commit("arreglo", f"Fixes: {con_rama}")
 
-        res = self.contar()
+        res = self.contar([_alta("m1", "b", "feat/b")])
         self.assertEqual(self.causas(res["regresiones"]), [con_rama])
         [pendiente] = res["sin_resolver"]
         self.assertEqual(pendiente["causa"], por_sha)

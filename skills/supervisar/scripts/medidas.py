@@ -2776,7 +2776,7 @@ def _origen_de_la_causa(root, causa, entrada, entrada_causa, rama_principal, alt
         if data["rama"] == rama and (parsear_fecha(msg.get("created_at"))[0] or _MAX_UTC) <= origen["fecha"]
     ]
     if not previas:
-        return {"feature": None, "delegada": False, "origen": f"rama `{rama}` sin alta"}
+        return {"motivo": f"la rama `{rama}` no tiene un alta anterior a su integración: no se sabe qué feature es"}
     if rutas_firmadas is None:
         return {"motivo": "no se pudo leer firmas.jsonl para saber si la feature es delegada"}
     feature = max(previas, key=lambda previa: _orden_mensaje(previa[0]))[1]
