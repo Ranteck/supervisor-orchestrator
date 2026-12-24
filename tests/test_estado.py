@@ -2600,5 +2600,215 @@ class EstadoTest(unittest.TestCase):
         event = json.loads(output.stderr)
         self.assertEqual((event["operation"], event["code"]), ("orca worktree ps", "invalid_rows"))
 
+    # «Pestañas que te esperan»: cartel de permiso, cartel de auto mode y pregunta sin mandar.
+
+    AUTO_MODE = (TESTS / "fixtures/pantalla-auto-mode.txt").read_text().splitlines()
+
+    def tab_file(self, handle="term_new", at=None, aviso=True, raw=None):
+        path = self.home / ".local/state/supervisar/avisos-pestana" / f"{handle}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        at = self.QUIET.timestamp() - 10 if at is None else at
+        path.write_text(raw if raw is not None else json.dumps(
+            {"version": 1, "sesion": "s1", "prompt_id": "p1", "at": at, "aviso": aviso}))
+
+    def screen(self, lines, handle="term_new"):
+        fixtures = self.repo / "fixtures"
+        path = (fixtures / "pantallas/una-linea.json" if handle == "term_new"
+                else fixtures / f"orca/terminal-read-{handle}.json")
+        path.write_text(json.dumps({"ok": True, "result": {"terminal": {"source": "screen", "tail": lines}}}))
+
+    def permission_agent(self, **kwargs):
+        row = self.agent(**{"state": "waiting", **kwargs})
+        row["programStatus"] = dict(state="blocked", kind="permission", message="Bash: cat /ruta/reservada")
+        return row
+
+    def tab_notices(self):
+        report, _ = self._json_report()
+        return report.get("avisos_pestana", [])
+
+    def kinds(self):
+        return [(row["terminal"], row["kind"]) for row in self.tab_notices()]
+
+    def test_avisos_permiso_sin_el_mensaje(self):
+        for state, main in (("waiting", ...), ("blocked", ...), ("waiting", ("working", self.QUIET))):
+            with self.subTest(state=state, main=main):
+                self.waiting_fixtures(agents=[self.permission_agent(state=state, main=main)])
+                output = self.estado("--json")
+                self.assertEqual(json.loads(output.stdout)["avisos_pestana"], [
+                    {"terminal": "term_new", "name": "orq-export", "kind": "permiso",
+                     "since": "2026-01-02T13:00:00Z"}])
+                self.assertNotIn("reservada", output.stdout + output.stderr)
+
+    def test_avisos_permiso_pide_estado_quieto_y_programstatus_de_permiso(self):
+        other = self.permission_agent()
+        other["programStatus"]["kind"] = "question"
+        done = self.permission_agent()
+        done["programStatus"]["state"] = "done"
+        for name, agent in (("otro kind", other), ("programa sin bloqueo", done),
+                            ("agente trabajando", self.permission_agent(state="working")),
+                            ("sin programStatus", self.agent(state="waiting"))):
+            with self.subTest(name):
+                self.waiting_fixtures(agents=[agent])
+                self.assertEqual(self.tab_notices(), [])
+
+    def test_avisos_auto_mode_aunque_el_agente_figure_trabajando(self):
+        split = [*self.AUTO_MODE[1:-1], "  ↑/↓ to navigate · esc to", "  cancel", "", "   "]
+        for name, lines in (("captura", self.AUTO_MODE), ("partido y con filas vacías", [self.AUTO_MODE[0], *split])):
+            with self.subTest(name):
+                self.waiting_fixtures(agents=[self.agent(state="working")])
+                self.screen(lines)
+                self.assertEqual(self.tab_notices(), [
+                    {"terminal": "term_new", "name": "orq-export", "kind": "auto_mode",
+                     "since": "2026-01-02T13:00:00Z"}])
+
+    def test_avisos_una_charla_que_cita_el_cartel_no_avisa(self):
+        below = ["─" * 40, "❯ ", "─" * 40, "  ? for shortcuts"]
+        far = [self.AUTO_MODE[0], *[f"fila {n}" for n in range(15)], "  esc to cancel"]
+        for name, lines in (("con el prompt abajo", [*self.AUTO_MODE, *below]), ("título lejos del pie", far),
+                            ("otro diálogo", ["  ¿Permitir?", "  esc to cancel"])):
+            with self.subTest(name):
+                self.waiting_fixtures()
+                self.screen(lines)
+                self.assertEqual(self.tab_notices(), [])
+
+    def test_avisos_sin_mandar_despierto_y_dormido(self):
+        self.tab_file()
+        for dormant, agents in ((False, None), (True, []), (True, None)):
+            with self.subTest(dormant=dormant, agents=agents):
+                self.waiting_fixtures(dormant=dormant, agents=agents)
+                self.assertEqual(self.tab_notices(), [
+                    {"terminal": "term_new", "name": "orq-export", "kind": "sin_mandar",
+                     "since": "2026-01-02T12:59:50Z"}])
+
+    def test_avisos_sin_mandar_apagado_vencido_o_trabajando(self):
+        cases = (
+            ("apagado", dict(aviso=False), {}),
+            ("vencido", dict(at=self.QUIET.timestamp() - 301), {}),
+            ("trabajando", {}, dict(state="working")),
+            ("la quietud de mainAgent manda", {},
+             dict(main=("done", self.QUIET + timedelta(hours=1)))),
+        )
+        for name, file, agent in cases:
+            with self.subTest(name):
+                self.tab_file(**file)
+                self.waiting_fixtures(agents=[self.agent(**agent)])
+                self.assertEqual(self.tab_notices(), [])
+
+    def test_avisos_sin_mandar_vale_hasta_300_segundos_despues(self):
+        late = self.QUIET + timedelta(hours=1)
+        main_first = dict(started=late, main=("done", self.QUIET))
+        for name, at, agent in (("límite", 300, {}), ("mainAgent sobre agente", 10, main_first),
+                                ("sin mainAgent", 10, dict(main=None))):
+            with self.subTest(name):
+                self.tab_file(at=self.QUIET.timestamp() - at)
+                self.waiting_fixtures(agents=[self.agent(**agent)])
+                self.assertEqual(self.kinds(), [("term_new", "sin_mandar")])
+
+    def test_avisos_archivo_ilegible_no_avisa_y_queda_en_el_registro(self):
+        self.waiting_fixtures()
+        _, stderr = self._json_report()
+        self.assertEqual(json.loads(stderr)["outcome"], "success")
+        for raw in ("{", "[]", "{}", '{"version": 2, "at": 1, "aviso": true}',
+                    '{"version": 1, "at": "ayer", "aviso": true}', '{"version": 1, "at": NaN, "aviso": true}',
+                    '{"version": 1, "at": Infinity, "aviso": true}', '{"version": 1, "at": 1, "aviso": "no"}',
+                    "[" * 4000, " " * 5000):
+            with self.subTest(raw=raw[:40]):
+                self.tab_file(raw=raw)
+                report, stderr = self._json_report()
+                self.assertNotIn("avisos_pestana", report)
+                event = json.loads(stderr)
+                self.assertEqual((event["outcome"], event["operation"], event["code"]),
+                                 ("degraded", "leer aviso de pestaña", "invalid_aviso_pestana"))
+
+    def supervisor_fixtures(self, registered="term_sup_tab", handle="term_sup_tab", agents=(), dormant=False):
+        fixtures = self.waiting_fixtures(messages=[
+            dict(id="msg_sup_sent", created_at="2026-01-02T12:21:00Z", subject="nota", body="",
+                 from_handle=registered, sender_pane_key="tab_sup:leaf_sup")])
+        (self.repo / ".git/supervisar/terminal").write_text(registered + "\n")
+        terminals = json.loads((fixtures / "terminal-list.json").read_text())
+        terminals["result"]["terminals"].append(dict(
+            handle=handle, worktreePath="$REPO", tabId="tab_sup", leafId="leaf_sup", connected=True,
+            ptyId=None if dormant else "pty", verdict="exited" if dormant else "live"))
+        (fixtures / "terminal-list.json").write_text(json.dumps(terminals))
+        trees = json.loads((fixtures / "worktree-ps.json").read_text())
+        trees["result"]["worktrees"].append(dict(path="$REPO", displayName="main", liveTerminalCount=1,
+                                                 isMainWorktree=True, agents=list(agents)))
+        (fixtures / "worktree-ps.json").write_text(json.dumps(trees))
+
+    def test_avisos_pestana_del_supervisor_tambien_despertada(self):
+        for registered, handle in (("term_sup_tab", "term_sup_tab"), ("term_sup_old", "term_sup_woken")):
+            with self.subTest(handle=handle):
+                self.tab_file(handle=handle)
+                self.supervisor_fixtures(registered=registered, handle=handle)
+                self.screen([], handle)
+                self.assertEqual(self.tab_notices(), [
+                    {"terminal": handle, "name": f"sup-{self.repo.name}", "kind": "sin_mandar",
+                     "since": "2026-01-02T12:59:50Z"}])
+
+    def test_avisos_supervisor_con_permiso(self):
+        self.supervisor_fixtures(agents=[self.permission_agent(pane="tab_sup:leaf_sup")])
+        self.assertEqual(self.kinds(), [("term_sup_tab", "permiso")])
+
+    def test_avisos_supervisor_dormido_no_lee_la_pantalla(self):
+        self.tab_file(handle="term_sup_tab")
+        self.supervisor_fixtures(dormant=True)
+        report, stderr = self._json_report()
+        self.assertEqual([row["kind"] for row in report["avisos_pestana"]], ["sin_mandar"])
+        self.assertEqual(json.loads(stderr)["outcome"], "success")
+        self.assertNotIn('"term_sup_tab"', self.log.read_text())
+
+    def test_avisos_pantalla_ilegible_queda_en_el_registro(self):
+        self.tab_file(handle="term_sup_tab")
+        self.supervisor_fixtures()
+        report, stderr = self._json_report()
+        self.assertEqual([row["kind"] for row in report["avisos_pestana"]], ["sin_mandar"])
+        event = json.loads(stderr)
+        self.assertEqual((event["outcome"], event["code"], event["unreadable_notices"]),
+                         ("degraded", "unreadable_notice", 1))
+
+    def test_avisos_ni_worker_ni_run_cerrado_ni_archivado(self):
+        fixtures = self.waiting_fixtures(agents=[self.agent(), self.permission_agent(pane="tab_w:leaf_w")])
+        terminals = json.loads((fixtures / "terminal-list.json").read_text())
+        terminals["result"]["terminals"].append(dict(
+            handle="term_worker", worktreePath="$REPO/export", tabId="tab_w", leafId="leaf_w"))
+        (fixtures / "terminal-list.json").write_text(json.dumps(terminals))
+        for handle in ("term_worker", "term_closed"):
+            self.tab_file(handle=handle)
+        self.assertEqual(self.tab_notices(), [])
+        self.tab_file()
+        self.assertEqual(self.kinds(), [("term_new", "sin_mandar")])
+        archived = self.repo / "intent/archivo/export"
+        archived.mkdir(parents=True)
+        (archived / "intent.md").write_text("archivado\n")
+        self.assertEqual(self.tab_notices(), [])
+
+    def test_avisos_dos_motivos_dan_una_fila_y_gana_el_cartel(self):
+        self.tab_file()
+        for agent, expected in ((self.permission_agent(), "permiso"), (self.agent(), "auto_mode")):
+            with self.subTest(expected):
+                self.waiting_fixtures(agents=[agent])
+                self.screen(self.AUTO_MODE)
+                self.assertEqual(self.kinds(), [("term_new", expected)])
+
+    def test_avisos_el_resto_del_resumen_no_cambia_y_cada_pantalla_se_lee_una_vez(self):
+        self.waiting_fixtures()
+        without, _ = self._json_report()
+        self.assertNotIn("avisos_pestana", without)
+        self.assertNotIn("Pestañas que te esperan", self.estado().stdout)
+        self.tab_file()
+        self.log.write_text("")
+        report, _ = self._json_report()
+        reads = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual(sum(args[:4] == ["terminal", "read", "--terminal", "term_new"] for args in reads), 1)
+        self.assertTrue(report.pop("avisos_pestana"))
+        self.assertEqual(report, without)
+        output = self.estado()
+        self.assertIn("## Pestañas que te esperan\n- `term_new` (orq-export) · terminó con una pregunta sin mandar",
+                      output.stdout)
+        single = self.estado("--json", "--pregunta", "msg_open")
+        self.assertEqual(single.returncode, 0, single.stderr)
+        self.assertNotIn("avisos_pestana", json.loads(single.stdout))
+
+
 if __name__ == "__main__":
     unittest.main()
