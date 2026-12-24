@@ -31,7 +31,7 @@ EXECUTORS = {
     'antigravity': ('agy', '--mode', 'auto'),
 }
 # Con settings.json tapado, la sesión perdería el traspaso y volvería a compactar estando quieta.
-CLAUDE_SETTINGS = '{"idleCompaction":false}'
+CLAUDE_SETTINGS = {'idleCompaction': False}
 # Una lista permitida evita que nuevas variables de credenciales crucen el límite.
 ENV = frozenset((
     'HOME USER LOGNAME SHELL PATH TERM TERM_PROGRAM COLORTERM LANG LC_ALL LC_CTYPE TZ '
@@ -75,7 +75,6 @@ PROFILE_WRITABLE = {
         'paste-cache',     # caché de texto pegado; solo datos sin ejecución
         'telemetry',       # eventos JSON de telemetría local; no configura herramientas
         'context-window',  # datos numéricos/JSON para statusline; sin ejecución
-        'backups',         # respaldos locales de estado; no se carga como configuración ejecutable
         'history.jsonl',   # historial JSONL de prompts; solo registro de texto
     ),
     '.claude-personal': (
@@ -88,7 +87,6 @@ PROFILE_WRITABLE = {
         'paste-cache',     # caché de texto pegado; solo datos sin ejecución
         'telemetry',       # eventos JSON de telemetría local; no configura herramientas
         'context-window',  # datos numéricos/JSON para statusline; sin ejecución
-        'backups',         # respaldos locales de estado; no se carga como configuración ejecutable
         'history.jsonl',   # historial JSONL de prompts; solo registro de texto
     ),
     '.codex': (
@@ -131,6 +129,8 @@ PROFILE_WRITABLE = {
     ),
 }
 CLAUDE_PROFILES = ('.claude', '.claude-personal')
+# sessions guarda la clave de cada sesión viva; backups, copias de .claude.json.
+CLAUDE_PRIVATE = ('sessions', 'backups')
 # Montados en tmpfs efímero: permiten snapshots, env de sesión y cachés propias sin persistir scripts ni cachés en el host.
 PROFILE_TMPFS = {
     '.claude': ('session-env', 'shell-snapshots', 'cache'),
@@ -428,6 +428,35 @@ def _incorporate(freno, common, stores, **options):
         }), file=sys.stderr)
 
 
+def _status_line(profile):
+    """La barra del settings.json del perfil, solo con sus campos permitidos; None si no define una."""
+    try:
+        data = json.loads((profile / 'settings.json').read_bytes())
+    except FileNotFoundError:
+        return None
+    if isinstance(data, dict) and 'statusLine' not in data:
+        return None
+    line = data.get('statusLine') if isinstance(data, dict) else None
+    if not (isinstance(line, dict) and line.get('type') == 'command' and isinstance(line.get('command'), str)
+            and line['command'] and type(line.get('padding', 0)) is int):
+        raise ValueError('statusLine')
+    return {key: line[key] for key in ('type', 'command', 'padding') if key in line}
+
+
+def _claude_settings(profile):
+    settings = dict(CLAUDE_SETTINGS)
+    try:
+        status_line = _status_line(profile)
+    except (OSError, ValueError, RecursionError):
+        # La barra es un adorno y no puede frenar un lanzamiento; el error no se copia: el archivo está tapado.
+        print(json.dumps({'event': 'aislado', 'operation': 'read_status_line', 'outcome': 'degraded',
+                          'code': 'unusable_status_line', 'level': 'WARNING'}), file=sys.stderr)
+        status_line = None
+    if status_line:
+        settings['statusLine'] = status_line
+    return json.dumps(settings, separators=(',', ':'))
+
+
 def run(args):
     name = args.command[0]
     if name not in EXECUTORS:
@@ -586,7 +615,7 @@ def run(args):
     if host_uv.is_dir():
         # La capa vuelve a mostrar la carpeta en otra ruta, donde las máscaras no llegan.
         hidden = [path.resolve() for path, owners in secrets.items() if name not in owners and path.exists()]
-        hidden += [(home / profile / 'sessions').resolve() for profile in CLAUDE_PROFILES]
+        hidden += [(home / profile / rel).resolve() for profile in CLAUDE_PROFILES for rel in CLAUDE_PRIVATE]
         hidden.append(orca_hooks)
         if (home.is_relative_to(host_uv) or host_uv.is_relative_to('/run')
                 or any(path.is_relative_to(host_uv) or host_uv.is_relative_to(path) for path in hidden)):
@@ -674,13 +703,14 @@ def run(args):
             if helper.is_file() and (helper.resolve() != git_binary or helper.name in transport):
                 command += ['--ro-bind', str(helper.resolve()), '/run/supervisar/git-core/' + helper.name]
         command += ['--setenv', 'GIT_EXEC_PATH', '/run/supervisar/git-core']
-        # sessions de Claude guarda la clave de cada sesión viva. Vacía y propia tampoco muestra las que nacen después;
-        # va al final para que ningún otro montaje la destape, y se crea si falta porque el host puede crearla luego.
+        # Vacías y propias tampoco muestran lo que el host escriba después; van al final para que ningún otro
+        # montaje las destape, y se crean si faltan porque el host puede crearlas luego.
         for profile in CLAUDE_PROFILES:
             if (home / profile).is_dir():
-                sessions = home / profile / 'sessions'
-                sessions.mkdir(mode=0o700, exist_ok=True)
-                command += ['--tmpfs', str(sessions.resolve())]
+                for rel in CLAUDE_PRIVATE:
+                    private = home / profile / rel
+                    private.mkdir(mode=0o700, exist_ok=True)
+                    command += ['--tmpfs', str(private.resolve())]
         # Con su endpoint el hook registra la sesión y Orca la reanudaría sin aislar.
         hooks_hidden = orca_hooks.is_dir()
         if hooks_hidden:
@@ -692,7 +722,16 @@ def run(args):
                 if path.is_dir():
                     command += ['--tmpfs', str(path.resolve()), '--remount-ro', str(path.resolve())]
                 else:
-                    fd = os.open('/dev/null', os.O_RDONLY)
+                    # Vacío, Claude lo lee como JSON corrupto y no arranca; en memoria no pasa nada del archivo real.
+                    if name == 'claude' and path.resolve() == (home / '.claude.json').resolve():
+                        fd = os.memfd_create('claude-json')
+                        os.write(fd, json.dumps({
+                            'hasCompletedOnboarding': True,
+                            'projects': {str(worktrees[0]): {'hasTrustDialogAccepted': True}},
+                        }).encode())
+                        os.lseek(fd, 0, os.SEEK_SET)
+                    else:
+                        fd = os.open('/dev/null', os.O_RDONLY)
                     descriptors.append(fd)
                     command += ['--ro-bind-data', str(fd), str(path.resolve())]
         flags = []
@@ -707,7 +746,7 @@ def run(args):
             else:
                 print(json.dumps({'event': 'aislado', 'operation': 'load_plugin', 'outcome': 'degraded',
                                   'code': 'missing_plugin_manifest', 'level': 'WARNING'}), file=sys.stderr)
-            flags += ['--settings', CLAUDE_SETTINGS]
+            flags += ['--settings', _claude_settings(home / f'.{name}')]
         command += ['--', binary, *executor[1:], *flags, *args.command[1:]]
         if len(command) >= BWRAP_MAX_ARGS:
             raise Denied('El aislamiento supera el tope de argumentos de bwrap', 'too_many_mounts',
