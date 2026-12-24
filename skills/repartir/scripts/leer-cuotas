@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Lee la cuota libre de cada bolsa y la guarda en la carpeta de control (REQ-2, 3 y 4).
+
+Corre afuera de `aislado`. Formatos: intent/reparto-por-cuota/decisiones/1-formatos.md. De cada proveedor
+salen solo campos elegidos; su stderr y sus textos de error nunca se escriben ni se registran.
+"""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import fcntl
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+sys.dont_write_bytecode = True
+PLUGIN = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(PLUGIN / "supervisar/skills/supervisar/scripts"))
+import control  # noqa: E402
+
+USO_CLAUDE = PLUGIN / "jam-noctura/skills/despertador-limite/scripts/uso-claude.sh"
+PERFILES = {"claude-personal": ".claude-personal", "claude-principal": ".claude"}
+PLAZOS = {"codex": 30, "agy": 45, "claude": 20}  # segundos; el timer systemd da más que el mayor
+VENTANAS_CODEX = {300: "5h", 10080: "semana"}
+SIN_SESION_RE = re.compile(r"auth|log ?in|sign ?in", re.IGNORECASE)
+LOGGER = logging.getLogger("supervisar.cuotas")
+
+# Lo único que --muestra deja pasar: palabras de claves, ventanas y modelos, fechas y números chicos.
+VOCABULARIO = frozenset("""
+    allowed and astra at available balance bucket buckets by carbon cinco claude codex control count credits
+    daily data day days description disabled duration enabled expires five flash fraction gemini gpt granted
+    group groups h has helium high horas hour hours hydrogen id individual limit limits lite low luna medium
+    mins minutes model models monthly name neon normal opus ordinary oss pct percent plan plus primary pro quota
+    rate reached remaining reset resets secondary semanal semana seven slug sol sonnet spend status t terra
+    thinking time title type unlimited upsell usage used utc utilization week weekly window xhigh z
+""".split())
+FECHA_RE = re.compile(r"\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?")
+TACHADO = "▮"
+
+
+class Formato(Exception):
+    """La respuesta del proveedor no tiene la forma esperada."""
+
+
+def _iso(fecha):
+    return fecha.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _ventana(usado, renueva):
+    if isinstance(usado, bool) or not isinstance(usado, (int, float)) or not usado >= 0:
+        raise Formato
+    return {"libre": max(0, 100 - usado), "renueva": renueva}
+
+
+def _matar(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # el grupo ya terminó
+
+
+def _lanzar(cmd, **kwargs):
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, start_new_session=True, text=True, errors="replace", **kwargs)
+
+
+def _correr(cmd, plazo, env=None):
+    """(salida, stderr, código de salida); TimeoutExpired si venció. Siempre mata el grupo."""
+    proc = _lanzar(cmd, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+    try:
+        salida, error = proc.communicate(timeout=plazo)
+        return salida, error, proc.returncode
+    finally:
+        _matar(proc)
+        with proc:  # cierra los pipes y espera
+            pass
+
+
+def _codex_rpc():
+    """Respuesta JSON-RPC de account/rateLimits/read (o el error de initialize); None si no contestó."""
+    proc = _lanzar(["codex", "app-server"], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    vencido = threading.Event()
+    reloj = threading.Timer(PLAZOS["codex"], lambda: (vencido.set(), _matar(proc)))
+    reloj.start()
+    try:
+        for pedido in (
+            {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "leer-cuotas", "version": "1"}}},
+            {"method": "initialized"},
+            {"id": 2, "method": "account/rateLimits/read"},
+        ):
+            proc.stdin.write(json.dumps(pedido) + "\n")
+        proc.stdin.flush()  # stdin queda abierto hasta tener la respuesta
+        for linea in proc.stdout:
+            try:
+                mensaje = json.loads(linea)
+            except ValueError as error:
+                if vencido.is_set():
+                    break
+                raise Formato from error
+            if isinstance(mensaje, dict) and (mensaje.get("id") == 2 or (mensaje.get("id") == 1 and "error" in mensaje)):
+                return mensaje
+        if vencido.is_set():
+            raise subprocess.TimeoutExpired("codex", PLAZOS["codex"])
+        return None
+    finally:
+        reloj.cancel()
+        _matar(proc)
+        try:
+            with proc:  # cierra los pipes y espera
+                pass
+        except BrokenPipeError:
+            pass  # el proveedor murió antes de leer el pedido
+
+
+def parsear_codex(resultado):
+    try:
+        foto = (resultado.get("rateLimitsByLimitId") or {}).get("codex") or resultado["rateLimits"]
+        ventanas = {}
+        for dato in (foto.get("primary"), foto.get("secondary")):
+            nombre = VENTANAS_CODEX.get(dato.get("windowDurationMins")) if dato else None
+            if nombre:
+                renueva = dato.get("resetsAt")
+                if renueva is not None:
+                    renueva = _iso(datetime.fromtimestamp(renueva, timezone.utc))
+                ventanas[nombre] = _ventana(dato.get("usedPercent"), renueva)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError) as error:
+        raise Formato from error
+    return {"codex": ventanas}
+
+
+def leer_codex():
+    mensaje = _codex_rpc()
+    if mensaje is None:
+        return "fallo", {}, None
+    if "error" in mensaje:
+        texto = str(mensaje["error"].get("message", "")) if isinstance(mensaje["error"], dict) else ""
+        return ("sin_sesion" if SIN_SESION_RE.search(texto) else "fallo"), {}, None
+    try:
+        return "ok", parsear_codex(mensaje.get("result")), mensaje.get("result")
+    except Formato:
+        return "formato", {}, mensaje.get("result")
+
+
+def parsear_agy(texto):
+    """Formato SUPUESTO, sin muestra real: corregir acá con `leer-cuotas --muestra`.
+
+    Una línea TSV por grupo y ventana: `grupo, 5h|weekly, N% remaining, reset ISO UTC o -`, o
+    `grupo, 5h|weekly, disabled`. Exige `remaining` para no guardar un porcentaje usado como libre.
+    """
+    bolsas = {"gemini": {}, "agy-claude-gpt": {}}
+    for linea in filter(str.strip, texto.splitlines()):
+        partes = linea.strip().split("\t")
+        grupo = partes[0]
+        bolsa = "gemini" if grupo.startswith("Gemini") else "agy-claude-gpt" if grupo == "Claude and GPT" else None
+        if bolsa is None or len(partes) < 3 or partes[1] not in ("5h", "weekly"):
+            raise Formato
+        nombre = "5h" if partes[1] == "5h" else "semana"
+        if partes[2:] == ["disabled"]:
+            continue
+        libre = re.fullmatch(r"(\d{1,3}(?:\.\d+)?)% remaining", partes[2])
+        if not libre or len(partes) != 4 or float(libre[1]) > 100 or nombre in bolsas[bolsa]:
+            raise Formato
+        renueva = None
+        if partes[3] != "-":
+            if not partes[3].endswith("Z"):
+                raise Formato
+            try:
+                renueva = _iso(datetime.fromisoformat(partes[3]))
+            except ValueError as error:
+                raise Formato from error
+        valor = float(libre[1])
+        bolsas[bolsa][nombre] = {"libre": int(valor) if valor.is_integer() else valor, "renueva": renueva}
+    return bolsas
+
+
+def leer_agy():
+    salida, error, codigo = _correr(["agy", "usage"], PLAZOS["agy"])
+    if codigo != 0:
+        return ("sin_sesion" if SIN_SESION_RE.search(salida + error) else "fallo"), {}, salida
+    try:
+        return "ok", parsear_agy(salida), salida
+    except Formato:
+        return "formato", {}, salida
+
+
+def parsear_claude(datos, bolsa):
+    try:
+        ventanas = {}
+        for clave, nombre in (("cinco_horas", "5h"), ("semanal", "semana")):
+            renueva = datos[clave]["reset"]
+            if renueva is not None:
+                renueva = _iso(datetime.fromisoformat(renueva))
+            ventanas[nombre] = _ventana(datos[clave]["pct"], renueva)
+    except (KeyError, TypeError, ValueError) as error:
+        raise Formato from error
+    return {bolsa: ventanas}
+
+
+def leer_claude(bolsa):
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(Path.home() / PERFILES[bolsa])}
+    salida, error, codigo = _correr(["bash", str(USO_CLAUDE)], PLAZOS["claude"], env)
+    if codigo != 0:
+        # Los mensajes propios de uso-claude.sh; 127 es un jq ausente.
+        if codigo == 127:
+            return "sin_comando", {}, None
+        if "no existe el archivo de credenciales" in error or "no se encontró accessToken" in error:
+            return "sin_sesion", {}, None
+        return ("formato" if "respuesta inválida" in error else "fallo"), {}, None
+    try:
+        datos = json.loads(salida)
+        return "ok", parsear_claude(datos, bolsa), datos
+    except (ValueError, Formato):
+        return "formato", {}, salida
+
+
+PROVEEDORES = {
+    "codex": (("codex",), leer_codex),
+    "agy": (("gemini", "agy-claude-gpt"), leer_agy),
+    **{bolsa: ((bolsa,), lambda bolsa=bolsa: leer_claude(bolsa)) for bolsa in PERFILES},
+}
+
+
+def consultar(nombre):
+    """(código, {bolsa: ventanas}, respuesta cruda). Un proveedor nunca tumba a los demás."""
+    try:
+        return PROVEEDORES[nombre][1]()
+    except subprocess.TimeoutExpired:
+        return "tiempo_agotado", {}, None
+    except FileNotFoundError:
+        return "sin_comando", {}, None
+    except Formato:
+        return "formato", {}, None
+    except Exception as error:  # solo el tipo: el mensaje puede traer datos del proveedor
+        _log(logging.WARNING, "leer", "degradado", type(error).__name__, proveedor=nombre)
+        return "fallo", {}, None
+
+
+def _texto_permitido(trozo):
+    if FECHA_RE.fullmatch(trozo):
+        return True
+    palabras = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", trozo)
+    resto = re.sub(r"[A-Za-z0-9]", "", trozo)
+    return ("@" not in trozo and not any(c.isalnum() for c in resto)
+            and all(p.lower() in VOCABULARIO for p in palabras)
+            and all(len(n) <= 5 for n in re.findall(r"\d+", trozo)) and sum(c.isdigit() for c in trozo) <= 8)
+
+
+def tachar(valor):
+    if isinstance(valor, dict):
+        limpio = {}
+        for clave, hijo in valor.items():
+            nueva = clave if _texto_permitido(clave) else TACHADO
+            while nueva in limpio:
+                nueva += TACHADO
+            limpio[nueva] = tachar(hijo)
+        return limpio
+    if isinstance(valor, list):
+        return [tachar(hijo) for hijo in valor]
+    if isinstance(valor, str):
+        if FECHA_RE.fullmatch(valor):
+            return valor
+        return "".join(t if not t.strip() or _texto_permitido(t) else TACHADO for t in re.split(r"(\s+)", valor))
+    if valor is None or isinstance(valor, bool):
+        return valor
+    # Un número grande que no es una hora puede ser un id de cuenta.
+    return valor if abs(valor) <= 100_000 or 1.5e9 <= valor <= 2.5e9 or 1.5e12 <= valor <= 2.5e12 else TACHADO
+
+
+def _como_json(texto):
+    """La muestra de una salida JSON se tacha por estructura, no como texto suelto."""
+    try:
+        return json.loads(texto)
+    except (TypeError, ValueError):
+        return texto
+
+
+def _log(nivel, operacion, resultado, codigo, **extra):
+    LOGGER.log(nivel, json.dumps({"event": "leer_cuotas", "level": logging.getLevelName(nivel),
+                                  "operation": operacion, "outcome": resultado, "code": codigo, **extra},
+                                 ensure_ascii=False, separators=(",", ":")))
+
+
+def guardar(lecturas, hora):
+    """Une las lecturas con las guardadas y escribe cuotas.json y el historial del día."""
+    base = control.control_base()
+    base.mkdir(parents=True, exist_ok=True)
+    destino = base / "cuotas.json"
+    with open(base / "cuotas.lock", "a") as candado:
+        fcntl.flock(candado, fcntl.LOCK_EX)
+        try:
+            anteriores = json.loads(destino.read_text(encoding="utf-8"))["bolsas"]
+            anteriores = {bolsa: dato["buena"] for bolsa, dato in anteriores.items()}
+        except FileNotFoundError:
+            anteriores = {}
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            # Un archivo ilegible no tiene lecturas que conservar: se rehace.
+            _log(logging.WARNING, "leer cuotas.json", "degradado", type(error).__name__)
+            anteriores = {}
+        bolsas = {}
+        for bolsa, (codigo, ventanas) in lecturas.items():
+            buena = {"hora": hora, "ventanas": ventanas} if codigo == "ok" else anteriores.get(bolsa)
+            bolsas[bolsa] = {"buena": buena, "intento": {"hora": hora, "codigo": codigo}}
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=base, delete=False) as temporal:
+            json.dump({"version": 1, "bolsas": bolsas}, temporal)
+        try:
+            os.replace(temporal.name, destino)
+        finally:
+            Path(temporal.name).unlink(missing_ok=True)
+    for bolsa, (codigo, ventanas) in lecturas.items():
+        control.agregar(base, f"cuotas/{hora[:10]}.jsonl",
+                        {"hora": hora, "bolsa": bolsa, "codigo": codigo, "ventanas": ventanas})
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Lee la cuota libre de cada bolsa.")
+    parser.add_argument("--muestra", action="store_true", help="imprime las respuestas tachadas, sin escribir")
+    args = parser.parse_args(argv)
+    inicio = time.monotonic()
+    with ThreadPoolExecutor(len(PROVEEDORES)) as grupo:
+        resultados = dict(zip(PROVEEDORES, grupo.map(consultar, PROVEEDORES)))
+    if args.muestra:
+        print(json.dumps({nombre: {"codigo": codigo, "respuesta": tachar(_como_json(cruda))}
+                          for nombre, (codigo, _, cruda) in resultados.items()}, ensure_ascii=False, indent=2))
+        return 0
+    lecturas = {}
+    for nombre, (codigo, ventanas, _) in resultados.items():
+        for bolsa in PROVEEDORES[nombre][0]:
+            # Una bolsa sin ninguna ventana reconocida no es una lectura buena.
+            propio = "formato" if codigo == "ok" and not ventanas.get(bolsa) else codigo
+            lecturas[bolsa] = (propio, ventanas[bolsa] if propio == "ok" else None)
+    codigos = {bolsa: codigo for bolsa, (codigo, _) in lecturas.items()}
+    try:
+        guardar(lecturas, _iso(datetime.now(timezone.utc)))
+    except (OSError, control.ControlError) as error:
+        _log(logging.ERROR, "guardar cuotas", "error", type(error).__name__, bolsas=codigos)
+        return 1
+    bien = all(codigo == "ok" for codigo in codigos.values())
+    _log(logging.INFO if bien else logging.WARNING, "leer", "ok" if bien else "degradado",
+         "ok" if bien else "lectura_fallida", bolsas=codigos, duration_ms=round((time.monotonic() - inicio) * 1000))
+    return 0
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
+    sys.exit(main())
