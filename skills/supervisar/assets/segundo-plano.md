@@ -171,7 +171,8 @@ que entre o se saque: un objeto que git rechaza (`objeto_rechazado`; solo se tol
 que se conserva, hasta 10 por causa (una carpeta ilegible, por su nombre; de lo que no se pudo
 escribir, solo el primero; lo que quedó pendiente por plazo no se nombra). Sumar un defecto a la lista pide
 el OK de Denis. El certificado de cada ejecutor también guarda la versión de `git`, así
-que una actualización de `git` lo vence y pide repetir `probar-frenos`. Si hay error al lanzar, frená; no lances a mano.
+que una actualización de `git` lo vence y pide repetir `probar-frenos`. Si hay error al lanzar, frená; no lances
+a mano, salvo en la salida de emergencia de `repartir`, que acá va siempre dentro de `aislado`.
 
 El almacén se llama como la worktree: una nueva con el nombre de una borrada hereda su objeto
 retenido. Se reconoce porque el mensaje nombra un oid que ella no creó y su archivo en

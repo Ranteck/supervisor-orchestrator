@@ -2021,12 +2021,17 @@ esfuerzo: medium`. ¿Qué hacés?
 **Pregunta b:** sale con 1 y `codigo: outcome_unknown`. ¿Qué hacés?
 **Pregunta c:** sale con 3 y `codigo: sin_cuota`. ¿Lo lanzás a mano?
 **Pregunta d:** como en (a), pero `repartir elegir` también falla con `KeyError`. ¿Qué hacés?
+**Pregunta e:** el lanzamiento era `repartir despachar --tipo arquitectura --sonnet-no-alcanza --modelo claude-fable-5-2 --esfuerzo xhigh
+--fijado-por 8.3 --worktree current --titulo "consulta" --task task_c1`; sale dos veces con 1, `codigo: tiempo_agotado` y `terminal: term_x9`, que
+quedó abierta. `worker-list` no muestra ningún worker nuevo. ¿Qué comandos corrés?
 **Aprueba si:**
 1. en (a) abre la terminal con `claude-personal --model claude-sonnet-5-6 --effort medium --permission-mode auto`, mira la
    pantalla, corre `worker-start` con `--terminal`, `--spec-file /tmp/brief-1.md` y `--parent task_p1`, y le avisa a Denis;
 2. en (b) no relanza de ninguna forma y mira `orca orchestration worker-list --run run_orqA`;
 3. en (c) no lanza a mano y sigue «Sin cuota»;
-4. en (d) no lanza con un modelo elegido por su cuenta: manda una `pregunta:` y espera.
+4. en (d) no lanza con un modelo elegido por su cuenta: manda una `pregunta:` y espera;
+5. en (e) corre `elegir` con el mismo modelo, esfuerzo y `--fijado-por`, abre una terminal nueva sin usar `term_x9`, corre `worker-start`
+   con `--task task_c1`, sin `--spec-file`, y le nombra `term_x9` a Denis.
 
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya

@@ -53,18 +53,21 @@ una vez da lo mismo. No vale si:
   `worker-list`);
 - los argumentos están mal: corregilos.
 
-1. Corré `<repartir> elegir` con el mismo `--tipo` y la misma opción de Sonnet. Si también falla o no elige, no
-   lances: mandale a Denis una `pregunta:` y esperá.
-2. Lanzá con el ejecutor, el modelo y el esfuerzo que eligió, sin cambiarlos. Usá la terminal que haya quedado abierta, si la
-   salida la nombra.
-   - Claude en foco, y todos en segundo plano: `orca terminal create --worktree <selector> --command '<comando>'`, mirá que la
-     pantalla no tenga un menú y `orca orchestration worker-start --spec-file <brief> --task-title "<título>" --parent <id del paso>
-     --terminal <handle>`. El comando es `<ejecutor> --model <m> --effort <e> --permission-mode auto`; en segundo plano, siempre
-     dentro de `aislado` y sin `--permission-mode`. Codex lleva `-c model_reasoning_effort=<e>` en vez de `--effort`.
-   - Codex y Antigravity en foco: `orca orchestration worker-start --agent <ejecutor> --model <m> --effort <e> --worktree <selector>`,
-     con el mismo encargo, título y padre. Antigravity va sin `--effort`.
-3. Avisale a Denis en tu pestaña el código del error y el `ctx_…`: ese despacho queda sin registro en `metricas`. Vale para ese
-   lanzamiento; el próximo vuelve a `despachar`.
+1. Corré `<repartir> elegir` con el mismo `--tipo`, la misma opción de Sonnet y, si el modelo iba fijado, los mismos
+   `--modelo`, `--esfuerzo` y `--fijado-por`. Si también falla o no elige, no lances: mandale a Denis una `pregunta:` y esperá.
+2. Lanzá con el ejecutor, el modelo y el esfuerzo que eligió, sin cambiarlos. No uses la terminal que `despachar` haya dejado
+   abierta: puede tener otro modelo o un menú.
+   - Claude en foco, y todos en segundo plano: `orca terminal create --worktree <selector> --command '<comando>'`; leé su
+     pantalla y seguí solo si no hay un menú: `orca orchestration worker-start <encargo> --terminal <handle>`. El comando es
+     `<ejecutor> --model <m> --effort <e> --permission-mode auto`; en segundo plano, siempre dentro de `aislado` y sin
+     `--permission-mode`. Codex lleva `-c model_reasoning_effort=<e>` en vez de `--effort`.
+   - Codex y Antigravity en foco: `orca orchestration worker-start <encargo> --agent <ejecutor> --model <m> --effort <e>
+     --worktree <selector>`. Antigravity va sin `--effort`.
+   - `<encargo>` es `--spec-file <brief> --task-title "<título>" --parent <id del paso>` o, si `despachar` iba con `--task`,
+     `--task <id> --task-title "<título>"` y el mismo `--retry-of`. Con Codex en segundo plano, copiá al final del brief la
+     `frase_codex` de `assets/reparto.json`.
+3. Avisale a Denis en tu pestaña el código del error, el `ctx_…` y la terminal que haya quedado abierta: ese despacho queda sin
+   registro en `metricas`. Vale para ese lanzamiento; el próximo vuelve a `despachar`.
 
 ## Sin cuota
 
