@@ -695,6 +695,10 @@ def run(args):
             plugin_root = SCRIPTS.parents[3]
             if (plugin_root / '.claude-plugin/plugin.json').is_file():
                 flags += ['--plugin-dir', str(plugin_root)]
+                profile = home / f'.{name}'
+                if profile.is_dir():
+                    # Claude la crea antes de cada hook; adentro daría EROFS y no correría ninguno.
+                    (profile / 'plugins/data/project-supervisor-inline').mkdir(parents=True, exist_ok=True)
             else:
                 print(json.dumps({'event': 'aislado', 'operation': 'load_plugin', 'outcome': 'degraded',
                                   'code': 'missing_plugin_manifest', 'level': 'WARNING'}), file=sys.stderr)

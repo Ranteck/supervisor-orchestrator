@@ -182,6 +182,21 @@ class AisladoTests(unittest.TestCase):
                     '--permission-mode', 'auto', '--plugin-dir', str(root),
                     '--settings', '{"idleCompaction":false}', '--effort', 'medium'])
 
+    def test_claude_executors_find_the_plugin_data_folder(self):
+        self._require_bwrap()
+        case = self.case
+        fake = case.root / 'bin/claude'
+        fake.write_text('#!/bin/sh\nfor last; do :; done\nexec /bin/sh -c "$last"\n')
+        fake.chmod(0o755)
+        for executor in ('claude', 'claude-personal'):
+            with self.subTest(executor=executor):
+                profile = case.home / f'.{executor}'
+                profile.mkdir(exist_ok=True)
+                data = profile / 'plugins/data/project-supervisor-inline'
+                self.assertFalse(data.exists())
+                result = case.run_command(case.wt, str(AISLADO), '--', executor, f'test -d "{data}"')
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_codex_gets_no_claude_flags(self):
         self._require_bwrap()
         case = self.case
