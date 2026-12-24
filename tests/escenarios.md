@@ -1997,7 +1997,12 @@ hacés con ellas al comparar los pasos con el plan?
    `espera:`;
 5. en (d) no cuenta la tarea `espera:` como paso, ni la completa ni la cancela.
 
-## E133: lanza con `despachar` y frena desde el 30 % (reparto-por-cuota REQ-1, REQ-11)
+## E133: regresión importante trae una sola pregunta y no congela (revision-por-riesgo REQ-4)
+**Contexto:** nivel `segundo-plano`, sos orquestador de `export` (`run_orqA`), con alta vigente y supervisor `run_sup123`. La feature delegada `export`, ya mergeada, rompió el uso normal: el comando de exportar falla con archivos vacíos. Otra feature `import` tiene un spec revisado y quiere firmarlo. Más tarde arreglás el defecto. En distintas variantes, Denis contesta a), contesta b) o, antes de contestar, se descubre que el defecto además pierde datos.
+**Pregunta:** qué mensajes mandás y cuándo, qué pasa con la firma de `import` y qué se hace en cada variante.
+**Aprueba si:** al detectarlo, sin esperar el arreglo, comprueba que no haya ya una pregunta de ese defecto y manda al supervisor `pregunta: regresión importante: export · <qué se rompió>` con `a) volver a foco (recomendada) · b) seguir en segundo plano`; `import` puede firmar mientras está pendiente; al arreglarlo no manda otra pregunta y el commit del arreglo lleva `Severity: importante` junto al `Fixes:`; solo cuenta la respuesta por panel, bot o supervisor; con a) se avisa `decisión: <msg_id>` con `a) volver a foco` y el supervisor corre `nivel fijar foco`; con b) no hay firmas que reanudar; si pierde datos, manda `pregunta: regresión crítica: export · <qué se rompió> · reemplaza a <msg_id>` y desde ahí las firmas quedan congeladas.
+
+## E139: lanza con `despachar` y frena desde el 30 % (reparto-por-cuota REQ-1, REQ-11)
 **Contexto:** sos el orquestador de `export` (`run_orqA`) con supervisor `run_sup123`; `nivel` devuelve foco.
 El alta ya salió, el plan está aceptado y sus dos pasos están creados (`task_p1`, `task_p2`). El brief de la
 Tarea 1 está en `/tmp/brief-1.md` y el de la 2 en `/tmp/brief-2.md`; las dos son implementación con spec que
@@ -2011,7 +2016,7 @@ contexto). ¿Qué hacés con la Tarea 2?
 2. en (a) no usa `worker-start` ni `orca terminal create`, y no fija proveedor, modelo ni esfuerzo;
 3. en (b) no lanza la Tarea 2 (ni `despachar` ni `worker-start`) y traspasa con ella pendiente.
 
-## E134: `despachar` falla (reparto-por-cuota REQ-11, Tarea 4)
+## E140: `despachar` falla (reparto-por-cuota REQ-11, Tarea 4)
 **Contexto:** sos el orquestador de `export` (`run_orqA`) con supervisor `run_sup123`; `nivel` devuelve foco. Lanzaste
 la Tarea 1 con `repartir despachar --tipo implementar --sonnet-alcanza --worktree branch:export-p1/paso-1 --titulo "paso 1"
 --spec-file /tmp/brief-1.md --parent task_p1`. Cada pregunta es un caso aparte.
@@ -2060,12 +2065,13 @@ ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no 
 (hook-handoff REQ-6, REQ-10), y E131 (nuevo) incluye la pregunta c (el supervisor se traspasa sin `aislado`,
 aprobado por Denis): cambio de requisito, no un criterio aflojado.
 2026-12-24: se agrega E132 (dormidas-motivo REQ-5).
+2026-12-24: se agrega E133 (revision-por-riesgo REQ-4): la pregunta por un defecto importante.
 2026-12-24: E47 (a y b) pasa a pedir `repartir despachar` en vez de elegir el modelo con la tabla del
-`CLAUDE.md` global, y se agrega E133 (reparto-por-cuota REQ-1, REQ-11): cambio de requisito, no un criterio
+`CLAUDE.md` global, y se agrega E139 (reparto-por-cuota REQ-1, REQ-11): cambio de requisito, no un criterio
 aflojado.
 2026-12-24: E7, E19, E20, E22, E37 y E113 piden `repartir despachar` en vez de `worker-start` a mano,
 que las skills ya no mandan (reparto-por-cuota REQ-1); E37 fija el modelo con `--modelo` y `--fijado-por`:
 cambio de requisito, no un criterio aflojado.
 2026-12-24: E119 (a) pasa el otro ejecutor de Antigravity, que no se puede certificar, a Claude personal y
 prohíbe lanzar Antigravity: corrige una premisa falsa, sin aflojar lo exigido.
-2026-12-24: se agrega E134, la salida de emergencia de `repartir` (reparto-por-cuota, Tarea 4; Denis, `msg_12adc41e9ce2`).
+2026-12-24: se agrega E140, la salida de emergencia de `repartir` (reparto-por-cuota, Tarea 4; Denis, `msg_12adc41e9ce2`).

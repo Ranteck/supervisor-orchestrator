@@ -32,8 +32,9 @@ borradores y pasa a otra tarea. Los frenos rigen siempre.
 evento de `nivel` trae la ruta en `detail`). Con cualquier nivel, antes de:
 - revertir o revisar una decisión de `intent/<slug>/decisiones/`;
 - mostrar el `cierre:` de una feature que pasó por segundo plano;
-- atender una `pregunta: regresión crítica:`, o avisar que una feature delegada ya mergeada causó pérdida de
-  datos, dinero, un fallo de seguridad o dejó `main` inutilizable;
+- atender una `pregunta: regresión crítica:` o `pregunta: regresión importante:`, o avisar que una feature
+  delegada ya mergeada causó pérdida de datos, dinero, un fallo de seguridad, dejó `main` inutilizable o rompió
+  el uso normal;
 - trabajar en una rama `<slug>/orq`.
 
 Si sos el supervisor, tras fijar `segundo-plano` leé ese archivo y avisá a cada run `vivo` de
@@ -67,7 +68,7 @@ freno: `python3 <scripts>/freno pedir --operacion publicar --destino <objeto> --
 
 Para firmas y frenos, las respuestas explícitas de Denis deben quedar registradas con canal panel, bot o
 supervisor (una respuesta por reglas o un mensaje `decisión:` no autoriza).
-Para la aprobación del intent, los frenos, las excepciones de cierre y la regresión crítica, solo vale la opción exacta: `a`, o `a)`
+Para la aprobación del intent, los frenos, las excepciones de cierre y las regresiones críticas o importantes, solo vale la opción exacta: `a`, o `a)`
 con el texto de esa opción. Con un comentario o una condición, o si después llega otra respuesta distinta, no
 autoriza. El supervisor manda la etiqueta sola si Denis la eligió sin condiciones; si agregó algo, manda su texto
 tal cual y el orquestador lo atiende y repregunta con `reemplaza a <msg_id>`.
@@ -350,7 +351,10 @@ sin crear un supervisor.
    - Plan recién aceptado: traspaso a medium (Contexto).
    - Despachá al worker, no al paso: `repartir despachar … --spec-file <brief> --parent <id del paso>`, nunca con `--task <id del paso>`.
    - Una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato compartido, modelo de datos) va en `intent/<feature>/decisiones/<n>-<tema>.md` desde `assets/decision.md` de `ai-native-sdlc`, antes de despachar a quienes la usan.
-   - **Aceptar:** revisá la entrega (8.2 de las house rules).
+   - **Aceptar:** revisá la entrega (8.2 de las house rules). Un arreglo con `Fixes:` lleva en el mismo commit
+     `Severity: critico|importante|menor` (vale para todos sus `Fixes:`); si falta, se corrige antes de integrar.
+     Crítico: pierde datos, toca dinero o seguridad, o deja la principal inutilizable; importante: rompe el uso
+     normal; menor: lo demás.
    - Si la aceptás y el paso no tiene un gate abierto, `task-update --id <paso> --status completed --result "aceptado: <tarea hija> · <commit>"`.
    - Tras `completed`, borrá el worktree propio del worker si ya está integrado en tu rama,
      sin OK: `orca worktree rm --worktree <selector>` sin `--force`. Usá el selector dado.

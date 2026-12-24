@@ -466,6 +466,104 @@ class FrenoTests(unittest.TestCase):
         self.assertFalse(foreign.exists())
         self.assertFalse((hooks / "reference-transaction").exists())
 
+    REFLOG = ("gc.refs/heads/main.reflogExpire", "gc.refs/heads/main.reflogExpireUnreachable")
+
+    def config(self, key):
+        return self.git(self.repo, "config", "--local", "--get-all", key, ok=False).stdout.splitlines()
+
+    def forget_reflog_in_manifest(self):
+        """Deja la instalación como la escribía la versión anterior de `freno`."""
+        manifest = self.control / "freno-hooks.json"
+        saved = json.loads(manifest.read_text())
+        del saved["reflog"]
+        manifest.write_text(json.dumps(saved) + "\n")
+        for key in self.REFLOG:
+            self.git(self.repo, "config", "--unset", key)
+
+    def test_instalar_conserva_el_reflog_de_la_principal_y_desinstalar_restaura(self):
+        expire, unreachable = self.REFLOG
+        self.git(self.repo, "config", expire, "90 days")
+        self.freno(self.repo, "instalar")
+        self.assertEqual([self.config(key) for key in self.REFLOG], [["never"], ["never"]])
+        entries = self.git(self.repo, "reflog", "show", "main").stdout
+        self.git(self.repo, "-c", "gc.reflogExpire=now", "-c", "gc.reflogExpireUnreachable=now",
+                 "reflog", "expire", "--all")
+        self.assertEqual(self.git(self.repo, "reflog", "show", "main").stdout, entries)
+        self.assertEqual(self.git(self.repo, "reflog", "show", "feature").stdout, "")
+        # Reinstalar no puede tomar su propio `never` como el valor previo.
+        self.freno(self.repo, "instalar")
+        self.freno(self.wt, "desinstalar")
+        self.assertEqual(self.config(expire), ["90 days"])
+        self.assertEqual(self.config(unreachable), [])
+
+    def test_reinstalar_y_desinstalar_una_instalacion_anterior_conservan_el_valor_previo(self):
+        expire, unreachable = self.REFLOG
+        self.freno(self.repo, "instalar")
+        self.forget_reflog_in_manifest()
+        self.git(self.repo, "config", unreachable, "30 days")
+        self.freno(self.repo, "desinstalar")
+        self.assertEqual((self.config(expire), self.config(unreachable)), ([], ["30 days"]))
+
+        self.freno(self.repo, "instalar")
+        self.forget_reflog_in_manifest()
+        self.git(self.repo, "config", unreachable, "30 days")
+        self.freno(self.repo, "instalar")
+        self.assertEqual([self.config(key) for key in self.REFLOG], [["never"], ["never"]])
+        self.freno(self.repo, "desinstalar")
+        self.assertEqual((self.config(expire), self.config(unreachable)), ([], ["30 days"]))
+
+    def test_desinstalar_respeta_un_reflog_cambiado_despues(self):
+        expire, unreachable = self.REFLOG
+        self.freno(self.repo, "instalar")
+        self.git(self.repo, "config", expire, "1 day")
+        self.freno(self.repo, "desinstalar")
+        self.assertEqual((self.config(expire), self.config(unreachable)), (["1 day"], []))
+
+    def test_un_segundo_valor_agregado_despues_no_rompe_el_freno(self):
+        expire = self.REFLOG[0]
+        self.freno(self.repo, "instalar")
+        self.git(self.repo, "config", "--add", expire, "never")
+        before = (self.repo / ".git" / "config").read_bytes()
+        self.assertEqual(self.freno(self.repo, "instalar", ok=False).returncode, 4)
+        self.assertEqual((self.repo / ".git" / "config").read_bytes(), before)
+        self.freno(self.repo, "desinstalar")
+        self.assertEqual(self.config(expire), ["never", "never"])
+        self.assertFalse((self.repo / ".git" / "hooks" / "pre-push").exists())
+
+    def test_cambiar_la_principal_devuelve_el_reflog_de_la_anterior(self):
+        self.git(self.repo, "config", self.REFLOG[0], "90 days")
+        self.freno(self.repo, "instalar")
+        self.git(self.repo, "config", "supervisar.principal", "feature")
+        self.freno(self.repo, "instalar")
+        self.assertEqual(self.config(self.REFLOG[0]), ["90 days"])
+        self.assertEqual(self.config("gc.refs/heads/feature.reflogExpire"), ["never"])
+
+    def test_instalar_con_el_reflog_ambiguo_no_cambia_nada(self):
+        unreachable = self.REFLOG[1]
+        for value in ("1 day", "2 days"):
+            self.git(self.repo, "config", "--add", unreachable, value)
+        before = (self.repo / ".git" / "config").read_bytes()
+        result = self.freno(self.repo, "instalar", ok=False)
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn("ambigua", result.stdout)
+        self.assertEqual((self.repo / ".git" / "config").read_bytes(), before)
+        self.assertFalse((self.repo / ".git" / "hooks" / "pre-push").exists())
+
+        self.git(self.repo, "config", "--unset-all", unreachable)
+        self.freno(self.repo, "instalar")
+        self.forget_reflog_in_manifest()
+        for value in ("1 day", "2 days"):
+            self.git(self.repo, "config", "--add", unreachable, value)
+        manifest = (self.control / "freno-hooks.json").read_bytes()
+        self.assertEqual(self.freno(self.repo, "instalar", ok=False).returncode, 4)
+        self.assertEqual(self.config(unreachable), ["1 day", "2 days"])
+        self.assertEqual((self.control / "freno-hooks.json").read_bytes(), manifest)
+
+    def test_instalar_avisa_si_git_no_lleva_reflog(self):
+        self.assertNotIn("logAllRefUpdates", self.freno(self.repo, "instalar").stdout)
+        self.git(self.repo, "config", "core.logAllRefUpdates", "false")
+        self.assertIn("logAllRefUpdates", self.freno(self.repo, "instalar").stdout)
+
     def test_git_wrapper_blocks_global_config_and_nonintegrated_delete(self):
         wrapper = SCRIPTS / "git"
         if not wrapper.exists():

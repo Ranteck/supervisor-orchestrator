@@ -2,7 +2,7 @@
 
 Nivel, frenos y `<scripts>`: `SKILL.md` de supervisar.
 
-Índice: Intent y firmas · Regresión crítica · Decisiones y frenos · Lanzamientos en segundo plano ·
+Índice: Intent y firmas · Regresión crítica o importante · Decisiones y frenos · Lanzamientos en segundo plano ·
 Cierre en segundo plano.
 
 ## Intent y firmas
@@ -68,33 +68,44 @@ y su respuesta registrada) contra el historial en
    nueva, también tras un traspaso. Una salida 4 o un error impiden avanzar; `no-delegado` exige
    el flujo de foco. Solo se acepta `válida` para delegación.
 
-## Regresión crítica
+## Regresión crítica o importante
 
-Si una feature delegada ya mergeada causa pérdida de datos, dinero, un fallo de seguridad o deja
-`main` inutilizable, el worker que lo detecta avisa a su orquestador. El orquestador con alta
-vigente o el supervisor manda al supervisor la pregunta con asunto
-`pregunta: regresión crítica: <slug> · <qué se rompió>` y cuerpo
-`opciones: a) volver a foco (recomendada) · b) reanudar las firmas · resumen: …` (el de la aprobación del intent).
+Si una feature delegada ya mergeada causa un defecto crítico (pierde datos, toca dinero o seguridad,
+o deja `main` inutilizable) o importante (rompe el uso normal), el worker que lo detecta avisa a su
+orquestador. El orquestador con alta vigente o el supervisor manda al supervisor, al detectarlo, esté
+o no arreglado, la pregunta de su gravedad:
+
+- Crítica: asunto `pregunta: regresión crítica: <slug> · <qué se rompió>` y cuerpo
+  `opciones: a) volver a foco (recomendada) · b) reanudar las firmas · resumen: …` (el de la aprobación del intent).
+- Importante: asunto `pregunta: regresión importante: <slug> · <qué se rompió>` y cuerpo
+  `opciones: a) volver a foco (recomendada) · b) seguir en segundo plano · resumen: …`.
+
+Va una sola pregunta por cada defecto: antes de mandarla, mirá si ya hay una de ese defecto, y no mandes
+otra al arreglarlo. Si una importante resulta crítica, mandá la crítica con ` · reemplaza a <msg_id>`
+al final del asunto.
 Quien la manda mantiene abierto su intent hasta la respuesta de Denis.
 
 Solo cuenta la respuesta de Denis por el panel, el bot o el supervisor. Si contesta en la pestaña
 del orquestador, pedile que responda por uno de esos canales; nadie manda `decisión:` por esa respuesta, tampoco el
 supervisor (excepción al paso 3 de `SKILL.md`), porque dejaría la pregunta trabada.
 Si la pregunta quedó cerrada, anulada, en conflicto o con una respuesta no válida, mandá otra con
-el mismo comienzo de asunto (`pregunta: regresión crítica: …`, nunca `pregunta: conflicto`) y
-` · reemplaza a <msg_id>` al final; vale la respuesta a la nueva.
+el mismo comienzo de asunto (`pregunta: regresión crítica: …` o `pregunta: regresión importante: …`,
+nunca `pregunta: conflicto`) y ` · reemplaza a <msg_id>` al final; vale la respuesta a la nueva.
 
-`firma spec|plan` rechaza las firmas del proyecto con salida 4, `critical_regression_open` y el id de la
-pregunta mientras alguna siga pendiente. No vence. Si el buzón es ilegible, frena.
-Las firmas ya otorgadas siguen válidas. Con b), se libera esa pregunta, y se vuelve a
-firmar solo cuando no queda ninguna pendiente: entonces quien recibe la respuesta avisa a cada run
-`vivo` de `estado`, con `orca orchestration send --to run:<run> --subject "firmas reanudadas: <msg_id>"`
-y un cuerpo que pida reintentar la firma pendiente. Con a), quien recibe
-la respuesta avisa al supervisor con asunto `decisión: <msg_id>` y cuerpo `a) volver a foco`,
-aunque haya llegado por `reply` (excepción a `SKILL.md`); ante ese aviso o si la respuesta pasó
-por él, el supervisor corre `python3 <scripts>/nivel fijar foco --proyecto <worktree>`. Hasta entonces
-no se firma; en foco las aprobaciones pendientes son de Denis. El orquestador vuelve a firmar cuando Denis, después
-de ese paso por foco, pone otra vez el proyecto en `segundo-plano`.
+Solo la crítica congela las firmas: `firma spec|plan` rechaza las del proyecto con salida 4,
+`critical_regression_open` y el id de la pregunta mientras alguna crítica siga pendiente. No vence.
+Si el buzón es ilegible, frena. Las firmas ya otorgadas siguen válidas. Con b) en una crítica, se
+libera esa pregunta, y se vuelve a firmar solo cuando no queda ninguna crítica pendiente: entonces
+quien recibe la respuesta avisa a cada run `vivo` de `estado`, con
+`orca orchestration send --to run:<run> --subject "firmas reanudadas: <msg_id>"` y un cuerpo que pida
+reintentar la firma pendiente. Con b) en una importante no hay firmas que reanudar.
+
+Con a), en las dos, quien recibe la respuesta avisa al supervisor con asunto `decisión: <msg_id>` y
+cuerpo `a) volver a foco`, aunque haya llegado por `reply` (excepción a `SKILL.md`); ante ese aviso o
+si la respuesta pasó por él, el supervisor corre `python3 <scripts>/nivel fijar foco --proyecto <worktree>`.
+En una crítica no se firma hasta entonces, y el orquestador vuelve a firmar cuando Denis, después de
+ese paso por foco, pone otra vez el proyecto en `segundo-plano`. En foco las aprobaciones pendientes
+son de Denis.
 
 ## Decisiones y frenos
 

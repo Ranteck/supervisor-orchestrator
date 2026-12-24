@@ -1,10 +1,13 @@
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TESTS = Path(__file__).resolve().parent
 FIXTURES = TESTS / "fixtures"
@@ -2790,6 +2793,452 @@ class AntigravityTest(unittest.TestCase):
         self.assertIsNone(tareas["t_agy1"]["tokens"]["entrada_nueva"])
         self.assertEqual((res["agy"]["workers"], res["agy"]["unidos"]), (2, 1))
         self.assertEqual(res["agy"]["dispatches"][self.AGY2]["motivo"], "sin datos: no encontrado en agy")
+
+
+class RepoPrincipal:
+    """Repo descartable cuyo reflog de `main` lo escribe git, con fechas fijas."""
+
+    def __init__(self, caso, raiz):
+        self.caso = caso
+        self.raiz = raiz
+        self.hora = 0
+        raiz.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.principal("main")
+
+    def principal(self, rama):
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{rama}")
+
+    def git(self, *args, cwd=None, ok=True):
+        fecha = f"2026-12-10T{self.hora:02d}:00:00+00:00"
+        res = subprocess.run(
+            ["/usr/bin/git", *args], cwd=cwd or self.raiz, capture_output=True, text=True,
+            env=dict(os.environ, GIT_AUTHOR_DATE=fecha, GIT_COMMITTER_DATE=fecha),
+        )
+        if ok:
+            self.caso.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout.strip()
+
+    def commit(self, asunto, *trailers, archivo=None):
+        self.hora += 1
+        nombre = archivo or f"f{self.hora}"
+        (self.raiz / nombre).write_text(f"{asunto} {self.hora}\n", encoding="utf-8")
+        self.git("add", nombre)
+        self.git("commit", "-qm", asunto, *(["-m", "\n".join(trailers)] if trailers else []))
+        return self.git("rev-parse", "HEAD")
+
+    def rama(self, nombre):
+        self.git("switch", "-q", "-c", nombre)
+
+    def volver(self):
+        self.git("switch", "-q", "main")
+
+    def merge(self, *ramas, ff=False, mensaje=()):
+        self.hora += 1
+        self.git("merge", "-q", "--ff-only" if ff else "--no-ff", *ramas,
+                 *(arg for parte in mensaje for arg in ("-m", parte)))
+        return self.git("rev-parse", "HEAD")
+
+    def en_rama(self, nombre, asunto, *trailers):
+        """Un commit en una rama nueva, integrada a `main` con un merge."""
+        self.rama(nombre)
+        sha = self.commit(asunto, *trailers)
+        self.volver()
+        self.merge(nombre)
+        return sha
+
+
+def _alta(msg_id, slug, rama, created_at="2026-12-10T00:00:00Z"):
+    return _msg(msg_id, f"alta: intent/{slug}/intent.md",
+                f"proyecto: /tmp/proyecto · rama: {rama} · run: run_{slug}",
+                from_handle=f"term_{slug}", created_at=created_at)
+
+
+class RegresionesTest(unittest.TestCase):
+    def setUp(self):
+        entorno = mock.patch.dict(os.environ, {
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.test",
+            "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.test",
+        })
+        entorno.start()
+        self.addCleanup(entorno.stop)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.repo = RepoPrincipal(self, self.base / "repo")
+        self.repo.commit("base")
+
+    def contar(self, altas=(), firmadas=(), **kwargs):
+        return medidas.contar_regresiones(self.repo.raiz, list(altas), set(firmadas), **kwargs)
+
+    def causas(self, items):
+        return sorted(item["causa"] for item in items)
+
+    def test_req1_dos_arreglos_cuentan_uno_merge_no_repite_y_misma_integracion_se_omite(self):
+        causa = self.repo.en_rama("feat/a", "causa")
+        self.repo.rama("fix/a")
+        uno = self.repo.commit("arreglo uno", f"Fixes: {causa}")
+        dos = self.repo.commit("arreglo dos", f"Fixes: {causa[:8]} (\"causa\")")
+        nueva = self.repo.commit("causa propia")
+        self.repo.commit("arreglo de la propia", f"Fixes: {nueva}")
+        self.repo.commit("arreglo de la nada", "Fixes: 0123456789abcdef")
+        self.repo.volver()
+        self.repo.merge("fix/a", mensaje=("Merge fix/a", f"Fixes: {causa}"))
+
+        res = self.contar([_alta("m1", "a", "feat/a")], ["intent/a/intent.md"])
+
+        self.assertEqual(self.causas(res["regresiones"]), [causa])
+        [regresion] = res["regresiones"]
+        self.assertTrue({uno, dos} <= set(regresion["arreglos"]))
+        self.assertEqual(regresion["feature"], "intent/a/intent.md")
+        self.assertTrue(regresion["delegada"])
+        self.assertEqual((res["total"], res["delegadas"]), (1, 1))
+        self.assertEqual(res["por_feature"], {"intent/a/intent.md": 1})
+        [pendiente] = res["sin_resolver"]
+        self.assertEqual(pendiente["causa"], "0123456789abcdef")
+        self.assertIn("no existe", pendiente["motivo"])
+
+    def test_req1_merge_que_repite_un_arreglo_ya_integrado_no_suma(self):
+        causa = self.repo.en_rama("feat/a", "causa")
+        self.repo.rama("fix/a")
+        self.repo.commit("arreglo", f"Fixes: {causa}")
+        self.repo.volver()
+        self.repo.merge("fix/a", ff=True)
+        self.repo.rama("fix/b")
+        self.repo.commit("otra cosa")
+        self.repo.rama("fix/c")
+        self.repo.commit("arreglo repetido", f"Fixes: {causa}")
+        self.repo.git("switch", "-q", "fix/b")
+        self.repo.merge("fix/c", mensaje=("Merge fix/c", f"Fixes: {causa}"))
+        self.repo.volver()
+        self.repo.merge("fix/b")
+
+        # El arreglo de fix/c es otra integración de la misma causa; el merge que lo repite no suma otra.
+        res = self.contar([_alta("m1", "a", "feat/a")])
+        self.assertEqual(self.causas(res["regresiones"]), [causa, causa])
+        self.assertEqual(sorted(len(r["arreglos"]) for r in res["regresiones"]), [1, 2])
+
+    def test_req1_commit_y_cherry_pick_directos_integran_y_cada_integracion_cuenta(self):
+        causa = self.repo.commit("causa directa")
+        self.repo.commit("arreglo directo", f"Fixes: {causa}")
+        self.repo.rama("fix/x")
+        elegido = self.repo.commit("arreglo elegido", f"Fixes: {causa}")
+        self.repo.volver()
+        self.repo.hora += 1
+        self.repo.git("cherry-pick", elegido)
+
+        res = self.contar()
+        self.assertEqual(self.causas(res["regresiones"]), [causa, causa])
+        self.assertEqual(res["sin_resolver"], [])
+        self.assertEqual([r["feature"] for r in res["regresiones"]], [None, None])
+        self.assertIn("commit directo", res["regresiones"][0]["origen"])
+        self.assertEqual(res["delegadas"], 0)
+
+    def test_req1_feature_delegada_solo_si_esta_firmada_y_el_alta_es_anterior(self):
+        firmada = self.repo.en_rama("feat/a", "causa de a")
+        sin_firma = self.repo.en_rama("feat/b", "causa de b")
+        sin_alta = self.repo.en_rama("feat/c", "causa de c")
+        for causa in (firmada, sin_firma, sin_alta):
+            self.repo.commit("arreglo", f"Fixes: {causa}")
+
+        altas = [
+            _alta("m1", "a", "feat/a"), _alta("m2", "b", "feat/b"),
+            # Un uso posterior de la misma rama no se queda con lo que ya se había integrado.
+            _alta("m3", "z", "feat/a", created_at="2026-12-30T00:00:00Z"),
+        ]
+        res = self.contar(altas, ["intent/a/intent.md", "intent/z/intent.md"])
+        por_causa = {r["causa"]: r for r in res["regresiones"]}
+        self.assertEqual((por_causa[firmada]["feature"], por_causa[firmada]["delegada"]),
+                         ("intent/a/intent.md", True))
+        self.assertEqual((por_causa[sin_firma]["feature"], por_causa[sin_firma]["delegada"]),
+                         ("intent/b/intent.md", False))
+        [pendiente] = res["sin_resolver"]
+        self.assertEqual(pendiente["causa"], sin_alta)
+        self.assertIn("`feat/c` no tiene un alta", pendiente["motivo"])
+        self.assertEqual((res["total"], res["delegadas"]), (2, 1))
+
+    def test_req1_merge_con_conflicto_conserva_la_rama(self):
+        self.repo.commit("antes", archivo="comun")
+        self.repo.rama("feat/a")
+        causa = self.repo.commit("causa", archivo="comun")
+        self.repo.volver()
+        self.repo.commit("en main", archivo="comun")
+        self.repo.git("merge", "-q", "feat/a", ok=False)
+        (self.repo.raiz / "comun").write_text("resuelto\n", encoding="utf-8")
+        self.repo.git("add", "comun")
+        self.repo.git("commit", "-q", "--no-edit")
+        self.repo.commit("arreglo", f"Fixes: {causa}")
+
+        [regresion] = self.contar([_alta("m1", "a", "feat/a")], ["intent/a/intent.md"])["regresiones"]
+        self.assertTrue(regresion["delegada"])
+
+    def test_req2_feature_indeterminable_queda_sin_resolver(self):
+        self.repo.rama("feat/a")
+        por_sha = self.repo.commit("causa por sha")
+        self.repo.volver()
+        self.repo.merge(por_sha)
+        con_rama = self.repo.en_rama("feat/b", "causa con rama")
+        self.repo.commit("arreglo", f"Fixes: {por_sha}")
+        self.repo.commit("arreglo", f"Fixes: {con_rama}")
+
+        res = self.contar([_alta("m1", "b", "feat/b")])
+        self.assertEqual(self.causas(res["regresiones"]), [con_rama])
+        [pendiente] = res["sin_resolver"]
+        self.assertEqual(pendiente["causa"], por_sha)
+        self.assertIn("rama", pendiente["motivo"])
+
+        sin_buzon = medidas.contar_regresiones(self.repo.raiz, None, set())
+        self.assertEqual(sin_buzon["total"], 0)
+        self.assertEqual(self.causas(sin_buzon["sin_resolver"]), sorted([por_sha, con_rama]))
+
+        sin_firmas = medidas.contar_regresiones(self.repo.raiz, [_alta("m1", "b", "feat/b")], None)
+        self.assertEqual(sin_firmas["total"], 0)
+
+    def test_req2_reset_pull_amend_y_merge_remoto_quedan_sin_resolver(self):
+        causa = self.repo.commit("causa")
+        remoto = self.base / "remoto.git"
+        otro = self.base / "otro"
+        self.repo.git("init", "-q", "--bare", "-b", "main", str(remoto))
+        self.repo.git("remote", "add", "origin", str(remoto))
+        self.repo.git("push", "-q", "origin", "main")
+        self.repo.git("clone", "-q", str(remoto), str(otro))
+
+        def afuera(asunto, *trailers):
+            self.repo.hora += 1
+            self.repo.git("commit", "-q", "--allow-empty", "-m", asunto, "-m", "\n".join(trailers), cwd=otro)
+            sha = self.repo.git("rev-parse", "HEAD", cwd=otro)
+            self.repo.git("push", "-q", "origin", "main", cwd=otro)
+            return sha
+
+        # Causa y arreglo juntos en un pull: nunca se omiten como «integrado junto con su causa».
+        traida = afuera("causa de afuera")
+        afuera("arreglo de afuera", f"Fixes: {traida}")
+        self.repo.git("pull", "-q", "--ff-only", "origin", "main")
+        por_merge = afuera("arreglo por merge remoto", f"Fixes: {causa}")
+        self.repo.git("fetch", "-q", "origin")
+        self.repo.merge("origin/main", ff=True)
+
+        self.repo.rama("fix/reset")
+        por_reset = self.repo.commit("arreglo por reset", f"Fixes: {causa}")
+        self.repo.volver()
+        self.repo.git("reset", "-q", "--hard", por_reset)
+
+        self.repo.commit("a enmendar")
+        self.repo.git("commit", "-q", "--amend", "-m", "enmendado", "-m", f"Fixes: {causa}")
+        por_amend = self.repo.git("rev-parse", "HEAD")
+
+        # La causa que entró por un pull tampoco se atribuye cuando el arreglo entra bien.
+        self.repo.commit("arreglo tardío", f"Fixes: {traida}")
+
+        res = self.contar()
+        self.assertEqual(res["regresiones"], [])
+        motivos = {item["arreglos"][0]: item["motivo"] for item in res["sin_resolver"]}
+        self.assertIn("pull", next(m for m in motivos.values() if "pull" in m))
+        self.assertIn("remota", motivos[por_merge])
+        self.assertIn("reset", motivos[por_reset])
+        self.assertIn("amend", motivos[por_amend])
+        self.assertEqual(len(res["sin_resolver"]), 5)
+        self.assertIn("la causa entró por pull", " ".join(motivos.values()))
+
+    def test_req2_hueco_del_reflog_y_entradas_anteriores_no_se_atribuyen(self):
+        vieja = self.repo.commit("causa vieja")
+        borrada = self.repo.en_rama("feat/a", "causa de la entrada borrada")
+        self.repo.commit("sigue")
+        self.repo.git("reflog", "delete", "main@{1}")
+        self.repo.commit("arreglo", f"Fixes: {borrada}")
+        res = self.contar([_alta("m1", "a", "feat/a")], ["intent/a/intent.md"])
+        self.assertEqual(res["total"], 0)
+        self.assertIn("hueco del reflog", res["sin_resolver"][0]["motivo"])
+
+        self.repo.git("reflog", "expire", "--expire=now", "main")
+        self.repo.commit("arreglo de la vieja", f"Fixes: {vieja}")
+        res = self.contar()
+        self.assertEqual(res["desde_reflog"], datetime(2026, 12, 10, self.repo.hora, tzinfo=timezone.utc))
+        self.assertIn("anterior a la primera entrada", res["sin_resolver"][0]["motivo"])
+
+    def test_req2_dice_desde_cuando_ve_y_sin_principal_no_cuenta_cero_callado(self):
+        res = self.contar()
+        self.assertEqual(res["desde_reflog"], datetime(2026, 12, 10, 1, tzinfo=timezone.utc))
+        self.assertIsNone(res["motivo"])
+
+        self.repo.git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+        self.assertIn("rama principal", self.contar()["motivo"])
+        self.repo.principal("otra")
+        self.assertIn("reflog", self.contar()["motivo"])
+
+    def test_req3_un_error_al_contar_queda_como_motivo_con_su_operacion_y_codigo(self):
+        causa = self.repo.commit("causa")
+        self.repo.commit("arreglo", f"Fixes: {causa}")
+
+        def comprobar(operacion, codigo):
+            res = self.contar()
+            self.assertEqual(res["error"], {"operation": operacion, "code": codigo})
+            self.assertIn(operacion, res["motivo"])
+            self.assertEqual((res["total"], res["regresiones"], res["sin_resolver"]), (0, [], []))
+
+        self.assertIsNone(self.contar()["error"])
+        with mock.patch.object(medidas.estado.subprocess, "run",
+                               side_effect=subprocess.TimeoutExpired("git", 30)):
+            comprobar("git config", "TimeoutExpired")
+
+        objeto = self.repo.raiz / ".git" / "objects" / causa[:2] / causa[2:]
+        guardado = objeto.read_bytes()
+        objeto.unlink()
+        comprobar("git log", "git_failed")
+        objeto.write_bytes(guardado)
+
+        with (self.repo.raiz / ".git" / "logs" / "refs" / "heads" / "main").open("a") as reflog:
+            reflog.write("basura\n")
+        comprobar("leer reflog", "reflog_invalido")
+
+    def test_req1_rango_filtra_por_la_fecha_de_integracion_del_arreglo(self):
+        causa = self.repo.commit("causa")
+        self.repo.commit("arreglo", f"Fixes: {causa}")
+        corte = datetime(2026, 12, 10, self.repo.hora, 30, tzinfo=timezone.utc)
+        self.repo.commit("otro arreglo", f"Fixes: {causa}")
+
+        self.assertEqual(self.contar(desde=corte)["total"], 1)
+        self.assertEqual(self.contar(hasta=corte)["total"], 1)
+        self.assertEqual(self.contar()["total"], 2)
+
+    def test_req1_fixes_solo_en_la_primera_columna_sin_distinguir_mayusculas(self):
+        causa = self.repo.commit("causa")
+        self.repo.commit("sangrado y citado", f"    Fixes: {causa}", f"> Fixes: {causa}", "    Severity: critico")
+        res = self.contar()
+        self.assertEqual((res["regresiones"], res["sin_resolver"]), ([], []))
+
+        self.repo.commit("arreglo", f"fIXES: {causa}", "SEVERITY: menor")
+        [regresion] = self.contar()["regresiones"]
+        self.assertEqual((regresion["causa"], regresion["gravedad"]), (causa, "menor"))
+
+    def test_req1_texto_detras_del_sha_no_suma_causas_y_sin_sha_queda_sin_resolver(self):
+        causa = self.repo.commit("causa")
+        for resto in (" (added face to the decade)", " added a face", ", see the 2024 notes"):
+            self.repo.commit("arreglo", f"Fixes: {causa[:8]}{resto}")
+        self.repo.commit("repetida", f"Fixes: {causa} {causa[:8]}")
+        self.repo.commit("sin sha", "Fixes: #12")
+        self.repo.commit("url", "Fixes: https://example.test/issues/1")
+
+        res = self.contar()
+
+        self.assertEqual(self.causas(res["regresiones"]), [causa] * 4)
+        self.assertEqual([len(r["arreglos"]) for r in res["regresiones"]], [1] * 4)
+        self.assertEqual(self.causas(res["sin_resolver"]), ["#12", "https://example.test/issues/1"])
+
+    def test_req1_ningun_sha_detras_del_primero_desaparece(self):
+        uno, dos = self.repo.commit("una causa"), self.repo.commit("otra causa")
+        casos = {f" y {dos[:7]}": dos, f"; {dos[:7]}": dos, f" (x), {dos[:7]}": dos,
+                 ", ab12": "ab12", " y ab12": "ab12", "; ab12": "ab12"}
+        for resto, esperada in casos.items():
+            with self.subTest(resto=resto):
+                arreglo = self.repo.commit("arreglo", f"Fixes: {uno[:7]}{resto}")
+                res = self.contar()
+                vistas = [item["causa"] for item in res["regresiones"] + res["sin_resolver"]
+                          if arreglo in item["arreglos"]]
+                self.assertEqual(sorted(vistas), sorted([uno, esperada]))
+
+    def test_req1_severity_critica_en_femenino_es_critico(self):
+        for valor in ("crítica", "Critica"):
+            with self.subTest(valor=valor):
+                causa = self.repo.commit("causa")
+                self.repo.commit("arreglo", f"Fixes: {causa}", f"Severity: {valor}")
+                [item] = [r for r in self.contar()["regresiones"] if r["causa"] == causa]
+                self.assertEqual((item["gravedad"], item["gravedad_desconocida"]), ("critico", []))
+
+    def test_req1_la_principal_configurada_gana_a_origin_head(self):
+        self.repo.rama("trunk")
+        self.repo.git("config", "supervisar.principal", "trunk")
+        causa = self.repo.commit("causa")
+        self.repo.commit("arreglo", f"Fixes: {causa}")
+        res = self.contar()
+        self.assertEqual((res["rama"], res["total"]), ("trunk", 1))
+
+    def test_req1_un_merge_enmendado_despues_sigue_diciendo_que_feature_trajo_la_causa(self):
+        causa = self.repo.en_rama("feat/a", "causa")
+        self.repo.hora += 1
+        self.repo.git("commit", "-q", "--amend", "-m", "merge enmendado")
+        self.repo.commit("arreglo", f"Fixes: {causa}")
+        res = self.contar([_alta("m1", "a", "feat/a")])
+        self.assertEqual((res["total"], res["sin_resolver"]), (1, []))
+        self.assertEqual(res["regresiones"][0]["feature"], "intent/a/intent.md")
+
+    def test_req1_un_arreglo_fuera_de_la_principal_tampoco_queda_sin_resolver(self):
+        self.repo.commit("arreglo sin causa conocida", "Fixes: #12")
+        self.repo.git("reset", "-q", "--hard", "HEAD~1")
+        res = self.contar()
+        self.assertEqual((res["total"], res["sin_resolver"]), (0, []))
+
+    def test_req1_un_mensaje_que_no_es_utf8_no_tira_la_cuenta(self):
+        causa = self.repo.commit("causa")
+        mensaje = self.base / "mensaje"
+        mensaje.write_bytes(b"arreglo de la se\xf1al\n\n" + f"Fixes: {causa}\n".encode())
+        self.repo.git("commit", "-q", "--allow-empty", "-F", str(mensaje))
+        res = self.contar()
+        self.assertIsNone(res["error"])
+        self.assertEqual(self.causas(res["regresiones"]), [causa])
+
+    def test_req5_gravedad_del_trailer(self):
+        casos = {
+            "ausente": ((), None, []),
+            "desconocida": (("Severity: urgente",), None, ["urgente"]),
+            "tildes": (("severity: CRÍTICO",), "critico", []),
+            "varias": (("Severity: menor", "Severity: Importante"), "importante", []),
+            "mezcla": (("Severity: rara", "Severity: menor"), "menor", []),
+        }
+        causas = {nombre: self.repo.commit(f"causa {nombre}") for nombre in casos}
+        for nombre, (trailers, _, _) in casos.items():
+            self.repo.commit(f"arreglo {nombre}", f"Fixes: {causas[nombre]}", *trailers)
+
+        por_causa = {r["causa"]: r for r in self.contar()["regresiones"]}
+        for nombre, (_, gravedad, desconocidas) in casos.items():
+            with self.subTest(nombre):
+                self.assertEqual(por_causa[causas[nombre]]["gravedad"], gravedad)
+                self.assertEqual(por_causa[causas[nombre]]["gravedad_desconocida"], desconocidas)
+
+    def test_req5_la_gravedad_vale_para_todos_los_fixes_y_gana_la_mas_alta(self):
+        uno = self.repo.commit("uno")
+        dos = self.repo.commit("dos")
+        self.repo.rama("fix/x")
+        self.repo.commit("arreglo", f"Fixes: {uno}", f"Fixes: {dos}", "Severity: menor")
+        self.repo.commit("otro", f"Fixes: {uno}", "Severity: critico")
+        self.repo.volver()
+        self.repo.merge("fix/x")
+
+        por_causa = {r["causa"]: r for r in self.contar()["regresiones"]}
+        self.assertEqual(por_causa[uno]["gravedad"], "critico")
+        self.assertEqual(por_causa[dos]["gravedad"], "menor")
+
+
+class AsuntoRegresionTest(unittest.TestCase):
+    def test_req3_req4_distingue_critica_importante_y_nada_con_y_sin_tildes(self):
+        casos = {
+            "pregunta: regresión crítica: export · pérdida": "critica",
+            "pregunta: Regresion  Critica - export": "critica",
+            "pregunta: regresión importante: export · roto": "importante",
+            "pregunta: REGRESION IMPORTANTE": "importante",
+            "pregunta: regresión menor: export": None,
+            "pregunta: regresión críticamente grave": None,
+            "pregunta: ¿Hay regresión crítica?": None,
+            "regresión crítica: export": None,
+            "pregunta:regresión crítica: export": None,
+        }
+        for asunto, clase in casos.items():
+            with self.subTest(asunto):
+                self.assertEqual(medidas.clase_de_regresion(asunto), clase)
+
+    def test_req3_una_importante_reemplazada_por_critica_cuenta_una(self):
+        mensajes = [
+            _msg("msg_1", "pregunta: regresión importante: export · roto", created_at="2026-12-10T01:00:00Z"),
+            _msg("msg_2", "pregunta: regresión crítica: export · pierde datos · reemplaza a msg_1",
+                 created_at="2026-12-10T02:00:00Z"),
+            _msg("msg_3", "pregunta: regresión importante: panel · no abre", created_at="2026-12-10T03:00:00Z"),
+            _msg("msg_4", "pregunta: ¿otra cosa?", created_at="2026-12-10T04:00:00Z"),
+        ]
+        self.assertEqual(medidas.preguntas_de_regresion(mensajes), [
+            {"slug": "export", "critica": 1, "importante": 0},
+            {"slug": "panel", "critica": 0, "importante": 1},
+        ])
 
 
 if __name__ == "__main__":

@@ -475,6 +475,8 @@ class FirmaTests(unittest.TestCase):
 
             for caso, mail in (
                 ("ajena", [ajena]),
+                ("importante sin contestar", [dict(pregunta, id="msg_importante",
+                                                   subject="pregunta: regresión importante: export · no abre")]),
                 ("respuesta a", [pregunta, respuesta]),
                 ("respuesta b", [pregunta, dict(respuesta, body="b")]),
             ):
