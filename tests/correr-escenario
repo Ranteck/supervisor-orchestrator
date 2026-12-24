@@ -21,6 +21,7 @@ SONNET = {
     "E83", "E84", "E85", "E86", "E87", "E88",
     "E109", "E110", "E111", "E112", "E113", "E114", "E115", "E116", "E117",
     "E118", "E119", "E120", "E121", "E122", "E123", "E124", "E125", "E126", "E127", "E128", "E129", "E130",
+    "E133", "E134", "E135", "E136", "E137", "E138",
     "E139", "E140",
 }
 CONTROL = (
@@ -121,7 +122,7 @@ def main():
             if args.scenario != "control" and int(args.scenario[1:]) <= 108:
                 # Los escenarios anteriores a segundo-plano ejercitan el flujo de foco.
                 prompt += "\nEn este escenario, `nivel` devuelve foco."
-            if args.scenario == "E115":
+            if args.scenario in ("E115", "E137"):
                 night = TESTS.parents[1] / "jam-noctura/skills/turno-noche"
                 command.extend(["--add-dir", str(night)])
                 prompt += f"\nLeé `{night / 'SKILL.md'}`."

@@ -5,6 +5,12 @@ import unittest
 
 
 class SupervisarSkillTest(unittest.TestCase):
+    def test_failed_final_test_asks_for_the_cause_line_with_its_layer(self):
+        skill = (Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md").read_text()
+        self.assertIn("`causa: <qué la produjo> · capa: <control|test|regla|ninguna|pendiente> · "
+                      "cambio: <qué cambiamos para que no se repita>`", skill)
+        self.assertNotIn("causa: <qué la produjo> · cambio:", skill)
+
     def test_decision_example_preserves_special_characters_in_answers(self):
         skill = Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md"
         example = re.search(r'`(orca orchestration send --to run:<tu run> --subject "decisión: <msg_id>" --body [^`]+)`',
