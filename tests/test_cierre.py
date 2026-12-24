@@ -14,6 +14,10 @@ REPO_ROOT = TESTS.parents[1]
 SCRIPTS_DIR = TESTS.parent / "skills" / "supervisar" / "scripts"
 CIERRE = SCRIPTS_DIR / "cierre"
 FIRMA = SCRIPTS_DIR / "firma"
+FALLIDO = (
+    "chequeo fallido en una prueba final que aprueba (repetí el comando idéntico en una línea posterior"
+    " o, en una prueba negativa, marcá `→ exit <n> (esperado)`)"
+)
 
 
 def _load_cierre():
@@ -750,10 +754,46 @@ class CierreTests(unittest.TestCase):
         cierre = _load_cierre()
         archivos = sorted((REPO_ROOT / "intent" / "archivo").glob("*/avance.md"))
         self.assertTrue(archivos)
+        # No pasaron por `cierre frena`: se fija lo que el parser devuelve hoy.
+        sin_frena = {
+            # Cerró en foco.
+            "hook-handoff": ("aprueba", [
+                "línea de revisión incomprensible: ENTREGA:",
+                'línea de revisión incomprensible: Cambios · "meta 15 turnos',
+            ]),
+            # Cerró en foco.
+            "panel-reabrir": (None, [
+                "primera línea de prueba final inválida (línea 3): Entrega 3,",
+                "línea de revisión incomprensible: Entrega 3,",
+            ]),
+            # Cerró en foco.
+            "segundo-plano": ("aprueba", [
+                "línea de revisión incomprensible: 10 → pasa:",
+                'línea de revisión incomprensible: Resultado esperado · "Después sigue solo',
+            ]),
+            # Anterior al script `cierre`.
+            "menos-tokens": ("aprueba", [
+                f"{FALLIDO}: configurar.py ver, aplicar interrumpido en total−2, aplicar mismo código, "
+                f"deshacer --home temporal · clave personal {clave} → exit 0/1 (corte deliberado)/0/0"
+                for clave in ("presente", "ausente")
+            ]),
+        }
         for p in archivos:
             with self.subTest(archivo=str(p.relative_to(REPO_ROOT))):
                 text = p.read_text(encoding="utf-8")
                 parsed = cierre.parsear_ultima_prueba_final(text)
+                if p.parent.name in sin_frena:
+                    veredicto, inicios = sin_frena[p.parent.name]
+                    self.assertEqual(parsed["veredicto"], veredicto)
+                    # Cada error se compara con su línea completa del informe, no solo con el inicio.
+                    lineas = [linea.strip() for linea in text.splitlines()]
+                    esperados = []
+                    for inicio in inicios:
+                        prefijo, _, comienzo = inicio.partition(": ")
+                        linea = [l for l in lineas if l.startswith(comienzo)][-1]
+                        esperados.append(f"{prefijo}: {linea}")
+                    self.assertEqual(parsed["errores"], esperados)
+                    continue
                 self.assertEqual(parsed["veredicto"], "aprueba")
                 # Un intent en foco puede cerrar con prosa, sin líneas de revisión; delegado, `frena` lo rechaza.
                 if "→ cumple" not in text.rpartition("prueba final: aprueba")[2]:
@@ -792,7 +832,7 @@ class CierreTests(unittest.TestCase):
                 self.assertIn(chequeos[0] if nombre == "otro_comando_no_repite" else chequeos[-1], res.stdout)
         for nombre, chequeos in {
             "ninguno": [],
-            "resultado_en_cita": ['nota: el log decía "pytest → exit 0"', "`pytest → exit 0`"],
+            "resultado_en_cita": ['nota: el log decía "pytest → exit 0"', "salida: `pytest → exit 0`"],
         }.items():
             with self.subTest(nombre):
                 res = self._frena_con_chequeos(base, sha, chequeos)
@@ -812,6 +852,91 @@ class CierreTests(unittest.TestCase):
             with self.subTest(nombre):
                 res = self._frena_con_chequeos(base, sha, chequeos)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    @staticmethod
+    def _errores_de_chequeos(*chequeos):
+        return _load_cierre().parsear_ultima_prueba_final(
+            "## 2026-12-20 · prueba final · run run_1 · task_pf\n\n"
+            f"prueba final: aprueba · commit {'a' * 40}\n"
+            + "".join(f"{linea}\n" for linea in chequeos)
+        )["errores"]
+
+    def _assert_frenan(self, casos):
+        for nombre, chequeos in casos.items():
+            with self.subTest(nombre):
+                errores = self._errores_de_chequeos("ruff → exit 0", *chequeos)
+                self.assertEqual(len(errores), 1, errores)
+                self.assertTrue(errores[0].startswith(FALLIDO), errores)
+                self.assertTrue(errores[0].endswith(chequeos[-1]), errores)
+
+    def _assert_pasan(self, casos):
+        for nombre, chequeos in casos.items():
+            with self.subTest(nombre):
+                self.assertEqual(self._errores_de_chequeos(*chequeos), [])
+
+    def test_parser_lee_flecha_ascii_y_linea_entre_comillas_invertidas(self):
+        self._assert_frenan({
+            "flecha_ascii": ["pytest -> exit 1"],
+            "comillas": ["`pytest → exit 1`"],
+            "vineta_y_comillas": ["- `pytest → exit 1`"],
+            "numero_comillas_y_ascii": ["2. `pytest -> exit 1`"],
+        })
+        self._assert_pasan({"solo_ascii": ["pytest -> exit 0"], "solo_comillas": ["- `pytest → exit 0`"]})
+
+    def test_parser_saltea_solo_la_linea_de_repo_adicional(self):
+        self._assert_frenan({"repo_con_chequeo": ["repo ../otro · pytest → exit 1"]})
+        self._assert_pasan({"repo_y_sha": ["ruff → exit 0", f"repo ../otro · commit {'b' * 40}"]})
+
+    def test_parser_falla_pegado_al_exit(self):
+        self._assert_frenan({
+            "mayusculas": ["E81 → exit 0 · FALLA el criterio 1"],
+            "minusculas": ["E81 → exit 0 · falla el criterio 1"],
+        })
+        self._assert_pasan({
+            "falla_suelta": ["pytest → exit 0 · 0 fail, sin falla; primer intento exit 1; recuperado"],
+        })
+
+    def test_parser_ignora_el_parentesis_que_sigue_a_un_resultado(self):
+        self._assert_pasan({
+            "tras_pasa": ["S8 → pasa (merge sin OK → exit 128)"],
+            "tras_exit": ["S9 → exit 0 (sin OK (frena) → exit 4) · ok"],
+        })
+        self._assert_frenan({
+            "despues_del_parentesis": ["S8 → pasa (merge → exit 128); mypy → exit 2"],
+            "parentesis_sin_cerrar": ["S8 → pasa (merge → exit 128"],
+        })
+
+    def test_parser_esperado_limpia_un_fallo_anterior(self):
+        self._assert_pasan({"repetido": ["grep x f → exit 2", "grep x f → exit 1 (esperado)"]})
+
+    def test_parser_clave_sin_numeracion_vineta_ni_comillas(self):
+        self._assert_pasan({
+            "numeracion": ["1. pytest → exit 1", "7. pytest → exit 0"],
+            "vineta": ["- pytest → exit 1", "pytest → exit 0"],
+            "comando_entre_comillas": ["`pytest -q` → exit 1", "pytest -q → exit 0"],
+            "linea_entre_comillas": ["- `pytest → exit 1`", "pytest → exit 0"],
+        })
+
+    def test_parser_lee_listas_de_exit_enteras(self):
+        self._assert_frenan({
+            "con_espacios": ["corrida → exit 0 / 1 / 0"],
+            "con_comas": ["corrida → exit 0, exit 1"],
+        })
+        self._assert_pasan({"todos_cero": ["corrida → exit 0 / 0, exit 0"]})
+
+    def test_parser_chequeo_fallido_dice_como_resolverlo(self):
+        [error] = self._errores_de_chequeos("pytest → exit 1")
+        self.assertIn("repetí el comando idéntico en una línea posterior", error)
+        self.assertIn("(esperado)", error)
+
+    def test_parser_limites_de_lo_que_cuenta_como_chequeo(self):
+        self._assert_pasan({
+            "causa_no_frena": ["pytest → exit 0", "causa: x → exit 1"],
+            "no_solo_la_ultima": ["pytest → exit 0", 'salida → "exit 0" y "pytest → exit 0"'],
+            "previa_cuenta": ["escenario → previa"],
+        })
+        [error] = self._errores_de_chequeos('grep "a" f → exit 1', 'grep "b" f → exit 0')
+        self.assertTrue(error.endswith('grep "a" f → exit 1'), error)
 
     def test_parser_falla_no_exige_chequeos(self):
         cierre = _load_cierre()
