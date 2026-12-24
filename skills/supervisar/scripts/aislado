@@ -512,7 +512,7 @@ def _is_toml(text):
 
 
 def _codex_config_copy(home):
-    """config.toml con el [otel] fijo, o None si no existe: un Codex lanzado desde adentro no recibe los -c."""
+    """config.toml con el [otel] fijo: un Codex lanzado desde adentro no recibe los -c."""
     path = home / '.codex/config.toml'
     otel = _codex_otel()
     try:
@@ -530,7 +530,8 @@ def _codex_config_copy(home):
         original.pop('otel', None)
         verified = result.pop('otel') == otel and result == original
     except FileNotFoundError:
-        return None
+        raise Denied(f'{path}: falta el archivo y sin él no se puede fijar otel; alcanza con crearlo vacío',
+                     'otel_reservado') from None
     except (OSError, ValueError, RecursionError):
         verified = False
     if not verified:
@@ -623,6 +624,12 @@ def run(args):
         codex_flags = _codex_telemetry(home, args.command[1:])
         codex_config = _codex_config_copy(home)
     secrets = inventory(home)
+    if name == PROVEEDOR_CODEX:
+        codex_path = (home / '.codex/config.toml').resolve()
+        # La copia no puede destapar un archivo oculto, y sin ella un Codex anidado queda sin el [otel] fijo.
+        if any(name not in owners and codex_path.is_relative_to(path.resolve()) for path, owners in secrets.items()):
+            raise Denied(f'{codex_path}: el inventario de secretos lo oculta a codex; permitíselo para lanzar',
+                         'otel_reservado')
     worktree = Path(os.fsdecode(git('rev-parse', '--show-toplevel').stdout.strip())).resolve()
     state = control.carpeta(worktree).resolve()
     worktrees = [Path(os.fsdecode(row[9:])).resolve() for row in
@@ -870,10 +877,7 @@ def run(args):
         hooks_hidden = orca_hooks.is_dir()
         if hooks_hidden:
             command += ['--tmpfs', str(orca_hooks), '--remount-ro', str(orca_hooks)]
-        codex_path = (home / '.codex/config.toml').resolve()
-        # Si codex no puede ver el archivo manda la máscara: bwrap no monta un dato encima de otro.
-        if codex_config is not None and not any(
-                name not in owners and path.resolve() == codex_path for path, owners in secrets.items()):
+        if codex_config is not None:
             fd = os.memfd_create('codex-config')
             descriptors.append(fd)
             os.write(fd, codex_config.encode())

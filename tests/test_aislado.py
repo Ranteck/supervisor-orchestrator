@@ -124,6 +124,9 @@ class AisladoTests(unittest.TestCase):
         case.inventory.parent.mkdir(parents=True)
         case.inventory.write_text('')
         case.inventory.chmod(0o600)
+        # Sin config.toml aislado no lanza a Codex.
+        (case.home / '.codex').mkdir(exist_ok=True)
+        (case.home / '.codex/config.toml').touch()
         case.git(case.wt, "branch", "-m", "feat/fixture")
         case.freno(case.wt, 'instalar')
         fake = case.root / 'bin/codex'
@@ -151,7 +154,7 @@ class AisladoTests(unittest.TestCase):
         self._require_bwrap()
         case = self.case
         host = case.home / '.codex/goals_1.sqlite'
-        host.parent.mkdir()
+        host.parent.mkdir(exist_ok=True)
         connection = sqlite3.connect(host)
         connection.execute('PRAGMA journal_mode=WAL')
         connection.execute('CREATE TABLE goals (body TEXT)')
@@ -446,25 +449,34 @@ class AisladoTests(unittest.TestCase):
         target.write_text(original)
         link = case.home / '.codex/config.toml'
         link.parent.mkdir(exist_ok=True)
+        link.unlink()
         link.symlink_to(target)
         self._assert_only_otel_changed(original, self._codex_seen_inside(case))
         self.assertEqual(target.read_text(), original)
 
-    def test_other_executors_and_hidden_codex_config_get_no_copy(self):
+    def test_other_executors_get_no_copy_and_hidden_codex_config_is_refused(self):
         self._require_bwrap()
         case = self.case
-        original = 'model = "x"\n'
+        original = 'model = "witness"\n'
         host = self._codex_file(case, 'config.toml', original)
         self.assertEqual(self._codex_seen_inside(case, 'claude'), original)
-        # La copia no destapa un archivo que codex no puede ver.
-        case.inventory.write_text(f'{host}\tclaude\n')
-        self.assertEqual(self._codex_seen_inside(case), '')
+        # Tapado el archivo o su carpeta, un Codex anidado quedaría sin el [otel] fijo.
+        for hidden in (host, host.parent):
+            with self.subTest(hidden=hidden.name):
+                case.inventory.write_text(f'{hidden}\tclaude\n')
+                detail = self._assert_codex_refused(case)['detail']
+                self.assertIn('inventario de secretos', detail)
+                self.assertIn('permit', detail)
 
-    def test_without_codex_config_nothing_is_mounted(self):
+    def test_without_codex_config_only_codex_is_refused(self):
         self._require_bwrap()
         case = self.case
+        (case.home / '.codex/config.toml').unlink()
         self._fake_executors(case, 'test ! -e "$HOME/.codex/config.toml"\n')
-        result = case.run_command(case.wt, str(AISLADO), '--', 'codex')
+        detail = self._assert_codex_refused(case)['detail']
+        self.assertIn('config.toml', detail)
+        self.assertIn('vacío', detail)
+        result = case.run_command(case.wt, str(AISLADO), '--', 'claude')
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_codex_config_whose_otel_cannot_be_replaced_is_refused(self):
