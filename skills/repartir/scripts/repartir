@@ -10,6 +10,7 @@ from fnmatch import fnmatchcase
 import importlib.machinery
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -171,6 +172,7 @@ class Cuotas:
         anuladas = {fila.get("id") for fila in lineas if fila.get("evento") == "anulada"}
         self.reservas = [fila for fila in lineas
                          if fila.get("evento") == "reserva" and fila.get("id") not in anuladas]
+        self.por_margen = set()  # bolsas rechazadas solo por su margen propio
 
     def sumar_reserva(self, reserva):
         self.reservas.append(reserva)
@@ -192,19 +194,29 @@ class Cuotas:
         edad = datetime.now(timezone.utc) - leer_hora(hora)
         return edad > timedelta(minutes=self.datos["edad_maxima_minutos"])
 
+    def margen(self, bolsa):
+        """El mínimo propio de la bolsa, que rige si quien lanza corre en ella."""
+        if Path(os.environ.get("CLAUDE_CONFIG_DIR", "")).name != f".{bolsa}":
+            return {}
+        return self.datos["bolsas"].get(bolsa, {}).get("minimo_propio", {})
+
     def estado(self, bolsa, nivel):
         """Devuelve (estado, renovación de la última ventana que no alcanza)."""
         if bolsa not in self.lecturas:
             return "desconocida", None
         hora, ventanas = self.lecturas[bolsa]
         ahora = datetime.now(timezone.utc)
-        cortas, renovada = [], False
+        minimo, margen = self.datos["niveles"][nivel]["minimo"], self.margen(bolsa)
+        cortas, renovada, por_nivel = [], False, False
         for nombre, ventana in ventanas.items():
             if ventana["renueva"] and leer_hora(ventana["renueva"]) <= ahora:
                 renovada = True
-            elif self.libre(bolsa, nombre) < self.datos["niveles"][nivel]["minimo"][nombre]:
+            elif (libre := self.libre(bolsa, nombre)) < max(minimo[nombre], margen.get(nombre, 0)):
                 cortas.append(ventana["renueva"])
+                por_nivel |= libre < minimo[nombre]
         if cortas:
+            if not por_nivel:
+                self.por_margen.add(bolsa)
             return "no_alcanza", None if None in cortas else max(cortas, key=leer_hora)
         if self.vieja(hora) or renovada or not ventanas:
             return "desconocida", None
@@ -262,11 +274,12 @@ def renovacion(faltas):
     return {"bolsa": bolsa, "hora": hora}
 
 
-def sin_cuota(faltas, nivel):
+def sin_cuota(faltas, nivel, por_margen):
     primera = renovacion(faltas)
     cuando = primera["hora"] or "sin fecha informada"
+    margen = "".join(f"; {b} no llega a su margen propio" for b in sorted({b for b, _ in faltas} & por_margen))
     return Fallo("elegir", "sin_cuota",
-                 f"No alcanza la cuota: se renueva primero {primera['bolsa']} ({cuando})",
+                 f"No alcanza la cuota: se renueva primero {primera['bolsa']} ({cuando}){margen}",
                  SALIDA_NO_SE_LANZA, renueva=primera, nivel=nivel)
 
 
@@ -278,7 +291,7 @@ def comprobar_cuota(datos, cuotas, args, bolsa, modelo, esfuerzo):
     if estado != "no_alcanza":
         return nivel, estado
     if not tope:
-        raise sin_cuota([(bolsa, renueva)], nivel)
+        raise sin_cuota([(bolsa, renueva)], nivel, cuotas.por_margen)
     # Con coma: " · " separa los campos del protocolo y cortaría el resumen.
     queda = ", ".join(f"{v} {cuotas.libre(bolsa, v):g} %" for v in cuotas.lecturas[bolsa][1])
     gasto = datos["niveles"][nivel]["gasto"]
@@ -356,7 +369,7 @@ def elegir(datos, cuotas, args, permitidos):
                          f"{n} {estado}, nivel {actual}" + ("" if actual == nivel else f"; baja de {nivel} a {actual}"))
                 for estado, n, actual in elegidas], avisos
     if faltas:
-        raise sin_cuota(faltas, nivel)
+        raise sin_cuota(faltas, nivel, cuotas.por_margen)
     codigo = "sin_certificado" if sin_certificado else "sin_bolsa"
     detalle = "ningún ejecutor apto tiene certificado vigente" if sin_certificado else "ninguna bolsa cubre el pedido"
     raise Fallo("elegir", codigo, f"No se lanza: {detalle}", SALIDA_NO_SE_LANZA)
@@ -636,6 +649,8 @@ def tabla(datos):
             if siguiente:
                 linea += f"; siguiente: {siguiente['modelo']} {siguiente.get('esfuerzo', '')}".rstrip()
             print(linea)
+        if "minimo_propio" in bolsa:
+            print(f"{nombre}: mínimo propio {bolsa['minimo_propio']} si quien lanza corre en ella")
     print(f"solo fijados: {', '.join(datos['topes']['modelos'])}; esfuerzos {', '.join(datos['topes']['esfuerzos'])}")
 
 

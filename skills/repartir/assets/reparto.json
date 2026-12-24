@@ -30,6 +30,7 @@
     "claude-personal": {
       "ejecutor": "claude-personal",
       "solo_si_sonnet_alcanza": true,
+      "minimo_propio": {"5h": 35, "semana": 10},
       "bajo": {"modelo": "claude-sonnet-5-6", "esfuerzo": "low"},
       "medio": {"modelo": "claude-sonnet-5-6", "esfuerzo": "medium"}
     },

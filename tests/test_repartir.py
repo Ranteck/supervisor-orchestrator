@@ -111,7 +111,7 @@ class Base(unittest.TestCase):
         self.env = {
             **os.environ, "HOME": str(self.home), "SUPERVISAR_CONTROL_DIR": str(self.control),
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_ORCA_DIR": str(self.fake),
-            "XDG_RUNTIME_DIR": str(self.root),
+            "XDG_RUNTIME_DIR": str(self.root), "CLAUDE_CONFIG_DIR": str(self.home / ".claude"),
         }
         self.orca()
         self.state = self.home / ".local/state/supervisar"
@@ -384,6 +384,71 @@ class ElegirTests(Base):
         for text in ("prueba-final", "gpt-6.2-sol", "gemini-4-carbon-medium", "claude-opus-5-5-high",
                      "claude-fable-5-2", "xhigh"):
             self.assertIn(text, result.stdout)
+
+
+class MargenPropioTests(Base):
+    def launcher(self, name=".claude-personal"):
+        self.env["CLAUDE_CONFIG_DIR"] = f"{self.home}/{name}"
+
+    def test_personal_launcher_keeps_its_own_margin(self):
+        self.full(claude_personal=30)
+        for name in (".claude-personal", ".claude-personal/"):
+            with self.subTest(name=name):
+                self.launcher(name)
+                self.assertEqual(self.bags(self.choose("implementar")), ["codex"])
+        self.launcher(".claude")
+        self.assertEqual(self.bags(self.choose("implementar")), ["claude-personal"])
+        del self.env["CLAUDE_CONFIG_DIR"]
+        self.assertEqual(self.bags(self.choose("implementar")), ["claude-personal"])
+
+    def test_margin_edges_and_week_alone(self):
+        self.launcher()
+        for free, bag in (((35, 10), "claude-personal"), ((34, 90), "codex"), ((90, 9), "codex")):
+            with self.subTest(free=free):
+                self.full(claude_personal=free)
+                self.assertEqual(self.bags(self.choose("implementar")), [bag])
+
+    def test_dropping_a_level_does_not_skip_the_margin(self):
+        self.launcher()
+        self.full(claude_personal=30, codex=17, gemini=1, agy_claude_gpt=1)
+        chosen = self.choose("implementar")["elecciones"][0]
+        self.assertEqual((chosen["bolsa"], chosen["nivel"]), ("codex", "bajo"))
+        self.full(claude_personal=30, codex=1, gemini=1, agy_claude_gpt=1)
+        refused = self.choose("implementar", rc=3)
+        self.assertEqual(refused["codigo"], "sin_cuota")
+        self.assertIn("claude-personal no llega a su margen propio", refused["mensaje"])
+
+    def test_message_only_names_the_margin_when_it_is_the_reason(self):
+        self.launcher()
+        self.full(claude_personal=1, codex=1, gemini=1, agy_claude_gpt=1)
+        self.assertNotIn("margen", self.choose("implementar", rc=3)["mensaje"])
+
+    def test_unknown_reading_is_still_launched(self):
+        self.launcher()
+        self.full(claude_personal=lectura(90, age=1200), codex=1, gemini=1, agy_claude_gpt=1)
+        self.assertEqual(self.bags(self.choose("implementar")), ["claude-personal"])
+
+    def test_fixed_model_keeps_the_margin(self):
+        self.launcher()
+        self.full(claude_personal=30)
+        refused = self.choose("implementar", "--modelo", "claude-sonnet-5-6", "--esfuerzo", "medium",
+                              "--fijado-por", "regla", rc=3)
+        self.assertIn("margen propio", refused["mensaje"])
+
+    def test_reused_terminal_keeps_the_margin(self):
+        self.launcher()
+        self.full()
+        self.dispatch("implementar")
+        self.full(claude_personal=47)  # 30 tras descontar la reserva del primer despacho
+        result = self.dispatch("implementar", "--terminal", "term_agent", worktrees=0, rc=3)
+        self.assertIn("margen propio", json.loads(result.stdout)["mensaje"])
+
+    def test_quotas_and_table_show_the_margin(self):
+        self.launcher()
+        self.full(claude_personal=30)
+        out = json.loads(self.run_cli("cuotas", "--json").stdout)["bolsas"]["claude-personal"]
+        self.assertEqual(out["estado"]["bajo"], "no_alcanza")
+        self.assertIn("claude-personal: mínimo propio {'5h': 35, 'semana': 10}", self.run_cli("tabla").stdout)
 
 
 class DespacharTests(Base):

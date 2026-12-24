@@ -7,7 +7,8 @@ description: Usar SIEMPRE antes de lanzar un worker, revisor, concilio, prueba f
 
 `<repartir>` es `scripts/repartir` de la carpeta de esta skill (ruta absoluta).
 Los tipos con su nivel, los umbrales y los modelos salen de `<repartir> tabla`; lo que queda en cada bolsa, de
-`<repartir> cuotas`. `<repartir> elegir` muestra la elección sin lanzar.
+`<repartir> cuotas`. `<repartir> elegir` muestra la elección sin lanzar. Si quien lanza corre en la cuenta personal,
+esa bolsa pide además el mínimo propio que muestra la tabla.
 
 ## Lanzar
 
