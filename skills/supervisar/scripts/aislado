@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import uuid
 from urllib.parse import unquote, urlparse
 
@@ -32,6 +33,12 @@ EXECUTORS = {
 }
 # Con settings.json tapado, la sesión perdería el traspaso y volvería a compactar estando quieta.
 CLAUDE_SETTINGS = {'idleCompaction': False}
+# Único destino de la telemetría: ninguna variable OTEL_* de quien lanza cruza el límite.
+COLECTOR = 'http://127.0.0.1:4318'
+# Coma, espacio o '=' partirían la lista de atributos y cambiarían a quién se atribuye el consumo.
+RESOURCE_VALUE_RE = re.compile(r'[A-Za-z0-9_.:/@+~-]+')
+# Lo único de [otel] que los -c de aislado pisan; Codex mezcla el resto con lo fijado.
+CODEX_OTEL_KEYS = frozenset(('exporter', 'trace_exporter', 'log_user_prompt', 'metrics_exporter'))
 # Una lista permitida evita que nuevas variables de credenciales crucen el límite.
 ENV = frozenset((
     'HOME USER LOGNAME SHELL PATH TERM TERM_PROGRAM COLORTERM LANG LC_ALL LC_CTYPE TZ '
@@ -443,8 +450,97 @@ def _status_line(profile):
     return {key: line[key] for key in ('type', 'command', 'padding') if key in line}
 
 
-def _claude_settings(profile):
-    settings = dict(CLAUDE_SETTINGS)
+def _telemetry_resource(environ):
+    pairs = []
+    for attribute, variable in (('orca.terminal.handle', 'ORCA_TERMINAL_HANDLE'),
+                                ('orca.worktree.id', 'ORCA_WORKTREE_ID')):
+        value = environ.get(variable)
+        if not value:
+            continue
+        if RESOURCE_VALUE_RE.fullmatch(value):
+            pairs.append(f'{attribute}={value}')
+        else:
+            print(json.dumps({'event': 'aislado', 'operation': 'build_telemetry', 'outcome': 'degraded',
+                              'code': 'unusable_resource', 'level': 'WARNING', 'attribute': attribute}),
+                  file=sys.stderr)
+    return ','.join(pairs)
+
+
+def _claude_telemetry(resource):
+    """El env de --settings le gana al del usuario y al del proyecto: se fija cada variable que desvía o amplía."""
+    env = {
+        'CLAUDE_CODE_ENABLE_TELEMETRY': '1',
+        'OTEL_LOGS_EXPORTER': 'otlp',
+        'OTEL_METRICS_EXPORTER': 'none',
+        'OTEL_TRACES_EXPORTER': 'none',
+        'OTEL_EXPORTER_OTLP_PROTOCOL': 'http/json',
+        'OTEL_EXPORTER_OTLP_LOGS_PROTOCOL': 'http/json',
+        'OTEL_EXPORTER_OTLP_ENDPOINT': COLECTOR,
+        'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT': COLECTOR + '/v1/logs',
+        'OTEL_EXPORTER_OTLP_HEADERS': '',
+        'OTEL_EXPORTER_OTLP_LOGS_HEADERS': '',
+        'BETA_TRACING_ENDPOINT': '',
+        'OTEL_RESOURCE_ATTRIBUTES': resource,
+        'OTEL_SERVICE_NAME': 'claude-code',
+    }
+    env.update(dict.fromkeys((
+        'OTEL_LOG_SYSTEM_PROMPTS', 'OTEL_LOG_TOOL_NAMES', 'OTEL_LOG_USER_PROMPTS', 'OTEL_LOG_ASSISTANT_RESPONSES',
+        'OTEL_LOG_TOOL_DETAILS', 'OTEL_LOG_TOOL_CONTENT', 'OTEL_LOG_RAW_API_BODIES', 'OTEL_LOG_MANAGED_SETTINGS',
+        'OTEL_RESOURCE_INCLUDE_HOST', 'ENABLE_BETA_TRACING_DETAILED', 'CLAUDE_CODE_ENHANCED_TELEMETRY_BETA'), '0'))
+    return env
+
+
+def _codex_telemetry(home, user_args):
+    """Los -c fijos; rechaza lo que ganaría sobre ellos, sin copiar ningún valor al mensaje."""
+    def denied(message):
+        return Denied(message, 'otel_reservado')
+
+    args = iter(user_args[:user_args.index('--')] if '--' in user_args else user_args)
+    for arg in args:
+        if arg.startswith('-p') or arg == '--profile' or arg.startswith('--profile='):
+            raise denied('Los perfiles de Codex (-p, --profile) no se admiten: traen otra configuración')
+        if arg in ('-c', '--config'):
+            override = next(args, '')
+        elif arg.startswith('--config='):
+            override = arg.removeprefix('--config=')
+        elif arg.startswith('-c'):
+            override = arg[2:].removeprefix('=')
+        else:
+            continue
+        key = override.partition('=')[0].strip()
+        if key == 'otel' or key.startswith('otel.'):
+            raise denied('La clave otel de -c/--config la fija aislado')
+    for path in (Path('/etc/codex/config.toml'), home / '.codex/config.toml'):
+        try:
+            otel = tomllib.loads(path.read_text(encoding='utf-8')).get('otel', {})
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RecursionError):
+            # El error del parser cita el archivo, que puede traer cabeceras.
+            raise denied(f'No se pudo leer {path} como TOML') from None
+        if not (isinstance(otel, dict) and otel.keys() <= CODEX_OTEL_KEYS
+                and isinstance(otel.get('metrics_exporter', ''), str)):
+            raise denied(f'{path}: en [otel] hay claves que aislado no puede pisar; admite '
+                         'exporter, trace_exporter, log_user_prompt y metrics_exporter como texto')
+    # Codex lo carga al arrancar y le gana al entorno que fija aislado.
+    path = home / '.codex/.env'
+    try:
+        content = path.read_bytes().lower()
+    except FileNotFoundError:
+        content = b''
+    except OSError:
+        raise denied(f'No se pudo leer {path}') from None
+    if b'otel_' in content or b'_proxy' in content:
+        raise denied(f'{path} define variables OTEL_ o de proxy: hay que sacarlas para lanzar aislado')
+    return [part for override in (
+        'otel.exporter="none"', 'otel.trace_exporter="none"', 'otel.log_user_prompt=false',
+        f'otel.metrics_exporter={{otlp-http={{endpoint="{COLECTOR}/v1/metrics",protocol="json"}}}}',
+    ) for part in ('-c', override)]
+
+
+def _claude_settings(profile, resource):
+    # otelHeadersHelper no es una variable de entorno: se vacía aparte.
+    settings = {**CLAUDE_SETTINGS, 'env': _claude_telemetry(resource), 'otelHeadersHelper': ''}
     try:
         status_line = _status_line(profile)
     except (OSError, ValueError, RecursionError):
@@ -470,6 +566,7 @@ def run(args):
         if any(arg == '--settings' or arg.startswith('--settings=') for arg in user_args):
             raise Denied('El ajuste --settings lo fija aislado', 'settings_reservado')
     home = Path.home().resolve()
+    codex_flags = _codex_telemetry(home, args.command[1:]) if name == PROVEEDOR_CODEX else []
     secrets = inventory(home)
     worktree = Path(os.fsdecode(git('rev-parse', '--show-toplevel').stdout.strip())).resolve()
     state = control.carpeta(worktree).resolve()
@@ -581,6 +678,9 @@ def run(args):
         command += ['--setenv', 'CLAUDE_CONFIG_DIR', str(home / '.claude-personal'),
                     '--setenv', 'DISABLE_AUTOUPDATER', '1']
     if name == PROVEEDOR_CODEX:
+        # Con los 60 s de fábrica, cerrar la pestaña pierde el último turno.
+        command += ['--setenv', 'OTEL_RESOURCE_ATTRIBUTES', _telemetry_resource(os.environ),
+                    '--setenv', 'OTEL_METRIC_EXPORT_INTERVAL', '5000']
         # Sus bases WAL no abren en el perfil de solo lectura sin un -shm previo: van a una carpeta descartable.
         command += ['--dir', '/run/supervisar/codex-sqlite',
                     '--setenv', 'CODEX_SQLITE_HOME', '/run/supervisar/codex-sqlite']
@@ -734,7 +834,7 @@ def run(args):
                         fd = os.open('/dev/null', os.O_RDONLY)
                     descriptors.append(fd)
                     command += ['--ro-bind-data', str(fd), str(path.resolve())]
-        flags = []
+        flags = list(codex_flags)
         if executor[0] == 'claude':
             plugin_root = SCRIPTS.parents[3]
             if (plugin_root / '.claude-plugin/plugin.json').is_file():
@@ -746,7 +846,7 @@ def run(args):
             else:
                 print(json.dumps({'event': 'aislado', 'operation': 'load_plugin', 'outcome': 'degraded',
                                   'code': 'missing_plugin_manifest', 'level': 'WARNING'}), file=sys.stderr)
-            flags += ['--settings', _claude_settings(home / f'.{name}')]
+            flags += ['--settings', _claude_settings(home / f'.{name}', _telemetry_resource(os.environ))]
         command += ['--', binary, *executor[1:], *flags, *args.command[1:]]
         if len(command) >= BWRAP_MAX_ARGS:
             raise Denied('El aislamiento supera el tope de argumentos de bwrap', 'too_many_mounts',
