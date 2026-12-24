@@ -1948,7 +1948,9 @@ sys.exit(module.main())
         commit = 'date +%N > f$$ && git add f$$ && git commit -qm x'
         result = launch(case,
                         'b=$(echo x | git hash-object -w --stdin) && '
-                        'printf "100664 a\\0$(echo $b | sed "s/../\\\\\\\\x&/g")" > /tmp/t && '
+                        # Sin printf \x: dash, el sh de Ubuntu, no lo entiende.
+                        'python3 -c "import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))" '
+                        '"$(printf "100664 a" | od -An -tx1)00$b" > /tmp/t && '
                         'tree=$(git hash-object -t tree -w --literally /tmp/t) && echo $tree > oid && '
                         'bad=$(git commit-tree $tree -p HEAD -m bad) && git update-ref HEAD $bad')
         self.assertNotEqual(result.returncode, 0, result.stderr)
