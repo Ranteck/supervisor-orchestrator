@@ -199,6 +199,39 @@ class MetricasTest(unittest.TestCase):
         self.assertIn("medidas.medir_run", src)
         self.assertIn("medidas.medir_rango", src)
 
+    def test_rango_muestra_las_regresiones_del_rango_con_su_causa(self):
+        self._git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+        def commit(asunto, hora, *trailers):
+            self._git(self.repo, "commit", "-q", "--allow-empty", "-m", asunto,
+                      *(["-m", "\n".join(trailers)] if trailers else []), date=f"2026-12-14T{hora}:00:00Z")
+            return subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+
+        causa = commit("causa", "10")
+        arreglo = commit("arreglo", "11", f"Fixes: {causa}", "Severity: importante")
+        commit("arreglo sin causa", "12", "Fixes: \x1b[31mnada")
+
+        md = self._correr_metricas("--desde", "2026-12-14", "--hasta", "2026-12-14")
+        self.assertEqual(md.returncode, 0, md.stderr)
+        seccion = md.stdout.split("## Regresiones", 1)[1]
+        self.assertIn(f"causa `{causa[:7]}` · arreglo `{arreglo[:7]}`", seccion)
+        self.assertIn("gravedad: importante", seccion)
+        self.assertIn("commit directo en `main`", seccion)
+        self.assertIn("Fixes:", seccion)
+        self.assertIn("2026-12-14T09:50:00Z", seccion)
+        self.assertIn("Sin resolver: 1", seccion)
+        self.assertNotIn("\x1b", md.stdout)
+
+        data = json.loads(self._correr_metricas("--desde", "2026-12-14", "--json").stdout)
+        [proyecto] = data["regresiones"]
+        self.assertEqual((proyecto["total"], proyecto["delegadas"]), (1, 0))
+        self.assertEqual(proyecto["regresiones"][0]["causa"], causa)
+
+        fuera = json.loads(self._correr_metricas("--desde", "2026-12-15", "--json").stdout)
+        self.assertEqual(fuera["regresiones"][0]["total"], 0)
+        self.assertNotIn("## Regresiones", self._correr_metricas("demo").stdout)
+
     def _fixture_workers_cerrados(self, casos, *, medir_orquestador=True):
         mensajes = [_msg(
             "m_alta", "alta: intent/demo/intent.md",
@@ -1341,6 +1374,67 @@ class PilotoMetricasTests(unittest.TestCase):
             cwd=repo, env=self.env, capture_output=True, text=True,
         )
         self.assertEqual(bad.returncode, 1)
+
+    def test_piloto_regresiones_y_sus_preguntas_van_aparte_de_las_medidas(self):
+        repo = self._init_repo(
+            "repo-reg", "run_sup_r",
+            nivel_events=[{"fecha": "2026-12-10T10:00:00Z", "anterior": "foco", "nuevo": "segundo-plano", "pestaña": "term_sr"}],
+        )
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        git("switch", "-q", "-c", "feat/p")
+        git("commit", "-q", "--allow-empty", "-m", "causa")
+        causa = git("rev-parse", "HEAD")
+        git("switch", "-q", "main")
+        git("merge", "-q", "--no-ff", "feat/p")
+        git("commit", "-q", "--allow-empty", "-m", "arreglo", "-m", f"Fixes: {causa}")
+        (repo / ".git" / "supervisar" / "firmas.jsonl").write_text(
+            json.dumps({"tipo": "firma", "ruta": "intent/feat-p/intent.md"}) + "\n", encoding="utf-8")
+
+        def pregunta(msg_id, asunto, minuto):
+            return _msg(msg_id, f"pregunta: {asunto}", "opciones: a) x · b) y",
+                        from_handle="term_p", to_handle="run:run_sup_r",
+                        created_at=f"2026-12-11T10:{minuto}:00Z", run_id="run_p")
+
+        self.inbox = [
+            _msg("m_a", "alta: intent/feat-p/intent.md", f"proyecto: {repo} · rama: feat/p · run: run_p",
+                 from_handle="term_p", to_handle="run:run_sup_r", created_at="2026-12-10T11:00:00Z", run_id="run_p"),
+            pregunta("msg_comun", "¿Duda común?", "05"),
+            pregunta("msg_imp", "regresión importante: feat-p · no abre", "10"),
+            pregunta("msg_crit", "regresión crítica: feat-p · pierde datos · reemplaza a msg_imp", "15"),
+            pregunta("msg_otra", "Regresion Importante: otra · no carga", "20"),
+            _msg("m_c", "cierre: intent/feat-p/intent.md", "resultado: terminado · " + "d" * 40,
+                 from_handle="term_p", to_handle="run:run_sup_r", created_at="2026-12-11T11:00:00Z", run_id="run_p"),
+        ]
+        self._save_inbox()
+        (self.fix_dir / "worker-list-run_p.json").write_text(
+            json.dumps({"id": "w", "ok": True, "result": {"workers": [], "page": {"limit": 100, "total": 0, "hasMore": False, "nextCursor": None}}}),
+            encoding="utf-8",
+        )
+
+        res = self._run_piloto("--proyecto", str(repo), "--json", ahora="2026-12-12T10:00:00Z")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["preguntas_fuera_tanda"]["total"], 1)
+        self.assertEqual(data["cierres"], 1)
+        [proyecto] = data["regresiones"]
+        self.assertEqual((proyecto["total"], proyecto["delegadas"]), (1, 1))
+        self.assertEqual(proyecto["por_feature"], {"intent/feat-p/intent.md": 1})
+        self.assertEqual(proyecto["preguntas"], [
+            {"slug": "feat-p", "critica": 1, "importante": 0},
+            {"slug": "otra", "critica": 0, "importante": 1},
+        ])
+
+        md = self._run_piloto("--proyecto", str(repo), ahora="2026-12-12T10:00:00Z").stdout
+        medidas_md, seccion = md.split("## Regresiones", 1)
+        self.assertNotIn(causa[:7], medidas_md)
+        self.assertIn(f"causa `{causa[:7]}`", seccion)
+        self.assertIn("`intent/feat-p/intent.md` (delegada)", seccion)
+        self.assertIn("`feat-p` (crítica: 1, importante: 0)", seccion)
 
     def test_piloto_cierre_firmado_sin_alta_en_inbox_informa_faltante_nunca_cero_ni_meta_cumplida(self):
         repo = self._init_repo(

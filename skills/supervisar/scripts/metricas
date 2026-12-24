@@ -23,6 +23,8 @@ _SLUG_INVALIDO_RE = re.compile(r"[\x00-\x1f\x7f]")
 _SOLO_FECHA_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _AVISO_MENSAJES_LIBRES = "Los mensajes libres en una pestaña no se cuentan."
 _MOTIVO_ANTIGRAVITY = "Antigravity no emite telemetría"
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_SHA_COMPLETO_RE = re.compile(r"[0-9a-f]{40,64}")
 
 
 class MetricasError(Exception):
@@ -220,6 +222,7 @@ def _resolver_repo():
             "no se pudo leer supervisar/terminal",
         ) from error
     registro_path = common / "supervisar/respuestas.jsonl"
+    firmas_path = common / "supervisar/firmas.jsonl"
     hallazgos_path = common / "supervisar/hallazgos.jsonl"
     repo_worktrees = {
         str(Path(line).resolve())
@@ -231,6 +234,7 @@ def _resolver_repo():
         "supervisor_run": supervisor_run,
         "sup_terminal": sup_terminal,
         "registro_path": registro_path,
+        "firmas_path": firmas_path,
         "hallazgos_path": hallazgos_path,
         "repo_worktrees": repo_worktrees,
     }
@@ -694,6 +698,58 @@ def _render_slug_markdown(slug, reportes):
     return "\n".join(lines)
 
 
+def _texto_externo(valor):
+    # Sale de un trailer o de un asunto: sin controles que alteren la terminal.
+    return _CONTROL_RE.sub("", valor)[:80]
+
+
+def _fmt_regresion(item):
+    causa = item["causa"]
+    causa = causa[:7] if _SHA_COMPLETO_RE.fullmatch(causa) else _texto_externo(causa)
+    arreglos = ", ".join(f"`{sha[:7]}`" for sha in item["arreglos"])
+    gravedad = item["gravedad"] or "sin clasificar"
+    if item["gravedad_desconocida"]:
+        gravedad += f" ({', '.join(map(_texto_externo, item['gravedad_desconocida']))})"
+    if "motivo" in item:
+        detalle = item["motivo"]
+    elif item["feature"] is None:
+        detalle = item["origen"]
+    else:
+        delegada = "delegada" if item["delegada"] else "no delegada"
+        detalle = f"`{item['feature']}` ({delegada}) · {item['origen']}"
+    return (f"causa `{causa}` · arreglo {arreglos} · entró {_iso_utc(item['integrada_at'])}"
+            f" · gravedad: {gravedad} · {detalle}")
+
+
+def _lineas_regresiones(proyectos):
+    lines = ["", "## Regresiones (dato aparte: no cuenta en las medidas)"]
+    for p in proyectos:
+        lines.extend(["", f"### `{p['proyecto']}`"])
+        if p["motivo"]:
+            lines.append(f"- Sin datos: {p['motivo']}")
+        else:
+            lines.extend([
+                f"- Ve desde {_iso_utc(p['desde_reflog'])} (primera entrada del reflog de `{p['rama']}`)"
+                " y solo los arreglos con `Fixes:`.",
+                f"- Regresiones: {p['total']} · de features delegadas: {p['delegadas']}",
+            ])
+            lines.extend(f"- Por feature delegada: `{feature}`: {n}" for feature, n in p["por_feature"].items())
+            lines.extend(f"- {_fmt_regresion(item)}" for item in p["regresiones"])
+            lines.append(f"- Sin resolver: {len(p['sin_resolver'])}")
+            lines.extend(f"  - {_fmt_regresion(item)}" for item in p["sin_resolver"])
+        if "preguntas" not in p:
+            continue
+        if p["preguntas"] is None:
+            lines.append("- Preguntas de regresión: sin datos (sin buzón del supervisor)")
+        else:
+            preguntas = " · ".join(
+                f"`{_texto_externo(q['slug'])}` (crítica: {q['critica']}, importante: {q['importante']})"
+                for q in p["preguntas"]
+            )
+            lines.append(f"- Preguntas de regresión: {preguntas or 'ninguna'}")
+    return lines
+
+
 def _render_rango_markdown(res):
     lines = [
         "# Resumen de métricas",
@@ -806,6 +862,7 @@ def _render_rango_markdown(res):
     if res["lineas_hallazgos_invalidas"]:
         lines.append(f"- **Líneas inválidas en registro de hallazgos (sin datos):** {res['lineas_hallazgos_invalidas']}")
 
+    lines.extend(_lineas_regresiones(res["regresiones"]))
     return "\n".join(lines)
 
 
@@ -882,6 +939,7 @@ def _render_piloto_markdown(res):
             f" · {preg_txt}"
             f" · decisiones orquestador: {dec_txt}"
         )
+    lines.extend(_lineas_regresiones(res["regresiones"]))
     return "\n".join(lines)
 
 
@@ -897,6 +955,14 @@ def _serializar_json(obj):
     if isinstance(obj, tuple):
         return [_serializar_json(v) for v in obj]
     return obj
+
+
+def _conteo_de_regresiones(proyectos):
+    """Campos del evento: cuántas regresiones se contaron y cuántas quedaron sin resolver."""
+    return {
+        "regresiones": sum(p["total"] for p in proyectos),
+        "sin_resolver": sum(len(p["sin_resolver"]) for p in proyectos),
+    }
 
 
 def _runs_para_slug(slug, runs_info, project_name):
@@ -993,6 +1059,7 @@ def main(argv=None):
                 or res_piloto["decisiones_revertidas"].get("parcial")
                 or any(f.get("preguntas_sin_datos_motivo") for f in res_piloto["features"])
                 or res_piloto["espera_mayor_freno_s"] is None
+                or any(p["motivo"] for p in res_piloto["regresiones"])
             )
             print(salida)
             _log(
@@ -1002,6 +1069,7 @@ def main(argv=None):
                 mode="piloto",
                 proyectos=len(proyectos),
                 cierres=res_piloto["cierres"],
+                **_conteo_de_regresiones(res_piloto["regresiones"]),
             )
             return 0
         repo = _resolver_repo()
@@ -1065,6 +1133,17 @@ def main(argv=None):
             )
         else:
             res = medidas.medir_rango(desde=desde_dt, hasta=hasta_dt, **comun_kwargs)
+            firmadas, _, firmas_motivo = medidas.leer_rutas_firmadas(repo["firmas_path"])
+            res["regresiones"] = [{
+                "proyecto": repo["root"].name,
+                **medidas.contar_regresiones(
+                    repo["root"],
+                    [m for m in orca["mensajes_globales"] if m.get("to_handle") == f"run:{repo['supervisor_run']}"],
+                    None if firmas_motivo else firmadas,
+                    desde=desde_dt,
+                    hasta=hasta_dt,
+                ),
+            }]
             for rep in res["runs"]:
                 _enriquecer_agentes_tareas(rep, orca["workers_por_run"].get(rep["run_id"]), modelos_worker_done)
             payload_json = {"modo": "rango", **res}
@@ -1079,6 +1158,7 @@ def main(argv=None):
                 or res["lineas_hallazgos_invalidas"]
                 or res["runs_fecha_ilegible"]
                 or any(r["cobertura"]["total_parcial"] for r in res["runs"])
+                or any(p["motivo"] for p in res["regresiones"])
             )
             print(salida)
             _log(
@@ -1088,6 +1168,7 @@ def main(argv=None):
                 mode="rango",
                 runs=len(res["runs"]),
                 modelos_worker_done=len(modelos_worker_done),
+                **_conteo_de_regresiones(res["regresiones"]),
             )
         return 0
     except (MetricasError, medidas.MedidasError, estado.ReadError) as error:
