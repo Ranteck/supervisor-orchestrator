@@ -52,6 +52,7 @@ _ORCA_FLAGS_CON_VALOR = frozenset({
     "--command", "--spec", "--spec-file", "--title", "--task-title",
     "--body", "--body-file", "--name", "--branch", "--base-branch",
     "--worktree", "--prompt", "--cwd", "--terminal", "--parent",
+    "--titulo", "--tipo", "--modelo", "--esfuerzo", "--fijado-por", "--proyecto", "--task", "--retry-of",
 })
 _GIT_WORKTREE_FLAGS_CON_VALOR = frozenset({"-b", "-B", "--reason"})
 _SUBSHELL_FLAGS_CON_VALOR = frozenset({"-o", "+o", "-O", "+O"})
@@ -846,6 +847,17 @@ def _extraer_script_shell(tokens: list[str]) -> str | None:
     return None
 
 
+def _args_de_repartir(tokens: list[str]) -> list[str] | None:
+    """Argumentos de `repartir despachar`, con o sin `python3` adelante; None si es otra cosa."""
+    if os.path.basename(tokens[0]) in ("python", "python3"):
+        tokens = tokens[1:]
+        while tokens and tokens[0].startswith("-"):
+            tokens = tokens[1:]
+    if len(tokens) >= 2 and os.path.basename(tokens[0]) == "repartir" and tokens[1] == "despachar":
+        return tokens[2:]
+    return None
+
+
 def _analizar_comandos_orca(
     comando: str,
     *,
@@ -877,6 +889,9 @@ def _analizar_comandos_orca(
                 args = reales[3:]
                 if not _pide_ayuda(args, _ORCA_FLAGS_CON_VALOR):
                     cierres.append(args)
+        elif (args := _args_de_repartir(reales)) is not None:
+            if not _pide_ayuda(args, _ORCA_FLAGS_CON_VALOR):
+                lanzamientos.append(("repartir despachar", args))
         elif os.path.basename(reales[0]) == "git":
             rest = _saltar_git_globales(reales[1:])
             if len(rest) >= 2 and rest[0] == "worktree" and rest[1] == "add":

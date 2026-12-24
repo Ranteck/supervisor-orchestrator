@@ -1,0 +1,683 @@
+#!/usr/bin/env python3
+"""Elige bolsa y modelo según la cuota, lanza el worker por Orca y lo registra."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import fcntl
+from fnmatch import fnmatchcase
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+
+sys.dont_write_bytecode = True
+AQUI = Path(__file__).resolve().parent
+SUPERVISAR = AQUI.parents[1] / "supervisar" / "scripts"
+DATOS = AQUI.parent / "assets" / "reparto.json"
+sys.path.insert(0, str(SUPERVISAR))
+import control  # noqa: E402
+
+VENTANAS = ("5h", "semana")
+TERMINAL_RE = re.compile(r"term_[A-Za-z0-9_-]+")
+ESPERA_TUI_MS = 120000
+SALIDA_NO_SE_LANZA = 3
+SALIDA_PANTALLA = 4
+SALIDA_SIN_REGISTRO = 5
+
+
+class Fallo(Exception):
+    def __init__(self, operacion, codigo, mensaje, salida=1, **extra):
+        super().__init__(mensaje)
+        self.operacion = operacion
+        self.codigo = codigo
+        self.salida = salida
+        self.extra = extra
+
+
+def registrar(nivel, operacion, resultado, codigo):
+    print(json.dumps({"event": "repartir", "level": nivel, "operation": operacion, "outcome": resultado,
+                      "code": codigo}), file=sys.stderr)
+
+
+def cargar(nombre):
+    """Importa un script vecino sin extensión, sin ejecutar su CLI."""
+    loader = importlib.machinery.SourceFileLoader("supervisar_" + nombre, str(SUPERVISAR / nombre))
+    modulo = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(modulo)
+    return modulo
+
+
+def texto_hora(momento):
+    return momento.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def leer_hora(valor):
+    momento = datetime.fromisoformat(valor)
+    if momento.tzinfo is None:
+        raise ValueError("hora sin zona")
+    return momento
+
+
+def carpeta_estado():
+    return Path.home() / ".local/state/supervisar"
+
+
+def leer_despachos():
+    try:
+        texto = (carpeta_estado() / "despachos.jsonl").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    lineas, invalidas = [], 0
+    for linea in texto.splitlines():
+        try:
+            fila = json.loads(linea)
+            if not isinstance(fila, dict):
+                raise ValueError
+            lineas.append(fila)
+        except ValueError:
+            invalidas += 1
+    if invalidas:
+        registrar("WARNING", "leer_despachos", "degraded", f"lineas_invalidas_{invalidas}")
+    return lineas
+
+
+def anotar(evento):
+    control.agregar(carpeta_estado(), "despachos.jsonl",
+                    {**evento, "hora": texto_hora(datetime.now(timezone.utc))})
+
+
+@contextmanager
+def candado():
+    carpeta_estado().mkdir(parents=True, exist_ok=True)
+    with open(carpeta_estado() / "despachos.lock", "w") as archivo:
+        fcntl.flock(archivo, fcntl.LOCK_EX)
+        yield
+
+
+def leer_bolsa(valor):
+    """Devuelve (hora, {ventana: {libre, renueva}}) de la última lectura buena, con campos elegidos."""
+    buena = valor["buena"]
+    if buena is None:
+        return None
+    leer_hora(buena["hora"])
+    ventanas = {}
+    for nombre in VENTANAS:
+        if nombre not in buena["ventanas"]:
+            continue
+        libre, renueva = buena["ventanas"][nombre]["libre"], buena["ventanas"][nombre].get("renueva")
+        if type(libre) not in (int, float) or not 0 <= libre <= 100:
+            raise ValueError("libre")
+        if renueva is not None:
+            leer_hora(renueva)
+        ventanas[nombre] = {"libre": libre, "renueva": renueva}
+    return buena["hora"], ventanas
+
+
+def leer_cuotas():
+    try:
+        datos = json.loads((control.control_base() / "cuotas.json").read_text(encoding="utf-8"))
+        if datos["version"] != 1:
+            raise ValueError("version")
+        bolsas = dict(datos["bolsas"])
+    except FileNotFoundError:
+        registrar("WARNING", "leer_cuotas", "degraded", "sin_archivo")
+        return {}
+    except (OSError, ValueError, KeyError, TypeError):
+        registrar("WARNING", "leer_cuotas", "degraded", "formato")
+        return {}
+    cuotas = {}
+    for nombre, valor in bolsas.items():
+        try:
+            lectura = leer_bolsa(valor)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            registrar("WARNING", "leer_cuotas", "degraded", "formato_bolsa")
+            continue
+        if lectura:
+            cuotas[nombre] = lectura
+    return cuotas
+
+
+class Cuotas:
+    """Última lectura buena de cada bolsa, con el descuento de lo reservado después."""
+
+    def __init__(self, datos):
+        self.datos = datos
+        self.lecturas = leer_cuotas()
+        lineas = leer_despachos()
+        anuladas = {fila.get("id") for fila in lineas if fila.get("evento") == "anulada"}
+        self.reservas = [fila for fila in lineas
+                         if fila.get("evento") == "reserva" and fila.get("id") not in anuladas]
+
+    def sumar_reserva(self, reserva):
+        self.reservas.append(reserva)
+
+    def libre(self, bolsa, ventana):
+        hora, ventanas = self.lecturas[bolsa]
+        libre = ventanas[ventana]["libre"]
+        for reserva in self.reservas:
+            try:
+                if reserva["bolsa"] == bolsa and leer_hora(reserva["hora"]) >= leer_hora(hora):
+                    libre -= self.datos["niveles"][reserva["nivel"]]["gasto"][ventana]
+            except (KeyError, ValueError, TypeError):
+                continue  # línea ajena o incompleta: no descuenta
+        return max(libre, 0)
+
+    def estado(self, bolsa, nivel):
+        """Devuelve (estado, renovación de la última ventana que no alcanza)."""
+        if bolsa not in self.lecturas:
+            return "desconocida", None
+        hora, ventanas = self.lecturas[bolsa]
+        ahora = datetime.now(timezone.utc)
+        cortas, renovada = [], False
+        for nombre, ventana in ventanas.items():
+            if ventana["renueva"] and leer_hora(ventana["renueva"]) <= ahora:
+                renovada = True
+            elif self.libre(bolsa, nombre) < self.datos["niveles"][nivel]["minimo"][nombre]:
+                cortas.append(ventana["renueva"])
+        if cortas:
+            return "no_alcanza", None if None in cortas else max(cortas, key=leer_hora)
+        vieja = ahora - leer_hora(hora) > timedelta(minutes=self.datos["edad_maxima_minutos"])
+        if vieja or renovada or not ventanas:
+            return "desconocida", None
+        return "alcanza", None
+
+
+def segundo_plano(proyecto):
+    valor, origen, codigo = cargar("nivel")._leer_nivel(control.carpeta(proyecto))
+    if origen == "invalido":
+        raise Fallo("leer_nivel", codigo, "Nivel del proyecto ilegible o inválido")
+    return valor == "segundo-plano"
+
+
+def certificados(datos):
+    """Ejecutores que `aislado` dejaría lanzar en segundo plano: mismas versiones y huellas que certificó."""
+    aislado = cargar("aislado")
+    try:
+        registro = json.loads((control.control_base() / "ejecutores.json").read_text(encoding="utf-8"))
+        if not isinstance(registro, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        registrar("WARNING", "leer_certificados", "degraded", "sin_registro")
+        return set()
+    validos = set()
+    git = subprocess.check_output(["/usr/bin/git", "--version"], text=True, timeout=30).strip()
+    for nombre in {b["ejecutor"] for b in datos["bolsas"].values()} - {"antigravity"}:
+        binario = shutil.which(aislado.EXECUTORS[nombre][0])
+        if not binario:
+            continue
+        try:
+            version = subprocess.check_output([binario, "--version"], text=True, timeout=30).strip()
+        except (OSError, subprocess.SubprocessError):
+            registrar("WARNING", "version_ejecutor", "degraded", "fallo")
+            continue
+        if registro.get(nombre) == {"version": version, "git": git, "huellas": aislado.fingerprints()}:
+            validos.add(nombre)
+    return validos
+
+
+def es_tope(datos, modelo, esfuerzo):
+    return (any(fnmatchcase(modelo, patron) for patron in datos["topes"]["modelos"])
+            or esfuerzo in datos["topes"]["esfuerzos"])
+
+
+def eleccion(datos, cuotas, bolsa, nivel, modelo, esfuerzo, motivo):
+    return {"bolsa": bolsa, "ejecutor": datos["bolsas"][bolsa]["ejecutor"], "nivel": nivel,
+            "modelo": modelo, "esfuerzo": esfuerzo, "motivo": motivo}
+
+
+def renovacion(faltas):
+    """De [(bolsa, hora)] devuelve la que se renueva primero; sin hora conocida, al final."""
+    bolsa, hora = min(faltas, key=lambda f: (f[1] is None, leer_hora(f[1]) if f[1] else None))
+    return {"bolsa": bolsa, "hora": hora}
+
+
+def sin_cuota(faltas, nivel):
+    primera = renovacion(faltas)
+    cuando = primera["hora"] or "sin fecha informada"
+    return Fallo("elegir", "sin_cuota",
+                 f"No alcanza la cuota: se renueva primero {primera['bolsa']} ({cuando})",
+                 SALIDA_NO_SE_LANZA, renueva=primera, nivel=nivel)
+
+
+def elegir_fijado(datos, cuotas, args, permitidos):
+    tipo = datos["tipos"][args.tipo]
+    bolsa = next((b for patron, b in datos["bolsa_de_modelo"] if fnmatchcase(args.modelo, patron)), None)
+    if bolsa is None:
+        raise Fallo("elegir", "modelo_desconocido", "Ese modelo no pertenece a ninguna bolsa")
+    ejecutor = datos["bolsas"][bolsa]["ejecutor"]
+    if ejecutor != "antigravity" and not args.esfuerzo:
+        raise Fallo("elegir", "falta_esfuerzo", "Con --modelo falta --esfuerzo")
+    if permitidos is not None and ejecutor not in permitidos:
+        raise Fallo("elegir", "sin_certificado", f"{ejecutor} no tiene certificado vigente en segundo plano",
+                    SALIDA_NO_SE_LANZA)
+    tope = es_tope(datos, args.modelo, args.esfuerzo)
+    nivel = "tope" if tope else tipo["nivel"]
+    estado, renueva = cuotas.estado(bolsa, nivel)
+    if estado == "no_alcanza":
+        if not tope:
+            raise sin_cuota([(bolsa, renueva)], nivel)
+        queda = " · ".join(f"{v} {cuotas.libre(bolsa, v):g} %" for v in cuotas.lecturas[bolsa][1])
+        gasto = datos["niveles"][nivel]["gasto"]
+        raise Fallo(
+            "elegir", "pregunta", f"Modelo tope sin cuota: no se lanza. Preguntale a Denis.", SALIDA_NO_SE_LANZA,
+            asunto=f"pregunta: ¿{args.modelo} con poca cuota en {bolsa}?",
+            cuerpo=f"opciones: a) Esperar la renovación (recomendada) · b) Usar otro modelo · "
+                   f"contexto: {args.tipo} en {Path(args.proyecto).name} · resumen: a {bolsa} le queda {queda} y "
+                   f"{args.modelo} gastaría ~{gasto['5h']} % de 5 h y {gasto['semana']} % de la semana (estimado); "
+                   f"se renueva {renueva or 'sin fecha informada'}",
+            renueva={"bolsa": bolsa, "hora": renueva}, nivel=nivel)
+    esfuerzo = None if ejecutor == "antigravity" else args.esfuerzo
+    motivo = f"modelo fijado por {args.fijado_por}; {bolsa} {estado}"
+    return [eleccion(datos, cuotas, bolsa, nivel, args.modelo, esfuerzo, motivo)], []
+
+
+def candidatas(datos, cuotas, bolsas, nivel, permitidos, sonnet):
+    """Las lanzables que cubren el nivel: primero las que alcanzan, después las desconocidas."""
+    lanzables, faltas, sin_certificado = [], [], False
+    for nombre in bolsas:
+        bolsa = datos["bolsas"][nombre]
+        if nivel not in bolsa or (bolsa.get("solo_si_sonnet_alcanza") and not sonnet):
+            continue
+        if permitidos is not None and bolsa["ejecutor"] not in permitidos:
+            sin_certificado = True
+            continue
+        estado, renueva = cuotas.estado(nombre, nivel)
+        if estado == "no_alcanza":
+            faltas.append((nombre, renueva))
+        else:
+            lanzables.append((estado, nombre))
+    lanzables.sort(key=lambda par: par[0] != "alcanza")  # orden estable: conserva el de las bolsas
+    return lanzables, faltas, sin_certificado
+
+
+def elegir(datos, cuotas, args, permitidos):
+    """Devuelve (elecciones, avisos) o levanta Fallo si no se lanza."""
+    tipo = datos["tipos"][args.tipo]
+    if args.modelo:
+        return elegir_fijado(datos, cuotas, args, permitidos)
+    nivel = tipo["nivel"]
+    if nivel == "tope":
+        raise Fallo("elegir", "falta_modelo", f"{args.tipo} va con modelo fijado (--modelo y --fijado-por)")
+    huecos = datos["concilios"].get(args.tipo, [datos["orden"]])
+    faltas, sin_certificado = [], False
+    for actual in [nivel, "bajo"] if tipo["baja"] else [nivel]:
+        elegidas = []
+        # El reemplazo entra por cada miembro que falte, una sola vez.
+        for hueco in huecos:
+            grupos = [hueco] + ([[datos["reemplazo_de_concilio"]]] if args.tipo in datos["concilios"] else [])
+            for grupo in grupos:
+                grupo = [b for b in grupo if b not in [n for _, n in elegidas]]
+                lanzables, cortas, certificado = candidatas(
+                    datos, cuotas, grupo, actual, permitidos, args.sonnet)
+                faltas += cortas
+                sin_certificado |= certificado
+                if lanzables:
+                    elegidas.append(lanzables[0])
+                    break
+        if elegidas:
+            baja = "" if actual == nivel else f"; baja de {nivel} a {actual}"
+            avisos = [f"Concilio con un solo miembro: {elegidas[0][1]}"] if len(elegidas) < len(huecos) else []
+            return [eleccion(datos, cuotas, n, actual, datos["bolsas"][n][actual]["modelo"],
+                             datos["bolsas"][n][actual].get("esfuerzo"), f"{n} {estado}, nivel {actual}{baja}")
+                    for estado, n in elegidas], avisos
+    if faltas:
+        raise sin_cuota(faltas, nivel)
+    codigo = "sin_certificado" if sin_certificado else "sin_bolsa"
+    detalle = "ningún ejecutor apto tiene certificado vigente" if sin_certificado else "ninguna bolsa cubre el pedido"
+    raise Fallo("elegir", codigo, f"No se lanza: {detalle}", SALIDA_NO_SE_LANZA)
+
+
+def orca(*args, timeout=60):
+    """Corre Orca y devuelve (código de salida, JSON o None)."""
+    operacion = "orca " + " ".join(args[:2])
+    try:
+        proc = subprocess.run(["orca", *args, "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=timeout)
+    except FileNotFoundError as error:
+        raise Fallo(operacion, "sin_comando", "No se encontró orca") from error
+    except subprocess.TimeoutExpired:
+        registrar("ERROR", operacion, "error", "tiempo_agotado")
+        return None, None
+    try:
+        datos = json.loads(proc.stdout)
+    except ValueError:
+        return proc.returncode, None
+    return proc.returncode, datos if isinstance(datos, dict) else None
+
+
+def resultado_orca(*args, **kwargs):
+    rc, datos = orca(*args, **kwargs)
+    if rc != 0 or not datos or datos.get("ok") is not True or not isinstance(datos.get("result"), dict):
+        raise Fallo("orca " + " ".join(args[:2]), "fallo", f"Falló orca {args[0]} {args[1]}")
+    return datos["result"]
+
+
+def run_actual():
+    try:
+        run = resultado_orca("orchestration", "run-current").get("runId")
+    except Fallo as error:
+        registrar("WARNING", error.operacion, "degraded", error.codigo)
+        return None
+    return run if isinstance(run, str) else None
+
+
+def comando_terminal(plan, fondo):
+    args = ["--model", plan["modelo"]]
+    if plan["ejecutor"] == "codex":
+        args += ["-c", f"model_reasoning_effort={plan['esfuerzo']}"]
+    else:
+        args += ["--effort", plan["esfuerzo"]]
+    if not fondo:
+        return shlex.join([plan["ejecutor"], *args, "--permission-mode", "auto"])
+    return shlex.join(["sh", "-c", shlex.join([str(SUPERVISAR / "aislado"), "--", plan["ejecutor"], *args])])
+
+
+def entrada_normal(handle, ejecutor):
+    """True solo si la pantalla muestra el prompt y ningún menú. No registra el texto."""
+    rc, datos = orca("terminal", "read", "--terminal", handle, "--screen")
+    filas = cargar("avisos").screen_tail(datos) if rc == 0 else None
+    if not filas or any(re.match(r"\s*[❯›>]\s*\d+\.", fila) for fila in filas):
+        return False
+    if ejecutor == "codex":
+        return any(fila.lstrip().startswith("›") for fila in filas)
+    for i in range(len(filas) - 2, 0, -1):
+        if filas[i].startswith("❯"):
+            resto = filas[i][1:].replace("\u00a0", " ").strip()
+            return ((not resto or resto.startswith('Try "')) and filas[i - 1].startswith("─")
+                    and filas[i + 1].startswith("─"))
+    return False
+
+
+def lanzar(args, plan, fondo, worktree):
+    """Abre lo necesario y corre worker-start. Devuelve (rc, resultado, terminal) o anula la reserva."""
+    handle = args.terminal
+    propia = handle or fondo or plan["ejecutor"].startswith("claude")
+    spec, temporal = args.spec_file, None
+    try:
+        if propia:
+            if not handle:
+                creada = resultado_orca("terminal", "create", "--worktree", worktree,
+                                        "--command", comando_terminal(plan, fondo))
+                handle = (creada.get("terminal") or {}).get("handle")
+                if not isinstance(handle, str) or not TERMINAL_RE.fullmatch(handle):
+                    raise Fallo("orca terminal create", "formato", "Orca no devolvió el handle de la terminal")
+            resultado_orca("terminal", "wait", "--terminal", handle, "--for", "tui-idle",
+                           "--timeout-ms", str(ESPERA_TUI_MS), timeout=ESPERA_TUI_MS / 1000 + 30)
+            if not entrada_normal(handle, plan["ejecutor"]):
+                raise Fallo("orca terminal read", "pantalla",
+                            f"La terminal {handle} no muestra la entrada normal: quedó abierta y sin tocar, "
+                            "ese menú lo contesta una persona", SALIDA_PANTALLA, terminal=handle)
+        comando = ["orchestration", "worker-start", "--task-title", args.titulo]
+        if args.task:
+            comando += ["--task", args.task]
+        else:
+            if fondo and plan["ejecutor"] == "codex":
+                temporal = tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8")
+                temporal.write(f"{Path(spec).read_text(encoding='utf-8')}\n\n{plan['frase']}\n")
+                temporal.flush()
+                spec = temporal.name
+            comando += ["--spec-file", str(Path(spec).resolve())]
+        if args.parent:
+            comando += ["--parent", args.parent]
+        if args.retry_of:
+            comando += ["--retry-of", args.retry_of]
+        if propia:
+            comando += ["--terminal", handle]
+        else:
+            comando += ["--agent", plan["ejecutor"], "--model", plan["modelo"], "--worktree", worktree]
+            if plan["esfuerzo"]:
+                comando += ["--effort", plan["esfuerzo"]]
+    except (Fallo, OSError) as error:
+        anotar({"evento": "anulada", "id": plan["reserva"]})
+        if temporal:
+            temporal.close()
+        if isinstance(error, OSError):
+            raise Fallo("leer_spec", type(error).__name__, "No se pudo leer el encargo") from error
+        raise
+    try:
+        rc, datos = orca(*comando, timeout=600)
+    except Fallo:
+        anotar({"evento": "anulada", "id": plan["reserva"]})
+        raise
+    finally:
+        if temporal:
+            temporal.close()
+    return rc, datos, handle
+
+
+def despachar_uno(args, plan, fondo, worktree):
+    rc, datos, handle = lanzar(args, plan, fondo, worktree)
+    resultado = datos.get("result") if datos else None
+    resultado = resultado if isinstance(resultado, dict) else {}
+    despacho = resultado.get("dispatchId")
+    if not isinstance(despacho, str) or not despacho:
+        # Sin despacho: se devuelve la cuota solo si es seguro que Orca no creó ninguno.
+        crudo = json.dumps(datos) if datos else ""
+        if datos and datos.get("ok") is False and "outcome_unknown" not in crudo and "in_progress" not in crudo:
+            anotar({"evento": "anulada", "id": plan["reserva"]})
+            raise Fallo("orca orchestration worker-start", "fallo", "worker-start falló sin crear un despacho")
+        raise Fallo("orca orchestration worker-start", "outcome_unknown",
+                    f"No se sabe si worker-start creó el despacho: la reserva queda. Terminal: {handle}")
+    texto = {k: resultado.get(k) for k in ("runId", "taskId", "terminal")}
+    texto = {k: v if isinstance(v, str) else None for k, v in texto.items()}
+    linea = {
+        "evento": "despacho", "reserva": plan["reserva"], "proyecto": args.proyecto,
+        "run": texto["runId"] or run_actual(), "despacho": despacho, "tarea": texto["taskId"] or args.task,
+        "terminal": texto["terminal"] or handle, "tipo": args.tipo, "nivel": plan["nivel"],
+        "sonnet_alcanza": args.sonnet, "bolsa": plan["bolsa"], "ejecutor": plan["ejecutor"],
+        "modelo": plan["modelo"], "esfuerzo": plan["esfuerzo"], "motivo": plan["motivo"],
+        "fijado_por": plan["fijado_por"], "libre": plan["libre"], "leida": plan["leida"],
+    }
+    try:
+        anotar(linea)
+    except (OSError, control.ControlError) as error:
+        raise Fallo("registrar_despacho", type(error).__name__,
+                    f"El worker salió como {despacho} pero no se pudo registrar", SALIDA_SIN_REGISTRO,
+                    despacho=despacho) from error
+    if rc != 0:
+        raise Fallo("orca orchestration worker-start", "fallo",
+                    f"worker-start falló y dejó el despacho {despacho}", despacho=despacho)
+    registrar("INFO", "despachar", "ok", "lanzado")
+    return {**{k: linea[k] for k in ("bolsa", "ejecutor", "nivel", "modelo", "esfuerzo", "motivo")},
+            "despacho": despacho, "terminal": linea["terminal"]}
+
+
+def plan_de_terminal(datos, args):
+    previas = [f for f in leer_despachos()
+               if f.get("evento") == "despacho" and f.get("terminal") == args.terminal]
+    if not previas:
+        raise Fallo("reusar_terminal", "sin_linea", f"No hay un despacho registrado en {args.terminal}")
+    claves = ("bolsa", "ejecutor", "modelo", "esfuerzo", "fijado_por")
+    plan = {k: previas[-1].get(k) for k in claves}
+    if plan["bolsa"] not in datos["bolsas"] or not isinstance(plan["modelo"], str):
+        raise Fallo("reusar_terminal", "formato", f"La línea previa de {args.terminal} está incompleta")
+    return {**plan, "nivel": datos["tipos"][args.tipo]["nivel"],
+            "motivo": f"reusa la terminal {args.terminal}"}
+
+
+def despachar(datos, args):
+    fondo = segundo_plano(args.proyecto)
+    if args.task and args.tipo in datos["concilios"]:
+        raise Fallo("despachar", "argumentos", "Un concilio no admite --task")
+    if args.terminal and (args.modelo or args.tipo in datos["concilios"]):
+        raise Fallo("despachar", "argumentos", "--terminal no admite --modelo ni un concilio")
+    if not args.terminal and not args.worktree:
+        raise Fallo("despachar", "argumentos", "Falta --worktree")
+    permitidos = certificados(datos) if fondo and not args.terminal else None
+    try:
+        with candado():
+            cuotas = Cuotas(datos)
+            if args.terminal:
+                planes, avisos = [plan_de_terminal(datos, args)], []
+            else:
+                planes, avisos = elegir(datos, cuotas, args, permitidos)
+                if len(args.worktree) < len(planes):
+                    raise Fallo("despachar", "argumentos", f"Faltan --worktree: hacen falta {len(planes)}")
+            for plan in planes:
+                lectura = cuotas.lecturas.get(plan["bolsa"])
+                plan.update(reserva=uuid.uuid4().hex, leida=lectura[0] if lectura else None,
+                            libre=lectura[1] if lectura else {}, frase=datos["frase_codex"])
+                plan.setdefault("fijado_por", args.fijado_por)
+                anotar({"evento": "reserva", "id": plan["reserva"], "bolsa": plan["bolsa"], "nivel": plan["nivel"]})
+    except Fallo as error:
+        # `pregunta` también es falta de cuota; la de certificado no se registra.
+        if error.codigo in ("sin_cuota", "pregunta"):
+            anotar({"evento": "espera", "proyecto": args.proyecto, "run": run_actual(), "tipo": args.tipo,
+                    "nivel": error.extra["nivel"], "bolsa": error.extra["renueva"]["bolsa"],
+                    "renueva": error.extra["renueva"]["hora"]})
+        raise
+    if args.task and fondo and any(p["ejecutor"] == "codex" for p in planes):
+        avisos.append(f"Con --task no se agrega la frase de certificación de Codex: «{datos['frase_codex']}»")
+    lanzados, fallos = [], []
+    worktrees = args.worktree or [None]
+    for indice, plan in enumerate(planes):
+        try:
+            lanzados.append(despachar_uno(args, plan, fondo, worktrees[min(indice, len(worktrees) - 1)]))
+        except Fallo as error:
+            registrar("ERROR", error.operacion, "error", error.codigo)
+            fallos.append(error)
+    return lanzados, avisos, fallos
+
+
+def cuotas_de(datos):
+    cuotas = Cuotas(datos)
+    bolsas = {}
+    for nombre in [*datos["orden"], "claude-principal"]:
+        hora, ventanas = cuotas.lecturas.get(nombre, (None, {}))
+        bolsas[nombre] = {
+            "leida": hora,
+            "ventanas": {v: {"libre": cuotas.libre(nombre, v), "renueva": d["renueva"]}
+                         for v, d in ventanas.items()},
+            "estado": {n: cuotas.estado(nombre, n)[0] for n in datos["niveles"]},
+        }
+    return bolsas
+
+
+def texto_cuotas(bolsas):
+    for nombre, bolsa in bolsas.items():
+        ventanas = "; ".join(f"{v} {d['libre']:g} % (renueva {d['renueva'] or 'sin fecha'})"
+                             for v, d in bolsa["ventanas"].items()) or "sin lectura"
+        estados = ", ".join(f"{n} {e}" for n, e in bolsa["estado"].items())
+        print(f"{nombre}: {ventanas} · leída {bolsa['leida'] or 'nunca'} · {estados}")
+
+
+def tabla(datos):
+    for nombre, tipo in datos["tipos"].items():
+        print(f"tipo {nombre}: {tipo['nivel']}{', baja' if tipo['baja'] else ''}")
+    for nombre, nivel in datos["niveles"].items():
+        print(f"nivel {nombre}: mínimo {nivel['minimo']}, gasto {nivel['gasto']}")
+    for nombre in datos["orden"]:
+        bolsa = datos["bolsas"][nombre]
+        for nivel in (n for n in datos["niveles"] if n in bolsa):
+            modelo = bolsa[nivel]
+            siguiente = modelo.get("siguiente")
+            linea = f"{nombre} ({bolsa['ejecutor']}) {nivel}: {modelo['modelo']} {modelo.get('esfuerzo', '')}".rstrip()
+            if siguiente:
+                linea += f"; siguiente: {siguiente['modelo']} {siguiente.get('esfuerzo', '')}".rstrip()
+            print(linea)
+    print(f"solo fijados: {', '.join(datos['topes']['modelos'])}; esfuerzos {', '.join(datos['topes']['esfuerzos'])}")
+
+
+def argumentos(datos, argv):
+    parser = argparse.ArgumentParser(prog="repartir", description=__doc__)
+    sub = parser.add_subparsers(dest="comando", required=True)
+    sub.add_parser("tabla")
+    sub.add_parser("cuotas").add_argument("--json", action="store_true")
+    for nombre in ("elegir", "despachar"):
+        cmd = sub.add_parser(nombre)
+        cmd.add_argument("--tipo", required=True, choices=datos["tipos"])
+        sonnet = cmd.add_mutually_exclusive_group(required=True)
+        sonnet.add_argument("--sonnet-alcanza", dest="sonnet", action="store_true")
+        sonnet.add_argument("--sonnet-no-alcanza", dest="sonnet", action="store_false")
+        cmd.add_argument("--modelo")
+        cmd.add_argument("--esfuerzo")
+        cmd.add_argument("--fijado-por")
+        cmd.add_argument("--proyecto", default=".")
+        cmd.add_argument("--json", action="store_true")
+        if nombre == "despachar":
+            cmd.add_argument("--worktree", action="append")
+            cmd.add_argument("--titulo", required=True)
+            encargo = cmd.add_mutually_exclusive_group(required=True)
+            encargo.add_argument("--spec-file")
+            encargo.add_argument("--task")
+            cmd.add_argument("--parent")
+            cmd.add_argument("--retry-of")
+            cmd.add_argument("--terminal")
+    args = parser.parse_args(argv)
+    if args.comando in ("elegir", "despachar"):
+        if bool(args.modelo) != bool(args.fijado_por) or (args.esfuerzo and not args.modelo):
+            parser.error("--modelo, --esfuerzo y --fijado-por van juntos")
+        if args.comando == "despachar":
+            if args.parent and args.task:
+                parser.error("--parent y --task no van juntos")
+            if args.terminal and not TERMINAL_RE.fullmatch(args.terminal):
+                parser.error("--terminal no es un handle")
+        args.proyecto = str(Path(args.proyecto).resolve())
+    return args
+
+
+def emitir_fallo(error, en_json):
+    datos = {"ok": False, "codigo": error.codigo, "mensaje": str(error), **error.extra}
+    if en_json:
+        print(json.dumps(datos, ensure_ascii=False))
+    else:
+        for clave, valor in datos.items():
+            if clave != "ok":
+                print(f"{clave}: {valor}")
+
+
+def emitir(elecciones, avisos, en_json):
+    if en_json:
+        print(json.dumps({"ok": True, "elecciones": elecciones, "avisos": avisos}, ensure_ascii=False))
+        return
+    for e in elecciones:
+        print(" · ".join(f"{k}: {v}" for k, v in e.items() if v is not None))
+    for aviso in avisos:
+        print(f"aviso: {aviso}")
+
+
+def main(argv=None):
+    en_json = False
+    try:
+        datos = json.loads(DATOS.read_text(encoding="utf-8"))
+        if datos.get("version") != 1:
+            raise Fallo("leer_reparto", "formato", "reparto.json de una versión desconocida")
+        args = argumentos(datos, argv)
+        en_json = getattr(args, "json", False)
+        if args.comando == "tabla":
+            tabla(datos)
+        elif args.comando == "cuotas":
+            bolsas = cuotas_de(datos)
+            print(json.dumps({"bolsas": bolsas})) if en_json else texto_cuotas(bolsas)
+        elif args.comando == "elegir":
+            permitidos = certificados(datos) if segundo_plano(args.proyecto) else None
+            emitir(*elegir(datos, Cuotas(datos), args, permitidos), en_json)
+        else:
+            lanzados, avisos, fallos = despachar(datos, args)
+            if lanzados or not fallos:
+                emitir(lanzados, avisos, en_json and not fallos)
+            for error in fallos:
+                emitir_fallo(error, en_json)
+            return max((e.salida for e in fallos), default=0)
+    except Fallo as error:
+        registrar("WARNING" if error.salida == SALIDA_NO_SE_LANZA else "ERROR",
+                  error.operacion, "rejected" if error.salida == SALIDA_NO_SE_LANZA else "error", error.codigo)
+        emitir_fallo(error, en_json)
+        return error.salida
+    except (OSError, ValueError, control.ControlError, subprocess.SubprocessError) as error:
+        registrar("ERROR", "repartir", "error", type(error).__name__)
+        print(f"error: {type(error).__name__}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

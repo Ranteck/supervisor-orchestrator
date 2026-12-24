@@ -415,6 +415,10 @@ class PreToolUseTest(TraspasoTestBase):
             'FOO=bar timeout 30 env BAZ=1 command orca agent launch --spec "s"',
             'echo hola && orca orchestration worker-start --task-title "t" --spec "s"',
             'cat <<\'EOF\'\ntexto\nEOF\norca worktree create --name a --branch b',
+            '/p/supervisar/skills/repartir/scripts/repartir despachar --tipo docs --sonnet-alcanza',
+            'supervisar/skills/repartir/scripts/repartir despachar --tipo docs',
+            'python3 /p/repartir/scripts/repartir despachar --tipo docs',
+            'timeout 60 python3 -B repartir/scripts/repartir despachar --tipo docs',
         ]
         permitidos = [
             "orca terminal list --limit 10000",
@@ -437,6 +441,11 @@ class PreToolUseTest(TraspasoTestBase):
             "git worktree list",
             "git -C /tmp/otro status",
             "command -v orca",
+            "/p/repartir/scripts/repartir tabla",
+            "python3 /p/repartir/scripts/repartir cuotas --json",
+            "/p/repartir/scripts/repartir elegir --tipo docs --sonnet-alcanza",
+            "/p/repartir/scripts/repartir despachar --help",
+            "/p/repartir/scripts/repartir --help",
             'echo "comillas sin cerrar',
         ]
 
