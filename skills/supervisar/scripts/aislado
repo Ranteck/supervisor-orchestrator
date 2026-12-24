@@ -75,7 +75,6 @@ PROFILE_WRITABLE = {
         'paste-cache',     # caché de texto pegado; solo datos sin ejecución
         'telemetry',       # eventos JSON de telemetría local; no configura herramientas
         'context-window',  # datos numéricos/JSON para statusline; sin ejecución
-        'backups',         # respaldos locales de estado; no se carga como configuración ejecutable
         'history.jsonl',   # historial JSONL de prompts; solo registro de texto
     ),
     '.claude-personal': (
@@ -88,7 +87,6 @@ PROFILE_WRITABLE = {
         'paste-cache',     # caché de texto pegado; solo datos sin ejecución
         'telemetry',       # eventos JSON de telemetría local; no configura herramientas
         'context-window',  # datos numéricos/JSON para statusline; sin ejecución
-        'backups',         # respaldos locales de estado; no se carga como configuración ejecutable
         'history.jsonl',   # historial JSONL de prompts; solo registro de texto
     ),
     '.codex': (
@@ -131,6 +129,8 @@ PROFILE_WRITABLE = {
     ),
 }
 CLAUDE_PROFILES = ('.claude', '.claude-personal')
+# sessions guarda la clave de cada sesión viva; backups, copias de .claude.json.
+CLAUDE_PRIVATE = ('sessions', 'backups')
 # Montados en tmpfs efímero: permiten snapshots, env de sesión y cachés propias sin persistir scripts ni cachés en el host.
 PROFILE_TMPFS = {
     '.claude': ('session-env', 'shell-snapshots', 'cache'),
@@ -586,7 +586,7 @@ def run(args):
     if host_uv.is_dir():
         # La capa vuelve a mostrar la carpeta en otra ruta, donde las máscaras no llegan.
         hidden = [path.resolve() for path, owners in secrets.items() if name not in owners and path.exists()]
-        hidden += [(home / profile / 'sessions').resolve() for profile in CLAUDE_PROFILES]
+        hidden += [(home / profile / rel).resolve() for profile in CLAUDE_PROFILES for rel in CLAUDE_PRIVATE]
         hidden.append(orca_hooks)
         if (home.is_relative_to(host_uv) or host_uv.is_relative_to('/run')
                 or any(path.is_relative_to(host_uv) or host_uv.is_relative_to(path) for path in hidden)):
@@ -674,13 +674,14 @@ def run(args):
             if helper.is_file() and (helper.resolve() != git_binary or helper.name in transport):
                 command += ['--ro-bind', str(helper.resolve()), '/run/supervisar/git-core/' + helper.name]
         command += ['--setenv', 'GIT_EXEC_PATH', '/run/supervisar/git-core']
-        # sessions de Claude guarda la clave de cada sesión viva. Vacía y propia tampoco muestra las que nacen después;
-        # va al final para que ningún otro montaje la destape, y se crea si falta porque el host puede crearla luego.
+        # Vacías y propias tampoco muestran lo que el host escriba después; van al final para que ningún otro
+        # montaje las destape, y se crean si faltan porque el host puede crearlas luego.
         for profile in CLAUDE_PROFILES:
             if (home / profile).is_dir():
-                sessions = home / profile / 'sessions'
-                sessions.mkdir(mode=0o700, exist_ok=True)
-                command += ['--tmpfs', str(sessions.resolve())]
+                for rel in CLAUDE_PRIVATE:
+                    private = home / profile / rel
+                    private.mkdir(mode=0o700, exist_ok=True)
+                    command += ['--tmpfs', str(private.resolve())]
         # Con su endpoint el hook registra la sesión y Orca la reanudaría sin aislar.
         hooks_hidden = orca_hooks.is_dir()
         if hooks_hidden:
