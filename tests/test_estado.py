@@ -2661,13 +2661,33 @@ class EstadoTest(unittest.TestCase):
                     if tasks and state != "despertada":
                         expected["waiting_at"] = at
                     if state == "dormida":
-                        # El agente de la dormida dice desde cuándo está quieta: regla de hoy.
+                        # El agente de la dormida dice desde cuándo está quieta: no va `waiting_at`.
                         expected.pop("waiting_at", None)
                     self.assertEqual(listed, expected)
                     if state in ("despertada", "dormida"):
                         self.assertEqual(waiting, {"waiting": expected["waiting"]})
                     else:
                         self.assertIsNone(waiting)
+
+    def test_abierta_y_quieta_con_pregunta_o_conflicto_le_toca_en_espera(self):
+        conflict = [self.answer("a", 1), self.answer("b", 1, name="msg_re_b")]
+        for label, answers in (("sin contestar", []), ("conflicto", conflict)):
+            with self.subTest(label):
+                self.tab_fixtures("abierta", messages=[self.ask(), *answers])
+                self.assertIs(self.shown("abierta").get("te_toca"), True)
+
+    def test_dormida_quieta_no_usa_una_espera_anterior_a_esa_quietud(self):
+        self.tab_fixtures("dormida", tasks=[self.wait_task(before=3600)])
+        self.assertEqual(self.shown("dormida"), {"waiting": self.SILENT})
+
+    def test_pregunta_tras_despertar_contestada_con_otro_texto_o_sin_leer(self):
+        woken = dict(self.ask(), from_handle="term_woken", sender_pane_key="tab_alta:leaf_alta")
+        for read, lead, turn in (
+                (1, "Espera que el orquestador lea tu respuesta a: ¿Dos?", {}),
+                (0, self.UNREAD, {"te_toca": True})):
+            with self.subTest(read=read):
+                self.tab_fixtures("cerrada", messages=[woken, self.answer("otro texto", read)])
+                self.assertEqual(self.shown("cerrada"), {"waiting": lead, "waiting_msg": "msg_two", **turn})
 
     def test_la_respuesta_sin_leer_le_toca_a_denis_si_esta_cerrado_o_dormido(self):
         marked = {"waiting": self.UNREAD, "te_toca": True, "waiting_msg": "msg_two"}

@@ -44,5 +44,5 @@
 ## Terminadas sin archivar
 - `intent/<feature>/` · la archiva su orquestador
 
-<!-- «Te toca», el `msg_id` y «avisado» salen solo cuando corresponden. Las secciones vacías no se muestran. Cada posible traspaso figura en Estado de
+<!-- «Te toca», el `msg_id`, «respuesta» y «avisado» salen solo cuando corresponden. Las secciones vacías no se muestran. Cada posible traspaso figura en Estado de
 Orquestadores y en Avisos, con el mismo run e intent. -->

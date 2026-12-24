@@ -230,8 +230,8 @@ sin crear un supervisor.
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 
    Si Denis tiene que abrir un link o correr un comando, mandalo como `pregunta:`: en el asunto,
-   qué hacer (con el link o comando), y `opciones: a) Hecho · b) No pude`, sin secretos (si lleva
-   uno, decí de dónde sacarlo, sin copiarlo). Poné el `--subject` entre comillas simples (una `'` va
+   qué hacer (con el link o comando); en el cuerpo, `opciones: a) Hecho · b) No pude`. Sin secretos
+   (si lleva uno, decí de dónde sacarlo, sin copiarlo). Poné el `--subject` entre comillas simples (una `'` va
    como `'\''`) para que tu shell no ejecute nada. Con `b)` no lo des por hecho: resolvé el
    impedimento o mandá otra `pregunta:` con el paso corregido.
 
@@ -432,7 +432,7 @@ sin crear un supervisor.
     dejá avisado qué falta. Si necesitás una respuesta o una acción de Denis, la `pregunta:`
     abierta, con su gate (paso 9). Si no, también en una pausa que él pidió, un `espera:` (p. ej.
     `hasta la semana que viene, por la pausa que pediste`), y después no mandes mensajes ni crees
-    tareas.
+    tareas: `estado` daría el motivo por viejo.
 
 ## Contexto
 
