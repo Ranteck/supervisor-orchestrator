@@ -271,7 +271,7 @@ Do this once per machine, except step 2, before moving a project to `segundo-pla
 
 The `repartir` skill picks models from the quota each provider has left. A user timer reads it every 5 minutes, outside `aislado`.
 
-To install it, copy `supervisar-cuotas.service` and `supervisar-cuotas.timer` from `supervisar/skills/repartir/assets/` to `~/.config/systemd/user/`, replace the path placeholders of the `.service` file as its comments say (the script is `supervisar/skills/repartir/scripts/leer-cuotas`), and run:
+To install it, copy `supervisar-cuotas.service` and `supervisar-cuotas.timer` from `supervisar/skills/repartir/assets/` to `~/.config/systemd/user/`, replace the path placeholders of the `.service` file as its comments say (the script is `supervisar/skills/repartir/scripts/leer-cuotas` in your clone of this repository, not in the plugin cache, whose path changes with every version), and run:
 
 ```bash
 systemctl --user daemon-reload

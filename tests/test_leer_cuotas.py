@@ -1,5 +1,6 @@
 """Lector de cuotas (REQ-2, 3 y 4): proveedores falsos en PATH, HOME y control temporales."""
 
+from datetime import datetime
 import importlib.machinery
 import importlib.util
 import json
@@ -28,6 +29,8 @@ base = os.environ["FALSOS"]
 resp = json.load(open(base + "/codex.json"))
 print(resp.get("stderr", ""), file=sys.stderr, flush=True)
 pasos = []
+if os.path.exists(base + "/codex.colgado"):
+    time.sleep(30)
 for linea in sys.stdin:
     pedido = json.loads(linea)
     pasos.append(pedido.get("method"))
@@ -42,6 +45,10 @@ for linea in sys.stdin:
 
 AGY = """#!/bin/sh
 [ "$1" = usage ] || exit 9
+if [ -f "$FALSOS/agy.lento" ]; then
+  date -u +%s > "$FALSOS/agy.llamado"
+  sleep 2
+fi
 cat "$FALSOS/agy.err" >&2 2>/dev/null
 if [ -f "$FALSOS/agy.colgado" ]; then
   sleep 30 & echo $! > "$FALSOS/agy.hijo"
@@ -275,6 +282,26 @@ class LeerCuotasTests(unittest.TestCase):
             time.sleep(0.05)
         else:
             self.fail("el hijo del proveedor colgado sigue vivo")
+
+    def test_codex_colgado_vence_y_no_frena_a_los_demas(self):
+        (self.falsos / "codex.colgado").write_text("")
+        loader = importlib.machinery.SourceFileLoader("leer_cuotas", str(LECTOR))
+        modulo = importlib.util.module_from_spec(importlib.util.spec_from_loader("leer_cuotas", loader))
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(sys, "dont_write_bytecode", True):
+            loader.exec_module(modulo)
+            modulo.PLAZOS["codex"] = 1
+            inicio = time.monotonic()
+            self.assertEqual(modulo.main([]), 0)
+        self.assertLess(time.monotonic() - inicio, 10)
+        codigos = {bolsa: b["intento"]["codigo"] for bolsa, b in self.cuotas()["bolsas"].items()}
+        self.assertEqual(codigos, {**dict.fromkeys(BOLSAS, "ok"), "codex": "tiempo_agotado"})
+
+    def test_req2_la_hora_es_de_antes_de_consultar(self):
+        (self.falsos / "agy.lento").write_text("")
+        self.correr()
+        llamado = int((self.falsos / "agy.llamado").read_text())
+        hora = self.cuotas()["bolsas"]["gemini"]["buena"]["hora"]
+        self.assertLessEqual(datetime.fromisoformat(hora).timestamp(), llamado)
 
     def test_no_poder_escribir_sale_con_error(self):
         self.control.write_text("no es una carpeta")

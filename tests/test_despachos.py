@@ -244,6 +244,64 @@ class DespachosTest(unittest.TestCase):
         self.assertEqual(self.resultados(datos), {"a": "sin_clasificar"})
         self.assertIn("reparto.json", md)
 
+    def espera(self, minuto, run="run_a", bolsa="codex"):
+        self.lineas.append({"evento": "espera", "hora": hora(minuto), "run": run, "bolsa": bolsa,
+                            "tipo": "implementar", "renueva": None})
+
+    def test_run_nulo_se_une_por_el_id_y_la_espera_queda_abierta(self):
+        self.despacho("a", done=5)
+        self.lineas[-1]["run"] = None
+        self.espera(1, run=None)
+        self.espera(7, run=None)
+        self.despacho("b", minuto=9, done=12)
+        datos = self.medir(run_ids=None, desde=fecha(0), hasta=fecha(59))[1]
+        self.assertEqual(datos["lineas_invalidas"], 0)
+        self.assertEqual(self.resultados(datos)["a"], "aceptado")
+        self.assertEqual(datos["esperas"], {"codex": {"cantidad": 2, "duracion_s": None, "abiertas": 2}})
+
+    def test_terminal_ausente_no_coincide_con_nada(self):
+        self.despacho("a", vivo=True)
+        self.despacho("b", minuto=5, vivo=True)
+        for fila in (*self.workers["run_a"], *self.lineas):
+            fila.pop("agentTerminalHandle", None)
+            fila.pop("terminal", None)
+        self.assertEqual(self.resultados(self.medir()[1]), {"a": "en_curso", "b": "en_curso"})
+
+    def test_una_implementacion_posterior_no_es_arreglo(self):
+        self.despacho("impl", done=5, padre="paso1")
+        self.despacho("otra", done=20, padre="paso1", minuto=10)
+        self.assertEqual(self.resultados(self.medir()[1])["impl"], "aceptado")
+
+    def test_en_curso_pide_despachado_vivo_y_sin_otro_en_la_terminal(self):
+        self.despacho("salido", vivo=True)
+        self.workers["run_a"][0]["projection"]["liveness"]["verdict"] = "exited"
+        self.despacho("fallado", vivo=True)
+        self.workers["run_a"][0]["dispatchStatus"] = "failed"
+        self.despacho("viejo", vivo=True, term="t")
+        self.despacho("nuevo", minuto=5, vivo=True, term="t")
+        self.assertEqual(self.resultados(self.medir()[1]), {
+            "salido": "fallido", "fallado": "fallido", "viejo": "fallido", "nuevo": "en_curso"})
+
+    def test_sin_outcome_no_es_entrega_buena(self):
+        self.despacho("a", done=5)
+        self.mensajes[0]["payload"] = json.dumps({"dispatchId": "a"})
+        self.assertEqual(self.resultados(self.medir()[1]), {"a": "fallido"})
+
+    def test_hasta_filtra_despachos_y_esperas(self):
+        self.despacho("dentro", minuto=1, done=2)
+        self.despacho("fuera", minuto=30, done=31)
+        self.espera(40)
+        datos = self.medir(run_ids=None, desde=fecha(0), hasta=fecha(20))[1]
+        self.assertEqual(list(self.resultados(datos)), ["dentro"])
+        self.assertEqual(datos["esperas"], {})
+
+    def test_una_linea_que_orca_no_conoce_no_corta_la_espera(self):
+        self.espera(1)
+        self.lineas.append({"evento": "despacho", "hora": hora(3), "run": "run_a", "despacho": "falso",
+                            "tipo": "implementar"})
+        self.despacho("a", minuto=11, done=12)
+        self.assertEqual(self.medir()[1]["esperas"]["codex"]["duracion_s"], 600)
+
 
 if __name__ == "__main__":
     unittest.main()

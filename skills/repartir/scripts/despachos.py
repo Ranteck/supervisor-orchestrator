@@ -19,8 +19,8 @@ _RESULTADOS = {
     "cortado_por_cuota": "cortado por cuota", "en_curso": "en curso",
     "sin_clasificar": "sin clasificar", "sin_registro": "sin registro",
 }
-_CAMPOS = {"despacho": ("run", "despacho", "tipo"), "espera": ("run", "bolsa")}
-_OPCIONALES = ("tarea", "terminal", "bolsa", "modelo")
+_CAMPOS = {"despacho": ("despacho", "tipo"), "espera": ("bolsa",)}
+_OPCIONALES = ("run", "tarea", "terminal", "bolsa", "modelo")
 
 
 def _fecha(valor):
@@ -63,8 +63,9 @@ def _leer_registro(path):
             if not hora or not all(isinstance(fila.get(c), str) and fila[c] for c in _CAMPOS[nombre]):
                 invalidas += 1
                 continue
-            limpia = {c: fila[c] for c in _CAMPOS[nombre]}
-            limpia.update({c: fila[c] for c in _OPCIONALES if isinstance(fila.get(c), str) and c not in limpia})
+            # `run` es null si no había un run ligado.
+            limpia = {"run": None, **{c: fila[c] for c in _CAMPOS[nombre]}}
+            limpia.update({c: fila[c] for c in _OPCIONALES if isinstance(fila.get(c), str)})
             eventos[nombre].append({**limpia, "hora": hora})
     return eventos, min(horas, default=None), invalidas
 
@@ -134,7 +135,7 @@ def _unir(run, workers, tasks, lineas, entregas):
         did, tid = w.get("dispatchId"), w.get("taskId")
         if not did:
             continue
-        linea = lineas.get((run, did))
+        linea = lineas.get(did)
         task = tasks.get(tid) or {}
         proyeccion = w.get("projection") or {}
         terminal = w.get("agentTerminalHandle") or (linea or {}).get("terminal")
@@ -162,7 +163,7 @@ def _clasificar(filas, tipos, lecturas):
         entrega, hora = fila["entrega"], fila["hora"]
         siguientes = [
             otra["hora"] for otra in filas
-            if hora and otra["hora"] and otra["terminal"] == fila["terminal"] and otra["hora"] > hora
+            if hora and otra["hora"] and fila["terminal"] and otra["terminal"] == fila["terminal"] and otra["hora"] > hora
         ]
         fines = [f for f in (fila["fin_tarea"], fila["cierre"], *siguientes) if f and (not hora or f >= hora)]
         fin = entrega[0] if entrega else min(fines, default=None)
@@ -197,8 +198,9 @@ def _clasificar(filas, tipos, lecturas):
 def _esperas(esperas, despachos, desde, hasta):
     """Las esperas seguidas de un run son una, hasta su próximo despacho."""
     eventos = defaultdict(list)
+    sueltas = []
     for e in esperas:
-        eventos[e["run"]].append((e["hora"], e["bolsa"]))
+        (sueltas if e["run"] is None else eventos[e["run"]]).append((e["hora"], e["bolsa"]))
     for d in despachos:
         if d["run"] in eventos:
             eventos[d["run"]].append((d["hora"], None))
@@ -225,6 +227,9 @@ def _esperas(esperas, despachos, desde, hasta):
                 inicio = None
         if inicio:
             sumar(inicio, None)
+    # Sin run no se sabe qué despacho la cierra ni si dos son la misma: cada una queda abierta.
+    for espera in sueltas:
+        sumar(espera, None)
     return totales
 
 
@@ -320,7 +325,7 @@ def seccion(run_ids, desde, hasta, mensajes):
         # La cobertura de un rango cuenta desde que existe el registro.
         desde = max(filter(None, (desde, primera)), default=None)
 
-    lineas = {(e["run"], e["despacho"]): e for e in eventos["despacho"]}
+    lineas = {e["despacho"]: e for e in eventos["despacho"]}
     filas, sin_leer = [], []
     for run in run_ids:
         try:
@@ -340,7 +345,6 @@ def seccion(run_ids, desde, hasta, mensajes):
     if sin_fecha:
         problemas.append(f"Despachos sin fecha, fuera del rango: {sin_fecha}.")
 
-    registrados = {(f["run"], f["despacho"]) for f in filas}
     esperas = [e for e in eventos["espera"] if por_rango or e["run"] in run_ids]
     faltan = defaultdict(list)
     for f in vistas:
@@ -360,7 +364,7 @@ def seccion(run_ids, desde, hasta, mensajes):
         "totales": dict(Counter(f["resultado"] for f in vistas)),
         "cortes": dict(Counter(f["bolsa"] or "sin datos" for f in vistas if f["resultado"] == "cortado_por_cuota")),
         "esperas": _esperas(
-            esperas, [e for k, e in lineas.items() if k in registrados],
+            esperas, [f for f in filas if f["linea"]],
             desde if por_rango else None, hasta if por_rango else None),
         "duraciones": [
             {"tipo": tipo, "modelo": modelo or None, "casos": len(v), "mediana_s": int(median(v))}

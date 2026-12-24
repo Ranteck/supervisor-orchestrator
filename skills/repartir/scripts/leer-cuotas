@@ -210,7 +210,7 @@ def leer_claude(bolsa):
     env = {**os.environ, "CLAUDE_CONFIG_DIR": str(Path.home() / PERFILES[bolsa])}
     salida, error, codigo = _correr(["bash", str(USO_CLAUDE)], PLAZOS["claude"], env)
     if codigo != 0:
-        # Los mensajes propios de uso-claude.sh; 127 es un jq ausente.
+        # Los mensajes propios de uso-claude.sh. 127 es bash sin el script; sin jq sale 1 como sin accessToken (sin_sesion).
         if codigo == 127:
             return "sin_comando", {}, None
         if "no existe el archivo de credenciales" in error or "no se encontró accessToken" in error:
@@ -326,6 +326,8 @@ def main(argv=None):
     parser.add_argument("--muestra", action="store_true", help="imprime las respuestas tachadas, sin escribir")
     args = parser.parse_args(argv)
     inicio = time.monotonic()
+    # Antes de consultar: una reserva hecha mientras contestan tiene que descontarse.
+    hora = _iso(datetime.now(timezone.utc))
     with ThreadPoolExecutor(len(PROVEEDORES)) as grupo:
         resultados = dict(zip(PROVEEDORES, grupo.map(consultar, PROVEEDORES)))
     if args.muestra:
@@ -340,7 +342,7 @@ def main(argv=None):
             lecturas[bolsa] = (propio, ventanas[bolsa] if propio == "ok" else None)
     codigos = {bolsa: codigo for bolsa, (codigo, _) in lecturas.items()}
     try:
-        guardar(lecturas, _iso(datetime.now(timezone.utc)))
+        guardar(lecturas, hora)
     except (OSError, control.ControlError) as error:
         _log(logging.ERROR, "guardar cuotas", "error", type(error).__name__, bolsas=codigos)
         return 1

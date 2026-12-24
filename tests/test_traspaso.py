@@ -419,6 +419,10 @@ class PreToolUseTest(TraspasoTestBase):
             'supervisar/skills/repartir/scripts/repartir despachar --tipo docs',
             'python3 /p/repartir/scripts/repartir despachar --tipo docs',
             'timeout 60 python3 -B repartir/scripts/repartir despachar --tipo docs',
+            'R=/p/repartir/scripts/repartir; "$R" despachar --tipo docs',
+            'R=/p/repartir/scripts/repartir; $R despachar --tipo docs',
+            '"${REPARTIR}" despachar --tipo docs',
+            'python3 "$R" despachar --tipo docs',
         ]
         permitidos = [
             "orca terminal list --limit 10000",
@@ -446,6 +450,10 @@ class PreToolUseTest(TraspasoTestBase):
             "/p/repartir/scripts/repartir elegir --tipo docs --sonnet-alcanza",
             "/p/repartir/scripts/repartir despachar --help",
             "/p/repartir/scripts/repartir --help",
+            '"$R" tabla',
+            '"$R" cuotas --json',
+            '"${REPARTIR}" elegir --tipo docs',
+            '"$R" despachar --help',
             'echo "comillas sin cerrar',
         ]
 
