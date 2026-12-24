@@ -35,3 +35,28 @@ class SupervisarSkillTest(unittest.TestCase):
         self.assertIn("cualquier nivel", rule)
         self.assertIn("`pregunta:`", rule)
         self.assertIn("no es un paso", rule)
+
+    def test_moved_distribution_rules_live_only_in_repartir(self):
+        """REQ-11: cada regla mudada aparece una vez y nada nombra la tabla vieja."""
+        root = Path(__file__).resolve().parents[2]
+        skills = {path: " ".join(path.read_text(encoding="utf-8").split())
+                  for path in root.glob("*/skills/**/*.md")}
+        repartir = root / "supervisar/skills/repartir/SKILL.md"
+        rules = ("decide la dificultad", "el tipo de nivel más bajo",
+                 "Si ninguna bolsa alcanza", "Si un worker se corta por cuota",
+                 "2027-01-05", "`<repartir> tabla`")
+        for rule in rules:
+            with self.subTest(rule=rule):
+                self.assertEqual({path: text.count(rule) for path, text in skills.items() if rule in text},
+                                 {repartir: 1})
+        for path, text in skills.items():
+            with self.subTest(path=path.relative_to(root)):
+                self.assertNotRegex(text, r"(?i)tabla (de reparto )?del `CLAUDE\.md`|`CLAUDE\.md` global|Reparto con Codex")
+
+    def test_supervisar_launches_only_through_despachar(self):
+        folder = Path(__file__).resolve().parents[1] / "skills/supervisar"
+        for name in ("SKILL.md", "assets/segundo-plano.md"):
+            with self.subTest(name=name):
+                text = (folder / name).read_text(encoding="utf-8")
+                self.assertIn("repartir despachar", text)
+                self.assertNotIn("worker-start", text)

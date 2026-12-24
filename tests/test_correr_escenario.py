@@ -134,6 +134,16 @@ class CorrerEscenarioTest(unittest.TestCase):
                 command = result.stdout.split("\nPrompt:\n", 1)[0]
                 self.assertEqual(f"--add-dir {directory}" in command, scenario == "E119")
 
+    def test_launching_scenarios_reach_repartir(self):
+        directory = RUNNER.parents[1] / "skills/repartir"
+        for scenario, expected in (("E47", True), ("E119", True), ("E133", True), ("E4", False)):
+            with self.subTest(scenario=scenario):
+                result = self.dry_run(scenario)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                command = result.stdout.split("\nPrompt:\n", 1)[0]
+                self.assertEqual(f"--add-dir {directory}" in command, expected)
+                self.assertEqual(f"`{directory / 'SKILL.md'}`" in result.stdout, expected)
+
     def test_skill_option_replaces_the_original_folder(self):
         original = RUNNER.parents[1] / "skills/supervisar"
         with tempfile.TemporaryDirectory() as directory:
