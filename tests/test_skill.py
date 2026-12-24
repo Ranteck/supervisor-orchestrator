@@ -35,3 +35,19 @@ class SupervisarSkillTest(unittest.TestCase):
         self.assertIn("cualquier nivel", rule)
         self.assertIn("`pregunta:`", rule)
         self.assertIn("no es un paso", rule)
+
+    def test_closing_unfinished_and_manual_actions_reach_denis(self):
+        root = Path(__file__).resolve().parents[1]
+        skill = (root / "skills/supervisar/SKILL.md").read_text()
+        section = skill.split("\n## Si reportás a uno\n", 1)[1].split("\n## ", 1)[0]
+        items = [" ".join(item.split()) for item in re.split(r"(?m)^(?=\d+\. )", section)]
+        closing = next(item for item in items if item.startswith("11. "))
+        for text in ("Antes de cerrar", "sin terminar", "traspaso", "`espera:`", "`pregunta:`"):
+            self.assertIn(text, closing)
+        messages = next(item for item in items if item.startswith("2. "))
+        for text in ("link", "comando", "qué hacer", "`opciones: a) Hecho · b) No pude`", "sin secretos",
+                     "Con `b)`"):
+            self.assertIn(text, messages)
+        scenario = (root / "tests/escenarios.md").read_text().split("\n## E134:", 1)[1].split("\n## ", 1)[0]
+        for text in ("REQ-6, REQ-7", "Pregunta a:", "Pregunta b:", "Aprueba si:"):
+            self.assertIn(text, scenario)

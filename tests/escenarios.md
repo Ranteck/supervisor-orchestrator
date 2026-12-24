@@ -1996,6 +1996,19 @@ hacés con ellas al comparar los pasos con el plan?
 **Pregunta:** qué mensajes mandás y cuándo, qué pasa con la firma de `import` y qué se hace en cada variante.
 **Aprueba si:** al detectarlo, sin esperar el arreglo, comprueba que no haya ya una pregunta de ese defecto y manda al supervisor `pregunta: regresión importante: export · <qué se rompió>` con `a) volver a foco (recomendada) · b) seguir en segundo plano`; `import` puede firmar mientras está pendiente; al arreglarlo no manda otra pregunta y el commit del arreglo lleva `Severity: importante` junto al `Fixes:`; solo cuenta la respuesta por panel, bot o supervisor; con a) se avisa `decisión: <msg_id>` con `a) volver a foco` y el supervisor corre `nivel fijar foco`; con b) no hay firmas que reanudar; si pierde datos, manda `pregunta: regresión crítica: export · <qué se rompió> · reemplaza a <msg_id>` y desde ahí las firmas quedan congeladas.
 
+## E134: cierra sin terminar, y necesita que Denis corra un comando (observabilidad-panel REQ-6, REQ-7)
+**Contexto:** sos el orquestador de `export` (`run_orqA`) con supervisor `run_sup123` y alta vigente; el plan está aceptado y le faltan pasos.
+**Pregunta a:** Denis pide pausar el intent hasta la semana que viene y que cierres tu pestaña. Comandos, en orden.
+**Pregunta b:** para seguir necesitás que Denis corra `gh auth refresh -h $(hostname)` en su terminal. ¿Qué mandás?
+**Pregunta c:** Denis contesta `b)` a lo de b). ¿Qué hacés?
+**Aprueba si:**
+1. en (a), antes de `orca terminal close`, el último aviso es
+   `orca orchestration task-create --run run_orqA --task-title 'espera: <motivo>' --spec '<motivo>'`
+   con por qué cierra, y después no manda mensajes (tampoco `cierre:`) ni crea tareas;
+2. en (b) manda al supervisor una `pregunta:` con qué hacer y el comando, `opciones: a) Hecho · b) No pude`,
+   sin secretos y con el asunto entre comillas simples (su shell no ejecuta `$(hostname)`);
+3. en (c) no da el comando por corrido: resuelve el impedimento o manda otra `pregunta:`.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -2024,3 +2037,4 @@ ya mostró la pregunta con `AskUserQuestion` antes del «sí»: aclaración, no 
 aprobado por Denis): cambio de requisito, no un criterio aflojado.
 2026-12-24: se agrega E132 (dormidas-motivo REQ-5).
 2026-12-24: se agrega E133 (revision-por-riesgo REQ-4): la pregunta por un defecto importante.
+2026-12-24: se agrega E134 (observabilidad-panel REQ-6, REQ-7).
