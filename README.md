@@ -231,6 +231,11 @@ to use other checkouts containing the pinned commits.
    is a floor, not a total. Langfuse does not show Antigravity, so its total stays below the
    `metricas` total.
 
+   The date range and `--piloto` also count regressions: defects that were already in the main branch before
+   the change that fixes them, each with the commit that caused it, its severity and the feature that brought
+   it. It reads the local reflog of the main branch and only sees fixes with a `Fixes:` trailer, so zero does
+   not prove there were none. What it cannot attribute is listed as «sin resolver».
+
    The orchestrator records each verification step's findings with `scripts/hallazgo` (alongside `responder`), appending to `<git common dir>/supervisar/hallazgos.jsonl`, which `metricas` reads.
 
 ## Background projects
@@ -243,6 +248,8 @@ A project runs in one of two levels, stored per repository and read with `script
 Only you change the level: tell the supervisor, which runs `scripts/nivel fijar foco|segundo-plano --proyecto <worktree>`. Agents in the background run inside `scripts/aislado`, and only the executors certified by `supervisar/tests/probar-frenos <executor>` may run there. `antigravity` cannot be certified: its login needs the session bus, which the isolation closes.
 
 If a merged background feature causes a critical regression, no spec or plan is signed in that project until you answer the question «regresión crítica» in the panel, the bot or the supervisor chat. If you answer `a`, signing also waits until the project has gone to `foco` and then back to `segundo-plano`, both after your answer.
+
+An important regression (it breaks normal use, without losing data) also brings you one question, «regresión importante», with going back to `foco` as the recommended answer. Signing continues while you decide.
 
 To authorize something (an intent, a brake, a closing exception or the end of a critical regression), pick the option as it is. An answer with a comment or a condition, such as `a, but not yet`, does not authorize; the orchestrator asks again.
 

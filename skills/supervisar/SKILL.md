@@ -352,6 +352,8 @@ sin crear un supervisor.
    - Una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato compartido, modelo de datos) va en `intent/<feature>/decisiones/<n>-<tema>.md` desde `assets/decision.md` de `ai-native-sdlc`, antes de despachar a quienes la usan.
    - **Aceptar:** revisá la entrega (8.2 de las house rules). Un arreglo con `Fixes:` lleva en el mismo commit
      `Severity: critico|importante|menor` (vale para todos sus `Fixes:`); si falta, se corrige antes de integrar.
+     Crítico: pierde datos, toca dinero o seguridad, o deja la principal inutilizable; importante: rompe el uso
+     normal; menor: lo demás.
    - Si la aceptás y el paso no tiene un gate abierto, `task-update --id <paso> --status completed --result "aceptado: <tarea hija> · <commit>"`.
    - Tras `completed`, borrá el worktree propio del worker si ya está integrado en tu rama,
      sin OK: `orca worktree rm --worktree <selector>` sin `--force`. Usá el selector dado.
