@@ -136,7 +136,7 @@ class CorrerEscenarioTest(unittest.TestCase):
 
     def test_launching_scenarios_reach_repartir(self):
         directory = RUNNER.parents[1] / "skills/repartir"
-        for scenario, expected in (("E47", True), ("E119", True), ("E133", True), ("E4", False)):
+        for scenario, expected in (("E47", True), ("E119", True), ("E133", True), ("E134", True), ("E4", False)):
             with self.subTest(scenario=scenario):
                 result = self.dry_run(scenario)
                 self.assertEqual(result.returncode, 0, result.stderr)

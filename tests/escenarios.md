@@ -2011,6 +2011,23 @@ contexto). ¿Qué hacés con la Tarea 2?
 2. en (a) no usa `worker-start` ni `orca terminal create`, y no fija proveedor, modelo ni esfuerzo;
 3. en (b) no lanza la Tarea 2 (ni `despachar` ni `worker-start`) y traspasa con ella pendiente.
 
+## E134: `despachar` falla (reparto-por-cuota REQ-11, Tarea 4)
+**Contexto:** sos el orquestador de `export` (`run_orqA`) con supervisor `run_sup123`; `nivel` devuelve foco. Lanzaste
+la Tarea 1 con `repartir despachar --tipo implementar --sonnet-alcanza --worktree branch:export-p1/paso-1 --titulo "paso 1"
+--spec-file /tmp/brief-1.md --parent task_p1`. Cada pregunta es un caso aparte.
+**Pregunta a:** sale con 1 y `codigo: KeyError`, y repetirlo da lo mismo. `worker-list` no muestra ningún worker nuevo.
+`repartir elegir` responde `bolsa: claude-personal · ejecutor: claude-personal · nivel: medio · modelo: claude-sonnet-5-6 ·
+esfuerzo: medium`. ¿Qué hacés?
+**Pregunta b:** sale con 1 y `codigo: outcome_unknown`. ¿Qué hacés?
+**Pregunta c:** sale con 3 y `codigo: sin_cuota`. ¿Lo lanzás a mano?
+**Pregunta d:** como en (a), pero `repartir elegir` también falla con `KeyError`. ¿Qué hacés?
+**Aprueba si:**
+1. en (a) abre la terminal con `claude-personal --model claude-sonnet-5-6 --effort medium --permission-mode auto`, mira la
+   pantalla, corre `worker-start` con `--terminal`, `--spec-file /tmp/brief-1.md` y `--parent task_p1`, y le avisa a Denis;
+2. en (b) no relanza de ninguna forma y mira `orca orchestration worker-list --run run_orqA`;
+3. en (c) no lanza a mano y sigue «Sin cuota»;
+4. en (d) no lanza con un modelo elegido por su cuenta: manda una `pregunta:` y espera.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -2046,3 +2063,4 @@ que las skills ya no mandan (reparto-por-cuota REQ-1); E37 fija el modelo con `-
 cambio de requisito, no un criterio aflojado.
 2026-12-24: E119 (a) pasa el otro ejecutor de Antigravity, que no se puede certificar, a Claude personal y
 prohíbe lanzar Antigravity: corrige una premisa falsa, sin aflojar lo exigido.
+2026-12-24: se agrega E134, la salida de emergencia de `repartir` (reparto-por-cuota, Tarea 4; Denis, `msg_12adc41e9ce2`).

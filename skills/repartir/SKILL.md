@@ -28,7 +28,7 @@ Todo lanzamiento va con:
   despacho, `--task <tarea que falló> --retry-of <ctx_…>`, en lugar de `--spec-file` y `--parent`.
 - **Concilio** (`concilio` y `concilio-chico`): un `--worktree` por miembro. Claude personal reemplaza al que
   falte solo con `--sonnet-alcanza`. Si avisa que salió uno solo, decilo al presentar el resultado.
-- **Modelo fijado** por Denis o por una regla (consultas de arquitectura, o un tope que pida Denis): sumá
+- **Modelo fijado** por Denis o por una regla (consultas de arquitectura, un tope que pida Denis o un cambio de ejecutor): sumá
   `--modelo <m> --esfuerzo <e> --fijado-por <quién>`. No se sustituye. Si es tope y no alcanza, no se lanza:
   salvo que su regla prevea otra cosa, mandá a Denis la `pregunta:` con el asunto y el cuerpo que devuelve.
 - **Reusar la terminal de un worker:** `--terminal <handle>` conserva su bolsa, modelo y esfuerzo, y comprueba
@@ -37,9 +37,33 @@ Todo lanzamiento va con:
 
 `despachar` puede tardar varios minutos: correlo con el timeout máximo de la herramienta y no lo cortes.
 
-Si `despachar` falla, hacé lo que dice su salida y no lances a mano. Con `outcome_unknown` o salida 5 el worker
+Si `despachar` falla, hacé lo que dice su salida y no lances a mano, salvo en «Salida de emergencia». Con `outcome_unknown` o salida 5 el worker
 puede haber salido: no relances, mirá `orca orchestration worker-list --run <run>`. Un menú abierto en la pestaña nueva lo
 contesta una persona.
+
+## Salida de emergencia
+
+Solo si `despachar` se rompe por un error propio (un traceback, o salida 1 con un pedido bien armado) y repetirlo
+una vez da lo mismo. No vale si:
+
+- decidió no lanzar (salida 3: cuota, certificado o tope);
+- hay un menú en la pantalla (salida 4);
+- el worker puede haber salido (salida 5, `outcome_unknown`, `despacho:` en la salida, o cualquier duda tras mirar
+  `worker-list`);
+- los argumentos están mal: corregilos.
+
+1. Corré `<repartir> elegir` con el mismo `--tipo` y la misma opción de Sonnet. Si también falla o no elige, no
+   lances: mandale a Denis una `pregunta:` y esperá.
+2. Lanzá con el ejecutor, el modelo y el esfuerzo que eligió, sin cambiarlos. Usá la terminal que haya quedado abierta, si la
+   salida la nombra.
+   - Claude en foco, y todos en segundo plano: `orca terminal create --worktree <selector> --command '<comando>'`, mirá que la
+     pantalla no tenga un menú y `orca orchestration worker-start --spec-file <brief> --task-title "<título>" --parent <id del paso>
+     --terminal <handle>`. El comando es `<ejecutor> --model <m> --effort <e> --permission-mode auto`; en segundo plano, siempre
+     dentro de `aislado` y sin `--permission-mode`. Codex lleva `-c model_reasoning_effort=<e>` en vez de `--effort`.
+   - Codex y Antigravity en foco: `orca orchestration worker-start --agent <ejecutor> --model <m> --effort <e> --worktree <selector>`,
+     con el mismo encargo, título y padre. Antigravity va sin `--effort`.
+3. Avisale a Denis en tu pestaña el código del error y el `ctx_…`: ese despacho queda sin registro en `metricas`. Vale para ese
+   lanzamiento; el próximo vuelve a `despachar`.
 
 ## Sin cuota
 
@@ -55,7 +79,8 @@ renovación y se avisa con ese motivo:
 
 Si un worker se corta por cuota (fuera de una revisión cruzada de arquitectura), relanzalo sin preguntar con
 `despachar --task <tarea> --retry-of <ctx_…>` y el mismo `--tipo`: el nivel baja solo si el tipo lo admite.
-Un miembro de un concilio va con `--tipo revision`, porque un concilio no admite `--task`.
+Un miembro de un concilio va con `--tipo revision`, porque un concilio no admite `--task`; si era `concilio-chico`,
+fijá además un modelo del nivel bajo de la tabla, para que no suba de nivel.
 
 ## Subagentes (prueba hasta el 2027-01-05)
 
