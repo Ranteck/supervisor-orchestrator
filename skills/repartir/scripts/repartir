@@ -464,6 +464,7 @@ def confiar_worktree(worktree, proyecto):
                 os.fsync(nuevo.fileno())
             temporal.chmod(modo)
             os.replace(temporal, settings)
+            CONTEXTO["worktree_confiado"] = True
         except (OSError, ValueError) as error:
             if temporal:
                 temporal.unlink(missing_ok=True)
@@ -496,11 +497,16 @@ def entrada_normal(handle, ejecutor):
         return any(fila.lstrip().startswith("›") for fila in filas)
     # Lo que puede quedar tras el prompt con la caja vacía.
     prompt, vacio = ((">", "Auto mode:") if ejecutor == "antigravity" else ("❯", 'Try "'))
+    agy = ejecutor == "antigravity"
+    # agy deja el `>` pintado a mitad de un turno y detrás de una tarjeta: solo el pie distingue que está libre.
+    if agy and any("esc to dismiss" in fila or "esc to cancel" in fila for fila in filas):
+        return False
     for i in range(len(filas) - 2, 0, -1):
         if filas[i].startswith(prompt):
             resto = filas[i][1:].replace("\u00a0", " ").strip()
             return ((not resto or resto.startswith(vacio)) and filas[i - 1].startswith("─")
-                    and filas[i + 1].startswith("─"))
+                    and filas[i + 1].startswith("─")
+                    and (not agy or any(f.startswith("? for shortcuts") for f in filas[i + 2:])))
     return False
 
 

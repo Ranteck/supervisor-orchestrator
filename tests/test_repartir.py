@@ -523,6 +523,19 @@ class DespacharTests(Base):
                 self.dispatch("implementar", rc=4)
         self.assertEqual(self.calls("orchestration worker-start"), [])
 
+    def test_antigravity_needs_the_idle_footer_and_no_esc_hint(self):
+        self.full(claude_personal=1, codex=1)
+        tail = self.agy_screen("lista")["result"]["terminal"]["tail"]
+        card = ["│ press esc to dismiss │"]
+        cases = {"mid_turn": [*tail[:-1], "esc to cancel"], "card_above": [*tail[:-4], *card, *tail[-4:]],
+                 "no_footer": tail[:-1], "footer_above": [tail[-1], *tail[:-1]],
+                 "both_footers": [*tail, "esc to cancel"]}
+        for name, shown in cases.items():
+            with self.subTest(name):
+                self.orca(screen_agy=screen(*shown))
+                self.dispatch("implementar", rc=4)
+        self.assertEqual(self.calls("orchestration worker-start"), [])
+
     def test_background_codex_uses_aislado_and_certification_phrase(self):
         self.full()
         self.background("codex")
@@ -795,6 +808,20 @@ class ConfianzaAntigravityTests(Base):
         self.assertEqual(self.settings.read_text(), json.dumps(expected, ensure_ascii=False, indent=2) + "\n")
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o640)
         self.assertEqual(os.listdir(self.settings.parent), ["settings.json"])
+
+    def test_the_event_says_the_worktree_was_trusted_only_when_added(self):
+        self.guardar('{"secreto": "valor"}')
+        first, second = self.dispatch("implementar"), self.dispatch("implementar")
+        [added], [already] = ([e for e in events(r) if e["code"] == "lanzado"] for r in (first, second))
+        self.assertIs(added.get("worktree_confiado"), True)
+        self.assertNotIn("worktree_confiado", already)
+        self.assertNotIn("secreto", first.stderr + first.stdout)
+
+    def test_a_failed_launch_still_says_the_worktree_was_trusted(self):
+        self.orca(screen_agy=screen("> No, exit"))
+        result = self.dispatch("implementar", rc=4)
+        [error] = [e for e in events(result) if e["level"] == "ERROR"]
+        self.assertIs(error.get("worktree_confiado"), True)
 
     def test_does_not_duplicate_or_rewrite(self):
         original = json.dumps({"trustedWorkspaces": [self.ruta + "/"]})
