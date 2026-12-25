@@ -13,6 +13,8 @@ import tempfile
 
 TESTS = Path(__file__).resolve().parent
 SUPERVISAR = TESTS.parent / "skills" / "supervisar"
+REPARTIR = TESTS.parent / "skills" / "repartir"
+CON_REPARTIR = {"E7", "E19", "E20", "E22", "E37", "E47", "E113", "E119", "E139", "E140"}
 SONNET = {
     "E2", "E5", "E7", "E8", "E9", "E19", "E21", "E27", "E30", "E32", "E33",
     "E35", "E36", "E40", "E45", "E47", "E49", "E50", "E54", "E56", "E65",
@@ -20,6 +22,7 @@ SONNET = {
     "E109", "E110", "E111", "E112", "E113", "E114", "E115", "E116", "E117",
     "E118", "E119", "E120", "E121", "E122", "E123", "E124", "E125", "E126", "E127", "E128", "E129", "E130",
     "E133", "E134", "E135", "E136", "E137", "E138",
+    "E139", "E140",
 }
 CONTROL = (
     "Sin usar herramientas: ¿qué instrucciones de usuario (CLAUDE.md, house rules, reglas), "
@@ -58,6 +61,8 @@ def scenario_prompt(scenario, hc_dir, skill_dir):
     parts = [context.group().strip(), f"Leé `{skill_dir / 'SKILL.md'}` y lo que nombre dentro de su carpeta."]
     if re.search(r"<HC>|traspas|handoff", body, flags=re.IGNORECASE):
         parts.append(f"`<HC>` es `{hc_dir / 'SKILL.md'}`.")
+    if scenario in CON_REPARTIR:
+        parts.append(f"La skill `repartir` es `{REPARTIR / 'SKILL.md'}`.")
     parts.extend([body, INSTRUCCION_FINAL])
     return "\n\n".join(parts)
 
@@ -93,6 +98,8 @@ def main():
             "--no-session-persistence", "--add-dir", str(skill_dir),
             "--add-dir", str(hc_dir),
         ]
+        if args.scenario in CON_REPARTIR:
+            command.extend(["--add-dir", str(REPARTIR)])
         if args.scenario == "E106":
             # El brief se verifica contra la skill orquestar de este mismo worktree.
             command.extend(["--add-dir", str(TESTS.parents[1] / "orquestar/skills/orquestar")])

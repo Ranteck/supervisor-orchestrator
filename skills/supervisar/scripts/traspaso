@@ -52,6 +52,7 @@ _ORCA_FLAGS_CON_VALOR = frozenset({
     "--command", "--spec", "--spec-file", "--title", "--task-title",
     "--body", "--body-file", "--name", "--branch", "--base-branch",
     "--worktree", "--prompt", "--cwd", "--terminal", "--parent",
+    "--titulo", "--tipo", "--modelo", "--esfuerzo", "--fijado-por", "--proyecto", "--task", "--retry-of",
 })
 _GIT_WORKTREE_FLAGS_CON_VALOR = frozenset({"-b", "-B", "--reason"})
 _SUBSHELL_FLAGS_CON_VALOR = frozenset({"-o", "+o", "-O", "+O"})
@@ -59,6 +60,7 @@ _SUBSHELL_FLAGS_CON_VALOR = frozenset({"-o", "+o", "-O", "+O"})
 _RE_UMBRAL = re.compile(r"[0-9]+")
 _RE_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _RE_ORCA_VAR = re.compile(r"\$\{?ORCA[A-Z0-9_]*\}?")
+_RE_VARIABLE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
 _INTENT_SLUG_PAT = r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*"
 _ARTEFACTO_PAT = r"(?:intent|plan|spec)\.md"
 _FIN_RUTA_PAT = r"(?=$|[\s'\"`),;]|\.(?=\s|$))"
@@ -846,6 +848,19 @@ def _extraer_script_shell(tokens: list[str]) -> str | None:
     return None
 
 
+def _args_de_repartir(tokens: list[str]) -> list[str] | None:
+    """Argumentos de `repartir despachar`, con o sin `python3` adelante; None si es otra cosa."""
+    if os.path.basename(tokens[0]) in ("python", "python3"):
+        tokens = tokens[1:]
+        while tokens and tokens[0].startswith("-"):
+            tokens = tokens[1:]
+    # La ruta suele ir en una variable (`R=…/repartir; "$R" despachar`): vale cualquiera, como con `$ORCA…`.
+    if (len(tokens) >= 2 and tokens[1] == "despachar"
+            and (os.path.basename(tokens[0]) == "repartir" or _RE_VARIABLE.fullmatch(tokens[0]))):
+        return tokens[2:]
+    return None
+
+
 def _analizar_comandos_orca(
     comando: str,
     *,
@@ -877,6 +892,9 @@ def _analizar_comandos_orca(
                 args = reales[3:]
                 if not _pide_ayuda(args, _ORCA_FLAGS_CON_VALOR):
                     cierres.append(args)
+        elif (args := _args_de_repartir(reales)) is not None:
+            if not _pide_ayuda(args, _ORCA_FLAGS_CON_VALOR):
+                lanzamientos.append(("repartir despachar", args))
         elif os.path.basename(reales[0]) == "git":
             rest = _saltar_git_globales(reales[1:])
             if len(rest) >= 2 and rest[0] == "worktree" and rest[1] == "add":
