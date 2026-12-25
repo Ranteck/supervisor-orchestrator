@@ -110,7 +110,7 @@ class DesvioAdversarioTests(unittest.TestCase):
         res = self._responder(env, body="--help")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self._sends(), [["orchestration", "send", "--to", "run:run_export", "--thread-id", "msg_q",
-                                          "--subject", "Re: pregunta: " + asunto, "--body=--help", "--json"]])
+                                          "--subject", "Re: pregunta: " + asunto, "--body=--help", "--json", "--full"]])
 
     def test_estado_con_error_no_envia_y_sale_con_1(self):
         env = self._preparar_pestania_cerrada(self._pregunta_de_la_cerrada())
