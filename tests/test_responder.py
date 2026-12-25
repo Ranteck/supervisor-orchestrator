@@ -33,8 +33,10 @@ def _fake_lecturas(condicion="True"):
         '    else:\n'
         '        out = os.environ.get("FIXTURE_TERMINALS") or json.dumps(\n'
         '            {"ok": True, "result": {"terminals": [{"handle": "term_new"}], "truncated": False}})\n'
+        '        if out.startswith("@"):\n'
+        '            out = open(out[1:]).read()\n'
         '    print(out)\n'
-        '    sys.exit(0 if not out.startswith(\'{"ok": false\') else 1)\n'
+        '    sys.exit(int(os.environ.get("FIXTURE_EXIT") or out.startswith(\'{"ok": false\')))\n'
         f'if command == "orchestration inbox" and {condicion}:\n'
         '    import subprocess\n'
         '    slow = json.loads(os.environ.get("FIXTURE_SLOW", "{}")).get(command)\n'
@@ -993,6 +995,29 @@ class ResponderTests(unittest.TestCase):
         self._responder_por_reply("run:run_asker", run_show=self._run_show(coordinator_handle=None))
         self.assertEqual([c[:2] for c in self._orca_calls()],
                          [["orchestration", "reply"], ["orchestration", "run-show"]])
+
+    def test_reply_lectura_dudosa_no_da_por_sin_lector(self):
+        llena = self.base / "lista_llena.json"
+        llena.write_text(self._terminals(*["term_x"] * 10_000), encoding="utf-8")
+        nulo = dict(coordinator_handle=None)
+        casos = {
+            "lista llena sin aviso de Orca": ("term_gone", dict(terminals=f"@{llena}"), "truncated"),
+            "sin ok": ("run:run_asker", dict(run_show=json.dumps({"result": {"run": nulo}})), "invalid_output"),
+            "salida 1": ("run:run_asker", dict(run_show=self._run_show(**nulo), exit="1"), "invalid_output"),
+            "JSON demasiado anidado": ("term_gone", dict(terminals="[" * 100_000), "RecursionError"),
+        }
+        for name, (to_handle, fixtures, cause) in casos.items():
+            with self.subTest(name):
+                out, events = self._responder_por_reply(to_handle, **fixtures)
+                self.assertNotIn("en_espera", out)
+                self.assertEqual(self._fallos(events), [("WARNING", cause)])
+
+    def test_reply_retenido_sin_id_de_mensaje_conserva_la_espera(self):
+        self._set_reply_payload({"ok": True, "result": {"warnings": [{"code": "recipient_delivery_held"}]}})
+        res = self._run("--id", "msg_q", "--canal", "panel", "--proyecto", str(self.repo), "--body", "a")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout), {"reply_id": None, "canal": "panel", "recorded": False,
+                                                  "en_espera": "recipient_delivery_held"})
 
     def _tanda_con_replies(self, *replies, **fixtures):
         """Una tanda con tantas preguntas como `replies`: `(to_handle, código de aviso de Orca o None)` de cada envío."""
