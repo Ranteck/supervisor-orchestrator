@@ -771,6 +771,10 @@ class CierreTests(unittest.TestCase):
                 "línea de revisión incomprensible: 10 → pasa:",
                 'línea de revisión incomprensible: Resultado esperado · "Después sigue solo',
             ]),
+            # Cerró en foco.
+            "reparto-por-cuota": ("aprueba", [
+                "línea de revisión incomprensible: entrega/lectura-real.json →",
+            ]),
             # Anterior al script `cierre`.
             "menos-tokens": ("aprueba", [
                 f"{FALLIDO}: configurar.py ver, aplicar interrumpido en total−2, aplicar mismo código, "
