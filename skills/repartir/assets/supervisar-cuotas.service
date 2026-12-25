@@ -1,0 +1,15 @@
+# Plantilla de unidad systemd de usuario para leer las cuotas (REQ-2, 3 y 4).
+# No instalar automáticamente: al activar, copiar a ~/.config/systemd/user/ y reemplazar
+# <RUTA_LEER_CUOTAS> por la ruta absoluta a supervisar/skills/repartir/scripts/leer-cuotas.
+# El PATH cubre `codex` y `agy` (~/.local/bin) y `jq` y `curl` (/usr/bin); si alguno vive en otro
+# lado, agregar su directorio.
+
+[Unit]
+Description=Lectura de cuotas de Supervisar
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env python3 <RUTA_LEER_CUOTAS>
+# El corte más largo de un proveedor es de 45 s y corren en paralelo.
+TimeoutStartSec=90
