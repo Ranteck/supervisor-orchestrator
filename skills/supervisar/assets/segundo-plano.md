@@ -159,7 +159,9 @@ Workers, revisores, concilios, prueba final y consultas se lanzan solo con `repa
 `repartir`), que abre la terminal con `aislado` y elige entre ejecutores certificados. Los modos permitidos los
 fija `aislado`; el perfil sale del nombre: `claude-personal` o `claude`. A esos dos les
 suma `--plugin-dir` con el plugin `project-supervisor` (aviso de traspaso) y `--settings` con
-`idleCompaction: false`; por eso niega un `--settings` propio (`settings_reservado`). Los subagentes internos de orquestar
+`idleCompaction: false` y la telemetría fija; por eso niega un `--settings` propio (`settings_reservado`). A `codex`
+le fija la telemetría por `-c` y en una copia de su `config.toml`, y rechaza lo que ganaría sobre ella
+(`otel_reservado`): el mensaje dice qué sacar o cambiar. Los subagentes internos de orquestar
 heredan el aislamiento. Adentro, cada worktree escribe en su propio almacén de objetos
 (`<common>/supervisar/objetos/<worktree>`) y el host incorpora los objetos tras recalcular su hash:
 los commits se ven afuera antes de que cambie la referencia cuando hay socket de `freno`, y lo

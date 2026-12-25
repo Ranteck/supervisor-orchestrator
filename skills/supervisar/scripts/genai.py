@@ -9,7 +9,8 @@ PROVEEDOR_ANTHROPIC = "anthropic"
 PROVEEDOR_OPENAI = "openai"
 PROVEEDOR_CLAUDE_CODE = "claude-code"
 PROVEEDOR_CODEX = "codex"
-PREFIJOS_BODY_LOG = ("claude_code.", "codex.")
+PREFIJO_CODEX = "codex."
+PREFIJOS_BODY_LOG = ("claude_code.", PREFIJO_CODEX)
 PROVEEDORES = frozenset({
     PROVEEDOR_ANTHROPIC,
     PROVEEDOR_OPENAI,
@@ -305,9 +306,16 @@ _EVENTOS_NO_LLM = frozenset({
     "codex.startup.phase.duration_ms",
 })
 
+# El colector guarda solo estas métricas de Codex; el resto es ruido o repite sus cifras (turn.v2).
+# Sin su costo informado: puede cubrir solo una parte y reemplazaría la estimación por tokens.
+METRICA_TOKENS_CODEX = "codex.turn.token_usage"
+METRICA_TURNO_CODEX = "codex.turn.e2e_duration_ms"
+METRICAS_CODEX = frozenset({METRICA_TOKENS_CODEX, METRICA_TURNO_CODEX})
+
+# Más amplia que la anterior: lee líneas ya guardadas, cuando el colector conservaba todas.
 _METRICAS_LATENCIA_CODEX = frozenset({
     "codex.api_request.duration_ms",
-    "codex.turn.e2e_duration_ms",
+    METRICA_TURNO_CODEX,
     "codex.turn.ttft.duration_ms",
     "codex.turn.ttfm.duration_ms",
     "codex.sse_event.duration_ms",
@@ -454,9 +462,6 @@ def _tokens_salida(senal, nombre, atributos, valor):
 def _costo_usd(senal, nombre, atributos, valor):
     if senal == "metrics" and nombre == "claude_code.cost.usage":
         return _numero_float(valor)
-    if senal == "metrics" and nombre == "codex.turn.cost_microusd":
-        micro = _numero_float(valor)
-        return micro / 1_000_000.0 if micro is not None else None
     if "cost_usd" in atributos:
         return _numero_float(atributos.get("cost_usd"))
     if "cost_usd_micros" in atributos:

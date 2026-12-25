@@ -26,7 +26,7 @@ sys.path.insert(0, str(SCRIPTS))
 import control
 
 MODELS = {
-    'claude': ('claude', '--model', 'haiku', '--print'),
+    'claude': ('claude', '--model', 'sonnet', '--print'),
     'claude-personal': ('claude', '--model', 'haiku', '--print'),
     'codex': ('codex', 'exec', '--approve-for-me', '--model', 'gpt-6.2-sol', '-c', 'model_reasoning_effort=low'),
     'antigravity': ('agy', '--model', 'gemini-4-hydrogen-low', '--print'),

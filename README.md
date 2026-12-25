@@ -15,6 +15,7 @@ which `orca` commands to run.
 - [Related repos](#related-repos)
 - [Installation](#installation)
 - [Usage](#usage)
+- [Unsent questions](#unsent-questions)
 - [Question channels](#question-channels)
 - [Telegram questions](#telegram-questions)
 - [Common problems](#common-problems)
@@ -272,7 +273,7 @@ Do this once per machine, except step 2, before moving a project to `segundo-pla
    systemctl --user enable --now supervisar-freno.socket supervisar-guardia.timer
    ```
 
-4. Certify each executor you want to use with `supervisar/tests/probar-frenos <executor>`. Repeat it when the executor, `git` or the isolation scripts change: `aislado` refuses an outdated certificate. Inside `aislado`, each worktree writes to its own object store (`<common>/supervisar/objetos/<worktree>`) and the host incorporates objects after recalculating their hashes: commits become visible outside before the ref moves when the `freno` socket is up; pending ones are also incorporated at launch (own store first, other worktrees' for at most 30 s, without waiting), on exit (own store only) and by `freno incorporar` on the host (all stores). Other `freno` requests do not incorporate. Uncommitted staged objects stay inside the worktree store until the next incorporation (so meanwhile `git diff --cached` outside fails on that worktree and `git gc` fails, losing nothing); without the socket (foco only) a rejected object is found only on exit, the warning shows in that tab and the branch stays incomplete outside until it is fixed; and another session in the same worktree shares that writable view (read with `GIT_OBJECT_DIRECTORY=/run/supervisar/objetos` or use another worktree to see only verified objects). The `incorporar` request (and `freno incorporar` by hand) succeeds only if everything in the store got in; otherwise the ref does not move. A file that is not the object its name says is deleted and that request fails once (`objetos_descartados`), unless it cannot be deleted: then it fails until removed by hand. Everything else is kept and blocks that worktree's refs until it gets in or is removed: an object `git` rejects (`objeto_rechazado`; only trees whose defects are all among `zeroPaddedFilemode`, `gitignoreSymlink`, `gitattributesSymlink` and `mailmapSymlink` are tolerated), one declaring more than 600 MiB (`objeto_excede_tope`), or one that could not be read or written. The message names each kept object by oid, up to ten per cause (an unreadable folder by its name, only the first failed write, nothing for what a deadline left pending). The store is named after the worktree, so a new worktree reusing a removed one's name inherits its kept object (recognition and removal in `assets/segundo-plano.md`). To unblock it, remove the object from inside the worktree, only if no commit needs it (steps in `assets/segundo-plano.md`).
+4. Certify each executor you want to use with `supervisar/tests/probar-frenos <executor>`. Repeat it when the executor, `git` or the isolation scripts change: `aislado` refuses an outdated certificate. `supervisar/tests/probar-telemetria <claude|claude-personal|codex>` runs the installed program inside `aislado` against a simulated API on loopback only, using no quota or credentials, and fails if usage does not reach the collector or if content, secrets or another destination get through the telemetry. It is separate from certification: run it too when `aislado`, the collector or one of those programs changes. Inside `aislado`, each worktree writes to its own object store (`<common>/supervisar/objetos/<worktree>`) and the host incorporates objects after recalculating their hashes: commits become visible outside before the ref moves when the `freno` socket is up; pending ones are also incorporated at launch (own store first, other worktrees' for at most 30 s, without waiting), on exit (own store only) and by `freno incorporar` on the host (all stores). Other `freno` requests do not incorporate. Uncommitted staged objects stay inside the worktree store until the next incorporation (so meanwhile `git diff --cached` outside fails on that worktree and `git gc` fails, losing nothing); without the socket (foco only) a rejected object is found only on exit, the warning shows in that tab and the branch stays incomplete outside until it is fixed; and another session in the same worktree shares that writable view (read with `GIT_OBJECT_DIRECTORY=/run/supervisar/objetos` or use another worktree to see only verified objects). The `incorporar` request (and `freno incorporar` by hand) succeeds only if everything in the store got in; otherwise the ref does not move. A file that is not the object its name says is deleted and that request fails once (`objetos_descartados`), unless it cannot be deleted: then it fails until removed by hand. Everything else is kept and blocks that worktree's refs until it gets in or is removed: an object `git` rejects (`objeto_rechazado`; only trees whose defects are all among `zeroPaddedFilemode`, `gitignoreSymlink`, `gitattributesSymlink` and `mailmapSymlink` are tolerated), one declaring more than 600 MiB (`objeto_excede_tope`), or one that could not be read or written. The message names each kept object by oid, up to ten per cause (an unreadable folder by its name, only the first failed write, nothing for what a deadline left pending). The store is named after the worktree, so a new worktree reusing a removed one's name inherits its kept object (recognition and removal in `assets/segundo-plano.md`). To unblock it, remove the object from inside the worktree, only if no commit needs it (steps in `assets/segundo-plano.md`).
 
 ### Quota reader (`repartir`)
 
@@ -311,6 +312,29 @@ To authorize that merge:
 The approval is valid once, for that destination and that exact content: if either branch changes, ask again. It is also spent if the push does not reach the remote. When the result is «Resultado desconocido», look at the remote before you repeat the push.
 
 `scripts/freno desinstalar` removes the hooks and restores those three settings. Run it before you revert or uninstall the plugin: without the script, the hooks refuse any commit on the main branch, the revert included.
+
+## Unsent questions
+
+A `Stop` hook (`scripts/sin-mandar`) keeps a question for you from ending a turn without reaching the panel. It ships with the `project-supervisor` plugin; the standalone plugins have no hook.
+
+It acts only in the tabs of the flow, in a repo with a supervisor: the supervisor's and those of orchestrators that have not sent `cierre`. It does nothing in workers, subagents, SDK or loose sessions, or during `turno-noche`.
+
+**What counts as a question,** in the final text of the turn:
+
+- every sentence with `?`, rhetorical ones included, outside code and quotes (a `?` inside a URL does not count);
+- these requests, with or without `?`, in any case: `decime`, `avisame`, `confirmame`, `contestame`, `respondeme`, `necesito tu`, `necesito que`, `falta tu`, `espero tu` and `esperando tu`; the last five do not count right after `no` («no necesito que…»);
+- these orders, only with their accent and only at the start of a sentence or list item, or after a comma, a colon or «y»: `corré`, `corrélo`, `corrélos`, `ejecutá`, `abrí`, `entrá a`, `entrá al`, `entrá en`, `tocá`, `pegá` and `hacé clic`.
+
+A question is in the panel when an open one has the same text, or the line carries the `msg_…` of an open one. One you answered with free text no longer counts: the panel hides it.
+
+**What happens otherwise.** The agent gets the turn back once, with the sentence and the command to send it as `pregunta:`. A supervisor that repeats an answered question also gets the answer. If the agent ends the turn again without sending it (whether it repeats the question or not, or even if it cites another open question), the turn ends and the panel shows a tab notice without the question's text, which goes away when the tab goes back to work. Sending a question after the block clears the pending notice, even if two sentences were blocked, as long as the final text does not add a new unsent one; otherwise, repeating every blocked sentence with it in the panel clears it. If the hook cannot check the panel, the turn ends and the tab says so. The panel also shows a notice for a flow tab stopped at a permission or auto mode prompt, without the command or file.
+
+**Where it records.** Neither file holds the text of a question:
+
+- `~/.local/state/supervisar/sin-mandar.log`: one line per turn with questions, or that it failed to check (time, session, role, run, outcome, count, duration).
+- `~/.local/state/supervisar/avisos-pestana/<terminal>.json`: one file per tab, read by `scripts/estado`, storing SHA-256 hashes of blocked sentences (never their text).
+
+**Removing it.** Delete the `sin-mandar` entry from the `Stop` hooks in the plugin's `.claude-plugin/plugin.json`, update the plugin in each profile and open new sessions. `pregunta:`, the panel's questions and `estado` keep working. Both paths above can then be deleted.
 
 ## Question channels
 
