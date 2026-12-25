@@ -111,7 +111,7 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    de traspaso o cambio de modelo por cuota), verificá que siga abierta y respondé con
    `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal reglas --proyecto <carpeta del proyecto> --body "<opción>"`,
    con solo el identificador exacto de la opción (p. ej. `a`), sin explicación, push ni mostrarla al usuario.
-   Nunca uses `orca orchestration reply` directo (`metricas` no sabría el canal): con salida 0 la respuesta ya salió aunque diga `"recorded": false`; con salida 3 no se sabe, así que mirá en `estado` si la pregunta sigue abierta antes de repetirla.
+   Nunca uses `orca orchestration reply` directo (`metricas` no sabría el canal): con salida 0 la respuesta ya salió aunque diga `"recorded": false` (con `en_espera`, avisale al usuario que quedó guardada sin leer); con salida 3 no se sabe, así que mirá en `estado` si la pregunta sigue abierta antes de repetirla.
    Para otras `pregunta:`, sin `PushNotification` en ningún canal, consultá
    `python3 <carpeta de esta skill>/scripts/canal` (sin argumentos):
    - si `panel` está en los activos (`Canales: …`), mostrala con `AskUserQuestion` y cerrá con
