@@ -40,6 +40,11 @@ def out(data, rc=0):
 cmd = " ".join(args[:2])
 if "--retry-of" in args and "--task" not in args:
     out({"ok": False, "error": {"code": "invalid_argument"}}, 1)
+if cmd == "worktree show":
+    out({"ok": True, "result": {"worktree": {"repoId": "r1", "path": cfg["worktree"]}}})
+if cmd == "worktree list":
+    rows = [{"path": p, "hostId": "local", "isArchived": False} for p in cfg["worktrees"]]
+    out({"ok": True, "result": {"worktrees": rows, "truncated": False}})
 if cmd == "terminal create":
     with open(base / "calls") as f:
         n = sum('"create"' in line for line in f)
@@ -128,6 +133,8 @@ class Base(unittest.TestCase):
 
     def orca(self, **cfg):
         cfg.setdefault("screen", CLAUDE_SCREEN)
+        cfg.setdefault("worktree", str(self.repo.resolve()))
+        cfg.setdefault("worktrees", [str(self.repo.resolve())])
         cfg.setdefault("screen_agy", json.loads((PANTALLAS / "agy-lista.json").read_text()))
         (self.fake / "cfg.json").write_text(json.dumps(cfg))
 
@@ -765,6 +772,87 @@ class DespacharTests(Base):
         self.orca(screen=CODEX_SCREEN, start={"ok": False, "error": {"code": "invalid_argument"}}, start_rc=1)
         self.dispatch("prueba-final", rc=1)
         self.choose("prueba-final")
+
+
+class ConfianzaAntigravityTests(Base):
+    """El settings es el del HOME temporal: el real no se toca."""
+
+    def setUp(self):
+        super().setUp()
+        self.settings = self.home / ".gemini/antigravity-cli/settings.json"
+        self.ruta = str(self.repo.resolve())
+        self.full(claude_personal=1, codex=1)
+
+    def guardar(self, text, mode=0o640):
+        self.settings.parent.mkdir(parents=True, exist_ok=True)
+        self.settings.write_text(text)
+        self.settings.chmod(mode)
+
+    def test_adds_the_exact_worktree_keeping_the_rest(self):
+        self.guardar('{"colorScheme": "ñandú", "trustedWorkspaces": ["/otro"], "permissions": {"allow": []}}')
+        self.dispatch("implementar")
+        expected = {"colorScheme": "ñandú", "trustedWorkspaces": ["/otro", self.ruta], "permissions": {"allow": []}}
+        self.assertEqual(self.settings.read_text(), json.dumps(expected, ensure_ascii=False, indent=2) + "\n")
+        self.assertEqual(self.settings.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(os.listdir(self.settings.parent), ["settings.json"])
+
+    def test_does_not_duplicate_or_rewrite(self):
+        original = json.dumps({"trustedWorkspaces": [self.ruta + "/"]})
+        self.guardar(original)
+        self.dispatch("implementar")
+        self.assertEqual(self.settings.read_text(), original)
+
+    def test_absent_file_is_created_private(self):
+        self.dispatch("implementar")
+        self.assertEqual(json.loads(self.settings.read_text()), {"trustedWorkspaces": [self.ruta]})
+        self.assertEqual(self.settings.stat().st_mode & 0o777, 0o600)
+
+    def test_symlinked_settings_stays_a_link(self):
+        real = self.root / "dotfiles.json"
+        real.write_text("{}")
+        self.settings.parent.mkdir(parents=True)
+        self.settings.symlink_to(real)
+        self.dispatch("implementar")
+        self.assertTrue(self.settings.is_symlink())
+        self.assertEqual(json.loads(real.read_text()), {"trustedWorkspaces": [self.ruta]})
+
+    def test_unreadable_or_odd_settings_are_left_alone_and_nothing_launches(self):
+        for text in ('{"secreto": ', '[]', '{"trustedWorkspaces": "/x"}', '{"trustedWorkspaces": [1]}', '{"a": NaN}'):
+            with self.subTest(text):
+                self.guardar(text)
+                result = self.dispatch("implementar", rc=3)
+                self.assertEqual(json.loads(result.stdout)["codigo"], "confianza_ilegible")
+                self.assertNotIn("secreto", result.stdout + result.stderr)
+                self.assertEqual(self.settings.read_text(), text)
+        self.assertEqual(self.calls("terminal create"), [])
+        self.assertEqual(len(self.lines("anulada")), 5)
+
+    def test_only_a_listed_worktree_of_the_project_is_trusted(self):
+        home, other = str(self.home.resolve()), str(self.root.resolve() / "otro")
+        cases = {"unlisted": (other, [self.ruta]), "other_repo": (other, [other]),
+                 "home": (home, [self.ruta, home]),
+                 "home_parent": (str(self.root.resolve()), [self.ruta, str(self.root.resolve())])}
+        for name, (target, listed) in cases.items():
+            with self.subTest(name):
+                self.orca(worktree=target, worktrees=listed)
+                result = self.dispatch("implementar", rc=3)
+                self.assertEqual(json.loads(result.stdout)["codigo"], "worktree_no_confiable")
+        self.assertFalse(self.settings.exists())
+        self.assertEqual(self.calls("terminal create"), [])
+
+    def test_claude_and_codex_do_not_touch_it(self):
+        for quota, shown in (({"codex": 1}, CLAUDE_SCREEN), ({"claude_personal": 1}, CODEX_SCREEN)):
+            self.full(**quota)
+            self.orca(screen=shown)
+            self.dispatch("implementar")
+        self.assertFalse(self.settings.exists())
+
+    def test_background_neither_trusts_nor_launches(self):
+        self.background("antigravity")
+        result = self.dispatch("implementar", rc=3)
+        self.assertEqual(json.loads(result.stdout)["codigo"], "sin_certificado")
+        self.assertFalse(self.settings.exists())
+        self.assertEqual(self.calls("terminal create"), [])
 
 
 if __name__ == "__main__":

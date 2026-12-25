@@ -409,9 +409,72 @@ def run_actual():
     return run if isinstance(run, str) else None
 
 
+def rutas_del_proyecto(worktree, proyecto):
+    """La ruta real del worktree, solo si Orca lo lista en el repo del proyecto y no contiene al home."""
+    elegido = resultado_orca("worktree", "show", "--worktree", worktree).get("worktree") or {}
+    listado = resultado_orca("worktree", "list", "--repo", f"id:{elegido.get('repoId')}", "--limit", "10000")
+    suyas = {os.path.realpath(w["path"]) for w in listado.get("worktrees") or []
+             if w.get("hostId") == "local" and not w.get("isArchived") and isinstance(w.get("path"), str)}
+    raiz = subprocess.run(["git", "-C", proyecto, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    ruta = os.path.realpath(elegido["path"]) if isinstance(elegido.get("path"), str) else None
+    if (raiz.returncode or os.path.realpath(raiz.stdout.strip()) not in suyas or ruta not in suyas
+            or Path.home().resolve().is_relative_to(ruta)):
+        raise Fallo("confiar_worktree", "worktree_no_confiable",
+                    "No se lanza: ese worktree no figura en Orca como propio del repo del proyecto", SALIDA_NO_SE_LANZA)
+    return ruta
+
+
+def confiar_worktree(worktree, proyecto):
+    """Agrega el worktree a `trustedWorkspaces` de agy, como Orca, para que no frene en el menú de confianza."""
+    ruta = rutas_del_proyecto(worktree, proyecto)
+    # realpath: si el settings es un enlace (dotfiles), se reemplaza el destino y no el enlace.
+    settings = Path(os.path.realpath(Path.home() / ".gemini/antigravity-cli/settings.json"))
+
+    def no_se_lanza(codigo, detalle):
+        return Fallo("confiar_worktree", codigo, f"No se lanza: {detalle} {settings}; no se modificó",
+                     SALIDA_NO_SE_LANZA)
+
+    def rechazar(valor):
+        raise ValueError(valor)
+
+    # shortcut: el candado ordena a los `repartir`, no a Orca ni a agy, que escriben sin candado.
+    with candado():
+        try:
+            try:
+                modo = settings.stat().st_mode & 0o7777
+                datos = json.loads(settings.read_text(encoding="utf-8"), parse_constant=rechazar)
+            except FileNotFoundError:
+                modo, datos = 0o600, {}
+            confiadas = datos.get("trustedWorkspaces", []) if isinstance(datos, dict) else None
+            if not isinstance(confiadas, list) or not all(isinstance(r, str) for r in confiadas):
+                raise ValueError("forma")
+        except (OSError, ValueError) as error:
+            # Sin encadenar: el error de JSON guarda el contenido del archivo.
+            raise no_se_lanza("confianza_ilegible", f"no se pudo leer ({type(error).__name__})") from None
+        if ruta in (os.path.realpath(r) for r in confiadas):
+            return
+        datos["trustedWorkspaces"] = [*confiadas, ruta]
+        temporal = None
+        try:
+            settings.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=settings.parent, delete=False) as nuevo:
+                temporal = Path(nuevo.name)
+                nuevo.write(json.dumps(datos, ensure_ascii=False, indent=2) + "\n")
+                nuevo.flush()
+                os.fsync(nuevo.fileno())
+            temporal.chmod(modo)
+            os.replace(temporal, settings)
+        except (OSError, ValueError) as error:
+            if temporal:
+                temporal.unlink(missing_ok=True)
+            raise no_se_lanza("confianza_sin_escribir", f"no se pudo escribir ({type(error).__name__})") from None
+
+
 def comando_terminal(plan, fondo):
     if plan["ejecutor"] == "antigravity":
-        # Solo en foco (sin certificado no hay segundo plano). El esfuerzo va en el nombre del modelo.
+        if fondo:
+            raise Fallo("lanzar", "sin_certificado", "Antigravity no corre dentro de `aislado`", SALIDA_NO_SE_LANZA)
+        # El esfuerzo va en el nombre del modelo.
         return shlex.join(["agy", "--model", plan["modelo"], "--mode", "auto"])
     args = ["--model", plan["modelo"]]
     if plan["ejecutor"] == "codex":
@@ -449,6 +512,8 @@ def lanzar(args, plan, fondo, worktree):
     try:
         if propia:
             if not handle:
+                if plan["ejecutor"] == "antigravity" and not fondo:
+                    confiar_worktree(worktree, args.proyecto)
                 creada = resultado_orca("terminal", "create", "--worktree", worktree,
                                         "--command", comando_terminal(plan, fondo))
                 handle = (creada.get("terminal") or {}).get("handle")
