@@ -182,7 +182,7 @@ def _motivo(sin_mandar: list, run_sup: str, ya_contestadas: dict[str, list[str]]
             "Corregí el texto con esa respuesta. Si es para otra operación o versión, mandala como pregunta nueva.",
         ]
     lineas += [
-        "Para mandarla, una por mensaje:",
+        f"Para mandarla, una por mensaje (run:{run_sup} es lo que Denis lee en el panel):",
         f'orca orchestration send --to run:{run_sup} --subject "pregunta: <la pregunta, en una línea>" '
         '--body "opciones: a) <texto> · b) <texto> · contexto: <archivo> · resumen: <opcional>"',
         "Si ya está en el panel, poné su msg_… en la misma línea. Si no es para Denis, reescribila como afirmación.",

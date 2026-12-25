@@ -22,8 +22,9 @@ _RE_FIN_DE_FRASE = re.compile(r"[.!?…]+[)\]»\"”'’*_\x01]*(?=\s|$)")
 _EMOJIS = r"\u2300-\u27bf\u2b00-\u2bff\U0001f000-\U0001faff"
 _RE_PREGUNTA = re.compile(rf"\?(?=$|[\s()\]»\"”'’*_~.,;:!?…|\x01{_EMOJIS}])")
 _RE_MARCAS = re.compile(r"[*`~]+|(?<!\w)_+|_+(?!\w)")
+# El grupo marca el pedido negado («no necesito»): solo con el «no» justo antes.
 _RE_PEDIDO = re.compile(
-    r"(?<!\w)(?:decime|avisame|confirmame|contestame|respondeme|necesito\s+tu|necesito\s+que"
+    r"(?<!\w)(no\s+)?(?:decime|avisame|confirmame|contestame|respondeme|necesito\s+tu|necesito\s+que"
     r"|falta\s+tu|espero\s+tu|esperando\s+tu)(?!\w)",
     re.IGNORECASE,
 )
@@ -100,7 +101,7 @@ def frases(texto: str) -> list[Frase]:
         for inicio, fin in _tramos(tapada):
             tramo = tapada[inicio:fin]
             limpio = _RE_MARCAS.sub("", tramo).strip("| ")
-            if not (_RE_PREGUNTA.search(tramo) or _RE_PEDIDO.search(limpio) or _RE_ORDEN.search(limpio)):
+            if not (_RE_PREGUNTA.search(tramo) or any(not m[1] for m in _RE_PEDIDO.finditer(limpio)) or _RE_ORDEN.search(limpio)):
                 continue
             original = linea[inicio:fin].strip().strip("|").strip()
             encontradas.append(Frase(original, clave(original), ids))

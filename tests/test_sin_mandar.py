@@ -143,6 +143,12 @@ class FrenoTest(SinMandarBase):
         self.assertIsInstance(datos["at"], (int, float))
         self.assertEqual(stat.S_IMODE(self.archivo().stat().st_mode), 0o600)
 
+    def test_la_linea_del_comando_dice_que_ese_run_es_lo_que_denis_lee(self) -> None:
+        lineas = self.assert_bloquea(self.correr(PREGUNTA)).split("\n")
+        presenta = lineas[next(i for i, linea in enumerate(lineas) if linea.startswith("orca ")) - 1]
+
+        self.assertIn("run:run_sup es lo que Denis lee en el panel", presenta)
+
     def test_si_insiste_termina_y_queda_el_aviso_sin_el_texto(self) -> None:
         self.correr(PREGUNTA)
         salida = self.correr(PREGUNTA, activo=True)

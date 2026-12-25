@@ -115,6 +115,18 @@ class PedidosTest(unittest.TestCase):
                 with self.subTest(texto=texto):
                     self.assertEqual(textos(texto), [texto])
 
+    def test_un_pedido_negado_no_cuenta(self) -> None:
+        for texto in ("No necesito que decidas nada.", "Ya no falta tu OK.", "no espero tu respuesta",
+                      "No   necesito **tu OK**."):
+            with self.subTest(texto):
+                self.assertEqual(textos(texto), [])
+
+    def test_un_no_que_no_niega_el_pedido_no_lo_descarta(self) -> None:
+        for texto in ("No, necesito tu OK.", "Si no, avisame.", "¿No necesito que apruebes?",
+                      "No necesito tu OK, pero decime la rama.", "Te lo mandé en vano necesito tu OK."):
+            with self.subTest(texto):
+                self.assertEqual(textos(texto), [texto])
+
     def test_un_pedido_dentro_de_otra_palabra_no_cuenta(self) -> None:
         for texto in ("El script reavisame no existe.", "El campo avisameya quedó.", "Hace falta tubería."):
             with self.subTest(texto=texto):
