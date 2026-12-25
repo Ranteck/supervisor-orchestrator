@@ -231,8 +231,8 @@ sin crear un supervisor.
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 
    Si Denis tiene que abrir un link o correr un comando, mandalo como `pregunta:`: en el asunto,
-   qué hacer (con el link o comando); en el cuerpo, como en toda `pregunta:`, las opciones y el contexto: `opciones: a) Hecho · b) No pude · contexto: <archivo donde se decide>`. Sin secretos
-   (si lleva uno, decí de dónde sacarlo, sin copiarlo). Poné el `--subject` entre comillas simples (una `'` va
+   qué hacer (con el link o comando); en el cuerpo, como en toda `pregunta:`, las opciones y el contexto:
+   `opciones: a) Hecho · b) No pude · contexto: <archivo donde se decide>`. Sin secretos (si lleva uno, decí de dónde sacarlo, sin copiarlo). Poné el `--subject` entre comillas simples (una `'` va
    como `'\''`) para que tu shell no ejecute nada. Con `b)` no lo des por hecho: resolvé el
    impedimento o mandá otra `pregunta:` con el paso corregido.
 
