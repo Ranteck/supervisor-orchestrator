@@ -27,9 +27,8 @@ LARGO_RESPUESTA = 300
 
 _RE_HANDLE = re.compile(r"term_[A-Za-z0-9][A-Za-z0-9_-]*")
 _RE_CODIGO = re.compile(r"[A-Za-z0-9_-]+")
-_RE_REEMPLAZO = re.compile(
-    r"\s*(?:·\s*)?\breemplaza a\s+msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*", re.IGNORECASE
-)
+_REEMPLAZADAS = r"reemplaza a\s+msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*"
+_RE_REEMPLAZO = re.compile(rf"\s*(?:\(\s*{_REEMPLAZADAS}\s*\)|(?:[·—]\s*)?\b{_REEMPLAZADAS})", re.IGNORECASE)
 _CAMPOS = ("rol", "prompt_id", "run", "outcome", "frases", "codigo")
 
 
@@ -91,7 +90,7 @@ def _codigo_de_estado(stderr: str) -> str:
 
 
 def _leer_estado(cwd: str) -> tuple[dict, dict[str, str], list]:
-    """Devuelve (contestadas {msg: respuestas}, abiertas {msg: asunto}, filas de orquestadores)."""
+    """Devuelve (contestadas {msg: respuestas}, abiertas {msg: asunto}, runs que mandaron su cierre)."""
     try:
         proc = subprocess.run(
             [sys.executable, str(_DIR / "estado"), "--json"], cwd=cwd, stdin=subprocess.DEVNULL,
@@ -109,14 +108,19 @@ def _leer_estado(cwd: str) -> tuple[dict, dict[str, str], list]:
             *informe["questions"], *informe["conflicts"],
             *(q for grupo in ("caidos", "suspendidos") for fila in informe[grupo] for q in fila["questions"]),
         ]
-        abiertas = {fila["msg_id"]: fila["question"] for fila in filas}
+        # El panel esconde una contestada con texto libre, aunque `estado` la siga listando.
+        libres = {fila["msg_id"]: [str(fila["free_text"])] for fila in filas if "free_text" in fila}
+        abiertas = {fila["msg_id"]: fila["question"] for fila in filas if fila["msg_id"] not in libres}
         if not all(isinstance(valor, str) for par in abiertas.items() for valor in par):
             raise TypeError("pregunta sin texto")
         contestadas = {
             msg_id: [str(respuesta) for respuesta in fila["answers"]]
             for msg_id, fila in informe["closed_questions"].items() if fila["reason"] == "answered"
         }
-        return contestadas, abiertas, [(fila["run"], fila["open"]) for fila in informe["orchestrators"]]
+        # `sessions` trae los runs sin cierre; `open` es falso también para un intent archivado.
+        sin_cierre = {fila["run"] for fila in informe["sessions"]}
+        cerrados = {fila["run"] for fila in informe["orchestrators"]} - sin_cierre
+        return contestadas | libres, abiertas, cerrados
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise SinComprobar("estado_json") from exc
 
@@ -140,18 +144,25 @@ def _asuntos(ids: dict, cwd: str) -> dict[str, str]:
         raise SinComprobar("inbox_error") from exc
 
 
+def _sin_punto(clave: str) -> str:
+    return clave.rstrip(".")
+
+
 def _claves(preguntas: dict[str, str]) -> dict[str, set[str]]:
     """Por pregunta, las claves con las que una frase la repite: el asunto entero o una de sus frases."""
     claves = {}
     for msg_id, asunto in preguntas.items():
         sin_marca = _RE_REEMPLAZO.sub("", asunto)
-        claves[msg_id] = {reconocer.clave(sin_marca), *(frase.clave for frase in reconocer.frases(sin_marca))}
+        claves[msg_id] = {
+            _sin_punto(clave)
+            for clave in (reconocer.clave(sin_marca), *(frase.clave for frase in reconocer.frases(sin_marca)))
+        }
     return claves
 
 
 def _coinciden(frase: reconocer.Frase, claves: dict[str, set[str]]) -> list[str]:
     """Ids de las preguntas que la frase nombra o repite."""
-    return [msg_id for msg_id, suyas in claves.items() if msg_id in frase.ids or frase.clave in suyas]
+    return [msg_id for msg_id, suyas in claves.items() if msg_id in frase.ids or _sin_punto(frase.clave) in suyas]
 
 
 def _como_dato(respuesta: str) -> str:
@@ -214,8 +225,8 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
         return None
     rol = "supervisor" if run_id == run_sup else "orquestador"
     evento.update(rol=rol, run=run_id)
-    contestadas, abiertas, orquestadores = _leer_estado(cwd)
-    if rol == "orquestador" and (run_id, False) in orquestadores:
+    contestadas, abiertas, cerrados = _leer_estado(cwd)
+    if rol == "orquestador" and run_id in cerrados:
         _apagar(ruta, prompt_id, evento)
         return None
 

@@ -51,6 +51,7 @@ class CitasTest(unittest.TestCase):
             "~~~text\n¿Lo borro?\n~~~",
             "- ```sh\n  echo ¿Lo borro?\n  ```",
             "Cité «una línea\n¿lo borro?» entera.",
+            "Denis preguntó ‘¿lo borro?’ ayer.",
         ):
             with self.subTest(texto=texto):
                 self.assertEqual(textos(texto), [])
@@ -79,6 +80,29 @@ class CitasTest(unittest.TestCase):
                 uno = reconocer.frases(f"¿Aprobás {a}?")[0]
                 otro = reconocer.frases(f"¿Aprobás {b}?")[0]
                 self.assertNotEqual(uno.clave, otro.clave)
+
+
+class BordesTest(unittest.TestCase):
+    def test_una_cerca_con_texto_detras_no_cierra_el_bloque(self) -> None:
+        self.assertEqual(textos("```\ncódigo\n``` texto\n¿No?\n```\n¿Sí?"), ["¿Sí?"])
+
+    def test_la_barra_solo_corta_en_una_tabla(self) -> None:
+        self.assertEqual(textos("¿Borro a|b?"), ["¿Borro a|b?"])
+
+    def test_la_expresion_no_es_pregunta(self) -> None:
+        for texto in ("Usá a?b acá.", "Quedó x?=1 en la línea.", "Sumé ?q=1 al final."):
+            with self.subTest(texto=texto):
+                self.assertEqual(textos(texto), [])
+
+    def test_un_id_pegado_a_otra_palabra_no_es_id(self) -> None:
+        self.assertEqual(reconocer.frases("¿Lo borro? xmsg_ab12")[0].ids, ())
+
+    def test_una_palabra_que_empieza_como_una_orden_no_cuenta(self) -> None:
+        self.assertEqual(textos("Corréte un poco."), [])
+
+    def test_la_clave_une_tildes_descompuestas_y_la_eszett(self) -> None:
+        self.assertEqual(reconocer.clave(unicodedata.normalize("NFD", "¿Acción?")), reconocer.clave("¿Acción?"))
+        self.assertEqual(reconocer.clave("¿Straße?"), reconocer.clave("¿STRASSE?"))
 
 
 class PedidosTest(unittest.TestCase):

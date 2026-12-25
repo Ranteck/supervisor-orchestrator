@@ -1,5 +1,8 @@
 """Tests del hook supervisar/skills/supervisar/scripts/sin-mandar, con el `estado` real y un `orca` falso."""
 from datetime import datetime, timedelta, timezone
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "supervisar" / "scripts" / "sin-mandar"
 PLUGIN_JSON = Path(__file__).resolve().parents[2] / ".claude-plugin" / "plugin.json"
@@ -381,6 +385,148 @@ class SinPanelTest(SinMandarBase):
         res = subprocess.run([sys.executable, "-B", str(SCRIPT)], input="no es json", capture_output=True,
                              text=True, env={**os.environ, "HOME": str(self.home)}, timeout=10)
         self.assertEqual((res.returncode, res.stdout), (0, ""))
+
+
+class BordesTest(SinMandarBase):
+    def test_otro_evento_o_sin_sesion_no_hace_nada(self) -> None:
+        for extra in ({"hook_event_name": "SubagentStop"}, {"session_id": ""}, {"session_id": 7}):
+            with self.subTest(**extra):
+                self.assertEqual(self.correr(PREGUNTA, **extra), {})
+                self.assertEqual(self.calls(), [])
+
+    def test_un_prompt_id_que_no_es_texto_queda_como_ausente(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA, prompt_id=7))
+        self.assertIsNone(self.registro()[-1]["prompt_id"])
+
+    def test_apagar_un_freno_ya_apagado_no_lo_reescribe(self) -> None:
+        self.correr(PREGUNTA)
+        antes = self.archivo().stat().st_ino
+        self.correr("Listo.")
+        self.assertEqual(self.archivo().stat().st_ino, antes)
+
+    def test_sin_git_avisa_y_termina(self) -> None:
+        self.assertEqual(self.correr(PREGUNTA, entorno={"PATH": str(self.bin)}), {"systemMessage": SIN_COMPROBAR})
+        self.assertEqual(self.registro()[-1]["codigo"], "git_error")
+
+    def test_sin_run_id_no_cuenta_el_objetivo(self) -> None:
+        self.orca["run_current"] = {"runId": None, "objective": "intent/demo/intent.md"}
+        self.assertEqual(self.correr(PREGUNTA), {})
+
+    def test_el_supervisor_no_sale_del_flujo_por_un_cierre(self) -> None:
+        self.orca["messages"] = [
+            mensaje("msg_alta", "alta: intent/demo/intent.md", de="term_orq", minuto=0,
+                    cuerpo=f"proyecto: {self.repo} · rama: feat/demo · run: run_sup"),
+            mensaje("msg_cierre", "cierre: intent/demo/intent.md", de="term_orq", minuto=2,
+                    cuerpo="resultado: terminado · abc"),
+        ]
+        self.assert_bloquea(self.correr(PREGUNTA))
+
+    def test_un_run_cerrado_y_vuelto_a_dar_de_alta_sigue_en_el_flujo(self) -> None:
+        self.como_orquestador()
+        self.orca["messages"] = [
+            self.alta_orquestador(),
+            mensaje("msg_cierre", "cierre: intent/demo/intent.md", de="term_orq", minuto=2,
+                    cuerpo="resultado: terminado · abc"),
+            {**self.alta_orquestador(), "id": "msg_alta2", "created_at": ahora_iso(3)},
+        ]
+        self.assert_bloquea(self.correr(PREGUNTA, handle="term_orq"))
+
+    def test_una_pregunta_en_conflicto_sigue_en_el_panel(self) -> None:
+        self.orca["messages"] = [
+            mensaje("msg_abierta", f"pregunta: {PREGUNTA}"),
+            mensaje("msg_r1", "decisión: msg_abierta", cuerpo="sí", minuto=2),
+            mensaje("msg_r2", "decisión: msg_abierta", cuerpo="no", minuto=3),
+        ]
+        self.assertEqual(self.correr(PREGUNTA), {})
+
+    def test_una_cerrada_sin_respuesta_no_se_da_por_contestada(self) -> None:
+        self.orca["messages"] = [
+            mensaje("msg_cerrada", f"pregunta: {PREGUNTA}"),
+            mensaje("msg_dec", "decisión: msg_cerrada", cuerpo="ya resuelta (panel)", minuto=2),
+        ]
+        self.assertNotIn("msg_cerrada", self.assert_bloquea(self.correr(PREGUNTA)))
+
+    def test_cada_frase_repetida_trae_su_respuesta(self) -> None:
+        self.orca["messages"] = [
+            mensaje("msg_uno", "pregunta: ¿Uno?"), mensaje("msg_dos", "pregunta: ¿Dos?"),
+            mensaje("msg_r1", "decisión: msg_uno", cuerpo="primera", minuto=2),
+            mensaje("msg_r2", "decisión: msg_dos", cuerpo="segunda", minuto=3),
+        ]
+        motivo = self.assert_bloquea(self.correr("¿Uno? ¿Dos?"))
+        self.assertIn('- msg_uno: "primera"', motivo)
+        self.assertIn('- msg_dos: "segunda"', motivo)
+
+    def test_inbox_de_respuestas_que_sale_mal_no_se_usa(self) -> None:
+        self.orca["messages"] = [
+            mensaje("msg_hecha", f"pregunta: {PREGUNTA}"),
+            mensaje("msg_resp", "decisión: msg_hecha", cuerpo="sí", minuto=2),
+        ]
+        (self.bin / "orca").write_text(ORCA_FALSO + '''if command == "orchestration inbox":
+    sys.exit((base / "orca.calls").read_text().count('"inbox"') > 1)
+''', encoding="utf-8")
+        self.assertNotIn("msg_hecha", self.assert_bloquea(self.correr(PREGUNTA)))
+        self.assertEqual(self.registro()[-1]["codigo"], "inbox_error")
+
+    def test_un_aviso_roto_o_que_no_es_objeto_se_pisa(self) -> None:
+        self.archivo().parent.mkdir(parents=True)
+        for prompt_id, contenido in (("p1", "{roto"), ("p2", "[1]")):
+            with self.subTest(contenido=contenido):
+                self.archivo().write_text(contenido, encoding="utf-8")
+                self.assert_bloquea(self.correr(PREGUNTA, prompt_id=prompt_id))
+
+    def test_sin_poder_escribir_el_registro_frena_igual(self) -> None:
+        self.log.mkdir(parents=True)
+        self.assert_bloquea(self.correr(PREGUNTA))
+
+    def test_si_falla_al_apagar_el_turno_termina_y_queda_anotado(self) -> None:
+        self.archivo().mkdir(parents=True)
+        self.assertEqual(self.correr("Listo."), {})
+        self.assertEqual(self.registro()[-1]["codigo"], "archivo_error")
+
+    def test_una_entrada_que_no_es_objeto_termina_en_silencio(self) -> None:
+        res = subprocess.run([sys.executable, "-B", str(SCRIPT)], input="[1]", capture_output=True,
+                             text=True, env={**os.environ, "HOME": str(self.home)}, timeout=10)
+        self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "", ""))
+        self.assertEqual(self.registro()[-1]["codigo"], "json_invalido")
+
+
+class EnProcesoTest(unittest.TestCase):
+    """Errores que no se pueden provocar desde afuera."""
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(SCRIPT.parent))
+        self.addCleanup(sys.path.remove, str(SCRIPT.parent))
+        loader = importlib.machinery.SourceFileLoader("sin_mandar_en_proceso", str(SCRIPT))
+        self.modulo = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.modulo)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+
+    def test_un_error_interno_termina_el_turno_sin_copiar_texto(self) -> None:
+        def falla(antes: dict):
+            def procesar(payload, evento):
+                evento.update(antes)
+                raise RuntimeError("texto reservado")
+            return procesar
+
+        for antes, esperado in (({}, ""), ({"frases": 1}, SIN_COMPROBAR)):
+            with self.subTest(antes=antes), \
+                    mock.patch.object(self.modulo, "_procesar", falla(antes)), \
+                    mock.patch.dict(os.environ, {"HOME": str(self.home)}), \
+                    mock.patch("sys.stdin", io.StringIO("{}")), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as salida:
+                self.assertEqual(self.modulo.main(), 0)
+                self.assertEqual(json.loads(salida.getvalue() or "{}").get("systemMessage", ""), esperado)
+                registro = (self.home / ".local/state/supervisar/sin-mandar.log").read_text(encoding="utf-8")
+                self.assertIn("error_interno:RuntimeError@", registro)
+                self.assertNotIn("reservado", registro + salida.getvalue())
+
+    def test_del_error_de_estado_solo_pasa_un_codigo(self) -> None:
+        self.assertEqual(self.modulo._codigo_de_estado('{"code": "missing_run"}'), "estado:missing_run")
+        for code in ('"texto reservado"', "7"):
+            with self.subTest(code=code):
+                self.assertEqual(self.modulo._codigo_de_estado(f'{{"code": {code}}}'), "estado_error")
 
 
 class PluginTest(unittest.TestCase):

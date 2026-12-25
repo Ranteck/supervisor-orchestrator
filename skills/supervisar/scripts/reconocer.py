@@ -19,7 +19,8 @@ _RE_URL = re.compile(r"(?:https?://|www\.)[^\s<>]*[^\s<>.,;:!?)\]*_}\x01]")
 _RE_MARCADOR = re.compile(r"^\s*(?:(?:#{1,6}|[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)+")
 _RE_FIN_DE_FRASE = re.compile(r"[.!?…]+[)\]»\"”'’*_\x01]*(?=\s|$)")
 # Un «?» pegado a una letra o un número es parte de una ruta o de una expresión.
-_RE_PREGUNTA = re.compile(r"\?(?=$|[\s)\]»\"”'’*_~.,;:!?…|\x01])")
+_EMOJIS = r"\u2300-\u27bf\u2b00-\u2bff\U0001f000-\U0001faff"
+_RE_PREGUNTA = re.compile(rf"\?(?=$|[\s()\]»\"”'’*_~.,;:!?…|\x01{_EMOJIS}])")
 _RE_MARCAS = re.compile(r"[*`~]+|(?<!\w)_+|_+(?!\w)")
 _RE_PEDIDO = re.compile(
     r"(?<!\w)(?:decime|avisame|confirmame|contestame|respondeme|necesito\s+tu|necesito\s+que"
@@ -60,7 +61,8 @@ def _enmascarar(texto: str) -> str:
         if cerca:
             if marca and marca[1].startswith(cerca) and not linea[marca.end():].strip():
                 cerca = ""
-        elif marca:
+        # CommonMark: una cerca de comillas invertidas no lleva otras en su línea.
+        elif marca and not (marca[1][0] == "`" and "`" in linea[marca.end():]):
             cerca = marca[1]
         elif not _RE_CITA_DE_BLOQUE.match(linea):
             lineas.append(_RE_CODIGO.sub(_tapar, linea))

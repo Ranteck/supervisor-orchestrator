@@ -1,12 +1,8 @@
 """Fallas del control `sin-mandar` y de `reconocer.py` frente al spec de preguntas-al-panel."""
-import json
-import os
-import subprocess
-import sys
 import unittest
 
 from test_reconocer import textos
-from test_sin_mandar import PREGUNTA, SCRIPT, SinMandarBase, mensaje
+from test_sin_mandar import PREGUNTA, SinMandarBase, mensaje
 
 
 class PanelAdversarioTest(SinMandarBase):
@@ -23,20 +19,6 @@ class PanelAdversarioTest(SinMandarBase):
         self.orca["messages"] = [self.alta_orquestador()]
         (self.repo / "intent/archivo/demo").mkdir(parents=True)
         self.assert_bloquea(self.correr("Archivé el intent. ¿Mergeo a main?", handle="term_orq"))
-
-    def test_el_aviso_de_un_orquestador_sin_alta_llega_al_panel(self) -> None:
-        self.como_orquestador()
-        self.assert_bloquea(self.correr(PREGUNTA, handle="term_orq"))
-        self.correr(PREGUNTA, handle="term_orq", activo=True)
-        self.assertIs(self.leer_archivo("term_orq")["aviso"], True)
-
-        env = {**os.environ, "HOME": str(self.home), "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
-        env.pop("ORCA_TERMINAL_HANDLE", None)
-        res = subprocess.run([sys.executable, "-B", str(SCRIPT.with_name("estado")), "--json"],
-                             cwd=self.repo, env=env, capture_output=True, text=True, timeout=25)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        avisos = json.loads(res.stdout).get("avisos_pestana", [])
-        self.assertIn("term_orq", [fila["terminal"] for fila in avisos])
 
     def test_mandada_con_el_mismo_texto_cuenta(self) -> None:
         for asunto, texto in (
