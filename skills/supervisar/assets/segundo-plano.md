@@ -155,20 +155,9 @@ sin agente (no uses `--worktree new-child` sobre `feat/…`); usá el selector q
 prueba final parte del SHA probado, en un destino nuevo limpio `<slug>-p<n>/…`. Cada rama aislada
 requiere prefijo propio, no compartido con la principal ni con otra feature.
 
-```sh
-orca terminal create --worktree <selector> --command "sh -c '<scripts>/aislado -- codex --model <modelo> -c model_reasoning_effort=<esfuerzo>'" --json
-orca terminal wait --terminal <handle> --for tui-idle
-orca orchestration worker-start --terminal <handle> --task-title "<título>" --spec-file <brief> --parent <paso>
-```
-
-El handle es el devuelto por create; omití --parent si corresponde a una revisión o prueba final
-sin padre, o usá --task si ya existe una tarea sin despachar. No pases --agent, --model, --effort
-ni --worktree a worker-start --terminal. Pasá modelo/esfuerzo al ejecutor detrás de aislado:
-`claude` / `claude-personal` con --model/--effort y `codex` como arriba. `antigravity` no se puede
-certificar: no lo uses en segundo plano, aunque la tabla del `CLAUDE.md` global lo ofrezca.
-Al brief de `codex` agregale: «si el sandbox de tu herramienta bloquea una operación, pedí la aprobación
-por la vía normal y reintentá»: se certificó con esa frase.
-`aislado` fija los modos permitidos; el perfil sale del nombre: `claude-personal` o `claude`. A esos dos les
+Workers, revisores, concilios, prueba final y consultas se lanzan solo con `repartir despachar` (skill
+`repartir`), que abre la terminal con `aislado` y elige entre ejecutores certificados. Los modos permitidos los
+fija `aislado`; el perfil sale del nombre: `claude-personal` o `claude`. A esos dos les
 suma `--plugin-dir` con el plugin `project-supervisor` (aviso de traspaso) y `--settings` con
 `idleCompaction: false`; por eso niega un `--settings` propio (`settings_reservado`). Los subagentes internos de orquestar
 heredan el aislamiento. Adentro, cada worktree escribe en su propio almacén de objetos
@@ -193,7 +182,8 @@ que entre o se saque: un objeto que git rechaza (`objeto_rechazado`; solo se tol
 que se conserva, hasta 10 por causa (una carpeta ilegible, por su nombre; de lo que no se pudo
 escribir, solo el primero; lo que quedó pendiente por plazo no se nombra). Sumar un defecto a la lista pide
 el OK de Denis. El certificado de cada ejecutor también guarda la versión de `git`, así
-que una actualización de `git` lo vence y pide repetir `probar-frenos`. Si hay error al abrir o esperar, frená; no despaches a otra pestaña.
+que una actualización de `git` lo vence y pide repetir `probar-frenos`. Si hay error al lanzar, frená; no lances
+a mano, salvo en la salida de emergencia de `repartir`, que acá va siempre dentro de `aislado`.
 
 El almacén se llama como la worktree: una nueva con el nombre de una borrada hereda su objeto
 retenido. Se reconoce porque el mensaje nombra un oid que ella no creó y su archivo en
@@ -233,12 +223,7 @@ con `--reset-author-date` (cambia la fecha, no el autor). Si no corresponde, `pr
 Si el commit lo necesita, frená y mandá `pregunta:` con la causa: qué lo creó, con el comando y la
 salida que lo muestran, separando lo medido de lo deducido.
 
-Si se agota la cuota de un ejecutor, seguí con otro modelo certificado del mismo nivel o más bajo
-(según la tabla del `CLAUDE.md` global, sin modelos tope ni salir de `aislado`). Si no queda cuota
-en ningún modelo del mismo nivel ni más bajo, sustituí la regla de foco y no mandes `pregunta:` a
-Denis: usá la skill `despertador-limite` (`scripts/cron-despertar.sh`, `CronCreate` tras el reset
-y respaldo horario `7 * * * *`) para despertar solo y retomar sin preguntar, borrando los crons al
-cerrar (`CronDelete`). Funciona mientras la sesión siga abierta (si se cierra, avisa la guardia).
+Si se agota la cuota de un ejecutor o ninguna bolsa alcanza, seguí `repartir`, sin salir de `aislado`.
 
 Para traspasar/abrir el orquestador usá la misma envoltura `sh -c` con
 `<scripts>/aislado -- <perfil> -n orq-<slug> --effort <nivel> --autocompact 500k -- "$(cat <archivo>)"`

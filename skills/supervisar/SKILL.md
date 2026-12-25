@@ -218,6 +218,7 @@ sin crear un supervisor.
    y si funciona seguí con ese run, sin `run-current`. Si no, y `run-current` da `none` o un
    `objective` de otro intent, `orca orchestration run-create --objective "<intent>"`.
    Workers y concilios van en ese único run.
+   Todo se lanza, consultas incluidas, con `repartir despachar`.
 2. **Mensajes:** solo estos cuatro, con
    `orca orchestration send --to run:<supervisor> --subject "…" --body "…"`, sin `--run`, con
    este asunto y cuerpo exactos:
@@ -225,7 +226,7 @@ sin crear un supervisor.
    | Cuándo | `--subject` | `--body` |
    | --- | --- | --- |
    | al arrancar o retomar (también tras un traspaso), aunque tu memoria diga que otra sesión ya lo dio de alta | `alta: <ruta del intent>` | `proyecto: <ruta> · rama: <rama> · run: <tu run> · sesión: <$CLAUDE_CODE_SESSION_ID> · perfil: <claude|claude-personal>` |
-   | cada decisión que estas reglas no resuelven, una por mensaje, antes de preguntar en tu pestaña. Si se agota la cuota, cambiá de modelo según la tabla de reparto del `CLAUDE.md` global; preguntá solo si no queda cuota en ningún modelo del mismo nivel o más bajo | `pregunta: <la pregunta, en una línea>` | `opciones: a) <texto> · b) <texto> · … · contexto: <archivo donde se decide> · resumen: <opcional y al final, una línea de hasta 500 caracteres, sin " · ", sin secretos>` |
+   | cada decisión que estas reglas no resuelven, una por mensaje, antes de preguntar en tu pestaña. Si se agota la cuota, seguí `repartir` | `pregunta: <la pregunta, en una línea>` | `opciones: a) <texto> · b) <texto> · … · contexto: <archivo donde se decide> · resumen: <opcional y al final, una línea de hasta 500 caracteres, sin " · ", sin secretos>` |
    | solo por una respuesta en tu pestaña que aplicás, al cerrar una repregunta tras `definitiva:`, o al retirar una pregunta (una por pregunta) | `decisión: <id del mensaje de la pregunta>` | `<respuesta textual>` (si tiene opciones, empieza con `<rótulo>) `; para retirar, `anulada: <motivo>`) |
    | terminaste o abandonaste el intent | `cierre: <ruta del intent>` | `resultado: terminado o abandonado · <commit o motivo>` |
 
@@ -354,7 +355,7 @@ sin crear un supervisor.
    - Cancelá con `task-update --id <paso> --status failed --result "cancelado"`.
    - Creá pasos faltantes (reemplazos tras cancelar el anterior): `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"` textual del plan.
    - Plan recién aceptado: traspaso a medium (Contexto).
-   - Despachá al worker, no al paso: `worker-start --spec "<spec del worker>" --parent <id del paso>`, nunca con `--task <id del paso>`.
+   - Despachá al worker, no al paso: `repartir despachar … --spec-file <brief> --parent <id del paso>`, nunca con `--task <id del paso>`.
    - Una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato compartido, modelo de datos) va en `intent/<feature>/decisiones/<n>-<tema>.md` desde `assets/decision.md` de `ai-native-sdlc`, antes de despachar a quienes la usan.
    - **Aceptar:** revisá la entrega (8.2 de las house rules). Un arreglo con `Fixes:` lleva en el mismo commit
      `Severity: critico|importante|menor` (vale para todos sus `Fixes:`); si falta, se corrige antes de integrar.
@@ -365,7 +366,7 @@ sin crear un supervisor.
      sin OK: `orca worktree rm --worktree <selector>` sin `--force`. Usá el selector dado.
    - Si falla el borrado, avisá en tu pestaña cuál quedó y por qué, y seguí.
    - Conservá tu worktree, los sin integrar y los de pruebas finales.
-   - Si no aceptás, primero Contexto; si permite lanzar, otro worker hijo con `--parent <paso> --task-title "arreglo paso <n>: <qué>"`, nunca un `send` al anterior.
+   - Si no aceptás, primero Contexto; si permite lanzar, otro worker hijo con `--parent <paso> --titulo "arreglo paso <n>: <qué>"`, nunca un `send` al anterior.
    - Si falla el arreglo, misma regla.
 8. **Prueba final:** con todos los pasos aceptados, la lanzás vos, en tu run: completá
    `assets/prueba-final.md` en tu scratchpad, nunca en el repo. Completá las viñetas de suites
@@ -374,8 +375,9 @@ sin crear un supervisor.
    `${CLAUDE_PLUGIN_ROOT}/ai-native-sdlc/skills/ai-native-sdlc/SKILL.md` como ruta de
    `ai-native-sdlc/SKILL.md` (o, si no existe porque instalaste `supervisar` sin el plugin,
    resolvé la ruta con `readlink -f` sobre el symlink de la skill en tu perfil).
-   Corré `worker-start` con
-   `--task-title "prueba final"`, esa copia como spec y `--worktree new-child --base-branch <sha>`,
+   Corré `repartir despachar --tipo prueba-final` con
+   `--titulo "prueba final"`, esa copia como `--spec-file` y un worktree de
+   `orca worktree create --name <n> --base-branch <sha>`,
    para un worker nuevo que no trabajó en el intent, en una carpeta limpia donde vos no corrés
    nada. Con cada `worker_done` de una prueba final, apruebe o falle, aunque la causa sea tuya o
    del entorno, sumá a `intent/<feature>/avance.md` (`intent/avance.md` si es el intent raíz) un
@@ -391,7 +393,7 @@ sin crear un supervisor.
 9. **Preguntas que frenan:** si una `pregunta:` frena algo, poné el gate sobre una tarea sin
    despachar. Si frena un paso, va en el paso, y su worker sigue yendo con `--parent`. Si frena
    algo que todavía no lanzaste (prueba final o arreglo), creá esa tarea con `task-create`, ponele
-   el gate y, cuando se resuelva, lanzala con `worker-start --task <id>`; si la respuesta cambia
+   el gate y, cuando se resuelva, lanzala con `repartir despachar --task <id>`; si la respuesta cambia
    lo que tiene que hacer, cancelala (`failed`, `cancelado`) y lanzá otra con el spec completo,
    porque el spec de una tarea no se edita. Con el id del envío:
    `orca orchestration gate-create --task <id> --question "<msg_id>: <pregunta>"`. Mientras siga
