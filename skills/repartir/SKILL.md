@@ -57,12 +57,13 @@ una vez da lo mismo. No vale si:
    `--modelo`, `--esfuerzo` y `--fijado-por`. Si también falla o no elige, no lances: mandale a Denis una `pregunta:` y esperá.
 2. Lanzá con el ejecutor, el modelo y el esfuerzo que eligió, sin cambiarlos. No uses la terminal que `despachar` haya dejado
    abierta: puede tener otro modelo o un menú.
-   - Claude en foco, y todos en segundo plano: `orca terminal create --worktree <selector> --command '<comando>'`; leé su
-     pantalla y seguí solo si no hay un menú: `orca orchestration worker-start <encargo> --terminal <handle>`. El comando es
-     `<ejecutor> --model <m> --effort <e> --permission-mode auto`; en segundo plano, siempre dentro de `aislado` y sin
-     `--permission-mode`. Codex lleva `-c model_reasoning_effort=<e>` en vez de `--effort`.
-   - Codex y Antigravity en foco: `orca orchestration worker-start <encargo> --agent <ejecutor> --model <m> --effort <e>
-     --worktree <selector>`. Antigravity va sin `--effort`.
+   - Claude y Antigravity en foco, y todos en segundo plano: `orca terminal create --worktree <selector> --command '<comando>'`;
+     leé su pantalla y seguí solo si no hay un menú: `orca orchestration worker-start <encargo> --terminal <handle>`. El comando
+     es `<ejecutor> --model <m> --effort <e> --permission-mode auto`; en segundo plano, siempre dentro de `aislado` y sin
+     `--permission-mode`. Codex lleva `-c model_reasoning_effort=<e>` en vez de `--effort`, y Antigravity es
+     `agy --model <m> --mode auto`.
+   - Codex en foco: `orca orchestration worker-start <encargo> --agent codex --model <m> --effort <e>
+     --worktree <selector>`.
    - `<encargo>` es `--spec-file <brief> --task-title "<título>" --parent <id del paso>` o, si `despachar` iba con `--task`,
      `--task <id> --task-title "<título>"` y el mismo `--retry-of`. Con Codex en segundo plano, copiá al final del brief la
      `frase_codex` de `assets/reparto.json`.

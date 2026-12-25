@@ -48,7 +48,12 @@ if cmd == "terminal wait":
     time.sleep(cfg.get("sleep", 0))
     out({"ok": not cfg.get("wait_fail"), "result": {}, "error": cfg.get("wait_error")})
 if cmd == "terminal read":
-    out(cfg["screen"])
+    handle = args[args.index("--terminal") + 1]
+    rows = [json.loads(line)["args"] for line in (base / "calls").read_text().splitlines()]
+    commands = [a[a.index("--command") + 1] for a in rows if a[:2] == ["terminal", "create"]]
+    n = int(handle[5:]) if handle[5:].isdigit() else 0
+    agy = 0 < n <= len(commands) and commands[n - 1].startswith("agy ")
+    out(cfg["screen_agy" if agy else "screen"])
 if cmd == "orchestration run-current":
     out({"ok": True, "result": {"runId": "run_1"}})
 if cmd == "orchestration worker-start":
@@ -123,6 +128,7 @@ class Base(unittest.TestCase):
 
     def orca(self, **cfg):
         cfg.setdefault("screen", CLAUDE_SCREEN)
+        cfg.setdefault("screen_agy", json.loads((PANTALLAS / "agy-lista.json").read_text()))
         (self.fake / "cfg.json").write_text(json.dumps(cfg))
 
     def quota(self, **bolsas):
@@ -475,16 +481,40 @@ class DespacharTests(Base):
         self.assertEqual(done["libre"]["5h"]["libre"], 60)
         self.assertTrue(done["leida"] and done["motivo"] and done["proyecto"] and done["hora"])
 
-    def test_foreground_others_use_agent(self):
-        self.full(claude_personal=1, codex=1)
+    def agy_screen(self, name):
+        return json.loads((PANTALLAS / f"agy-{name}.json").read_text())
+
+    def test_foreground_codex_uses_agent(self):
+        self.full(claude_personal=1)
         self.dispatch("implementar", "--task", "task_old", "--retry-of", "ctx_old")
         self.assertEqual(self.calls("terminal create"), [])
         [start] = self.calls("orchestration worker-start")
-        self.assertEqual(self.flag(start, "--agent"), "antigravity")
-        self.assertEqual(self.flag(start, "--model"), "gemini-helium-high")
-        self.assertNotIn("--effort", start["args"])
+        self.assertEqual(self.flag(start, "--agent"), "codex")
+        self.assertEqual(self.flag(start, "--effort"), "medium")
         self.assertEqual(self.flag(start, "--worktree"), "branch:w0")
         self.assertEqual(self.flag(start, "--retry-of"), "ctx_old")
+
+    def test_foreground_antigravity_opens_its_own_terminal_in_auto_mode(self):
+        self.full(claude_personal=1, codex=1)
+        self.dispatch("implementar", "--task", "task_old", "--retry-of", "ctx_old")
+        [create] = self.calls("terminal create")
+        self.assertEqual(self.flag(create, "--command"), "agy --model gemini-helium-high --mode auto")
+        self.assertEqual(self.flag(create, "--worktree"), "branch:w0")
+        [start] = self.calls("orchestration worker-start")
+        self.assertEqual(self.flag(start, "--terminal"), "term_1")
+        self.assertEqual(self.flag(start, "--retry-of"), "ctx_old")
+        for flag in ("--agent", "--model", "--effort", "--worktree"):
+            self.assertNotIn(flag, start["args"])
+
+    def test_antigravity_menu_or_typed_text_is_left_untouched(self):
+        self.full(claude_personal=1, codex=1)
+        draft = self.agy_screen("lista")
+        draft["result"]["terminal"]["tail"][-3] = "> borrar todo"
+        for name, shown in (("trust", self.agy_screen("menu-confianza")), ("draft", draft)):
+            with self.subTest(name):
+                self.orca(screen_agy=shown)
+                self.dispatch("implementar", rc=4)
+        self.assertEqual(self.calls("orchestration worker-start"), [])
 
     def test_background_codex_uses_aislado_and_certification_phrase(self):
         self.full()
@@ -702,7 +732,10 @@ class DespacharTests(Base):
         self.assertEqual(self.lines(), [])
         self.dispatch("concilio", worktrees=2)
         starts = self.calls("orchestration worker-start")
-        self.assertEqual([self.flag(c, "--worktree") for c in starts], ["branch:w0", "branch:w1"])
+        # Gemini abre su terminal: su worktree va en `terminal create`, no en `worker-start`.
+        [create] = self.calls("terminal create")
+        self.assertEqual([self.flag(c, "--worktree") for c in (starts[0], create)], ["branch:w0", "branch:w1"])
+        self.assertEqual(self.flag(starts[1], "--terminal"), "term_1")
         self.assertEqual([r["bolsa"] for r in self.lines("despacho")], ["codex", "gemini"])
 
     def test_two_concurrent_dispatches_do_not_count_the_same_quota(self):

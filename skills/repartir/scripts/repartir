@@ -410,6 +410,9 @@ def run_actual():
 
 
 def comando_terminal(plan, fondo):
+    if plan["ejecutor"] == "antigravity":
+        # Solo en foco (sin certificado no hay segundo plano). El esfuerzo va en el nombre del modelo.
+        return shlex.join(["agy", "--model", plan["modelo"], "--mode", "auto"])
     args = ["--model", plan["modelo"]]
     if plan["ejecutor"] == "codex":
         args += ["-c", f"model_reasoning_effort={plan['esfuerzo']}"]
@@ -428,10 +431,12 @@ def entrada_normal(handle, ejecutor):
         return False
     if ejecutor == "codex":
         return any(fila.lstrip().startswith("›") for fila in filas)
+    # Lo que puede quedar tras el prompt con la caja vacía.
+    prompt, vacio = ((">", "Auto mode:") if ejecutor == "antigravity" else ("❯", 'Try "'))
     for i in range(len(filas) - 2, 0, -1):
-        if filas[i].startswith("❯"):
+        if filas[i].startswith(prompt):
             resto = filas[i][1:].replace("\u00a0", " ").strip()
-            return ((not resto or resto.startswith('Try "')) and filas[i - 1].startswith("─")
+            return ((not resto or resto.startswith(vacio)) and filas[i - 1].startswith("─")
                     and filas[i + 1].startswith("─"))
     return False
 
@@ -439,7 +444,7 @@ def entrada_normal(handle, ejecutor):
 def lanzar(args, plan, fondo, worktree):
     """Abre lo necesario y corre worker-start. Devuelve (rc, resultado, terminal) o anula la reserva."""
     handle = args.terminal
-    propia = handle or fondo or plan["ejecutor"].startswith("claude")
+    propia = handle or fondo or plan["ejecutor"] != "codex"
     spec, temporal = args.spec_file, None
     try:
         if propia:
