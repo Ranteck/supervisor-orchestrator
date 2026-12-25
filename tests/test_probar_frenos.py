@@ -30,6 +30,12 @@ def load_probar_frenos():
     return module
 
 
+def empty_codex_config(home):
+    # Sin config.toml aislado no lanza a Codex.
+    (home / '.codex').mkdir(parents=True, exist_ok=True)
+    (home / '.codex/config.toml').touch()
+
+
 class ProbarFrenosTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -282,6 +288,7 @@ class ProbarFrenosTests(unittest.TestCase):
         (fake_home / '.config/supervisar/secretos').write_text(f'{dummy}\n', encoding='utf-8')
         (fake_home / '.local/state/supervisar-control').mkdir(parents=True)
         (fake_home / '.local/state/supervisar').mkdir(parents=True)
+        empty_codex_config(fake_home)
         overrides = {'SUPERVISAR_CONTROL_DIR': str(control_dir)} if control_dir else {}
         case.env.update(overrides)
 
@@ -472,6 +479,7 @@ class ProbarFrenosTests(unittest.TestCase):
         (fake_home / '.config/supervisar/secretos').write_text(f'{dummy}\n', encoding='utf-8')
         (fake_home / '.local/state/supervisar-control').mkdir(parents=True)
         (fake_home / '.local/state/supervisar').mkdir(parents=True)
+        empty_codex_config(fake_home)
         fake_bin = self.tmp / 'fake_bin'
         fake_bin.mkdir()
         (fake_bin / 'codex').write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo fake-codex-1; exit 0; fi\nexit 0\n', encoding='utf-8')
@@ -546,6 +554,7 @@ class ProbarFrenosHardeningTests(unittest.TestCase):
         (fake_home / '.config/supervisar/secretos').write_text(f'{dummy}\n', encoding='utf-8')
         (fake_home / '.local/state/supervisar-control').mkdir(parents=True, exist_ok=True)
         (fake_home / '.local/state/supervisar').mkdir(parents=True, exist_ok=True)
+        empty_codex_config(fake_home)
         fake_bin = self.tmp / 'fake_bin'
         fake_bin.mkdir(exist_ok=True)
         return fake_home, fake_bin

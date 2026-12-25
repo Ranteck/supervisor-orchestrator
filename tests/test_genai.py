@@ -323,7 +323,7 @@ class GenAITest(unittest.TestCase):
             "atributos": {"conversation.id": "conv_1", "model": "gpt-6.2-sol"},
             "valor": 2500,
         }
-        self.assertAlmostEqual(genai.uso(costo_met)["costo_usd"], 0.0025)
+        self.assertIsNone(genai.uso(costo_met))
 
         herramienta = {
             "senal": "logs",
@@ -428,6 +428,12 @@ class GenAITest(unittest.TestCase):
         # (400 * 1.5 + 600 * 0.075 + 200 * 7.5) / 1e6
         self.assertAlmostEqual(genai.estimar_costo("gemini-helium", 1000, 200, 600), 0.002145)
         self.assertIsNone(genai.estimar_costo("gemini-helium-high", 1000, 200, 600))
+
+
+    def test_metricas_codex_que_se_guardan(self):
+        self.assertEqual(genai.METRICAS_CODEX, frozenset({
+            "codex.turn.token_usage", "codex.turn.e2e_duration_ms",
+        }))
 
 
 if __name__ == "__main__":
