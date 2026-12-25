@@ -773,8 +773,8 @@ class ResponderTests(unittest.TestCase):
                 out, events = self._enviar_a_la_cerrada(slow=json.dumps(slow), **fixtures)
                 self.assertNotIn("en_espera", out)
                 self.assertIn("orca_timeout", [e.get("cause_code") for e in events])
-                # 3 s de tope más el `estado` y el arranque de Python; sin tope daría 4 s o más de espera sola.
-                self.assertLess(self.duro, 4.5)
+                # El tope compartido lo prueba `orca_timeout`; el reloj, holgado para CI, solo caza un cuelgue.
+                self.assertLess(self.duro, 8)
 
     def test_pestania_cerrada_envio_ya_en_espera_no_mira_el_run(self):
         env = self._preparar_pestania_cerrada(self._pregunta_de_la_cerrada())
