@@ -1174,7 +1174,7 @@ class EstadoTest(unittest.TestCase):
         output = self.estado("--json")
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
-        self.assertNotIn("run_export", [row["run"] for row in report["questions"]])
+        self.assertEqual(report["questions"], [])
         self.assertEqual(report["conflicts"], [])
         self.assertEqual({row["run"]: [q["msg_id"] for q in row["questions"]] for row in report["caidos"]},
                          {"run_export": ["msg_oldest", "msg_conflict"], "run_legacy": ["msg_open"]})
