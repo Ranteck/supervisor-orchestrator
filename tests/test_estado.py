@@ -2601,7 +2601,7 @@ class EstadoTest(unittest.TestCase):
     DAY = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
     LISTS = {"cerrada": "caidos", "suspendida": "suspendidos", "despertada": "suspendidos",
              "dormida": "dormidas", "abierta": None}
-    UNREAD = "Nadie leyó tu respuesta, hay que reabrirla: ¿Dos?"
+    UNREAD = "Nadie leyó tu respuesta, hay que reabrir el trabajo: ¿Dos?"
     SILENT = "No avisó qué espera"
 
     def motive_task(self, motive="la revisión", minute=0, **extra):
