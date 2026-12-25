@@ -2754,6 +2754,38 @@ class EstadoTest(unittest.TestCase):
                      "since": "2026-01-02T13:00:00Z"}])
                 self.assertNotIn("reservada", output.stdout + output.stderr)
 
+    def test_avisos_de_dos_orquestadores_del_mismo_intent_en_la_misma_carpeta(self):
+        # shared: el alta nueva sale de la misma pestaña; dormant: la vieja se durmió.
+        for branch, shared, dormant, expected in (
+            ("feat/export", False, False, ["term_new", "term_second"]),
+            ("feat/otra", False, False, ["term_new", "term_second"]),
+            ("feat/otra", True, False, ["term_new"]),
+            ("feat/otra", False, True, ["term_second"]),
+        ):
+            with self.subTest(branch=branch, shared=shared, dormant=dormant):
+                handle, pane = ("term_new", "tab_alta:leaf_alta") if shared else ("term_second", "tab_2:leaf_2")
+                fixtures = self.waiting_fixtures(
+                    agents=[self.permission_agent(), self.permission_agent(pane="tab_2:leaf_2")], dormant=dormant,
+                    messages=[dict(
+                        id="msg_second", created_at="2026-01-02T12:30:00Z", subject="alta: intent/export/intent.md",
+                        from_handle=handle, sender_pane_key=pane,
+                        body=f"proyecto: $REPO/export · rama: {branch} · run: run_second")])
+                tabs = fixtures / "terminal-list.json"
+                data = json.loads(tabs.read_text())
+                if not shared:
+                    data["result"]["terminals"].append(dict(
+                        data["result"]["terminals"][0], handle="term_second", tabId="tab_2", leafId="leaf_2",
+                        ptyId="pty", verdict="live"))
+                tabs.write_text(json.dumps(data))
+                tasks = fixtures / "orchestration-task-list-run_export.json"
+                (fixtures / "orchestration-task-list-run_second.json").write_text(tasks.read_text())
+
+                report, _ = self._json_report()
+
+                self.assertEqual(sorted(row["terminal"] for row in report["avisos_pestana"]), expected)
+                self.assertEqual(len(report["en_espera"]), len(expected))
+                self.assertEqual(report["dormidas"], [])
+
     def test_avisos_permiso_pide_estado_quieto_y_programstatus_de_permiso(self):
         other = self.permission_agent()
         other["programStatus"]["kind"] = "question"
