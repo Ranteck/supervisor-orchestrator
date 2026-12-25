@@ -2246,7 +2246,12 @@ def _manejar_stop(
                 return
             razon = _texto_esperando(run_id, nuevo_e.get("handle_nuevo"))
             _registrar("stop_bloqueo", sesion=sesion, rol=rol, run=run_id, turno=turnos, codigo="stop_esperando")
-            _emitir_json({"decision": "block", "reason": razon})
+            _emitir_json({
+                "hookSpecificOutput": {
+                    "hookEventName": "Stop",
+                    "additionalContext": razon,
+                }
+            })
             return
 
     prompt_id = payload.get("prompt_id")
@@ -2315,8 +2320,10 @@ def _manejar_stop(
 
     _registrar("stop_bloqueo", sesion=sesion, rol=rol, run=run_id, turno=turnos, codigo="stop_bloqueado")
     _emitir_json({
-        "decision": "block",
-        "reason": razon,
+        "hookSpecificOutput": {
+            "hookEventName": "Stop",
+            "additionalContext": razon,
+        }
     })
 
 

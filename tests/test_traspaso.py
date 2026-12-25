@@ -211,6 +211,13 @@ class TraspasoTestBase(unittest.TestCase):
         self.assertEqual(hso["permissionDecision"], "deny", msg)
         return hso["permissionDecisionReason"]
 
+    def _assert_stop_contexto(self, data: dict, msg: str = "") -> str:
+        self.assertNotIn("decision", data, msg)
+        self.assertNotIn("reason", data, msg)
+        hso = data["hookSpecificOutput"]
+        self.assertEqual(hso["hookEventName"], "Stop", msg)
+        return hso["additionalContext"]
+
 
 class PluginJsonTest(unittest.TestCase):
     def test_registra_hooks_con_timeout_y_matchers(self) -> None:
@@ -546,12 +553,12 @@ class StopYErroresTest(TraspasoTestBase):
         res1 = self._correr_hook(payload)
         self.assertEqual(res1.returncode, 0, res1.stderr)
         data = json.loads(res1.stdout)
-        self.assertEqual(data["decision"], "block")
-        self.assertIn("cron-7", data["reason"])
-        self.assertIn("7 * * * *", data["reason"])
-        self.assertIn("task-9", data["reason"])
-        self.assertIn("loop langfuse", data["reason"])
-        self.assertIn("handoff-clear", data["reason"])
+        ctx = self._assert_stop_contexto(data)
+        self.assertIn("cron-7", ctx)
+        self.assertIn("7 * * * *", ctx)
+        self.assertIn("task-9", ctx)
+        self.assertIn("loop langfuse", ctx)
+        self.assertIn("handoff-clear", ctx)
 
         # Mismo prompt_id: pasa a falla, avisa por systemMessage (sin archivo run) y deja terminar
         payload_dup = dict(payload, stop_hook_active=True)
@@ -968,13 +975,13 @@ class Tarea3Test(TraspasoTestBase):
             self._base_payload("Stop", prompt_id="prompt-1", stop_hook_active=False),
             env_extra=self._env(1000),
         )
-        self.assertEqual(json.loads(res1.stdout)["decision"], "block")
+        self._assert_stop_contexto(json.loads(res1.stdout))
         # Sin segundo Stop de prompt-1: el usuario interrumpió y mandó prompt-2
         res2 = self._correr_hook(
             self._base_payload("Stop", prompt_id="prompt-2", stop_hook_active=False),
             env_extra=self._env(1010),
         )
-        self.assertEqual(json.loads(res2.stdout)["decision"], "block")
+        self._assert_stop_contexto(json.loads(res2.stdout))
 
     def test_abriendo_esperando_handle_de_la_llamada_correcta_y_texto_plano_y_sin_handle(self) -> None:
         self._preparar_dos_turnos()
@@ -986,7 +993,7 @@ class Tarea3Test(TraspasoTestBase):
             self._base_payload("Stop", prompt_id="prompt-a", stop_hook_active=False),
             env_extra=self._env(1005),
         )
-        self.assertEqual(json.loads(res_stop.stdout)["decision"], "block")
+        self._assert_stop_contexto(json.loads(res_stop.stdout))
 
         # PostToolBatch con otra llamada que trae otro term_ y la llamada real con terminal-create.json
         batch = self._base_payload(
@@ -1105,8 +1112,8 @@ class Tarea3Test(TraspasoTestBase):
                 env_extra=self._env(ts),
             )
             data = json.loads(res_s.stdout)
-            self.assertEqual(data["decision"], "block")
-            self.assertTrue("orca terminal wait" in data["reason"] or "run-current" in data["reason"])
+            ctx = self._assert_stop_contexto(data)
+            self.assertTrue("orca terminal wait" in ctx or "run-current" in ctx)
 
         # A los 5 minutos exactos (1300): pasa a falla, avisa una vez y deja terminar
         res_fin = self._correr_hook(
@@ -1313,7 +1320,7 @@ class Tarea3Test(TraspasoTestBase):
         self._preparar_dos_turnos()
         # Primera falla: Stop dos veces en pendiente
         res1 = self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(1000))
-        self.assertEqual(json.loads(res1.stdout)["decision"], "block")
+        self._assert_stop_contexto(json.loads(res1.stdout))
         self._assert_permitido(
             self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=True), env_extra=self._env(1005))
         )
@@ -1941,11 +1948,11 @@ class Tarea3Test(TraspasoTestBase):
                 self.state_path.unlink(missing_ok=True)
                 self._over()
                 self._vivos()
-                self.assertEqual(self._fin(1000)["decision"], "block")
+                self._assert_stop_contexto(self._fin(1000))
                 self._abrir(ahora=1010)
                 self._cuota(1100)
                 salida = self._fin(1400, **extra)
-                self.assertIn("cerrá term_nueva-A y abrí otra", salida["reason"])
+                self.assertIn("cerrá term_nueva-A y abrí otra", self._assert_stop_contexto(salida))
                 self.assertEqual(self._estado()["estado"], "pendiente")
                 self.assertEqual(self._preguntas(), [])
                 self.assertTrue(self._denegado(self._cmd(self.CMD_CIERRE, 1410, "toolu_3")))
@@ -1956,7 +1963,7 @@ class Tarea3Test(TraspasoTestBase):
         self._abrir(ahora=1010)
         self._cuota(1100)
         self._batch("echo ok", "ok", 1400, "toolu_9")
-        self.assertEqual(self._fin(1410)["decision"], "block")
+        self._assert_stop_contexto(self._fin(1410))
         self.assertEqual(self._preguntas(), [])
 
     # 3
@@ -2144,7 +2151,7 @@ class Tarea3Test(TraspasoTestBase):
         self._over(2)
         self._cmd(self.CMD_PROPIO)
         salida = self._fin(1005)
-        self.assertIn("orca terminal list", salida["reason"])
+        self.assertIn("orca terminal list", self._assert_stop_contexto(salida))
         self.assertEqual(self._estado()["estado"], "pendiente")
         self._fin(1006)
         self.assertIn("pestaña nueva", self._contexto_unico())
@@ -2420,7 +2427,7 @@ class Tarea3Test(TraspasoTestBase):
         self._traspaso_fallido(1000)
         self._cmd(self.CMD_PROPIO, 1010)
         contexto = self._contexto(self._batch(self.CMD_PROPIO, {"exit_code": 1, "stdout": ""}, 1011))
-        motivo = self._fin(1012, prompt_id="nuevo")["reason"]
+        motivo = self._assert_stop_contexto(self._fin(1012, prompt_id="nuevo"))
         for texto in (contexto, motivo):
             self.assertIn("lanzamientos están bloqueados", texto)
             self.assertNotRegex(texto, r"antes de bloquear|Quedan? \d|margen")
