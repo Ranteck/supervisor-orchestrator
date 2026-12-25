@@ -137,6 +137,20 @@ def _apagar(ruta: Path, prompt_id: str | None, evento: dict) -> None:
         evento.update(outcome="sin_comprobar", codigo="archivo_error")
 
 
+def _avisar_pendiente(evento: dict) -> None:
+    """Sin poder comprobar el panel, lo frenado en este turno queda como aviso: mejor uno de más."""
+    ruta = _carpeta() / "avisos-pestana" / f"{os.environ.get('ORCA_TERMINAL_HANDLE', '')}.json"
+    try:
+        datos = _leer_archivo(ruta)
+        if (evento.get("prompt_id") and datos and datos.get("prompt_id") == evento["prompt_id"]
+                and datos.get("pendiente") is True):
+            _cargar_traspaso()._escribir_json_atomico(
+                ruta, {**datos, "aviso": True, "at": int(time.time())}, ".aviso."
+            )
+    except Exception:
+        pass  # Ya se registra el error que trajo hasta acá, y la pestaña lo avisa.
+
+
 def _codigo_de_estado(stderr: str) -> str:
     try:
         codigo = json.loads(stderr.strip().splitlines()[-1])["code"]
@@ -455,12 +469,14 @@ def main() -> int:
     except SinComprobar as exc:
         evento.update(outcome="sin_comprobar", codigo=exc.codigo)
         salida = {"systemMessage": SIN_COMPROBAR}
+        _avisar_pendiente(evento)
     except Exception as exc:
         # Tipo y lugar, nunca el mensaje: puede citar la conversación.
         marco = traceback.extract_tb(exc.__traceback__)[-1]
         codigo = f"error_interno:{type(exc).__name__}@{Path(marco.filename).name}:{marco.lineno}"
         evento.update(outcome="sin_comprobar", codigo=codigo)
         salida = {"systemMessage": SIN_COMPROBAR} if evento.get("frases") else None
+        _avisar_pendiente(evento)
     if "outcome" in evento:
         _registrar(evento, inicio)
     if salida:

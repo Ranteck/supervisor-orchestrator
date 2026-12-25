@@ -346,6 +346,29 @@ class FrenoTest(SinMandarBase):
         self.assertEqual(self.registro()[-1]["outcome"], "sin_comprobar")
         self.assertEqual(self.registro()[-1]["codigo"], "estado:fixture_error")
         self.assertIs(self.leer_archivo()["pendiente"], True)
+        self.assertIs(self.leer_archivo()["aviso"], True)
+
+        # Con Orca de vuelta, el mismo turno la da por mandada y el aviso se va.
+        self.orca["falla"] = []
+        self.orca["messages"] = [mensaje("msg_abierta", f"pregunta: {PREGUNTA}")]
+        self.assertEqual(self.correr(PREGUNTA, prompt_id="p1"), {})
+        self.assertIs(self.leer_archivo()["aviso"], False)
+
+    def test_si_insiste_y_estado_cae_queda_el_aviso_sin_el_texto(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        self.orca["falla"] = ["orchestration inbox"]
+
+        self.assertEqual(self.correr(PREGUNTA, prompt_id="p1"), {"systemMessage": SIN_COMPROBAR})
+
+        self.assertIs(self.leer_archivo()["aviso"], True)
+        self.assertNotIn(PREGUNTA, self.archivo().read_text(encoding="utf-8"))
+
+    def test_estado_caido_sin_freno_de_este_turno_no_inventa_un_aviso(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        self.orca["falla"] = ["orchestration inbox"]
+
+        self.assertEqual(self.correr(PREGUNTA, prompt_id="p2"), {"systemMessage": SIN_COMPROBAR})
+
         self.assertIs(self.leer_archivo()["aviso"], False)
 
     def test_turno_sin_frases_con_pendiente_repite_comprobaciones_de_flujo(self) -> None:
