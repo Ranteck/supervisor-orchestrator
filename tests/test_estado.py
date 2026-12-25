@@ -2704,7 +2704,8 @@ class EstadoTest(unittest.TestCase):
                         expected = {"waiting": expected["waiting"]}
                     self.assertEqual(self.shown(state), expected)
                     if state == "dormida":
-                        in_waiting = {key: value for key, value in expected.items() if key != "waiting_msg"}
+                        in_waiting = {key: value for key, value in expected.items()
+                                      if key != "waiting_msg" or "te_toca" in expected}
                         self.assertEqual(self.export_row(state)[1], in_waiting)
 
     def test_lo_que_no_le_toca_a_denis_va_sin_marca(self):
