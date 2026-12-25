@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from test_estado import fixture_stamp
 
 TESTS = Path(__file__).resolve().parent
 ESTADO = TESTS.parent / "skills/supervisar/scripts/estado"
@@ -97,6 +98,7 @@ class AdversarioEstadoOriginTest(unittest.TestCase):
                 report = self.run_estado()
                 self.assertEqual(report["closed_questions"]["msg_oldest"], {
                     "reason": "answered", "answers": [expected_body], "origin": expected_origin,
+                    "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
                 })
 
     def test_definitiva_origin_belongs_to_definitiva_author_not_prior_conflict(self):
@@ -122,6 +124,7 @@ class AdversarioEstadoOriginTest(unittest.TestCase):
                 report = self.run_estado()
                 self.assertEqual(report["closed_questions"]["msg_oldest"], {
                     "reason": "answered", "answers": ["a) sí"], "origin": expected_origin,
+                    "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
                 })
 
     def test_definitiva_origin_ignores_tab_decision_prefix(self):
@@ -153,16 +156,19 @@ class AdversarioEstadoOriginTest(unittest.TestCase):
         report = self.run_estado()
         self.assertEqual(report["closed_questions"]["msg_oldest"], {
             "reason": "answered", "answers": ["Dale, mandalo"], "origin": "tab",
+            "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
         })
 
     def test_anulada_with_single_answer_from_tab_and_supervisor_keeps_origin(self):
         for name, extra, expected in [
             ("anulada_tab", dict(id="msg_r", created_at="2026-01-02T12:20:02Z",
                                  subject="decisión: msg_oldest", body="a) sí", from_handle="term_new"),
-             {"reason": "answered", "answers": ["a) sí"], "origin": "tab"}),
+             {"reason": "answered", "answers": ["a) sí"], "origin": "tab",
+              "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"}),
             ("anulada_supervisor", dict(id="msg_r", created_at="2026-01-02T12:20:02Z",
                                         subject="Re: ¿Qué formato?", body="a) sí", from_handle="term_sup", thread_id="msg_oldest"),
-             {"reason": "answered", "answers": ["a) sí"], "origin": "supervisor"}),
+             {"reason": "answered", "answers": ["a) sí"], "origin": "supervisor",
+              "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"}),
         ]:
             with self.subTest(name=name):
                 self.setUp()
@@ -180,20 +186,21 @@ class AdversarioEstadoOriginTest(unittest.TestCase):
 
     def test_excluded_run_closed_with_zero_one_two_answers(self):
         # msg_closed_q belongs to a closed run in the standard fixture.
+        meta = {"terminal": "term_closed", "created_at": fixture_stamp("12:09:00"), "question": "¿Se cierra?"}
         for name, extras, expected in [
-            ("zero", [], {"reason": "closed", "answers": []}),
+            ("zero", [], {"reason": "closed", "answers": [], **meta}),
             ("one_tab", [dict(id="msg_x1", created_at="2026-01-02T12:20:01Z",
                               subject="decisión: msg_closed_q", body="a", from_handle="term_closed")],
-             {"reason": "answered", "answers": ["a"], "origin": "tab"}),
+             {"reason": "answered", "answers": ["a"], "origin": "tab", **meta}),
             ("one_supervisor", [dict(id="msg_x1", created_at="2026-01-02T12:20:01Z",
                                      subject="Re: Pregunta cerrada", body="a", from_handle="term_sup", thread_id="msg_closed_q")],
-             {"reason": "answered", "answers": ["a"], "origin": "supervisor"}),
+             {"reason": "answered", "answers": ["a"], "origin": "supervisor", **meta}),
             ("two_conflict", [
                 dict(id="msg_x1", created_at="2026-01-02T12:20:01Z",
                      subject="decisión: msg_closed_q", body="a", from_handle="term_closed"),
                 dict(id="msg_x2", created_at="2026-01-02T12:20:02Z",
                      subject="Re: Pregunta cerrada", body="b", from_handle="term_sup", thread_id="msg_closed_q"),
-            ], {"reason": "answered", "answers": ["a", "b"]}),
+            ], {"reason": "answered", "answers": ["a", "b"], **meta}),
         ]:
             with self.subTest(name=name):
                 self.setUp()

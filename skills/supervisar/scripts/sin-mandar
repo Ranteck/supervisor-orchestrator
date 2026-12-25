@@ -178,7 +178,7 @@ def _leer_estado(cwd: str) -> tuple[dict, dict[str, str], set, list[tuple[str, f
         cerrados = {fila["run"] for fila in informe["orchestrators"]} - sin_cierre
         enviadas = [
             (fila["terminal"], momento)
-            for fila in filas
+            for fila in (*filas, *informe["closed_questions"].values())
             if isinstance(fila.get("terminal"), str)
             and not (isinstance(fila.get("question"), str) and _RE_PREGUNTA_TRASPASO.fullmatch(fila["question"]))
             and (momento := _epoch(fila.get("created_at"))) is not None
@@ -390,6 +390,10 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
             pendiente_previo = previo.get("pendiente") is True
             freno_at = _freno_at(previo) if pendiente_previo else None
             previas = _frenadas_de(previo) if pendiente_previo else None
+            if previas and _mandada_desde(enviadas, handle, freno_at) and set(nuevas) <= set(previas):
+                evento["outcome"] = "en_panel"
+                _apagar(ruta, prompt_id, evento)
+                return None
             frenadas = list(dict.fromkeys([*(previas or ()), *nuevas]))
             _guardar(traspaso, ruta, sesion, prompt_id, True, True,
                      freno_at if freno_at is not None else ahora, frenadas)

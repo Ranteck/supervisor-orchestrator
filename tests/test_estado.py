@@ -138,7 +138,8 @@ class EstadoTest(unittest.TestCase):
         output = self.estado("--json")
         self.assertEqual(output.returncode, 0, output.stderr)
         self.assertEqual(json.loads(output.stdout)["closed_questions"]["msg_oldest"],
-                         {"reason": "answered", "answers": ["a) CSV"], "origin": "other"})
+                         {"reason": "answered", "answers": ["a) CSV"], "origin": "other",
+                          "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
     def test_question_preserves_options_and_context(self):
         fixtures = self.local_fixtures()
@@ -171,10 +172,22 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
         closed = report["closed_questions"]
-        self.assertEqual(closed["msg_reply"], {"reason": "answered", "answers": ["Sí"], "origin": "other"})
-        self.assertEqual(closed["msg_decided"], {"reason": "answered", "answers": ["Sí"], "origin": "tab"})
-        self.assertEqual(closed["msg_oldest"], {"reason": "resolved", "answers": []})
-        self.assertEqual(closed["msg_closed_q"], {"reason": "closed", "answers": []})
+        self.assertEqual(closed["msg_reply"], {
+            "reason": "answered", "answers": ["Sí"], "origin": "other",
+            "terminal": "term_new", "created_at": fixture_stamp("12:03:00"), "question": "¿Se publica?",
+        })
+        self.assertEqual(closed["msg_decided"], {
+            "reason": "answered", "answers": ["Sí"], "origin": "tab",
+            "terminal": "term_new", "created_at": fixture_stamp("12:04:00"), "question": "¿Se archiva?",
+        })
+        self.assertEqual(closed["msg_oldest"], {
+            "reason": "resolved", "answers": [],
+            "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+        })
+        self.assertEqual(closed["msg_closed_q"], {
+            "reason": "closed", "answers": [],
+            "terminal": "term_closed", "created_at": fixture_stamp("12:09:00"), "question": "¿Se cierra?",
+        })
         self.assertNotIn("msg_open", closed)
         self.assertNotIn("msg_conflict", closed)
         self.assertNotIn("Sí", output.stderr)
@@ -264,7 +277,10 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(questions["msg_unknown_live"]["terminal"], "term_unknown_live")
         self.assertEqual(questions["msg_unknown_live"]["context"], "")
         self.assertEqual(questions["msg_unknown_live"]["options"], [])
-        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "superseded", "answers": []})
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {
+            "reason": "superseded", "answers": [],
+            "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+        })
 
     def test_decision_from_another_sender_closes_question(self):
         fixtures = self.local_fixtures()
@@ -962,7 +978,8 @@ class EstadoTest(unittest.TestCase):
                 output = self.estado("--json")
                 self.assertEqual(output.returncode, 0, output.stderr)
                 self.assertEqual(json.loads(output.stdout)["closed_questions"]["msg_oldest"],
-                                 {"reason": "answered", "answers": ["a"], "origin": "supervisor"})
+                                 {"reason": "answered", "answers": ["a"], "origin": "supervisor",
+                                  "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
     def test_respuesta_ambigua_no_cierra(self):
         report = self.answers_to_oldest("opciones: a) sí · b) no", ("Re: ¿Qué formato?", "no sé"))
@@ -1024,7 +1041,8 @@ class EstadoTest(unittest.TestCase):
                 )
                 self.assertNotIn("msg_oldest", {q["msg_id"] for q in report["questions"]})
                 self.assertEqual(report["closed_questions"]["msg_oldest"],
-                                 {"reason": "answered", "answers": [expected], "origin": "other"})
+                                 {"reason": "answered", "answers": [expected], "origin": "other",
+                                  "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
     def test_rotulo_con_separador_vale(self):
         for body in ("a — Denis aprueba", "a – x", "a - x", "a: x", "a. x", "a, x", "A—x"):
@@ -1034,7 +1052,8 @@ class EstadoTest(unittest.TestCase):
                     "opciones: a) sí · b) no", ("Re: ¿Qué formato?", body), ("Re: ¿Qué formato?", "a"),
                 )
                 self.assertEqual(report["closed_questions"].get("msg_oldest"),
-                                 {"reason": "answered", "answers": [body], "origin": "other"})
+                                 {"reason": "answered", "answers": [body], "origin": "other",
+                                  "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
     def test_rotulo_sin_separador_no_vale(self):
         for body in ("a + c", "a en el panel", "ab", "la a"):
@@ -1050,7 +1069,8 @@ class EstadoTest(unittest.TestCase):
             ("Re: ¿Qué formato?", "b"),
         )
         self.assertEqual(report["closed_questions"].get("msg_oldest"),
-                         {"reason": "answered", "answers": ["A: exportar"], "origin": "other"})
+                         {"reason": "answered", "answers": ["A: exportar"], "origin": "other",
+                          "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
     def test_misma_opcion_distinto_texto_no_es_conflicto(self):
         report = self.answers_to_oldest(
@@ -1058,7 +1078,10 @@ class EstadoTest(unittest.TestCase):
             ("Re: ¿Qué formato?", "a"), ("decisión: msg_oldest", "A) sí, dale"),
         )
         self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["conflicts"]})
-        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a"], "origin": "other"})
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {
+            "reason": "answered", "answers": ["a"], "origin": "other",
+            "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+        })
 
     def test_opciones_distintas_conflicto(self):
         report = self.answers_to_oldest(
@@ -1119,12 +1142,14 @@ class EstadoTest(unittest.TestCase):
     def test_sin_opciones_cualquier_texto_vale(self):
         report = self.answers_to_oldest("", ("Re: ¿Qué formato?", "Dale, exportá los dos"))
         self.assertEqual(report["closed_questions"]["msg_oldest"],
-                         {"reason": "answered", "answers": ["Dale, exportá los dos"], "origin": "other"})
+                         {"reason": "answered", "answers": ["Dale, exportá los dos"], "origin": "other",
+                          "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
     def test_decision_texto_libre_cierra(self):
         report = self.answers_to_oldest("opciones: a) sí · b) no", ("decisión: msg_oldest", "dale, la a"))
         self.assertEqual(report["closed_questions"]["msg_oldest"],
-                         {"reason": "answered", "answers": ["dale, la a"], "origin": "tab"})
+                         {"reason": "answered", "answers": ["dale, la a"], "origin": "tab",
+                          "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
     def test_texto_exacto_y_rotulo_numerico_equivalen(self):
         report = self.answers_to_oldest(
@@ -1132,7 +1157,8 @@ class EstadoTest(unittest.TestCase):
             ("Re: ¿Qué formato?", "1)"), ("Re: ¿Qué formato?", "1"),
         )
         self.assertEqual(report["closed_questions"]["msg_oldest"],
-                         {"reason": "answered", "answers": ["Exportar"], "origin": "other"})
+                         {"reason": "answered", "answers": ["Exportar"], "origin": "other",
+                          "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
     def test_titulos_supervisar_ignorados(self):
         fixtures = self.local_fixtures()
@@ -1263,7 +1289,8 @@ class EstadoTest(unittest.TestCase):
             "opciones: a, b", ("Re: ¿Qué formato?", "a"), ("Re: ¿Qué formato?", "A) sí"),
         )
         self.assertEqual(report["closed_questions"].get("msg_oldest"),
-                         {"reason": "answered", "answers": ["a"], "origin": "other"})
+                         {"reason": "answered", "answers": ["a"], "origin": "other",
+                          "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
     def test_recommended_option_is_marked_and_stripped(self):
         fixtures = self.local_fixtures()
@@ -1310,7 +1337,10 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
         self.assertEqual([q["msg_id"] for q in report["questions"]], ["msg_open"])
-        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a) CSV"], "origin": "tab"})
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {
+            "reason": "answered", "answers": ["a) CSV"], "origin": "tab",
+            "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+        })
 
         payload["result"]["messages"].append(dict(decision, id="msg_tab_decision", body="a) CSV",
                                                   from_handle="term_new"))
@@ -1319,7 +1349,10 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
         self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
-        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a) CSV"], "origin": "tab"})
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {
+            "reason": "answered", "answers": ["a) CSV"], "origin": "tab",
+            "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+        })
 
     def test_conflicto_con_marca_de_panel_cierra_resolved_sin_respuestas(self):
         report = self.answers_to_oldest(
@@ -1329,7 +1362,10 @@ class EstadoTest(unittest.TestCase):
             ("decisión: msg_oldest", "ya resuelta (panel)"),
         )
         self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
-        self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "resolved", "answers": []})
+        self.assertEqual(report["closed_questions"]["msg_oldest"], {
+            "reason": "resolved", "answers": [],
+            "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+        })
         self.assertNotIn("msg_oldest", self.estado().stdout)
 
     def test_definitiva_cierra_answered_con_la_ultima_e_ignora_vacia(self):
@@ -1343,7 +1379,8 @@ class EstadoTest(unittest.TestCase):
             )
             self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
             self.assertEqual(report["closed_questions"]["msg_oldest"],
-                             {"reason": "answered", "answers": ["b) no"], "origin": "other"})
+                             {"reason": "answered", "answers": ["b) no"], "origin": "other",
+                              "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
             self.setUp()
             free_text = self.answers_to_oldest(
@@ -1351,7 +1388,8 @@ class EstadoTest(unittest.TestCase):
                 ("Re: ¿Qué formato?", "definitiva: pará"),
             )
             self.assertEqual(free_text["closed_questions"]["msg_oldest"],
-                             {"reason": "answered", "answers": ["pará"], "origin": "other"})
+                             {"reason": "answered", "answers": ["pará"], "origin": "other",
+                              "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
         with self.subTest("dos_definitivas_con_entrada_invertida_vale_la_ultima_por_fecha"):
             self.setUp()
@@ -1375,7 +1413,8 @@ class EstadoTest(unittest.TestCase):
             self.assertEqual(output.returncode, 0, output.stderr)
             report = json.loads(output.stdout)
             self.assertEqual(report["closed_questions"]["msg_oldest"],
-                             {"reason": "answered", "answers": ["b) no"], "origin": "other"})
+                             {"reason": "answered", "answers": ["b) no"], "origin": "other",
+                              "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
         for options in ("opciones: a) sí · b) no", ""):
             with self.subTest(empty_only=options):
@@ -1402,7 +1441,8 @@ class EstadoTest(unittest.TestCase):
             )
             self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
             self.assertEqual(report["closed_questions"]["msg_oldest"],
-                             {"reason": "answered", "answers": ["a — aprobado"], "origin": "other"})
+                             {"reason": "answered", "answers": ["a — aprobado"], "origin": "other",
+                              "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
         with self.subTest("otro_rotulo"):
             self.setUp()
@@ -1452,7 +1492,8 @@ class EstadoTest(unittest.TestCase):
                 self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
                 self.assertIn("msg_repregunta", {row["msg_id"] for row in report["questions"]})
                 self.assertEqual(report["closed_questions"]["msg_oldest"],
-                                 {"reason": "answered", "answers": ["a) CSV", "b) JSON"]})
+                                 {"reason": "answered", "answers": ["a) CSV", "b) JSON"],
+                                  "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
     def test_anulada_cierra_incluso_con_una_o_dos_respuestas_posteriores(self):
         with self.subTest("anulada_sola"):
@@ -1461,7 +1502,10 @@ class EstadoTest(unittest.TestCase):
                 ("decisión: msg_oldest", "anulada: ya no hace falta"),
             )
             self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
-            self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "resolved", "answers": []})
+            self.assertEqual(report["closed_questions"]["msg_oldest"], {
+                "reason": "resolved", "answers": [],
+                "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+            })
 
         with self.subTest("anulada_y_una_respuesta"):
             self.setUp()
@@ -1471,7 +1515,10 @@ class EstadoTest(unittest.TestCase):
                 ("Re: ¿Qué formato?", "a"),
             )
             self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
-            self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "answered", "answers": ["a"], "origin": "other"})
+            self.assertEqual(report["closed_questions"]["msg_oldest"], {
+                "reason": "answered", "answers": ["a"], "origin": "other",
+                "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+            })
 
         with self.subTest("anulada_y_dos_respuestas"):
             self.setUp()
@@ -1482,7 +1529,10 @@ class EstadoTest(unittest.TestCase):
                 ("Re: ¿Qué formato?", "b"),
             )
             self.assertNotIn("msg_oldest", {row["msg_id"] for row in report["questions"] + report["conflicts"]})
-            self.assertEqual(report["closed_questions"]["msg_oldest"], {"reason": "resolved", "answers": []})
+            self.assertEqual(report["closed_questions"]["msg_oldest"], {
+                "reason": "resolved", "answers": [],
+                "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+            })
 
     def test_resumen_no_cambia_la_decision(self):
         fixtures = self.local_fixtures()
@@ -2241,7 +2291,7 @@ class EstadoTest(unittest.TestCase):
 
         with self.subTest("cerrada"):
             self.assert_pregunta_matches_full("msg_closed_q", task_runs=[],
-                                              expect_worktrees=False, expect_terminals=False)
+                                              expect_worktrees=False, expect_terminals=True)
 
         with self.subTest("inexistente_y_no_pregunta"):
             for unknown in ("msg_inexistente", "msg_ignore"):
@@ -2270,7 +2320,8 @@ class EstadoTest(unittest.TestCase):
             inbox.write_text(json.dumps(payload))
             single = self.assert_pregunta_matches_full("msg_oldest", task_runs=["run_export"])
             self.assertEqual(single["closed_questions"]["msg_oldest"],
-                             {"reason": "answered", "answers": ["b) no"], "origin": "other"})
+                             {"reason": "answered", "answers": ["b) no"], "origin": "other",
+                              "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
         with self.subTest("resuelta"):
             self.setUp()
@@ -2283,7 +2334,10 @@ class EstadoTest(unittest.TestCase):
             ))
             inbox.write_text(json.dumps(payload))
             single = self.assert_pregunta_matches_full("msg_oldest", task_runs=["run_export"])
-            self.assertEqual(single["closed_questions"]["msg_oldest"], {"reason": "resolved", "answers": []})
+            self.assertEqual(single["closed_questions"]["msg_oldest"], {
+                "reason": "resolved", "answers": [],
+                "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+            })
 
         with self.subTest("reemplazada"):
             self.setUp()
@@ -2297,14 +2351,20 @@ class EstadoTest(unittest.TestCase):
             ))
             inbox.write_text(json.dumps(payload))
             single = self.assert_pregunta_matches_full("msg_oldest", task_runs=["run_export"])
-            self.assertEqual(single["closed_questions"]["msg_oldest"], {"reason": "replaced", "answers": []})
+            self.assertEqual(single["closed_questions"]["msg_oldest"], {
+                "reason": "replaced", "answers": [],
+                "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+            })
 
         with self.subTest("archivada"):
             self.setUp()
             self.archive("export")
             single = self.assert_pregunta_matches_full("msg_oldest", task_runs=[],
-                                                       expect_worktrees=False, expect_terminals=False)
-            self.assertEqual(single["closed_questions"]["msg_oldest"], {"reason": "archived", "answers": []})
+                                                       expect_worktrees=False, expect_terminals=True)
+            self.assertEqual(single["closed_questions"]["msg_oldest"], {
+                "reason": "archived", "answers": [],
+                "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+            })
 
         with self.subTest("caida"):
             self.setUp()
@@ -2330,7 +2390,8 @@ class EstadoTest(unittest.TestCase):
             dead = self.assert_pregunta_matches_full("msg_unknown_dead", task_runs=[],
                                                      expect_worktrees=False, expect_terminals=True)
             self.assertEqual(dead["closed_questions"]["msg_unknown_dead"],
-                             {"reason": "missing_tab", "answers": []})
+                             {"reason": "missing_tab", "answers": [],
+                              "terminal": None, "created_at": fixture_stamp("12:20:00"), "question": "¿Sin pestaña?"})
             live = self.assert_pregunta_matches_full("msg_unknown_live", task_runs=[],
                                                      expect_worktrees=False, expect_terminals=True)
             self.assertEqual([row["msg_id"] for row in live["questions"]], ["msg_unknown_live"])
@@ -2837,6 +2898,74 @@ class EstadoTest(unittest.TestCase):
         single = self.estado("--json", "--pregunta", "msg_open")
         self.assertEqual(single.returncode, 0, single.stderr)
         self.assertNotIn("avisos_pestana", json.loads(single.stdout))
+
+    def test_avisos_sin_mandar_acepta_hasta_64_kib_y_rechaza_mas(self):
+        self.waiting_fixtures()
+        hashes_60 = [f"{i:064x}" for i in range(60)]
+        grande = json.dumps({
+            "version": 1, "sesion": "s1", "prompt_id": "p1",
+            "at": self.QUIET.timestamp() - 10, "aviso": True, "frenadas": hashes_60,
+        })
+        self.assertGreater(len(grande.encode("utf-8")), 4096)
+        self.assertLessEqual(len(grande.encode("utf-8")), 65536)
+        self.tab_file(raw=grande)
+        report, stderr = self._json_report()
+        self.assertEqual(json.loads(stderr)["outcome"], "success")
+        self.assertEqual([row["kind"] for row in report["avisos_pestana"]], ["sin_mandar"])
+
+        hashes_1000 = [f"{i:064x}" for i in range(1000)]
+        demasiado = json.dumps({
+            "version": 1, "sesion": "s1", "prompt_id": "p1",
+            "at": self.QUIET.timestamp() - 10, "aviso": True, "frenadas": hashes_1000,
+        })
+        self.assertGreater(len(demasiado.encode("utf-8")), 65536)
+        self.tab_file(raw=demasiado)
+        report, stderr = self._json_report()
+        self.assertNotIn("avisos_pestana", report)
+        event = json.loads(stderr)
+        self.assertEqual((event["outcome"], event["operation"], event["code"]),
+                         ("degraded", "leer aviso de pestaña", "invalid_aviso_pestana"))
+
+    def test_closed_questions_incluye_terminal_created_at_y_question_en_todas_las_ramas(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        payload["result"]["messages"].extend([
+            dict(id="msg_def_q", created_at="2026-01-02T12:20:00Z",
+                 subject="pregunta: ¿Definitiva?", body="opciones: a) sí · b) no", from_handle="term_new"),
+            dict(id="msg_def_a", created_at="2026-01-02T12:20:01Z",
+                 subject="Re: ¿Definitiva?", body="definitiva: a) sí", from_handle="term_panel", thread_id="msg_def_q"),
+            dict(id="msg_conf_res_q", created_at="2026-01-02T12:21:00Z",
+                 subject="pregunta: ¿Conflicto resuelto?", body="opciones: a) sí · b) no", from_handle="term_new"),
+            dict(id="msg_conf_res_1", created_at="2026-01-02T12:21:01Z",
+                 subject="Re: ¿Conflicto resuelto?", body="a) sí", from_handle="term_panel", thread_id="msg_conf_res_q"),
+            dict(id="msg_conf_res_2", created_at="2026-01-02T12:21:02Z",
+                 subject="decisión: msg_conf_res_q", body="b) no", from_handle="term_new"),
+            dict(id="msg_conf_res_3", created_at="2026-01-02T12:21:03Z",
+                 subject="decisión: msg_conf_res_q", body="ya resuelta (panel)", from_handle="term_panel"),
+            dict(id="msg_miss_q", created_at="2026-01-02T12:22:00Z",
+                 subject="pregunta: ¿Sin pestaña?", body="", from_handle="term_unknown"),
+        ])
+        inbox.write_text(json.dumps(payload))
+
+        report, _ = self._json_report()
+        closed = report["closed_questions"]
+        self.assertEqual(closed["msg_def_q"], {
+            "reason": "answered", "answers": ["a) sí"], "origin": "other",
+            "terminal": "term_new", "created_at": fixture_stamp("12:20:00"), "question": "¿Definitiva?",
+        })
+        self.assertEqual(closed["msg_conf_res_q"], {
+            "reason": "resolved", "answers": [],
+            "terminal": "term_new", "created_at": fixture_stamp("12:21:00"), "question": "¿Conflicto resuelto?",
+        })
+        self.assertEqual(closed["msg_miss_q"], {
+            "reason": "missing_tab", "answers": [],
+            "terminal": None, "created_at": fixture_stamp("12:22:00"), "question": "¿Sin pestaña?",
+        })
+        self.assertEqual(closed["msg_reply"], {
+            "reason": "answered", "answers": ["Sí"], "origin": "other",
+            "terminal": "term_new", "created_at": fixture_stamp("12:03:00"), "question": "¿Se publica?",
+        })
 
 
 if __name__ == "__main__":

@@ -592,6 +592,168 @@ class FrenoTest(SinMandarBase):
         self.assertIs(self.leer_archivo()["aviso"], False)
         self.assertIs(self.leer_archivo()["pendiente"], False)
 
+    def test_repetir_la_frenada_tras_mandar_otra_redaccion_la_resuelve_sin_aviso(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        freno = int(self.leer_archivo()["freno_at"])
+        nueva = datetime.fromtimestamp(freno, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [
+            {**mensaje("msg_nueva", "pregunta: ¿Elimino el worktree de T3?"), "created_at": nueva},
+        ]
+
+        self.assertEqual(self.correr(f"Te mandé al panel.\n{PREGUNTA}", prompt_id="p1"), {})
+
+        datos = self.leer_archivo()
+        self.assertIs(datos["aviso"], False)
+        self.assertIs(datos["pendiente"], False)
+        self.assertEqual([e["outcome"] for e in self.registro()], ["frenado", "en_panel"])
+        self.assertNotIn("worktree", self.archivo().read_text(encoding="utf-8"))
+        self.assertNotIn("worktree", self.log.read_text(encoding="utf-8"))
+
+    def test_repetir_la_frenada_y_agregar_otra_nueva_tras_mandar_deja_aviso(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        freno = int(self.leer_archivo()["freno_at"])
+        nueva = datetime.fromtimestamp(freno, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [
+            {**mensaje("msg_nueva", "pregunta: ¿Elimino el worktree de T3?"), "created_at": nueva},
+        ]
+
+        self.assertEqual(self.correr(f"Te mandé al panel.\n{PREGUNTA} ¿Mergeo ahora?", prompt_id="p1"), {})
+
+        datos = self.leer_archivo()
+        self.assertIs(datos["aviso"], True)
+        self.assertIs(datos["pendiente"], True)
+        self.assertEqual(len(datos["frenadas"]), 2)
+        self.assertEqual([e["outcome"] for e in self.registro()], ["frenado", "aviso"])
+        self.assertNotIn("worktree", self.archivo().read_text(encoding="utf-8"))
+        self.assertNotIn("Mergeo", self.archivo().read_text(encoding="utf-8"))
+
+    def test_repetir_la_frenada_con_archivo_sin_frenadas_o_traspaso_deja_aviso(self) -> None:
+        freno = int(datetime.now(timezone.utc).timestamp()) - 10
+        nueva = datetime.fromtimestamp(freno + 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.subTest(desc="sin_frenadas"):
+            self.archivo().parent.mkdir(parents=True, exist_ok=True)
+            self.archivo().write_text(json.dumps({
+                "version": 1, "sesion": "ses-1", "prompt_id": "p1",
+                "at": freno, "freno_at": freno, "aviso": False, "pendiente": True,
+            }), encoding="utf-8")
+            self.orca["messages"] = [
+                {**mensaje("msg_nueva", "pregunta: ¿Elimino el worktree de T3?"), "created_at": nueva},
+            ]
+            self.assertEqual(self.correr(PREGUNTA, prompt_id="p1"), {})
+            self.assertIs(self.leer_archivo()["aviso"], True)
+            self.assertIs(self.leer_archivo()["pendiente"], True)
+
+        with self.subTest(desc="solo_traspaso"):
+            self.archivo().unlink(missing_ok=True)
+            self.orca["messages"] = []
+            self.assert_bloquea(self.correr(PREGUNTA, prompt_id="p2"))
+            freno_t = int(self.leer_archivo()["freno_at"])
+            nueva_t = datetime.fromtimestamp(freno_t + 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.orca["messages"] = [
+                {**mensaje("msg_t", "pregunta: el traspaso de sup-mi-repo no se completó"), "created_at": nueva_t},
+            ]
+            self.assertEqual(self.correr(PREGUNTA, prompt_id="p2"), {})
+            self.assertIs(self.leer_archivo()["aviso"], True)
+            self.assertIs(self.leer_archivo()["pendiente"], True)
+
+    def test_mandarla_y_que_la_contesten_antes_del_fin_resuelve_el_aviso(self) -> None:
+        for desc, respuesta, final in (
+            ("reply_calla", lambda f: mensaje("msg_r", "Re: pregunta", cuerpo="a) sí", de="term_panel", hilo="msg_n"), "Entendido."),
+            ("decision_repite", lambda f: mensaje("msg_d", "decisión: msg_n", cuerpo="a) sí", de="term_sup"), f"Te mandé.\n{PREGUNTA}"),
+            ("definitiva_calla", lambda f: mensaje("msg_def", "Re: pregunta", cuerpo="definitiva: a) sí", de="term_panel", hilo="msg_n"), "Entendido."),
+        ):
+            with self.subTest(desc=desc):
+                self.archivo().unlink(missing_ok=True)
+                self.log.unlink(missing_ok=True)
+                self.orca["messages"] = []
+                self.assert_bloquea(self.correr(PREGUNTA, prompt_id=desc))
+                freno = int(self.leer_archivo()["freno_at"])
+                creada = datetime.fromtimestamp(freno, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                contesta = datetime.fromtimestamp(freno + 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.orca["messages"] = [
+                    {**mensaje("msg_n", "pregunta: ¿Elimino el worktree de T3?"), "created_at": creada},
+                    {**respuesta(freno), "created_at": contesta},
+                ]
+
+                self.assertEqual(self.correr(final, prompt_id=desc), {})
+
+                datos = self.leer_archivo()
+                self.assertIs(datos["aviso"], False)
+                self.assertIs(datos["pendiente"], False)
+                self.assertEqual([e["outcome"] for e in self.registro()], ["frenado", "en_panel"])
+                self.assertNotIn("worktree", self.archivo().read_text(encoding="utf-8"))
+                self.assertNotIn("worktree", self.log.read_text(encoding="utf-8"))
+
+    def test_pregunta_de_traspaso_ya_contestada_no_resuelve_el_aviso(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        freno = int(self.leer_archivo()["freno_at"])
+        creada = datetime.fromtimestamp(freno, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        contesta = datetime.fromtimestamp(freno + 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [
+            {**mensaje("msg_t", "pregunta: el traspaso de sup-mi-repo no se completó"), "created_at": creada},
+            {**mensaje("msg_r", "Re: traspaso", cuerpo="a) reintentar", de="term_panel", hilo="msg_t"), "created_at": contesta},
+        ]
+
+        self.assertEqual(self.correr("Entendido.", prompt_id="p1"), {})
+
+        datos = self.leer_archivo()
+        self.assertIs(datos["aviso"], True)
+        self.assertIs(datos["pendiente"], True)
+        self.assertEqual([e["outcome"] for e in self.registro()], ["frenado", "aviso"])
+
+
+class ContratoEstadoTest(SinMandarBase):
+    def leer_estado_real(self) -> dict:
+        (self.bin / "orca.json").write_text(json.dumps(self.orca), encoding="utf-8")
+        env = {**os.environ, "HOME": str(self.home), "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
+        env.pop("ORCA_TERMINAL_HANDLE", None)
+        res = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT.parent / "estado"), "--json"],
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=25,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout), json.loads(res.stderr)
+
+    def test_aviso_real_del_hook_llega_a_estado_json_y_con_100_frases(self) -> None:
+        (self.repo / ".git/supervisar/terminal").write_text("term_sup\n", encoding="utf-8")
+        self.orca["terminals"] = [
+            {"handle": "term_sup", "worktreePath": str(self.repo), "tabId": "tab_s", "leafId": "leaf_s",
+             "connected": True, "ptyId": "pty", "verdict": "live"},
+        ]
+        orca = self.bin / "orca"
+        orca.write_text(
+            ORCA_FALSO.replace(
+                '"terminal read": {"terminal": {"handle": "term_x", "tail": []}},',
+                '"terminal read": {"terminal": {"handle": "term_sup", "source": "screen", "tail": []}},',
+            ),
+            encoding="utf-8",
+        )
+        for desc, texto, espera_grande in (
+            ("una_frase", PREGUNTA, False),
+            ("cien_frases", "\n".join(f"¿Borro el archivo reservado_{i}?" for i in range(100)), True),
+        ):
+            with self.subTest(desc=desc):
+                self.archivo().unlink(missing_ok=True)
+                self.log.unlink(missing_ok=True)
+                self.assert_bloquea(self.correr(texto, prompt_id=desc))
+                self.assertEqual(self.correr(texto, prompt_id=desc, activo=True), {})
+                datos = self.leer_archivo()
+                self.assertIs(datos["aviso"], True)
+                if espera_grande:
+                    self.assertGreater(self.archivo().stat().st_size, 4096)
+
+                report, event = self.leer_estado_real()
+
+                self.assertEqual(event["outcome"], "success", event)
+                esperada_since = datetime.fromtimestamp(datos["at"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.assertEqual(report.get("avisos_pestana"), [
+                    {"terminal": "term_sup", "name": f"sup-{self.repo.name}",
+                     "kind": "sin_mandar", "since": esperada_since},
+                ])
+                volcado = self.archivo().read_text(encoding="utf-8") + self.log.read_text(encoding="utf-8") + json.dumps(report)
+                self.assertNotIn("reservado_", volcado)
+                self.assertNotIn("worktree", volcado)
+
 
 class EnElPanelTest(SinMandarBase):
     def dejar_aviso(self) -> None:
