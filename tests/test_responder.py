@@ -903,6 +903,63 @@ class ResponderTests(unittest.TestCase):
                 self.assertEqual([e["code"] for e in events], ["ok"])
                 self.assertEqual(self._lecturas(), [])
 
+    def _tanda_con_replies(self, *replies, **fixtures):
+        """Una tanda con tantas preguntas como `replies`: `(to_handle, código de aviso de Orca o None)` de cada envío."""
+        tanda = "export@0123456789ab"
+        env = self._preparar_tanda_env([
+            dict(id=f"msg_t{n}", created_at=f"2026-01-02T12:0{n}:00Z", subject=f"pregunta: ¿{n}?",
+                 body=f"tanda: {tanda} {n}/{len(replies)} · opciones: a) si (recomendada) · b) no",
+                 from_handle="term_new")
+            for n in range(1, len(replies) + 1)])
+        enviados = self.base / "enviados"
+        enviados.unlink(missing_ok=True)
+        fake = (
+            'if command == "orchestration reply":\n'
+            f'    enviados = Path({str(enviados)!r})\n'
+            '    n = len(enviados.read_text()) if enviados.exists() else 0\n'
+            '    enviados.write_text("x" * (n + 1))\n'
+            f'    to_handle, code = json.loads({json.dumps(json.dumps(replies))})[n]\n'
+            '    print(json.dumps({"ok": True, "result": {"message": {"id": f"msg_rep_{n}", "to_handle": to_handle},\n'
+            '                      "warnings": [{"code": code}] if code else []}}))\n'
+            '    sys.exit(0)\n'
+            # Solo después del primer envío: `estado` también lee `terminal list` y no debe ver esto.
+            + _fake_lecturas(f"Path({str(enviados)!r}).exists()")
+        )
+        marker = 'if command == os.environ.get("FIXTURE_FAIL"):'
+        self.orca.write_text(self.orca.read_text(encoding="utf-8").replace(marker, fake + marker, 1), encoding="utf-8")
+        env.update({f"FIXTURE_{k.upper()}": v for k, v in fixtures.items()})
+        res = self._run("--tanda", tanda, "--recomendadas", "--canal", "supervisor",
+                        "--proyecto", str(self.repo), env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.events = self._stderr_events(res)
+        return [r.get("en_espera") for r in json.loads(res.stdout)["results"]]
+
+    def test_tanda_no_informa_la_retencion_por_su_propio_aviso_anterior(self):
+        held = "recipient_delivery_held"
+        casos = {"run": "run:run_a", "pestaña": "term_new"}
+        for name, destino in casos.items():
+            with self.subTest(name):
+                self.assertEqual(self._tanda_con_replies((destino, None), (destino, held), (destino, held)),
+                                 [None, None, None])
+                self.assertEqual([(e["level"], e["msg_id"]) for e in self.events if e["code"] == "held_by_own_notice"],
+                                 [("INFO", "msg_t2"), ("INFO", "msg_t3")])
+                self.assertNotIn("WARNING", [e["level"] for e in self.events])
+
+    def test_tanda_informa_las_demas_esperas(self):
+        held, lejos = "recipient_delivery_held", "recipient_unreachable"
+        casos = {
+            "la primera retención y las que siguen": (
+                (("run:run_a", held), ("run:run_a", held)), {}, [held, held]),
+            "otro destinatario u otro aviso": (
+                (("run:run_a", None), ("run:run_b", held), ("run:run_a", lejos)), {}, [None, held, lejos]),
+            "tras una sin lector": (
+                (("run:run_a", None), ("run:run_a", held)),
+                dict(run_show=self._run_show(coordinator_handle=None)), ["recipient_not_bound", held]),
+        }
+        for name, (replies, fixtures, esperado) in casos.items():
+            with self.subTest(name):
+                self.assertEqual(self._tanda_con_replies(*replies, **fixtures), esperado)
+
     def test_reply_comprobacion_fallida_o_lenta_queda_como_enviado(self):
         casos = {
             "run-show falla": ("run:run_asker", dict(run_show='{"ok": false, "error": {"code": "run_not_found"}}'),
