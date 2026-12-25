@@ -53,7 +53,8 @@ class SupervisarSkillTest(unittest.TestCase):
                      "con su gate (paso 9)"):
             self.assertIn(text, unfinished)
         messages = next(item for item in items if item.startswith("2. "))
-        for text in ("link", "comando", "qué hacer", "`opciones: a) Hecho · b) No pude`", "sin secretos",
+        for text in ("link", "comando", "qué hacer",
+                     "`opciones: a) Hecho · b) No pude · contexto: <archivo donde se decide>`", "sin secretos",
                      "Con `b)`"):
             self.assertIn(text, messages)
         scenario = (root / "tests/escenarios.md").read_text().split("\n## E141:", 1)[1].split("\n## ", 1)[0]
