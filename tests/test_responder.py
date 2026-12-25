@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 TESTS = Path(__file__).resolve().parent
@@ -456,6 +457,8 @@ class ResponderTests(unittest.TestCase):
         env = self._preparar_tanda_env(
             [dict(alta, id="msg_alta_old", from_handle="term_old"), *messages, *(nueva if sucesora else [])])
         error = reply_error or {"code": "terminal_not_found", "data": {"effectsApplied": False}}
+        enviado = self.base / "enviado"
+        enviado.unlink(missing_ok=True)
         fake = (
             'if command == "orchestration reply":\n'
             '    if "-" in args:\n'
@@ -463,6 +466,7 @@ class ResponderTests(unittest.TestCase):
             f'    print({json.dumps(json.dumps({"id": "req_dead", "ok": False, "error": error}))})\n'
             '    sys.exit(1)\n'
             'if command == "orchestration send":\n'
+            f'    Path({str(enviado)!r}).touch()\n'
             '    if os.environ.get("FIXTURE_FAIL_SEND") == "1":\n'
             '        print(json.dumps({"ok": False, "error": {"code": "runtime_error"}}))\n'
             '        sys.exit(1)\n'
@@ -487,6 +491,21 @@ class ResponderTests(unittest.TestCase):
             '        result["warnings"] = warnings if full else [str(w) for w in warnings]\n'
             '    print(json.dumps({"ok": True, "result": result}))\n'
             '    sys.exit(0)\n'
+            # Solo después del send: `estado` también lee `terminal list` y no debe ver esto.
+            f'if command in ("orchestration run-show", "terminal list") and Path({str(enviado)!r}).exists():\n'
+            '    import subprocess, time\n'
+            '    slow = json.loads(os.environ.get("FIXTURE_SLOW", "{}")).get(command)\n'
+            '    if slow:\n'
+            # Un hijo que hereda la salida, como el CLI real detrás de su lanzador.
+            '        subprocess.run(["sleep", str(slow)])\n'
+            '    if command == "orchestration run-show":\n'
+            '        out = os.environ.get("FIXTURE_RUN_SHOW") or json.dumps(\n'
+            '            {"ok": True, "result": {"run": {"coordinator_handle": "term_new"}}})\n'
+            '    else:\n'
+            '        out = os.environ.get("FIXTURE_TERMINALS") or json.dumps(\n'
+            '            {"ok": True, "result": {"terminals": [{"handle": "term_new"}], "truncated": False}})\n'
+            '    print(out)\n'
+            '    sys.exit(0 if not out.startswith(\'{"ok": false\') else 1)\n'
         )
         marker = 'if command == os.environ.get("FIXTURE_FAIL"):'
         self.orca.write_text(self.orca.read_text(encoding="utf-8").replace(marker, fake + marker, 1), encoding="utf-8")
@@ -570,6 +589,8 @@ class ResponderTests(unittest.TestCase):
         self.assertEqual((event["operation"], event["outcome"], event["code"]),
                          ("orca orchestration send", "unknown", "orca_timeout"))
         self.assertIn("no se sabe si la respuesta salió", event["detail"])
+        self.assertEqual((event["msg_id"], event["run"], event["reply_orca_code"]),
+                         ("msg_q", "run_export", "terminal_not_found"))
         self.assertEqual(len(self._sends()), 1)
         self.assertFalse((self.repo / ".git/supervisar/respuestas.jsonl").exists())
         self.assertNotIn("sent_to_run", [e["code"] for e in self._stderr_events(res)])
@@ -596,7 +617,7 @@ class ResponderTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stderr)
         event = self._stderr_events(res)[-1]
         self.assertEqual(event["detail"],
-                         "La pestaña que preguntó ya no existe. Pedile al orquestador que repita la pregunta.")
+                         "La pestaña que preguntó ya no existe. Pedile al supervisor que retome ese trabajo y repita la pregunta.")
         self.assertEqual((event["code"], event["orca_code"], event["orca_request_id"]),
                          ("tab_gone_without_run", "terminal_not_found", "req_dead"))
         self.assertEqual(self._sends(), [])
@@ -630,6 +651,9 @@ class ResponderTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertEqual([(e["operation"], e["code"]) for e in self._stderr_events(res)],
                          [("orca orchestration send", "runtime_error")])
+        error = self._stderr_events(res)[-1]
+        self.assertEqual((error["msg_id"], error["run"], error["reply_orca_code"], error["orca_code"]),
+                         ("msg_q", "run_export", "terminal_not_found", "runtime_error"))
 
     def test_pestania_cerrada_pregunta_cerrada_usa_otro_codigo(self):
         answer = dict(id="msg_r", created_at="2026-01-02T12:03:00Z", subject="decisión: msg_q",
@@ -674,6 +698,90 @@ class ResponderTests(unittest.TestCase):
                         env=dict(env, FIXTURE_SEND_WARNINGS=json.dumps(warnings)))
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertNotIn("en_espera", json.loads(res.stdout))
+
+    def _enviar_a_la_cerrada(self, **fixtures):
+        env = self._preparar_pestania_cerrada(self._pregunta_de_la_cerrada())
+        inicio = time.monotonic()
+        res = self._run("--id", "msg_q", "--canal", "panel", "--proyecto", str(self.repo), "--body", "a) CSV",
+                        env=dict(env, **{f"FIXTURE_{k.upper()}": v for k, v in fixtures.items()}))
+        self.duro = time.monotonic() - inicio
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual((out["reply_id"], out["recorded"]), ("msg_sent", True))
+        return out, self._stderr_events(res)
+
+    @staticmethod
+    def _run_show(**run):
+        return json.dumps({"ok": True, "result": {"run": run}})
+
+    @staticmethod
+    def _terminals(*handles, truncated=False):
+        return json.dumps({"ok": True, "result": {"terminals": [{"handle": h} for h in handles],
+                                                  "truncated": truncated}})
+
+    def test_pestania_cerrada_run_sin_pestania_viva_queda_en_espera(self):
+        casos = {
+            "sin pestaña atada": dict(run_show=self._run_show(coordinator_handle=None)),
+            "atado a una que no está": dict(run_show=self._run_show(coordinator_handle="term_gone")),
+        }
+        for name, fixtures in casos.items():
+            with self.subTest(name):
+                out, events = self._enviar_a_la_cerrada(**fixtures)
+                self.assertEqual(out.get("en_espera"), "recipient_not_bound")
+                self.assertEqual([(e["level"], e["run"]) for e in events if e["code"] == "recipient_not_bound"],
+                                 [("WARNING", "run_export")])
+        self.assertIn(["orchestration", "run-show", "--id", "run_export", "--full", "--json"], self._orca_calls())
+
+    def test_pestania_cerrada_run_con_pestania_viva_no_queda_en_espera(self):
+        casos = {"completa": self._terminals("term_new"),
+                 "truncada pero la incluye": self._terminals("term_new", truncated=True)}
+        for name, terminals in casos.items():
+            with self.subTest(name):
+                out, events = self._enviar_a_la_cerrada(terminals=terminals)
+                self.assertNotIn("en_espera", out)
+                self.assertEqual([e["code"] for e in events], ["sent_to_run", "ok"])
+
+    def test_pestania_cerrada_comprobacion_fallida_queda_como_enviado(self):
+        otra = self._run_show(coordinator_handle="term_gone")
+        casos = {
+            "run-show falla": (dict(run_show='{"ok": false, "error": {"code": "run_not_found"}}'), "run_not_found"),
+            "run-show ilegible": (dict(run_show="{{{"), "invalid_output"),
+            "run-show sin el campo": (dict(run_show=self._run_show(id="run_export")), "invalid_output"),
+            "handle que no es texto": (dict(run_show=self._run_show(coordinator_handle=7)), "invalid_output"),
+            "lista falla": (dict(run_show=otra, terminals='{"ok": false, "error": {"code": "runtime_error"}}'),
+                            "runtime_error"),
+            "lista ilegible": (dict(run_show=otra, terminals='{"ok": true, "result": {"terminals": {"a": 1}}}'),
+                               "invalid_output"),
+            "lista truncada": (dict(run_show=otra, terminals=self._terminals("term_new", truncated=True)),
+                               "truncated"),
+        }
+        for name, (fixtures, cause) in casos.items():
+            with self.subTest(name):
+                out, events = self._enviar_a_la_cerrada(**fixtures)
+                self.assertNotIn("en_espera", out)
+                self.assertEqual([(e["level"], e.get("cause_code"), e["run"]) for e in events
+                                  if e["code"] == "recipient_check_failed"], [("WARNING", cause, "run_export")])
+
+    def test_pestania_cerrada_comprobacion_lenta_respeta_el_tope(self):
+        casos = {
+            "run-show colgado": ({"orchestration run-show": 20}, {}),
+            "las dos juntas": ({"orchestration run-show": 2, "terminal list": 2},
+                               dict(run_show=self._run_show(coordinator_handle="term_gone"))),
+        }
+        for name, (slow, fixtures) in casos.items():
+            with self.subTest(name):
+                out, events = self._enviar_a_la_cerrada(slow=json.dumps(slow), **fixtures)
+                self.assertNotIn("en_espera", out)
+                self.assertIn("orca_timeout", [e.get("cause_code") for e in events])
+                # 3 s de tope más el `estado` y el arranque de Python; sin tope daría 4 s o más de espera sola.
+                self.assertLess(self.duro, 4.5)
+
+    def test_pestania_cerrada_envio_ya_en_espera_no_mira_el_run(self):
+        env = self._preparar_pestania_cerrada(self._pregunta_de_la_cerrada())
+        res = self._run("--id", "msg_q", "--canal", "panel", "--proyecto", str(self.repo), "--body", "a) CSV",
+                        env=dict(env, FIXTURE_SEND_WARNINGS=json.dumps([{"code": "recipient_delivery_held"}])))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("run-show", [c[1] for c in self._orca_calls()])
 
     def test_tanda_recomendadas_solo_contesta_abiertas_elegibles_de_esa_tanda(self):
         tanda = "export@0123456789ab"

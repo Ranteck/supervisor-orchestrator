@@ -8,7 +8,7 @@ import unittest
 
 import test_responder as base
 
-PERDIDA = "La pestaña que preguntó ya no existe. Pedile al orquestador que repita la pregunta."
+PERDIDA = "La pestaña que preguntó ya no existe. Pedile al supervisor que retome ese trabajo y repita la pregunta."
 
 
 def _cargar_freno():
