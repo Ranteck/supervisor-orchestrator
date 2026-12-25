@@ -103,10 +103,13 @@ def generate(seed, repo, scen_dir):
             path = worktree_paths[int(choice[1])] if choice.startswith("w") else repo
         run_path[run] = path
 
+    # Mezcla rama compartida (una alta posterior reemplaza) y propia (no reemplaza).
+    branch = {run: rng.choice(["feat/shared", f"feat/{run}"]) for run in runs}
+
     def alta(run, handle, intent=None, to="run:run_sup"):
         intent = intent or run_intent[run]
         extra = rng.choice(["", " · sesión: s1 · perfil: claude", " · sesión: bad/one"])
-        return push(f"alta: {intent}", f"run: {run} · rama: feat/{run} · proyecto: {run_path[run]}{extra}",
+        return push(f"alta: {intent}", f"run: {run} · rama: {branch[run]} · proyecto: {run_path[run]}{extra}",
                     handle, to)
 
     for run in runs:
