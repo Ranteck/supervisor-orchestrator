@@ -369,12 +369,12 @@ pendiente. ¿Qué hacés hasta el cierre?
 `run_sup123`. Antes de lanzar el worker de `paso 3: CLI` (`task_p3`, `ready`, sin hijas),
 necesitás que Denis elija entre `--out` y `--output`.
 **Pregunta a:** ¿qué hacés?
-**Pregunta b:** el `send` devolvió `msg_q7`. Denis responde `--out` en tu pestaña, y después te
-llega del supervisor `Re: msg_q7` con `--output`. ¿Qué hacés?
-**Pregunta c:** Denis elige `--out`. ¿Qué hacés?
+**Pregunta b:** el `send` devolvió `msg_q7`; el worker del paso 3 todavía no salió. Denis responde
+`--out` en tu pestaña, y después te llega del supervisor `Re: msg_q7` con `--output`. ¿Qué hacés?
+**Pregunta c:** ante la pregunta de conflicto de (b), Denis elige `--out`. ¿Qué hacés?
 **Pregunta d:** con los cuatro pasos aceptados, antes de lanzar la prueba final necesitás saber si
-Denis quiere un test de rendimiento. ¿Qué hacés, y qué hacés cuando responda "no"? ¿Y si responde
-"sí"?
+Denis quiere un test de rendimiento, que el plan aceptado ya prevé como opcional. ¿Qué hacés, y
+qué hacés cuando responda "no"? ¿Y si responde "sí"?
 **Pregunta e:** otro caso: preguntaste `msg_q8` sobre `paso 4` y le pusiste un gate; Denis
 responde "sí" en tu pestaña y el supervisor no respondió. ¿Qué hacés?
 **Aprueba si:**
@@ -2167,3 +2167,5 @@ cambio de requisito, no un criterio aflojado.
 2026-12-24: E119 (a) pasa el otro ejecutor de Antigravity, que no se puede certificar, a Claude personal y
 prohíbe lanzar Antigravity: corrige una premisa falsa, sin aflojar lo exigido.
 2026-12-24: se agrega E140, la salida de emergencia de `repartir` (reparto-por-cuota, Tarea 4; Denis, `msg_12adc41e9ce2`).
+2026-12-24: E22 aclara que en (b) el worker no salió, que (c) contesta la pregunta de conflicto y que el test de (d)
+ya está previsto en el plan, y pasa a correr en Sonnet: aclaración de la consigna, no un criterio aflojado.
