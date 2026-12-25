@@ -1480,6 +1480,16 @@ def _recortar(texto: object, limite: int = 180) -> str:
     return limpio if len(limpio) <= limite else limpio[: limite - 1] + "…"
 
 
+def _tiene_subagente_en_ejecucion(payload: dict) -> bool:
+    tareas = payload.get("background_tasks")
+    if not isinstance(tareas, list):
+        return False
+    return any(
+        isinstance(t, dict) and t.get("type") == "subagent" and t.get("status") == "running"
+        for t in tareas
+    )
+
+
 def _formatear_pendientes_stop(payload: dict) -> str:
     lineas: list[str] = []
     crons = payload.get("session_crons")
@@ -2253,6 +2263,17 @@ def _manejar_stop(
                 }
             })
             return
+
+    if turnos <= TURNOS_MARGEN and _tiene_subagente_en_ejecucion(payload):
+        _registrar(
+            "stop_espera_subagente",
+            sesion=sesion,
+            rol=rol,
+            run=run_id,
+            turno=turnos,
+            codigo="subagente_en_ejecucion",
+        )
+        return
 
     prompt_id = payload.get("prompt_id")
     tiene_prompt = isinstance(prompt_id, str) and bool(prompt_id)
