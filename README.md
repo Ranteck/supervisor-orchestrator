@@ -327,12 +327,12 @@ It acts only in the tabs of the flow, in a repo with a supervisor: the superviso
 
 A question is in the panel when an open one has the same text, or the line carries the `msg_…` of an open one. One you answered with free text no longer counts: the panel hides it.
 
-**What happens otherwise.** The agent gets the turn back once, with the sentence and the command to send it as `pregunta:`. A supervisor that repeats an answered question also gets the answer. If the agent ends the turn again without sending it (whether it repeats the question or not), the turn ends and the panel shows a tab notice without the question's text, which goes away when the tab goes back to work. If the hook cannot check the panel, the turn ends and the tab says so. The panel also shows a notice for a flow tab stopped at a permission or auto mode prompt, without the command or file.
+**What happens otherwise.** The agent gets the turn back once, with the sentence and the command to send it as `pregunta:`. A supervisor that repeats an answered question also gets the answer. If the agent ends the turn again without sending it (whether it repeats the question or not, or even if it cites another open question), the turn ends and the panel shows a tab notice without the question's text, which goes away when the tab goes back to work. Sending a question after the block clears the pending notice, even if two sentences were blocked; otherwise, repeating every blocked sentence with it in the panel clears it. If the hook cannot check the panel, the turn ends and the tab says so. The panel also shows a notice for a flow tab stopped at a permission or auto mode prompt, without the command or file.
 
 **Where it records.** Neither file holds the text of a question:
 
 - `~/.local/state/supervisar/sin-mandar.log`: one line per turn with questions, or that it failed to check (time, session, role, run, outcome, count, duration).
-- `~/.local/state/supervisar/avisos-pestana/<terminal>.json`: one file per tab, read by `scripts/estado`.
+- `~/.local/state/supervisar/avisos-pestana/<terminal>.json`: one file per tab, read by `scripts/estado`, storing SHA-256 hashes of blocked sentences (never their text).
 
 **Removing it.** Delete the `sin-mandar` entry from the `Stop` hooks in the plugin's `.claude-plugin/plugin.json`, update the plugin in each profile and open new sessions. `pregunta:`, the panel's questions and `estado` keep working. Both paths above can then be deleted.
 

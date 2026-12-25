@@ -146,6 +146,7 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    elija cuál vale, verificá en `estado` que siga abierto y mandá
    `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal supervisor --proyecto <carpeta del proyecto> --body 'definitiva: <elección>'`
    (con su rótulo si eligió una opción; escapá las comillas simples como en `send`); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
+   Tus preguntas a Denis también van a tu run como `pregunta:`, citando su `msg_…`.
    Si `estado` lista un caído (releelo ante `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<comando de estado>"` (en foco, tal cual; en segundo plano, envuelto en `aislado`).
    Si dice «sin sesión», proponé nueva con perfil del alta, `run-use --id <run>` en el prompt, esfuerzo y tope de Contexto. En ambos, esperá OK explícito para retomar.
    Si llega `vigía: orquestador quieto`, mostrale al usuario el run y el resultado del despertar
@@ -156,7 +157,6 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    Para las métricas de un intent o de un rango de fechas, a pedido, corré
    `python3 <carpeta de esta skill>/scripts/metricas <slug>` o `--desde <fecha> [--hasta <fecha>]`
    (fechas en UTC; sin `--hasta`, llega hasta ahora) y mostrá su salida.
-   Las tuyas también van a tu run; citá su `msg_…`.
 4. **Resumen, a pedido:** corré `python3 <carpeta de esta skill>/scripts/estado` y mostrá su
    salida, aplicando a sus preguntas abiertas la búsqueda y conflictos del paso 3. Si `estado`
    sale con error, avisale al usuario con su mensaje y no armes el resumen ni la lista a mano.
@@ -235,7 +235,7 @@ sin crear un supervisor.
    `CLAUDE_CONFIG_DIR`: si termina en `.claude-personal` es
    `claude-personal`; si no está o es `~/.claude`, `claude`. En tu pestaña, preguntá con texto y
    terminá el turno, sin AskUserQuestion: bloquea la pestaña y no deja entrar la respuesta del
-   supervisor. Ahí el `msg_…` de la pregunta va en la misma línea: sin él, un hook frena el turno.
+   supervisor. Ahí el `msg_…` de la pregunta va en la misma línea: sin él ni el mismo texto abierto, un hook frena el turno.
 3. Si un envío da `run_not_found`, avisale al usuario y seguí sin supervisor. Con el alta enviada
    sin ese error, renombrá tu pestaña con
    `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-<slug>"` (si falla, avisá

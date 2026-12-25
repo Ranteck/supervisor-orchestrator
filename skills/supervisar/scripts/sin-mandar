@@ -5,6 +5,7 @@ Frena una vez por `prompt_id`; si el agente insiste, el turno termina y queda el
 Ante cualquier error propio, el turno termina.
 """
 from datetime import datetime, timezone
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -30,6 +31,13 @@ _RE_HANDLE = re.compile(r"term_[A-Za-z0-9][A-Za-z0-9_-]*")
 _RE_CODIGO = re.compile(r"[A-Za-z0-9_-]+")
 _REEMPLAZADAS = r"reemplaza a\s+msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*"
 _RE_REEMPLAZO = re.compile(rf"\s*(?:[·—–-]\s*)?(?:\(\s*{_REEMPLAZADAS}\s*\)|\b{_REEMPLAZADAS})", re.IGNORECASE)
+_MSG_ID = reconocer._RE_ID.pattern
+_SEP_IDS = r"(?:[\s,;·/]+|\s+y\s+)"
+_LISTA_IDS = rf"{_MSG_ID}(?:{_SEP_IDS}{_MSG_ID})*"
+_RE_ID_SUELTO = re.compile(
+    rf"\s*(?:[·—–\-:;,]\s*)?(?:\(\s*{_LISTA_IDS}\s*\)|\[\s*{_LISTA_IDS}\s*\]|{_LISTA_IDS})(?:\s*[·—–\-:;,])?\s*"
+)
+_RE_ESPACIO_ANTES_DE_SIGNO = re.compile(r"\s+([?!.,;:])")
 _CAMPOS = ("rol", "prompt_id", "run", "outcome", "frases", "codigo")
 
 
@@ -90,12 +98,23 @@ def _mandada_desde(enviadas: list[tuple[str, float]], handle: str, freno_at: int
 
 
 def _guardar(traspaso, ruta: Path, sesion: str, prompt_id: str | None, aviso: bool, pendiente: bool,
-             freno_at: int) -> None:
+             freno_at: int, frenadas: list[str] | None = None) -> None:
     # `at` es el fin de este turno: con él `estado` vence el aviso.
     datos = {"version": 1, "sesion": sesion, "prompt_id": prompt_id, "at": int(time.time()), "aviso": aviso,
              "pendiente": pendiente, "freno_at": freno_at}
+    if frenadas is not None:
+        datos["frenadas"] = frenadas
     # Deja el archivo en 0600.
     traspaso._escribir_json_atomico(ruta, datos, ".aviso.")
+
+
+def _frenadas_de(datos: dict | None) -> list[str] | None:
+    if not datos or "frenadas" not in datos:
+        return None
+    valor = datos["frenadas"]
+    if isinstance(valor, list) and all(isinstance(item, str) for item in valor):
+        return valor
+    return None
 
 
 def _apagar(ruta: Path, prompt_id: str | None, evento: dict) -> None:
@@ -188,6 +207,13 @@ def _sin_punto(clave: str) -> str:
     return clave.rstrip(".")
 
 
+def _hash_frase(frase: reconocer.Frase) -> str:
+    """SHA-256 de la frase normalizada sin sus `msg_…`, paréntesis/signos sueltos ni punto final."""
+    sin_ids = _RE_ID_SUELTO.sub(" ", frase.clave)
+    normalizada = _sin_punto(_RE_ESPACIO_ANTES_DE_SIGNO.sub(r"\1", " ".join(sin_ids.split())).strip())
+    return hashlib.sha256(normalizada.encode("utf-8")).hexdigest()
+
+
 def _claves(preguntas: dict[str, str]) -> dict[str, set[str]]:
     """Por pregunta, las claves con las que una frase la repite: el asunto entero o una de sus frases."""
     claves = {}
@@ -223,8 +249,9 @@ def _motivo(sin_mandar: list, run_sup: str, ya_contestadas: dict[str, list[str]]
         ]
     lineas += [
         f"Para mandarla, una por mensaje (run:{run_sup} es lo que Denis lee en el panel):",
-        f'orca orchestration send --to run:{run_sup} --subject "pregunta: <la pregunta, en una línea>" '
-        '--body "opciones: a) <texto> · b) <texto> · contexto: <archivo> · resumen: <opcional>"',
+        f"orca orchestration send --to run:{run_sup} --subject 'pregunta: <la pregunta, en una línea>' "
+        "--body 'opciones: a) <texto> · b) <texto> · contexto: <archivo> · resumen: <opcional>'",
+        "Una comilla simple adentro se escribe '\\''.",
         "Si ya está en el panel, poné su msg_… en la misma línea. Si no es para Denis, reescribila como afirmación.",
     ]
     return "\n".join(lineas)
@@ -294,7 +321,8 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
             return None
         try:
             _guardar(traspaso, ruta, sesion, prompt_id, True, True,
-                     freno_at if freno_at is not None else int(time.time()))
+                     freno_at if freno_at is not None else int(time.time()),
+                     _frenadas_de(previo_silencio))
         except OSError as exc:
             raise SinComprobar("archivo_error") from exc
         evento["outcome"] = "aviso"
@@ -303,6 +331,28 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
     del_panel = _claves(abiertas)
     sin_mandar = [frase for frase in frases if not _coinciden(frase, del_panel)]
     if not sin_mandar:
+        try:
+            previo = _leer_archivo(ruta) if prompt_id else None
+        except NotADirectoryError:
+            previo = None
+        except OSError as exc:
+            raise SinComprobar("archivo_error") from exc
+        frenadas = _frenadas_de(previo) if (
+            previo is not None
+            and previo.get("prompt_id") == prompt_id
+            and previo.get("pendiente") is True
+        ) else None
+        if frenadas:
+            freno_at = _freno_at(previo)
+            actuales = {_hash_frase(frase) for frase in frases}
+            if not _mandada_desde(enviadas, handle, freno_at) and not all(h in actuales for h in frenadas):
+                try:
+                    _guardar(traspaso, ruta, sesion, prompt_id, True, True,
+                             freno_at if freno_at is not None else int(time.time()), frenadas)
+                except OSError as exc:
+                    raise SinComprobar("archivo_error") from exc
+                evento["outcome"] = "aviso"
+                return None
         evento["outcome"] = "en_panel"
         _apagar(ruta, prompt_id, evento)
         return None
@@ -327,14 +377,20 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
             # El freno ya está comprobado; solo falta la respuesta que lo acompañaba.
             evento["codigo"] = exc.codigo
 
+    nuevas = [_hash_frase(frase) for frase in sin_mandar]
     ahora = int(time.time())
     try:
         if ya_frenado:
             # Si lo frenado antes ya se resolvió, esta es otra pregunta: lo mandado hasta acá no la cubre.
-            freno_at = _freno_at(previo) if previo.get("pendiente") is True else None
-            _guardar(traspaso, ruta, sesion, prompt_id, True, True, freno_at if freno_at is not None else ahora)
+            pendiente_previo = previo.get("pendiente") is True
+            freno_at = _freno_at(previo) if pendiente_previo else None
+            previas = _frenadas_de(previo) if pendiente_previo else None
+            frenadas = list(dict.fromkeys([*(previas or ()), *nuevas]))
+            _guardar(traspaso, ruta, sesion, prompt_id, True, True,
+                     freno_at if freno_at is not None else ahora, frenadas)
         else:
-            _guardar(traspaso, ruta, sesion, prompt_id, False, not todas_contestadas, ahora)
+            _guardar(traspaso, ruta, sesion, prompt_id, False, not todas_contestadas,
+                     ahora, list(dict.fromkeys(nuevas)))
     except OSError as exc:
         # Sin poder anotar el freno, frenar podría repetirse sin fin.
         raise SinComprobar("archivo_error") from exc

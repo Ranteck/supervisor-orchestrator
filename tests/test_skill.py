@@ -47,7 +47,7 @@ class SupervisarSkillTest(unittest.TestCase):
         section = skill.read_text().split("\n## Si reportás a uno\n", 1)[1].split("\n## ", 1)[0]
         step = " ".join(re.search(r"(?ms)^2\. .*?(?=^3\. )", section).group(0).split())
         self.assertIn("el `msg_…` de la pregunta va en la misma línea", step)
-        self.assertIn("sin él, un hook frena el turno", step)
+        self.assertIn("sin él ni el mismo texto abierto, un hook frena el turno", step)
 
     def test_moved_distribution_rules_live_only_in_repartir(self):
         """REQ-11: cada regla mudada aparece una vez y nada nombra la tabla vieja."""

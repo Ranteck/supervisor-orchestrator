@@ -136,7 +136,9 @@ class FrenoTest(SinMandarBase):
         motivo = self.assert_bloquea(self.correr(f"Todo listo. {PREGUNTA}"))
 
         self.assertIn(PREGUNTA, motivo)
-        self.assertIn('orca orchestration send --to run:run_sup --subject "pregunta: ', motivo)
+        self.assertIn("orca orchestration send --to run:run_sup --subject 'pregunta: ", motivo)
+        self.assertIn("--body 'opciones: ", motivo)
+        self.assertIn(r"'\''", motivo)
         self.assertIn("msg_", motivo)
         datos = self.leer_archivo()
         self.assertEqual((datos["version"], datos["sesion"], datos["prompt_id"], datos["aviso"]), (1, "ses-1", "p1", False))
@@ -357,6 +359,176 @@ class FrenoTest(SinMandarBase):
         self.assertEqual(self.correr("Entendido.", prompt_id="p1"), {})
         self.assertIs(self.leer_archivo()["aviso"], False)
         self.assertIs(self.leer_archivo()["pendiente"], False)
+
+    def test_citar_otra_abierta_tras_el_freno_deja_aviso_sin_texto(self) -> None:
+        otra = "¿Publico el README?"
+        for desc, respuesta in (
+            ("con_msg_id", f"{otra} (msg_vieja)"),
+            ("mismo_texto", otra),
+        ):
+            with self.subTest(desc=desc):
+                self.archivo().unlink(missing_ok=True)
+                self.log.unlink(missing_ok=True)
+                self.orca["messages"] = [mensaje("msg_vieja", f"pregunta: {otra}")]
+                self.assert_bloquea(self.correr(PREGUNTA, prompt_id=desc))
+                freno = int(self.leer_archivo()["freno_at"])
+                creada = datetime.fromtimestamp(freno - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.orca["messages"] = [{**mensaje("msg_vieja", f"pregunta: {otra}"), "created_at": creada}]
+
+                self.assertEqual(self.correr(respuesta, prompt_id=desc), {})
+
+                datos = self.leer_archivo()
+                self.assertIs(datos["aviso"], True)
+                self.assertIs(datos["pendiente"], True)
+                self.assertEqual(len(datos["frenadas"]), 1)
+                self.assertEqual([e["outcome"] for e in self.registro()], ["frenado", "aviso"])
+                self.assertNotIn("worktree", self.archivo().read_text(encoding="utf-8"))
+                self.assertNotIn("worktree", self.log.read_text(encoding="utf-8"))
+                self.assertNotIn("README", self.archivo().read_text(encoding="utf-8"))
+
+    def test_repetir_la_frenada_con_su_msg_id_al_lado_la_resuelve_sin_aviso(self) -> None:
+        for desc, pregunta, repeticion in (
+            ("parentesis", PREGUNTA, f"{PREGUNTA} (msg_abierta)"),
+            ("middot", PREGUNTA, f"{PREGUNTA} · msg_abierta"),
+            ("punto_final", "Necesito tu OK para el merge.", "Necesito tu OK para el merge (msg_abierta)."),
+            ("cerrada_a_nueva", "¿Seguimos? (msg_cerrada)", "¿Seguimos? (msg_abierta)"),
+        ):
+            with self.subTest(desc=desc):
+                self.archivo().unlink(missing_ok=True)
+                self.log.unlink(missing_ok=True)
+                self.orca["messages"] = []
+                self.assert_bloquea(self.correr(pregunta, prompt_id=desc))
+                freno = int(self.leer_archivo()["freno_at"])
+                creada = datetime.fromtimestamp(freno - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.orca["messages"] = [{**mensaje("msg_abierta", "pregunta: Otra redacción"), "created_at": creada}]
+
+                self.assertEqual(self.correr(repeticion, prompt_id=desc), {})
+
+                datos = self.leer_archivo()
+                self.assertIs(datos["aviso"], False)
+                self.assertIs(datos["pendiente"], False)
+                self.assertEqual([e["outcome"] for e in self.registro()], ["frenado", "en_panel"])
+
+    def test_mandarla_despues_del_freno_y_citar_otra_la_resuelve_sin_aviso(self) -> None:
+        otra = "¿Publico el README?"
+        self.assert_bloquea(self.correr(PREGUNTA))
+        freno = int(self.leer_archivo()["freno_at"])
+        vieja = datetime.fromtimestamp(freno - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        nueva = datetime.fromtimestamp(freno, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [
+            {**mensaje("msg_vieja", f"pregunta: {otra}"), "created_at": vieja},
+            {**mensaje("msg_nueva", f"pregunta: {PREGUNTA}"), "created_at": nueva},
+        ]
+
+        self.assertEqual(self.correr(f"{otra} (msg_vieja)", prompt_id="p1"), {})
+
+        datos = self.leer_archivo()
+        self.assertIs(datos["aviso"], False)
+        self.assertIs(datos["pendiente"], False)
+        self.assertEqual([e["outcome"] for e in self.registro()], ["frenado", "en_panel"])
+
+    def test_dos_frenadas_y_repetir_solo_una_con_msg_id_deja_aviso(self) -> None:
+        segunda = "¿Mergeo ahora?"
+        self.assert_bloquea(self.correr(PREGUNTA))
+        self.assertEqual(self.correr(segunda, prompt_id="p1"), {})
+        datos = self.leer_archivo()
+        self.assertEqual(len(datos["frenadas"]), 2)
+        freno = int(datos["freno_at"])
+        vieja = datetime.fromtimestamp(freno - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_vieja", "pregunta: Otra"), "created_at": vieja}]
+
+        self.assertEqual(self.correr(f"{PREGUNTA} (msg_vieja)", prompt_id="p1"), {})
+
+        actual = self.leer_archivo()
+        self.assertIs(actual["aviso"], True)
+        self.assertIs(actual["pendiente"], True)
+        self.assertEqual(actual["frenadas"], datos["frenadas"])
+        self.assertEqual([e["outcome"] for e in self.registro()], ["frenado", "aviso", "aviso"])
+        self.assertNotIn("worktree", self.archivo().read_text(encoding="utf-8"))
+        self.assertNotIn("Mergeo", self.archivo().read_text(encoding="utf-8"))
+
+        # Mandar una pregunta después del freno resuelve las dos aunque cite otra.
+        nueva = datetime.fromtimestamp(freno + 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"].append({**mensaje("msg_nueva", f"pregunta: {segunda}"), "created_at": nueva})
+        self.assertEqual(self.correr("¿Otra? (msg_vieja)", prompt_id="p1"), {})
+        self.assertIs(self.leer_archivo()["aviso"], False)
+        self.assertIs(self.leer_archivo()["pendiente"], False)
+
+    def test_frenadas_arranca_de_cero_si_lo_anterior_ya_estaba_resuelto(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        primera_hash = self.leer_archivo()["frenadas"]
+        freno = int(self.leer_archivo()["freno_at"])
+        nueva = datetime.fromtimestamp(freno + 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_nueva", f"pregunta: {PREGUNTA}"), "created_at": nueva}]
+        self.assertEqual(self.correr("Listo.", prompt_id="p1"), {})
+        self.assertIs(self.leer_archivo()["pendiente"], False)
+
+        self.assertEqual(self.correr("¿Mergeo ahora?", prompt_id="p1"), {})
+
+        segundas = self.leer_archivo()["frenadas"]
+        self.assertEqual(len(segundas), 1)
+        self.assertNotEqual(segundas, primera_hash)
+
+    def test_traspaso_tras_aviso_por_citar_otra_conserva_aviso_y_frenadas(self) -> None:
+        otra = "¿Publico el README?"
+        self.assert_bloquea(self.correr(PREGUNTA))
+        datos = self.leer_archivo()
+        freno = datos["freno_at"] - 600
+        self.archivo().write_text(json.dumps({**datos, "at": freno, "freno_at": freno}), encoding="utf-8")
+        vieja = datetime.fromtimestamp(freno - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_vieja", f"pregunta: {otra}"), "created_at": vieja}]
+        self.assertEqual(self.correr(f"{otra} (msg_vieja)", prompt_id="p1"), {})
+        self.assertIs(self.leer_archivo()["aviso"], True)
+
+        self.assertEqual(self.correr("Sigo con el traspaso.", prompt_id="p1", activo=True), {})
+
+        actual = self.leer_archivo()
+        self.assertIs(actual["aviso"], True)
+        self.assertIs(actual["pendiente"], True)
+        self.assertEqual(actual["freno_at"], freno)
+        self.assertEqual(actual["frenadas"], datos["frenadas"])
+        self.assertGreaterEqual(actual["at"], freno + 600)
+
+    def test_archivo_viejo_sin_frenadas_se_comporta_como_hoy(self) -> None:
+        otra = "¿Publico el README?"
+        freno = int(datetime.now(timezone.utc).timestamp()) - 10
+        vieja = datetime.fromtimestamp(freno - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_vieja", f"pregunta: {otra}"), "created_at": vieja}]
+        self.archivo().parent.mkdir(parents=True)
+        self.archivo().write_text(json.dumps({
+            "version": 1, "sesion": "ses-1", "prompt_id": "p1",
+            "at": freno, "freno_at": freno, "aviso": False, "pendiente": True,
+        }), encoding="utf-8")
+
+        self.assertEqual(self.correr(f"{otra} (msg_vieja)", prompt_id="p1"), {})
+
+        actual = self.leer_archivo()
+        self.assertIs(actual["aviso"], False)
+        self.assertIs(actual["pendiente"], False)
+        self.assertEqual(self.registro()[-1]["outcome"], "en_panel")
+
+    def test_plantilla_del_freno_preserva_backticks_dolar_y_comilla_simple_en_bash(self) -> None:
+        motivo = self.assert_bloquea(self.correr(PREGUNTA))
+        self.assertIn("Una comilla simple adentro se escribe '\\''.", motivo)
+        comando = next(linea for linea in motivo.splitlines() if linea.startswith("orca "))
+        pregunta_rara = "¿Corro `uname` y $(echo EXPANDIDO) o 'otra'?"
+        cuerpo_raro = "opciones: a) `id` · b) $(echo NO) · contexto: 'a.md'"
+        linea = (
+            comando
+            .replace("<la pregunta, en una línea>", pregunta_rara.replace("'", r"'\''"))
+            .replace("opciones: a) <texto> · b) <texto> · contexto: <archivo> · resumen: <opcional>",
+                     cuerpo_raro.replace("'", r"'\''"))
+        )
+        salida = subprocess.run(
+            ["bash", "-c", 'orca() { printf "%s\\0" "$@"; }\n' + linea],
+            capture_output=True, text=True, check=True,
+        )
+        args = [item for item in salida.stdout.split("\0") if item]
+        self.assertEqual(
+            args,
+            ["orchestration", "send", "--to", "run:run_sup",
+             "--subject", f"pregunta: {pregunta_rara}", "--body", cuerpo_raro],
+        )
 
 
 class EnElPanelTest(SinMandarBase):
