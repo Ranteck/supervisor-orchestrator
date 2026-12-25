@@ -874,6 +874,16 @@ class ResponderTests(unittest.TestCase):
             [(e["level"], e["operation"], e["terminal_id"]) for e in events if e["code"] == "recipient_not_bound"],
             [("WARNING", "orca terminal list", "term_gone")])
 
+    def test_reply_a_una_fila_de_pestania_muerta_queda_en_espera(self):
+        casos = {"muerta": ("exited", False, "recipient_not_bound"), "dormida": ("exited", True, None),
+                 "viva": ("running", True, None)}
+        for name, (verdict, connected, en_espera) in casos.items():
+            with self.subTest(name):
+                fila = {"handle": "term_new", "verdict": verdict, "connected": connected}
+                terminals = json.dumps({"ok": True, "result": {"terminals": [fila], "truncated": False}})
+                out, _ = self._responder_por_reply("run:run_asker", terminals=terminals)
+                self.assertEqual(out.get("en_espera"), en_espera)
+
     def test_reply_retenido_avisa_sin_comprobar_al_destinatario(self):
         for code in ("recipient_delivery_held", "recipient_unreachable"):
             with self.subTest(code=code):
