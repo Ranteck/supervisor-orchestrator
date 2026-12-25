@@ -89,26 +89,11 @@ def _mandada_desde(enviadas: list[tuple[str, float]], handle: str, freno_at: int
     )
 
 
-def _guardar(
-    traspaso,
-    ruta: Path,
-    sesion: str,
-    prompt_id: str | None,
-    aviso: bool,
-    pendiente: bool,
-    freno_at: int,
-    *,
-    at: int | float | None = None,
-) -> None:
-    datos = {
-        "version": 1,
-        "sesion": sesion,
-        "prompt_id": prompt_id,
-        "at": int(time.time()) if at is None else at,
-        "aviso": aviso,
-        "pendiente": pendiente,
-        "freno_at": freno_at,
-    }
+def _guardar(traspaso, ruta: Path, sesion: str, prompt_id: str | None, aviso: bool, pendiente: bool,
+             freno_at: int) -> None:
+    # `at` es el fin de este turno: con él `estado` vence el aviso.
+    datos = {"version": 1, "sesion": sesion, "prompt_id": prompt_id, "at": int(time.time()), "aviso": aviso,
+             "pendiente": pendiente, "freno_at": freno_at}
     # Deja el archivo en 0600.
     traspaso._escribir_json_atomico(ruta, datos, ".aviso.")
 
@@ -307,16 +292,11 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
             evento["outcome"] = "en_panel"
             _apagar(ruta, prompt_id, evento)
             return None
-        if previo_silencio.get("aviso") is not True or "freno_at" not in previo_silencio:
-            at_previo = previo_silencio.get("at")
-            at = at_previo if previo_silencio.get("aviso") is True and type(at_previo) in (int, float) else None
-            try:
-                _guardar(
-                    traspaso, ruta, sesion, prompt_id, True, True,
-                    freno_at if freno_at is not None else int(time.time()), at=at,
-                )
-            except OSError as exc:
-                raise SinComprobar("archivo_error") from exc
+        try:
+            _guardar(traspaso, ruta, sesion, prompt_id, True, True,
+                     freno_at if freno_at is not None else int(time.time()))
+        except OSError as exc:
+            raise SinComprobar("archivo_error") from exc
         evento["outcome"] = "aviso"
         return None
 
@@ -350,15 +330,11 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
     ahora = int(time.time())
     try:
         if ya_frenado:
-            freno_at = _freno_at(previo)
-            at_previo = previo.get("at")
-            at = at_previo if previo.get("aviso") is True and type(at_previo) in (int, float) else None
-            _guardar(
-                traspaso, ruta, sesion, prompt_id, True, previo.get("pendiente") is True,
-                freno_at if freno_at is not None else ahora, at=at,
-            )
+            # Si lo frenado antes ya se resolvió, esta es otra pregunta: lo mandado hasta acá no la cubre.
+            freno_at = _freno_at(previo) if previo.get("pendiente") is True else None
+            _guardar(traspaso, ruta, sesion, prompt_id, True, True, freno_at if freno_at is not None else ahora)
         else:
-            _guardar(traspaso, ruta, sesion, prompt_id, False, not todas_contestadas, ahora, at=ahora)
+            _guardar(traspaso, ruta, sesion, prompt_id, False, not todas_contestadas, ahora)
     except OSError as exc:
         # Sin poder anotar el freno, frenar podría repetirse sin fin.
         raise SinComprobar("archivo_error") from exc

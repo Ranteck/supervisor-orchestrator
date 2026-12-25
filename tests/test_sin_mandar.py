@@ -267,18 +267,36 @@ class FrenoTest(SinMandarBase):
         self.assert_bloquea(self.correr(PREGUNTA))
         self.assertEqual(self.correr("Entendido.", prompt_id="p1"), {})
         self.assertIs(self.leer_archivo()["aviso"], True)
-        at_aviso = self.leer_archivo()["at"]
+        # `estado` vence el aviso a los 300 s de `at`: tiene que ser el del último fin de turno.
+        datos = self.leer_archivo()
+        freno = datos["freno_at"] - 600
+        self.archivo().write_text(json.dumps({**datos, "at": freno, "freno_at": freno}), encoding="utf-8")
 
         self.assertEqual(self.correr("Sigo con el traspaso.", prompt_id="p1", activo=True), {})
         self.assertIs(self.leer_archivo()["aviso"], True)
         self.assertIs(self.leer_archivo()["pendiente"], True)
-        self.assertEqual(self.leer_archivo()["at"], at_aviso)
+        self.assertGreaterEqual(self.leer_archivo()["at"], freno + 600)
+        self.assertEqual(self.leer_archivo()["freno_at"], freno)
 
-        creada = datetime.fromtimestamp(int(at_aviso) + 2, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        creada = datetime.fromtimestamp(freno + 2, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.orca["messages"] = [{**mensaje("msg_nueva", f"pregunta: {PREGUNTA}"), "created_at": creada}]
         self.assertEqual(self.correr("Listo, ya la mandé.", prompt_id="p1", activo=True), {})
         self.assertIs(self.leer_archivo()["aviso"], False)
         self.assertIs(self.leer_archivo()["pendiente"], False)
+
+    def test_otra_sin_mandar_en_el_mismo_turno_no_pierde_su_aviso_si_despues_calla(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        datos = self.leer_archivo()
+        freno = datos["freno_at"] - 60
+        self.archivo().write_text(json.dumps({**datos, "at": freno, "freno_at": freno}), encoding="utf-8")
+        creada = datetime.fromtimestamp(freno + 5, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_nueva", f"pregunta: {PREGUNTA}"), "created_at": creada}]
+        self.assertEqual(self.correr("Listo.", prompt_id="p1"), {})
+        self.assertEqual(self.correr("¿Mergeo ahora?", prompt_id="p1"), {})
+
+        self.assertEqual(self.correr("Entendido.", prompt_id="p1"), {})
+
+        self.assertIs(self.leer_archivo()["aviso"], True)
 
     def test_traspaso_despues_de_mandarla_no_llama_a_orca_ni_crea_aviso(self) -> None:
         self.assert_bloquea(self.correr(PREGUNTA))
