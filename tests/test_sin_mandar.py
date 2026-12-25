@@ -530,6 +530,68 @@ class FrenoTest(SinMandarBase):
              "--subject", f"pregunta: {pregunta_rara}", "--body", cuerpo_raro],
         )
 
+    def test_motivo_aclara_que_escribirla_en_el_chat_no_alcanza(self) -> None:
+        motivo = self.assert_bloquea(self.correr(PREGUNTA))
+        self.assertIn("chat no alcanza", motivo)
+        self.assertIn("mandala igual", motivo)
+
+    def test_pregunta_de_traspaso_desde_la_misma_pestana_no_resuelve_el_aviso(self) -> None:
+        loader = importlib.machinery.SourceFileLoader("traspaso_asunto", str(SCRIPT.parent / "traspaso"))
+        traspaso = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(traspaso)
+        capturados: list[str] = []
+
+        def fake_send(_cwd, _sup_run, asunto, _cuerpo, **_kw):
+            capturados.append(asunto)
+            return True, "msg_traspaso", None
+
+        with mock.patch.object(traspaso, "_actualizar_estado",
+                               side_effect=lambda _s, fn: (True, fn({}))), \
+                mock.patch.object(traspaso, "_anular_aviso_si_hay"), \
+                mock.patch.object(traspaso, "_buscar_informe_turno_noche", return_value=None), \
+                mock.patch.object(traspaso, "_llamar_send_orca", side_effect=fake_send), \
+                mock.patch.object(traspaso, "_registrar"):
+            traspaso._enviar_aviso_si_corresponde(
+                "ses-1", "supervisor", "sup-mi-repo", "run_sup", "run_sup",
+                str(self.repo), "mi-repo", str(self.repo), "no respondió", 1000.0, turno=1,
+            )
+        self.assertEqual(len(capturados), 1)
+        asunto_traspaso = capturados[0]
+
+        for desc, respuesta in (("calla", "Entendido."), ("cita_otra", "¿Publico el README? (msg_vieja)")):
+            with self.subTest(desc=desc):
+                self.archivo().unlink(missing_ok=True)
+                self.log.unlink(missing_ok=True)
+                self.orca["messages"] = []
+                self.assert_bloquea(self.correr(PREGUNTA, prompt_id=desc))
+                freno = int(self.leer_archivo()["freno_at"])
+                vieja = datetime.fromtimestamp(freno - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                nueva = datetime.fromtimestamp(freno + 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.orca["messages"] = [
+                    {**mensaje("msg_vieja", "pregunta: ¿Publico el README?"), "created_at": vieja},
+                    {**mensaje("msg_traspaso", asunto_traspaso), "created_at": nueva},
+                ]
+
+                self.assertEqual(self.correr(respuesta, prompt_id=desc), {})
+
+                datos = self.leer_archivo()
+                self.assertIs(datos["aviso"], True)
+                self.assertIs(datos["pendiente"], True)
+                self.assertEqual([e["outcome"] for e in self.registro()], ["frenado", "aviso"])
+
+        # Una pregunta distinta con palabras parecidas sí resuelve el aviso.
+        self.archivo().unlink(missing_ok=True)
+        self.orca["messages"] = []
+        self.assert_bloquea(self.correr(PREGUNTA, prompt_id="parecida"))
+        freno = int(self.leer_archivo()["freno_at"])
+        nueva = datetime.fromtimestamp(freno + 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [
+            {**mensaje("msg_parecida", f"{asunto_traspaso} (otra)"), "created_at": nueva},
+        ]
+        self.assertEqual(self.correr("Entendido.", prompt_id="parecida"), {})
+        self.assertIs(self.leer_archivo()["aviso"], False)
+        self.assertIs(self.leer_archivo()["pendiente"], False)
+
 
 class EnElPanelTest(SinMandarBase):
     def dejar_aviso(self) -> None:
