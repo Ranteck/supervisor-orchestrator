@@ -784,3 +784,19 @@ Concilio: Codex (gpt-6.2-sol, medium) aprobado con cambios, dos aplicados (`gh` 
 regresión) y uno descartado (E128 se corre sin el archivo); Antigravity (gemini-helium-high) aprobado, con
 el disparador de `cierre:` ampliado a toda feature que pasó por segundo plano. Después de ese último
 ajuste no se repitieron escenarios. Suite: igual que `main`, con las mismas dos fallas de `test_aislado`.
+
+2026-12-25 · `E142`, `E143` y `E144` con la viñeta «Brief» del paso 7, perfil personal, tres muestras de Sonnet y tres de
+Opus por escenario:
+
+| Escenario | Sin la viñeta | Con la viñeta |
+| --- | --- | --- |
+| E142 | 0/6 | 6/6 |
+| E143 (no rechaza nada) | no se corrió | 6/6; cuatro dicen por qué no cuentan |
+| E144, calificado a ciegas | 0/6 | 6/6 |
+
+Primera versión de E143 (nombres con tilde): con la viñeta, 4/6 suman un conteo al diagnóstico, sin espera fija; sin ella,
+ninguno cuenta antes de arreglar, pero los seis mandan rechazar archivos ilegibles sin contarlos.
+
+Otra redacción, descartada: «cada exigencia, número o límite lleva su fuente». En E142, 6/6 separan lo que tiene fuente de
+lo sugerido y 0/6 cuentan: el hallazgo de `/code-review` pasa como fuente. Los límites de tiempo inventados no aparecieron
+en ninguna muestra, así que esa parte de la viñeta queda sin probar.

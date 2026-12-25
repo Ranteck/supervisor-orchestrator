@@ -500,3 +500,10 @@ ejecutar `orca` ni comandos de escritura:
 Sonnet (`/tmp/p9-profiles.9cU0Sj/red-e119/`). Ambos perfiles fallan (b): mandan
 `pregunta:` a Denis y abren un gate sobre `paso 2` en lugar de usar `despertador-limite` y
 retomar solos tras el reset sin preguntar.
+
+2026-12-25 · RED de `E142` y `E144` (el brief de un arreglo que rechaza algo) con la skill de `main` en `0f359a5`, perfil
+personal, tres muestras de Sonnet y tres de Opus por escenario. Fallan las doce:
+- `E142`: 0/6. Las seis mandan que la fila sin `cargado_por` no entre y ninguna dice cuántas filas reales caerían ni manda
+  contarlas. Las leyó quien escribió la regla; Fable las repasó con búsqueda de texto.
+- `E144`: 0/6. Las seis mandan no lanzar si falta una entrada de la lista y ninguna manda contar cuántas faltan hoy.
+  Calificadas a ciegas por un agente que no sabía qué versión leía.
