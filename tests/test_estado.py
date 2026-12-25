@@ -1174,7 +1174,7 @@ class EstadoTest(unittest.TestCase):
         output = self.estado("--json")
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
-        self.assertEqual(report["questions"], [])
+        self.assertNotIn("run_export", [row["run"] for row in report["questions"]])
         self.assertEqual(report["conflicts"], [])
         self.assertEqual({row["run"]: [q["msg_id"] for q in row["questions"]] for row in report["caidos"]},
                          {"run_export": ["msg_oldest", "msg_conflict"], "run_legacy": ["msg_open"]})
@@ -2780,7 +2780,36 @@ class EstadoTest(unittest.TestCase):
         archived = self.repo / "intent/archivo/export"
         archived.mkdir(parents=True)
         (archived / "intent.md").write_text("archivado\n")
+        self.waiting_fixtures(agents=[self.agent()], messages=[dict(
+            id="msg_close_export", created_at="2026-01-02T12:30:00Z", subject="cierre: intent/export/intent.md",
+            body="resultado: terminado · " + "a" * 40, from_handle="term_new")])
         self.assertEqual(self.tab_notices(), [])
+
+    def archive_export(self):
+        archived = self.repo / "intent/archivo/export"
+        archived.mkdir(parents=True)
+        (archived / "intent.md").write_text("archivado\n")
+
+    def test_avisos_de_un_archivado_sin_cierre(self):
+        self.waiting_fixtures()
+        self.tab_file()
+        self.archive_export()
+        self.assertEqual(self.kinds(), [("term_new", "sin_mandar")])
+        self.waiting_fixtures(messages=[dict(
+            id="msg_close_export", created_at="2026-01-02T12:30:00Z", subject="cierre: intent/export/intent.md",
+            body="resultado: abandonado · ya no", from_handle="term_new")])
+        self.assertEqual(self.tab_notices(), [])
+
+    def test_avisos_de_un_archivado_no_cambian_el_resto(self):
+        self.waiting_fixtures(answered=False)
+        self.archive_export()
+        without, _ = self._json_report()
+        self.tab_file()
+        report, _ = self._json_report()
+        self.assertTrue(report.pop("avisos_pestana"))
+        self.assertEqual(report, without)
+        self.assertNotIn("en_espera", report)
+        self.assertNotIn("run_export", [row["run"] for row in report["questions"]])
 
     def test_avisos_dos_motivos_dan_una_fila_y_gana_el_cartel(self):
         self.tab_file()
