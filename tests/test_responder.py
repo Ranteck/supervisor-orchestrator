@@ -18,6 +18,41 @@ if str(SCRIPTS_DIR) not in sys.path:
 import medidas  # noqa: E402
 
 
+def _fake_lecturas(condicion="True"):
+    """`run-show` y `terminal list` falsos, para cuando `condicion` se cumple."""
+    return (
+        f'if command in ("orchestration run-show", "terminal list") and {condicion}:\n'
+        '    import subprocess, time\n'
+        '    slow = json.loads(os.environ.get("FIXTURE_SLOW", "{}")).get(command)\n'
+        '    if slow:\n'
+        # Un hijo que hereda la salida, como el CLI real detrás de su lanzador.
+        '        subprocess.run(["sleep", str(slow)])\n'
+        '    if command == "orchestration run-show":\n'
+        '        out = os.environ.get("FIXTURE_RUN_SHOW") or json.dumps(\n'
+        '            {"ok": True, "result": {"run": {"coordinator_handle": "term_new"}}})\n'
+        '    else:\n'
+        '        out = os.environ.get("FIXTURE_TERMINALS") or json.dumps(\n'
+        '            {"ok": True, "result": {"terminals": [{"handle": "term_new"}], "truncated": False}})\n'
+        '    print(out)\n'
+        '    sys.exit(0 if not out.startswith(\'{"ok": false\') else 1)\n'
+    )
+
+
+# Corre `responder` con un reloj que salta `FIXTURE_SALTO` segundos en cuanto la respuesta sale.
+_CON_RELOJ = (
+    "import importlib.machinery, importlib.util, os, sys, time, types\n"
+    "loader = importlib.machinery.SourceFileLoader('responder_mod', sys.argv[1])\n"
+    "mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('responder_mod', loader))\n"
+    "loader.exec_module(mod)\n"
+    "def monotonic():\n"
+    "    log = os.environ['FIXTURE_LOG']\n"
+    "    salio = os.path.exists(log) and '\"reply\"' in open(log).read()\n"
+    "    return time.monotonic() + (float(os.environ['FIXTURE_SALTO']) if salio else 0)\n"
+    "mod.time = types.SimpleNamespace(monotonic=monotonic)\n"
+    "sys.exit(mod.main(sys.argv[2:]))\n"
+)
+
+
 class ResponderTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -128,7 +163,7 @@ class ResponderTests(unittest.TestCase):
         )
         self.assertEqual(
             self._orca_calls()[0],
-            ["orchestration", "reply", "--id", "msg_q_1", "--body", "a) respuesta secreta 1", "--json"],
+            ["orchestration", "reply", "--id", "msg_q_1", "--body", "a) respuesta secreta 1", "--json", "--full"],
         )
 
     def test_req2_dos_replies_a_una_pregunta_quedan_con_su_canal(self):
@@ -167,9 +202,9 @@ class ResponderTests(unittest.TestCase):
         self.assertEqual(
             self._orca_calls(),
             [
-                ["orchestration", "reply", "--id", "msg_q1", "--body=--help", "--json"],
-                ["orchestration", "reply", "--id", "msg_q2", "--body-file", str(body_file), "--json"],
-                ["orchestration", "reply", "--id", "msg_q3", "--body-file", "-", "--json"],
+                ["orchestration", "reply", "--id", "msg_q1", "--body=--help", "--json", "--full"],
+                ["orchestration", "reply", "--id", "msg_q2", "--body-file", str(body_file), "--json", "--full"],
+                ["orchestration", "reply", "--id", "msg_q3", "--body-file", "-", "--json", "--full"],
             ],
         )
         self.assertEqual((self.base / "reply_stdin.txt").read_text(encoding="utf-8"), "c) desde stdin\n")
@@ -354,7 +389,7 @@ class ResponderTests(unittest.TestCase):
         self.assertFalse((self.repo / ".git/supervisar/respuestas.jsonl").exists())
         self.assertEqual(
             self._orca_calls(),
-            [["orchestration", "reply", "--id", "msg_q_timeout", "--body", "respuesta secreta", "--json"]],
+            [["orchestration", "reply", "--id", "msg_q_timeout", "--body", "respuesta secreta", "--json", "--full"]],
         )
         events = self._stderr_events(res)
         self.assertEqual(len(events), 1)
@@ -492,20 +527,7 @@ class ResponderTests(unittest.TestCase):
             '    print(json.dumps({"ok": True, "result": result}))\n'
             '    sys.exit(0)\n'
             # Solo después del send: `estado` también lee `terminal list` y no debe ver esto.
-            f'if command in ("orchestration run-show", "terminal list") and Path({str(enviado)!r}).exists():\n'
-            '    import subprocess, time\n'
-            '    slow = json.loads(os.environ.get("FIXTURE_SLOW", "{}")).get(command)\n'
-            '    if slow:\n'
-            # Un hijo que hereda la salida, como el CLI real detrás de su lanzador.
-            '        subprocess.run(["sleep", str(slow)])\n'
-            '    if command == "orchestration run-show":\n'
-            '        out = os.environ.get("FIXTURE_RUN_SHOW") or json.dumps(\n'
-            '            {"ok": True, "result": {"run": {"coordinator_handle": "term_new"}}})\n'
-            '    else:\n'
-            '        out = os.environ.get("FIXTURE_TERMINALS") or json.dumps(\n'
-            '            {"ok": True, "result": {"terminals": [{"handle": "term_new"}], "truncated": False}})\n'
-            '    print(out)\n'
-            '    sys.exit(0 if not out.startswith(\'{"ok": false\') else 1)\n'
+            + _fake_lecturas(f"Path({str(enviado)!r}).exists()")
         )
         marker = 'if command == os.environ.get("FIXTURE_FAIL"):'
         self.orca.write_text(self.orca.read_text(encoding="utf-8").replace(marker, fake + marker, 1), encoding="utf-8")
@@ -783,6 +805,136 @@ class ResponderTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertNotIn("run-show", [c[1] for c in self._orca_calls()])
 
+    def _responder_por_reply(self, to_handle=None, *, warnings=(), salto=None, **fixtures):
+        """El `reply` normal sale bien y, como Orca, solo con `--full` dice a quién fue y el código de cada aviso."""
+        message = {"id": "msg_reply_1", **({} if to_handle is None else {"to_handle": to_handle})}
+        fake = (
+            'if command == "orchestration reply":\n'
+            '    full = "--full" in args\n'
+            f'    message, warnings = json.loads({json.dumps(json.dumps([message, list(warnings)]))})\n'
+            '    result = {"message": message} if full else {"messageId": message["id"]}\n'
+            '    if warnings:\n'
+            '        result["warnings"] = warnings if full else [str(w) for w in warnings]\n'
+            '    print(json.dumps({"id": "req_reply", "ok": True, "result": result}))\n'
+            '    sys.exit(0)\n'
+        ) + _fake_lecturas()
+        marker = 'if command == os.environ.get("FIXTURE_FAIL"):'
+        original = (TESTS / "orca/orca").read_text(encoding="utf-8")
+        self.orca.write_text(original.replace(marker, fake + marker, 1), encoding="utf-8")
+        self.log.unlink(missing_ok=True)
+        env = dict(self.env, **{f"FIXTURE_{k.upper()}": v for k, v in fixtures.items()})
+        cmd = [str(RESPONDER), "--id", "msg_q", "--canal", "panel", "--proyecto", str(self.repo), "--body", "a) CSV"]
+        if salto is not None:
+            cmd = ["-c", _CON_RELOJ, *cmd]
+            env["FIXTURE_SALTO"] = str(salto)
+        inicio = time.monotonic()
+        res = subprocess.run([sys.executable, *cmd], env=env, capture_output=True, text=True, timeout=10)
+        self.duro = time.monotonic() - inicio
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual((out["reply_id"], out["recorded"]), ("msg_reply_1", True))
+        return out, self._stderr_events(res)
+
+    def _lecturas(self):
+        return [c for c in self._orca_calls() if c[:2] in (["orchestration", "run-show"], ["terminal", "list"])]
+
+    def test_reply_a_un_run_sin_pestania_viva_queda_en_espera(self):
+        casos = {
+            "sin pestaña atada": dict(run_show=self._run_show(coordinator_handle=None)),
+            "atado a una que no está": dict(run_show=self._run_show(coordinator_handle="term_gone")),
+        }
+        for name, fixtures in casos.items():
+            with self.subTest(name):
+                out, events = self._responder_por_reply("run:run_asker", **fixtures)
+                self.assertEqual(out.get("en_espera"), "recipient_not_bound")
+                self.assertEqual(
+                    [(e["level"], e["operation"], e["run"], e["msg_id"], e["orca_request_id"])
+                     for e in events if e["code"] == "recipient_not_bound"],
+                    [("WARNING", "orca orchestration run-show", "run_asker", "msg_q", "req_reply")])
+                self.assertEqual(self._lecturas()[0],
+                                 ["orchestration", "run-show", "--id", "run_asker", "--full", "--json"])
+
+    def test_reply_a_un_run_con_pestania_viva_no_queda_en_espera(self):
+        out, events = self._responder_por_reply("run:run_asker")
+        self.assertNotIn("en_espera", out)
+        self.assertEqual([e["code"] for e in events], ["ok"])
+        self.assertEqual(len(self._lecturas()), 2)
+
+    def test_reply_a_una_pestania_viva_no_mira_su_run(self):
+        # Quien preguntó sin `run-use` recibe la respuesta aunque su run no tenga coordinador.
+        out, events = self._responder_por_reply("term_new", run_show=self._run_show(coordinator_handle=None))
+        self.assertNotIn("en_espera", out)
+        self.assertEqual([e["code"] for e in events], ["ok"])
+        self.assertEqual([c[:2] for c in self._lecturas()], [["terminal", "list"]])
+
+    def test_reply_a_una_pestania_cerrada_queda_en_espera(self):
+        out, events = self._responder_por_reply("term_gone")
+        self.assertEqual(out.get("en_espera"), "recipient_not_bound")
+        self.assertEqual(
+            [(e["level"], e["operation"], e["terminal_id"]) for e in events if e["code"] == "recipient_not_bound"],
+            [("WARNING", "orca terminal list", "term_gone")])
+
+    def test_reply_retenido_avisa_sin_comprobar_al_destinatario(self):
+        for code in ("recipient_delivery_held", "recipient_unreachable"):
+            with self.subTest(code=code):
+                out, events = self._responder_por_reply(
+                    "term_new", warnings=[{"code": code, "message": "texto libre de Orca"}])
+                self.assertEqual(out.get("en_espera"), code)
+                self.assertEqual([(e["level"], e["operation"]) for e in events if e["code"] == code],
+                                 [("WARNING", "orca orchestration reply")])
+                self.assertNotIn("texto libre de Orca", json.dumps(events))
+                self.assertEqual(self._lecturas(), [])
+
+    def test_reply_sin_destinatario_conocido_no_informa_nada(self):
+        for to_handle in (None, "dispatch:ctx_1", "run:", "term_", 7, "run:--help x"):
+            with self.subTest(to_handle=to_handle):
+                out, events = self._responder_por_reply(to_handle)
+                self.assertNotIn("en_espera", out)
+                self.assertEqual([e["code"] for e in events], ["ok"])
+                self.assertEqual(self._lecturas(), [])
+
+    def test_reply_comprobacion_fallida_o_lenta_queda_como_enviado(self):
+        casos = {
+            "run-show falla": ("run:run_asker", dict(run_show='{"ok": false, "error": {"code": "run_not_found"}}'),
+                               "run_not_found"),
+            "lista falla": ("term_gone", dict(terminals='{"ok": false, "error": {"code": "runtime_error"}}'),
+                            "runtime_error"),
+            "lista truncada": ("term_gone", dict(terminals=self._terminals("term_new", truncated=True)), "truncated"),
+            "lista colgada": ("term_gone", dict(slow=json.dumps({"terminal list": 20})), "orca_timeout"),
+        }
+        for name, (to_handle, fixtures, cause) in casos.items():
+            with self.subTest(name):
+                out, events = self._responder_por_reply(to_handle, **fixtures)
+                self.assertNotIn("en_espera", out)
+                self.assertEqual([(e["level"], e.get("cause_code")) for e in events
+                                  if e["code"] == "recipient_check_failed"], [("WARNING", cause)])
+                self.assertLess(self.duro, 8)
+
+    def test_tope_total_vencido_no_comprueba_y_avisa(self):
+        out, events = self._responder_por_reply("term_gone", salto=19)
+        self.assertNotIn("en_espera", out)
+        self.assertEqual(self._lecturas(), [])
+        self.assertEqual([(e["level"], e.get("cause_code")) for e in events if e["code"] == "recipient_check_failed"],
+                         [("WARNING", "out_of_time")])
+
+    def test_antes_del_tope_total_si_comprueba(self):
+        out, _ = self._responder_por_reply("term_gone", salto=17)
+        self.assertEqual(out.get("en_espera"), "recipient_not_bound")
+
+    def test_pestania_cerrada_con_el_tope_total_vencido_no_mira_el_run(self):
+        env = self._preparar_pestania_cerrada(self._pregunta_de_la_cerrada())
+        res = subprocess.run(
+            [sys.executable, "-c", _CON_RELOJ, str(RESPONDER), "--id", "msg_q", "--canal", "panel",
+             "--proyecto", str(self.repo), "--body", "a) CSV"],
+            env=dict(env, FIXTURE_SALTO="19", FIXTURE_RUN_SHOW=self._run_show(coordinator_handle=None)),
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("en_espera", json.loads(res.stdout))
+        self.assertNotIn("run-show", [c[1] for c in self._orca_calls()])
+        self.assertEqual([e.get("cause_code") for e in self._stderr_events(res)
+                          if e["code"] == "recipient_check_failed"], ["out_of_time"])
+
     def test_tanda_recomendadas_solo_contesta_abiertas_elegibles_de_esa_tanda(self):
         tanda = "export@0123456789ab"
         otra = "export@fedcba987654"
@@ -827,8 +979,8 @@ class ResponderTests(unittest.TestCase):
         self.assertEqual(
             replies,
             [
-                ["orchestration", "reply", "--id", "msg_ok_1", "--body", "b) JSON", "--json"],
-                ["orchestration", "reply", "--id", "msg_ok_2", "--body", "a) archivo", "--json"],
+                ["orchestration", "reply", "--id", "msg_ok_1", "--body", "b) JSON", "--json", "--full"],
+                ["orchestration", "reply", "--id", "msg_ok_2", "--body", "a) archivo", "--json", "--full"],
             ],
         )
         reg_path = self.repo / ".git/supervisar/respuestas.jsonl"
@@ -870,7 +1022,7 @@ class ResponderTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             replies = [c for c in self._orca_calls() if c[:2] == ["orchestration", "reply"]]
-            self.assertEqual(replies, [["orchestration", "reply", "--id", "msg_ok_1", "--body", "a) sí", "--json"]])
+            self.assertEqual(replies, [["orchestration", "reply", "--id", "msg_ok_1", "--body", "a) sí", "--json", "--full"]])
 
     def test_tanda_argumentos_invalidos_no_llama_orca(self):
         for args in (
@@ -911,4 +1063,4 @@ class ResponderTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         replies = [c for c in self._orca_calls() if c[:2] == ["orchestration", "reply"]]
-        self.assertEqual(replies, [["orchestration", "reply", "--id", "msg_ok", "--body", "a) CSV", "--json"]])
+        self.assertEqual(replies, [["orchestration", "reply", "--id", "msg_ok", "--body", "a) CSV", "--json", "--full"]])
