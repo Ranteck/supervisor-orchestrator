@@ -327,7 +327,7 @@ It acts only in the tabs of the flow, in a repo with a supervisor: the superviso
 
 A question is in the panel when an open one has the same text, or the line carries the `msg_…` of an open one. One you answered with free text no longer counts: the panel hides it.
 
-**What happens otherwise.** The agent gets the turn back once, with the sentence and the command to send it as `pregunta:`. A supervisor that repeats an answered question also gets the answer. If the agent ends the turn again, the turn ends and the panel shows a tab notice without the question's text, which goes away when the tab goes back to work. If the hook cannot check the panel, the turn ends and the tab says so. The panel also shows a notice for a flow tab stopped at a permission or auto mode prompt, without the command or file.
+**What happens otherwise.** The agent gets the turn back once, with the sentence and the command to send it as `pregunta:`. A supervisor that repeats an answered question also gets the answer. If the agent ends the turn again without sending it (whether it repeats the question or not), the turn ends and the panel shows a tab notice without the question's text, which goes away when the tab goes back to work. If the hook cannot check the panel, the turn ends and the tab says so. The panel also shows a notice for a flow tab stopped at a permission or auto mode prompt, without the command or file.
 
 **Where it records.** Neither file holds the text of a question:
 

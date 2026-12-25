@@ -4,10 +4,11 @@
 Frena una vez por `prompt_id`; si el agente insiste, el turno termina y queda el aviso de la pestaña.
 Ante cualquier error propio, el turno termina.
 """
-from datetime import datetime
+from datetime import datetime, timezone
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -59,8 +60,55 @@ def _leer_archivo(ruta: Path) -> dict | None:
     return datos if isinstance(datos, dict) else None
 
 
-def _guardar(traspaso, ruta: Path, sesion: str, prompt_id: str | None, aviso: bool) -> None:
-    datos = {"version": 1, "sesion": sesion, "prompt_id": prompt_id, "at": int(time.time()), "aviso": aviso}
+def _freno_at(datos: dict) -> int | None:
+    """Momento del freno en segundos enteros; cae a `at` si un archivo viejo no lo trae."""
+    valor = datos.get("freno_at", datos.get("at"))
+    if type(valor) in (int, float) and math.isfinite(valor):
+        return math.floor(valor)
+    return None
+
+
+def _epoch(raw: object) -> float | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    texto = raw.strip()
+    if texto.endswith("Z"):
+        texto = texto[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(texto)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _mandada_desde(enviadas: list[tuple[str, float]], handle: str, freno_at: int | None) -> bool:
+    return freno_at is not None and any(
+        terminal == handle and momento >= freno_at for terminal, momento in enviadas
+    )
+
+
+def _guardar(
+    traspaso,
+    ruta: Path,
+    sesion: str,
+    prompt_id: str | None,
+    aviso: bool,
+    pendiente: bool,
+    freno_at: int,
+    *,
+    at: int | float | None = None,
+) -> None:
+    datos = {
+        "version": 1,
+        "sesion": sesion,
+        "prompt_id": prompt_id,
+        "at": int(time.time()) if at is None else at,
+        "aviso": aviso,
+        "pendiente": pendiente,
+        "freno_at": freno_at,
+    }
     # Deja el archivo en 0600.
     traspaso._escribir_json_atomico(ruta, datos, ".aviso.")
 
@@ -70,8 +118,10 @@ def _apagar(ruta: Path, prompt_id: str | None, evento: dict) -> None:
     try:
         datos = _leer_archivo(ruta)
         if prompt_id and datos and datos.get("prompt_id") == prompt_id:
-            if datos.get("aviso") is not False:
-                _cargar_traspaso()._escribir_json_atomico(ruta, {**datos, "aviso": False}, ".aviso.")
+            if datos.get("aviso") is not False or datos.get("pendiente") is True:
+                _cargar_traspaso()._escribir_json_atomico(
+                    ruta, {**datos, "aviso": False, "pendiente": False}, ".aviso."
+                )
         else:
             ruta.unlink(missing_ok=True)
     except NotADirectoryError:
@@ -89,8 +139,8 @@ def _codigo_de_estado(stderr: str) -> str:
     return f"estado:{codigo}" if isinstance(codigo, str) and _RE_CODIGO.fullmatch(codigo) else "estado_error"
 
 
-def _leer_estado(cwd: str) -> tuple[dict, dict[str, str], list]:
-    """Devuelve (contestadas {msg: respuestas}, abiertas {msg: asunto}, runs que mandaron su cierre)."""
+def _leer_estado(cwd: str) -> tuple[dict, dict[str, str], set, list[tuple[str, float]]]:
+    """Devuelve (contestadas {msg: respuestas}, abiertas {msg: asunto}, runs cerrados, (terminal, epoch) enviadas)."""
     try:
         proc = subprocess.run(
             [sys.executable, str(_DIR / "estado"), "--json"], cwd=cwd, stdin=subprocess.DEVNULL,
@@ -120,7 +170,12 @@ def _leer_estado(cwd: str) -> tuple[dict, dict[str, str], list]:
         # `sessions` trae los runs sin cierre; `open` es falso también para un intent archivado.
         sin_cierre = {fila["run"] for fila in informe["sessions"]}
         cerrados = {fila["run"] for fila in informe["orchestrators"]} - sin_cierre
-        return contestadas | libres, abiertas, cerrados
+        enviadas = [
+            (fila["terminal"], momento)
+            for fila in filas
+            if isinstance(fila.get("terminal"), str) and (momento := _epoch(fila.get("created_at"))) is not None
+        ]
+        return contestadas | libres, abiertas, cerrados, enviadas
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise SinComprobar("estado_json") from exc
 
@@ -204,9 +259,25 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
     ruta = _carpeta() / "avisos-pestana" / f"{handle}.json"
     evento.update(session_id=sesion, prompt_id=prompt_id)
     frases = reconocer.frases(texto) if isinstance(texto, str) else []
+    previo_silencio = None
+    revisar_pendiente = False
     if not frases:
-        _apagar(ruta, prompt_id, evento)
-        return None
+        if prompt_id:
+            try:
+                previo_silencio = _leer_archivo(ruta)
+            except NotADirectoryError:
+                return None
+            except OSError:
+                evento.update(outcome="sin_comprobar", codigo="archivo_error")
+                return None
+            revisar_pendiente = (
+                previo_silencio is not None
+                and previo_silencio.get("prompt_id") == prompt_id
+                and previo_silencio.get("pendiente") is True
+            )
+        if not revisar_pendiente:
+            _apagar(ruta, prompt_id, evento)
+            return None
     evento["frases"] = len(frases)
 
     traspaso = _cargar_traspaso()
@@ -225,9 +296,28 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
         return None
     rol = "supervisor" if run_id == run_sup else "orquestador"
     evento.update(rol=rol, run=run_id)
-    contestadas, abiertas, cerrados = _leer_estado(cwd)
+    contestadas, abiertas, cerrados, enviadas = _leer_estado(cwd)
     if rol == "orquestador" and run_id in cerrados:
         _apagar(ruta, prompt_id, evento)
+        return None
+
+    if revisar_pendiente:
+        freno_at = _freno_at(previo_silencio)
+        if _mandada_desde(enviadas, handle, freno_at):
+            evento["outcome"] = "en_panel"
+            _apagar(ruta, prompt_id, evento)
+            return None
+        if previo_silencio.get("aviso") is not True or "freno_at" not in previo_silencio:
+            at_previo = previo_silencio.get("at")
+            at = at_previo if previo_silencio.get("aviso") is True and type(at_previo) in (int, float) else None
+            try:
+                _guardar(
+                    traspaso, ruta, sesion, prompt_id, True, True,
+                    freno_at if freno_at is not None else int(time.time()), at=at,
+                )
+            except OSError as exc:
+                raise SinComprobar("archivo_error") from exc
+        evento["outcome"] = "aviso"
         return None
 
     del_panel = _claves(abiertas)
@@ -238,27 +328,43 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
         return None
     try:
         previo = _leer_archivo(ruta)
-        # Solo lo anotado acá: `stop_hook_active` puede venir del freno de otro hook, o faltar.
-        ya_frenado = previo is not None and previo.get("prompt_id") == prompt_id
-        _guardar(traspaso, ruta, sesion, prompt_id, ya_frenado)
+    except OSError as exc:
+        # Sin poder leer/anotar el freno, frenar podría repetirse sin fin.
+        raise SinComprobar("archivo_error") from exc
+    # Solo lo anotado acá: `stop_hook_active` puede venir del freno de otro hook, o faltar.
+    ya_frenado = previo is not None and previo.get("prompt_id") == prompt_id
+
+    ya_contestadas = {}
+    todas_contestadas = False
+    if not ya_frenado and rol == "supervisor" and contestadas:
+        try:
+            asuntos = _asuntos(contestadas, cwd)
+            dadas = _claves({msg_id: asuntos.get(msg_id, "") for msg_id in contestadas})
+            por_frase = [_coinciden(frase, dadas) for frase in sin_mandar]
+            ya_contestadas = {msg_id: contestadas[msg_id] for ids in por_frase for msg_id in ids}
+            todas_contestadas = bool(sin_mandar) and all(por_frase)
+        except SinComprobar as exc:
+            # El freno ya está comprobado; solo falta la respuesta que lo acompañaba.
+            evento["codigo"] = exc.codigo
+
+    ahora = int(time.time())
+    try:
+        if ya_frenado:
+            freno_at = _freno_at(previo)
+            at_previo = previo.get("at")
+            at = at_previo if previo.get("aviso") is True and type(at_previo) in (int, float) else None
+            _guardar(
+                traspaso, ruta, sesion, prompt_id, True, previo.get("pendiente") is True,
+                freno_at if freno_at is not None else ahora, at=at,
+            )
+        else:
+            _guardar(traspaso, ruta, sesion, prompt_id, False, not todas_contestadas, ahora, at=ahora)
     except OSError as exc:
         # Sin poder anotar el freno, frenar podría repetirse sin fin.
         raise SinComprobar("archivo_error") from exc
     if ya_frenado:
         evento["outcome"] = "aviso"
         return None
-
-    ya_contestadas = {}
-    if rol == "supervisor" and contestadas:
-        try:
-            asuntos = _asuntos(contestadas, cwd)
-            dadas = _claves({msg_id: asuntos.get(msg_id, "") for msg_id in contestadas})
-            ya_contestadas = {
-                msg_id: contestadas[msg_id] for frase in sin_mandar for msg_id in _coinciden(frase, dadas)
-            }
-        except SinComprobar as exc:
-            # El freno ya está comprobado; solo falta la respuesta que lo acompañaba.
-            evento["codigo"] = exc.codigo
     evento["outcome"] = "frenado"
     return {"decision": "block", "reason": _motivo(sin_mandar, run_sup, ya_contestadas)}
 

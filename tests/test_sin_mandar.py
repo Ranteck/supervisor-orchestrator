@@ -192,16 +192,153 @@ class FrenoTest(SinMandarBase):
         self.assertEqual(self.correr("Listo.", prompt_id=None), {})
         self.assert_bloquea(self.correr(PREGUNTA, prompt_id=None))
 
-    def test_turno_sin_frases_no_llama_a_orca_y_apaga_el_aviso(self) -> None:
+    def test_turno_sin_frases_con_otro_prompt_id_borra_el_aviso_sin_llamar_a_orca(self) -> None:
         self.correr(PREGUNTA)
         self.correr(PREGUNTA, activo=True)
         antes = len(self.calls())
 
-        self.assertEqual(self.correr("Listo.", prompt_id="p1"), {})
-        self.assertIs(self.leer_archivo()["aviso"], False)
         self.assertEqual(self.correr("Listo.", prompt_id="p2"), {})
         self.assertFalse(self.archivo().exists())
         self.assertEqual(len(self.calls()), antes)
+
+    def test_si_contesta_entendido_sin_mandar_queda_el_aviso_sin_el_texto(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        self.assertIs(self.leer_archivo()["pendiente"], True)
+
+        self.assertEqual(self.correr("Entendido.", prompt_id="p1"), {})
+
+        datos = self.leer_archivo()
+        self.assertIs(datos["aviso"], True)
+        self.assertIs(datos["pendiente"], True)
+        self.assertNotIn("worktree", self.archivo().read_text(encoding="utf-8"))
+        self.assertNotIn("worktree", self.log.read_text(encoding="utf-8"))
+        self.assertEqual([e["outcome"] for e in self.registro()], ["frenado", "aviso"])
+
+    def test_si_la_manda_y_contesta_listo_se_apaga_pendiente_sin_aviso(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        # Mismo segundo que el freno: `created_at` viene en segundos enteros.
+        freno = self.leer_archivo()["at"]
+        creada = datetime.fromtimestamp(int(freno), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_nueva", f"pregunta: {PREGUNTA}"), "created_at": creada}]
+
+        self.assertEqual(self.correr("Listo.", prompt_id="p1"), {})
+
+        datos = self.leer_archivo()
+        self.assertIs(datos["aviso"], False)
+        self.assertIs(datos["pendiente"], False)
+        self.assertNotIn("aviso", [e["outcome"] for e in self.registro()])
+        self.assertNotIn("worktree", self.archivo().read_text(encoding="utf-8"))
+        self.assertNotIn("worktree", self.log.read_text(encoding="utf-8"))
+
+    def test_compara_el_momento_del_freno_no_el_at_de_una_escritura_posterior(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        datos = self.leer_archivo()
+        freno = int(datos["at"])
+        datos["at"] = freno + 60
+        datos["aviso"] = True
+        self.archivo().write_text(json.dumps(datos), encoding="utf-8")
+        creada = datetime.fromtimestamp(freno + 5, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_nueva", f"pregunta: {PREGUNTA}"), "created_at": creada}]
+
+        self.assertEqual(self.correr("Listo.", prompt_id="p1"), {})
+
+        actual = self.leer_archivo()
+        self.assertIs(actual["aviso"], False)
+        self.assertIs(actual["pendiente"], False)
+
+    def test_pregunta_mandada_antes_del_freno_o_por_otra_pestana_no_cuenta(self) -> None:
+        for desc, de, delta in (
+            ("antes_del_freno", "term_sup", -1),
+            ("otra_pestana", "term_orq", 5),
+        ):
+            with self.subTest(desc=desc):
+                self.archivo().unlink(missing_ok=True)
+                self.orca["messages"] = []
+                self.assert_bloquea(self.correr(PREGUNTA, prompt_id=desc))
+                freno = int(self.leer_archivo()["at"])
+                creada = datetime.fromtimestamp(freno + delta, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.orca["messages"] = [{**mensaje("msg_otra", "pregunta: ¿Otra?", de=de), "created_at": creada}]
+
+                self.assertEqual(self.correr("Entendido.", prompt_id=desc), {})
+                self.assertIs(self.leer_archivo()["aviso"], True)
+                self.assertIs(self.leer_archivo()["pendiente"], True)
+
+    def test_traspaso_despues_de_un_aviso_no_lo_pierde_y_tras_mandarla_lo_apaga(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        self.assertEqual(self.correr("Entendido.", prompt_id="p1"), {})
+        self.assertIs(self.leer_archivo()["aviso"], True)
+        at_aviso = self.leer_archivo()["at"]
+
+        self.assertEqual(self.correr("Sigo con el traspaso.", prompt_id="p1", activo=True), {})
+        self.assertIs(self.leer_archivo()["aviso"], True)
+        self.assertIs(self.leer_archivo()["pendiente"], True)
+        self.assertEqual(self.leer_archivo()["at"], at_aviso)
+
+        creada = datetime.fromtimestamp(int(at_aviso) + 2, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_nueva", f"pregunta: {PREGUNTA}"), "created_at": creada}]
+        self.assertEqual(self.correr("Listo, ya la mandé.", prompt_id="p1", activo=True), {})
+        self.assertIs(self.leer_archivo()["aviso"], False)
+        self.assertIs(self.leer_archivo()["pendiente"], False)
+
+    def test_traspaso_despues_de_mandarla_no_llama_a_orca_ni_crea_aviso(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        freno = int(self.leer_archivo()["at"])
+        creada = datetime.fromtimestamp(freno + 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_nueva", f"pregunta: {PREGUNTA}"), "created_at": creada}]
+        self.assertEqual(self.correr("Listo.", prompt_id="p1"), {})
+        antes = len(self.calls())
+
+        self.assertEqual(self.correr("Hago traspaso.", prompt_id="p1", activo=True), {})
+
+        self.assertIs(self.leer_archivo()["aviso"], False)
+        self.assertIs(self.leer_archivo()["pendiente"], False)
+        self.assertEqual(len(self.calls()), antes)
+
+    def test_turno_con_todas_las_frases_en_el_panel_y_mismo_prompt_id_apaga_pendiente(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        self.orca["messages"] = [mensaje("msg_abierta", f"pregunta: {PREGUNTA}")]
+
+        self.assertEqual(self.correr(PREGUNTA, prompt_id="p1"), {})
+        self.assertIs(self.leer_archivo()["aviso"], False)
+        self.assertIs(self.leer_archivo()["pendiente"], False)
+
+        antes = len(self.calls())
+        self.assertEqual(self.correr("Listo.", prompt_id="p1"), {})
+        self.assertEqual(len(self.calls()), antes)
+
+    def test_archivo_sin_pendiente_vale_false_y_no_llama_a_orca(self) -> None:
+        self.archivo().parent.mkdir(parents=True)
+        self.archivo().write_text(json.dumps({
+            "version": 1, "sesion": "ses-1", "prompt_id": "p1", "at": 1000, "aviso": True,
+        }), encoding="utf-8")
+
+        self.assertEqual(self.correr("Listo.", prompt_id="p1"), {})
+
+        self.assertIs(self.leer_archivo()["aviso"], False)
+        self.assertEqual(self.calls(), [])
+
+    def test_turno_sin_frases_con_pendiente_y_estado_caido_avisa_sin_perder_el_archivo(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        self.orca["falla"] = ["orchestration inbox"]
+
+        self.assertEqual(self.correr("Entendido.", prompt_id="p1"), {"systemMessage": SIN_COMPROBAR})
+
+        self.assertEqual(self.registro()[-1]["outcome"], "sin_comprobar")
+        self.assertEqual(self.registro()[-1]["codigo"], "estado:fixture_error")
+        self.assertIs(self.leer_archivo()["pendiente"], True)
+        self.assertIs(self.leer_archivo()["aviso"], False)
+
+    def test_turno_sin_frases_con_pendiente_repite_comprobaciones_de_flujo(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        carpeta = self.home / "Documentos/turno-noche"
+        carpeta.mkdir(parents=True)
+        base = f"{datetime.now().date().isoformat()}-mi-repo"
+        (carpeta / f"{base}.ficha.md").write_text("ficha\n", encoding="utf-8")
+        (carpeta / f"{base}.md").write_text("# Informe\n", encoding="utf-8")
+
+        self.assertEqual(self.correr("Entendido.", prompt_id="p1"), {})
+        self.assertIs(self.leer_archivo()["aviso"], False)
+        self.assertIs(self.leer_archivo()["pendiente"], False)
 
 
 class EnElPanelTest(SinMandarBase):
@@ -266,6 +403,24 @@ class ContestadaTest(SinMandarBase):
                 motivo = self.assert_bloquea(self.correr(texto, prompt_id=prompt_id))
                 self.assertIn("msg_hecha", motivo)
                 self.assertIn("a) sí, borralo", motivo)
+                self.assertIs(self.leer_archivo()["pendiente"], False)
+
+    def test_supervisor_corrige_con_la_respuesta_ya_dada_no_llama_a_orca_ni_avisa(self) -> None:
+        self.contestar("term_sup")
+        self.assert_bloquea(self.correr(PREGUNTA))
+        self.assertIs(self.leer_archivo()["pendiente"], False)
+        antes = len(self.calls())
+
+        self.assertEqual(self.correr("Corregido, sigo.", prompt_id="p1"), {})
+
+        self.assertIs(self.leer_archivo()["aviso"], False)
+        self.assertIs(self.leer_archivo()["pendiente"], False)
+        self.assertEqual(len(self.calls()), antes)
+
+    def test_supervisor_con_una_contestada_y_otra_sin_contestar_deja_pendiente(self) -> None:
+        self.contestar("term_sup")
+        self.assert_bloquea(self.correr(f"{PREGUNTA} ¿Mergeo ahora?"))
+        self.assertIs(self.leer_archivo()["pendiente"], True)
 
     def test_la_respuesta_entra_como_dato_en_una_linea_y_sin_atribuirla(self) -> None:
         # Cualquier agente del repo puede escribir en el inbox: la respuesta no puede pasar por orden.
@@ -405,6 +560,8 @@ class BordesTest(SinMandarBase):
         self.assertIsNone(self.registro()[-1]["prompt_id"])
 
     def test_apagar_un_freno_ya_apagado_no_lo_reescribe(self) -> None:
+        self.correr(PREGUNTA)
+        self.orca["messages"] = [mensaje("msg_abierta", f"pregunta: {PREGUNTA}")]
         self.correr(PREGUNTA)
         antes = self.archivo().stat().st_ino
         self.correr("Listo.")
