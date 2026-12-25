@@ -263,6 +263,10 @@ class EstadoTest(unittest.TestCase):
             dict(message, id="msg_unknown_live", from_handle="term_unknown_live", body=""),
         ])
         inbox.write_text(json.dumps(payload))
+        terminal_file = fixtures / "terminal-list.json"
+        terminals = json.loads(terminal_file.read_text())
+        del terminals["result"]["terminals"][0]  # run_export's tab is gone
+        terminal_file.write_text(json.dumps(terminals))
         self.add_live_tab(fixtures, "term_export_new")
         self.add_live_tab(fixtures, "term_unknown_live")
 
@@ -279,8 +283,58 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(questions["msg_unknown_live"]["options"], [])
         self.assertEqual(report["closed_questions"]["msg_oldest"], {
             "reason": "superseded", "answers": [],
-            "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+            "terminal": None, "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
         })
+
+    def test_newer_alta_supersedes_only_a_dead_tab_on_the_same_branch(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        terminal_file = fixtures / "terminal-list.json"
+        messages = json.loads(inbox.read_text())
+        terminals = json.loads(terminal_file.read_text())
+        # pane: the pane key of run_export's alta; only "tab_new:leaf_new" is still open.
+        for tab_alive, branch, superseded, pane, last_branch in (
+            (True, "feat/export", False, None, None),
+            (True, "feat/other", False, None, None),
+            (False, "feat/other", False, None, None),
+            (False, "feat/export", True, None, None),
+            (False, "feat/export", True, "tab_gone:leaf_gone", None),
+            (False, "feat/export", False, "tab_new:leaf_new", None),
+            (False, "feat/export", True, None, "feat/other"),
+        ):
+            with self.subTest(tab_alive=tab_alive, branch=branch, pane=pane, last_branch=last_branch):
+                payload = json.loads(json.dumps(messages))
+                payload["result"]["messages"].append(dict(
+                    id="msg_new_alta", created_at="2026-01-02T12:19:00Z",
+                    subject="alta: intent/export/intent.md", from_handle="term_export_new",
+                    body=f"proyecto: $REPO/export · rama: {branch} · run: run_export_new"))
+                if last_branch:
+                    payload["result"]["messages"].append(dict(
+                        id="msg_last_alta", created_at="2026-01-02T12:20:00Z",
+                        subject="alta: intent/export/intent.md", from_handle="term_last",
+                        body=f"proyecto: $REPO/export · rama: {last_branch} · run: run_last"))
+                    self.env["FIXTURE_UNKNOWN_RUN"] = "run_last"
+                if pane:
+                    next(row for row in payload["result"]["messages"]
+                         if row["id"] == "msg_alta_11")["sender_pane_key"] = pane
+                inbox.write_text(json.dumps(payload))
+                rows = [row for row in terminals["result"]["terminals"]
+                        if tab_alive or row["handle"] != "term_new"]
+                terminal_file.write_text(json.dumps(dict(
+                    terminals, result={"terminals": [
+                        *rows, {"handle": "term_export_new", "tabId": "tab_new", "leafId": "leaf_new"}]})))
+
+                for args in ((), ("--pregunta", "msg_oldest")):
+                    output = self.estado("--json", *args)
+                    self.assertEqual(output.returncode, 0, output.stderr)
+                    report = json.loads(output.stdout)
+                    shown = [q["msg_id"] for q in report["questions"]]
+                    shown += [q["msg_id"] for row in report["caidos"] for q in row["questions"]]
+                    self.assertEqual("msg_oldest" in shown, not superseded, (args, report["closed_questions"]))
+                    self.assertEqual(report["closed_questions"].get("msg_oldest"),
+                                     {"reason": "superseded", "answers": [], "terminal": None,
+                                  "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?"}
+                                 if superseded else None, args)
 
     def test_decision_from_another_sender_closes_question(self):
         fixtures = self.local_fixtures()
