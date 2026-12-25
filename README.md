@@ -322,7 +322,7 @@ It acts only in the tabs of the flow, in a repo with a supervisor: the superviso
 **What counts as a question,** in the final text of the turn:
 
 - every sentence with `?`, rhetorical ones included, outside code and quotes (a `?` inside a URL does not count);
-- these requests, with or without `?`, in any case: `decime`, `avisame`, `confirmame`, `contestame`, `respondeme`, `necesito tu`, `necesito que`, `falta tu`, `espero tu` and `esperando tu`;
+- these requests, with or without `?`, in any case: `decime`, `avisame`, `confirmame`, `contestame`, `respondeme`, `necesito tu`, `necesito que`, `falta tu`, `espero tu` and `esperando tu`; the last five do not count right after `no` («no necesito que…»);
 - these orders, only with their accent and only at the start of a sentence or list item, or after a comma, a colon or «y»: `corré`, `corrélo`, `corrélos`, `ejecutá`, `abrí`, `entrá a`, `entrá al`, `entrá en`, `tocá`, `pegá` and `hacé clic`.
 
 A question is in the panel when an open one has the same text, or the line carries the `msg_…` of an open one. One you answered with free text no longer counts: the panel hides it.
@@ -331,7 +331,7 @@ A question is in the panel when an open one has the same text, or the line carri
 
 **Where it records.** Neither file holds the text of a question:
 
-- `~/.local/state/supervisar/sin-mandar.log`: one line per turn with questions (time, session, role, run, outcome, count, duration).
+- `~/.local/state/supervisar/sin-mandar.log`: one line per turn with questions, or that it failed to check (time, session, role, run, outcome, count, duration).
 - `~/.local/state/supervisar/avisos-pestana/<terminal>.json`: one file per tab, read by `scripts/estado`.
 
 **Removing it.** Delete the `sin-mandar` entry from the `Stop` hooks in the plugin's `.claude-plugin/plugin.json`, update the plugin in each profile and open new sessions. `pregunta:`, the panel's questions and `estado` keep working. Both paths above can then be deleted.

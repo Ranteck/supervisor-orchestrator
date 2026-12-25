@@ -122,7 +122,7 @@ class PedidosTest(unittest.TestCase):
                 self.assertEqual(textos(texto), [])
 
     def test_un_no_que_no_niega_el_pedido_no_lo_descarta(self) -> None:
-        for texto in ("No, necesito tu OK.", "Si no, avisame.", "¿No necesito que apruebes?",
+        for texto in ("No, necesito tu OK.", "Si no, avisame.", "Si no avisame.", "¿No necesito que apruebes?",
                       "No necesito tu OK, pero decime la rama.", "Te lo mandé en vano necesito tu OK."):
             with self.subTest(texto):
                 self.assertEqual(textos(texto), [texto])

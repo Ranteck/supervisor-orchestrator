@@ -156,6 +156,7 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    Para las métricas de un intent o de un rango de fechas, a pedido, corré
    `python3 <carpeta de esta skill>/scripts/metricas <slug>` o `--desde <fecha> [--hasta <fecha>]`
    (fechas en UTC; sin `--hasta`, llega hasta ahora) y mostrá su salida.
+   Las tuyas también van a tu run; citá su `msg_…`.
 4. **Resumen, a pedido:** corré `python3 <carpeta de esta skill>/scripts/estado` y mostrá su
    salida, aplicando a sus preguntas abiertas la búsqueda y conflictos del paso 3. Si `estado`
    sale con error, avisale al usuario con su mensaje y no armes el resumen ni la lista a mano.

@@ -24,8 +24,8 @@ _RE_PREGUNTA = re.compile(rf"\?(?=$|[\s()\]»\"”'’*_~.,;:!?…|\x01{_EMOJIS}
 _RE_MARCAS = re.compile(r"[*`~]+|(?<!\w)_+|_+(?!\w)")
 # El grupo marca el pedido negado («no necesito»): solo con el «no» justo antes.
 _RE_PEDIDO = re.compile(
-    r"(?<!\w)(no\s+)?(?:decime|avisame|confirmame|contestame|respondeme|necesito\s+tu|necesito\s+que"
-    r"|falta\s+tu|espero\s+tu|esperando\s+tu)(?!\w)",
+    r"(?<!\w)(?:decime|avisame|confirmame|contestame|respondeme"
+    r"|(no\s+)?(?:necesito\s+tu|necesito\s+que|falta\s+tu|espero\s+tu|esperando\s+tu))(?!\w)",
     re.IGNORECASE,
 )
 # Con su tilde y solo donde puede ser una orden: «ayer abrí» no lo es.

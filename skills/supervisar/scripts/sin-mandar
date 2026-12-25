@@ -28,7 +28,7 @@ LARGO_RESPUESTA = 300
 _RE_HANDLE = re.compile(r"term_[A-Za-z0-9][A-Za-z0-9_-]*")
 _RE_CODIGO = re.compile(r"[A-Za-z0-9_-]+")
 _REEMPLAZADAS = r"reemplaza a\s+msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*"
-_RE_REEMPLAZO = re.compile(rf"\s*(?:\(\s*{_REEMPLAZADAS}\s*\)|(?:[·—]\s*)?\b{_REEMPLAZADAS})", re.IGNORECASE)
+_RE_REEMPLAZO = re.compile(rf"\s*(?:[·—–-]\s*)?(?:\(\s*{_REEMPLAZADAS}\s*\)|\b{_REEMPLAZADAS})", re.IGNORECASE)
 _CAMPOS = ("rol", "prompt_id", "run", "outcome", "frases", "codigo")
 
 

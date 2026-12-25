@@ -23,7 +23,10 @@ class PanelAdversarioTest(SinMandarBase):
     def test_mandada_con_el_mismo_texto_cuenta(self) -> None:
         for asunto, texto in (
             ("Necesito que elijas — reemplaza a msg_vieja", "Necesito que elijas"),
+            ("Necesito que elijas - reemplaza a msg_vieja", "Necesito que elijas"),
+            ("Necesito que elijas – reemplaza a msg_vieja", "Necesito que elijas"),
             ("Necesito que elijas (reemplaza a msg_vieja)", "Necesito que elijas"),
+            ("Necesito que elijas · (reemplaza a msg_vieja)", "Necesito que elijas"),
             ("Necesito tu OK para el merge", "Necesito tu OK para el merge."),
         ):
             with self.subTest(asunto=asunto):
