@@ -609,6 +609,27 @@ class FrenoTest(SinMandarBase):
         self.assertNotIn("worktree", self.archivo().read_text(encoding="utf-8"))
         self.assertNotIn("worktree", self.log.read_text(encoding="utf-8"))
 
+    def test_repetir_la_frenada_en_la_misma_linea_que_el_anuncio(self) -> None:
+        for texto, aviso in (
+            (f"Te mandé al panel: {PREGUNTA}", False),
+            (f"Te mandé al panel la pregunta **{PREGUNTA}**", False),
+            ("Te mandé al panel: ¿Mergeo ahora?", True),
+            (f"Necesito que me pases la clave, {PREGUNTA}", True),
+        ):
+            with self.subTest(texto=texto):
+                self.archivo().unlink(missing_ok=True)
+                self.orca["messages"] = []
+                self.assert_bloquea(self.correr(PREGUNTA))
+                freno = int(self.leer_archivo()["freno_at"])
+                nueva = datetime.fromtimestamp(freno, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.orca["messages"] = [
+                    {**mensaje("msg_nueva", "pregunta: ¿Elimino el worktree de T3?"), "created_at": nueva},
+                ]
+
+                self.assertEqual(self.correr(texto, prompt_id="p1"), {})
+
+                self.assertIs(self.leer_archivo()["aviso"], aviso)
+
     def test_repetir_la_frenada_y_agregar_otra_nueva_tras_mandar_deja_aviso(self) -> None:
         self.assert_bloquea(self.correr(PREGUNTA))
         freno = int(self.leer_archivo()["freno_at"])

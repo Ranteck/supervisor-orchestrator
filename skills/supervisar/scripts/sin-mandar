@@ -218,6 +218,17 @@ def _hash_frase(frase: reconocer.Frase) -> str:
     return hashlib.sha256(normalizada.encode("utf-8")).hexdigest()
 
 
+def _ya_frenada(frase: reconocer.Frase, previas: list[str]) -> bool:
+    """Si repite una ya frenada, sola o detrás de un anuncio («Te mandé al panel: ¿…?») que no pide nada."""
+    if _hash_frase(frase) in previas:
+        return True
+    anuncio, signo, resto = frase.texto.partition("¿")
+    if not signo or reconocer.frases(anuncio):
+        return False
+    pregunta = signo + resto
+    return _hash_frase(reconocer.Frase(pregunta, reconocer.clave(pregunta), frase.ids)) in previas
+
+
 def _claves(preguntas: dict[str, str]) -> dict[str, set[str]]:
     """Por pregunta, las claves con las que una frase la repite: el asunto entero o una de sus frases."""
     claves = {}
@@ -390,7 +401,8 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
             pendiente_previo = previo.get("pendiente") is True
             freno_at = _freno_at(previo) if pendiente_previo else None
             previas = _frenadas_de(previo) if pendiente_previo else None
-            if previas and _mandada_desde(enviadas, handle, freno_at) and set(nuevas) <= set(previas):
+            if (previas and _mandada_desde(enviadas, handle, freno_at)
+                    and all(_ya_frenada(frase, previas) for frase in sin_mandar)):
                 evento["outcome"] = "en_panel"
                 _apagar(ruta, prompt_id, evento)
                 return None
