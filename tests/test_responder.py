@@ -35,7 +35,19 @@ def _fake_lecturas(condicion="True"):
         '            {"ok": True, "result": {"terminals": [{"handle": "term_new"}], "truncated": False}})\n'
         '    print(out)\n'
         '    sys.exit(0 if not out.startswith(\'{"ok": false\') else 1)\n'
+        f'if command == "orchestration inbox" and {condicion}:\n'
+        '    import subprocess\n'
+        '    slow = json.loads(os.environ.get("FIXTURE_SLOW", "{}")).get(command)\n'
+        '    if slow:\n'
+        '        subprocess.run(["sleep", str(slow)])\n'
+        '    if os.environ.get("FIXTURE_BUZON_CRUDO"):\n'
+        '        print(os.environ["FIXTURE_BUZON_CRUDO"])\n'
+        '        sys.exit(0)\n'
     )
+
+
+# `(handle, pane)` de cada mensaje que el buzón falso tiene por defecto.
+_PANES = (("term_gone", "tab_gone:leaf_gone"), ("term_new", "tab_new:leaf_new"))
 
 
 # Corre `responder` con un reloj que salta `FIXTURE_SALTO` segundos en cuanto la respuesta sale.
@@ -118,6 +130,14 @@ class ResponderTests(unittest.TestCase):
             text=True,
             timeout=10,
         )
+
+    def _buzon(self, filas, carpeta):
+        """Mensajes del buzón falso, del más viejo al más nuevo: `(handle que envió, su pane o None)`."""
+        mensajes = [dict(id=f"msg_pane_{n}", created_at=f"2026-01-02T12:00:{n:02}Z", subject="nota", body="",
+                         from_handle=handle, **({"sender_pane_key": pane} if pane else {}))
+                    for n, (handle, pane) in enumerate(filas)]
+        (carpeta / "orchestration-inbox-run_panes.json").write_text(
+            json.dumps({"result": {"messages": mensajes}}), encoding="utf-8")
 
     def _orca_calls(self):
         if not self.log.exists():
@@ -723,6 +743,7 @@ class ResponderTests(unittest.TestCase):
 
     def _enviar_a_la_cerrada(self, **fixtures):
         env = self._preparar_pestania_cerrada(self._pregunta_de_la_cerrada())
+        self._buzon(_PANES, self.base / "fixtures_orca")
         inicio = time.monotonic()
         res = self._run("--id", "msg_q", "--canal", "panel", "--proyecto", str(self.repo), "--body", "a) CSV",
                         env=dict(env, **{f"FIXTURE_{k.upper()}": v for k, v in fixtures.items()}))
@@ -805,8 +826,9 @@ class ResponderTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertNotIn("run-show", [c[1] for c in self._orca_calls()])
 
-    def _responder_por_reply(self, to_handle=None, *, warnings=(), salto=None, **fixtures):
+    def _responder_por_reply(self, to_handle=None, *, warnings=(), salto=None, buzon=_PANES, **fixtures):
         """El `reply` normal sale bien y, como Orca, solo con `--full` dice a quién fue y el código de cada aviso."""
+        self._buzon(buzon, self.orca_dir)
         message = {"id": "msg_reply_1", **({} if to_handle is None else {"to_handle": to_handle})}
         fake = (
             'if command == "orchestration reply":\n'
@@ -879,7 +901,8 @@ class ResponderTests(unittest.TestCase):
                  "viva": ("running", True, None)}
         for name, (verdict, connected, en_espera) in casos.items():
             with self.subTest(name):
-                fila = {"handle": "term_new", "verdict": verdict, "connected": connected}
+                fila = {"handle": "term_new", "tabId": "tab_new", "leafId": "leaf_new",
+                        "verdict": verdict, "connected": connected}
                 terminals = json.dumps({"ok": True, "result": {"terminals": [fila], "truncated": False}})
                 out, _ = self._responder_por_reply("run:run_asker", terminals=terminals)
                 self.assertEqual(out.get("en_espera"), en_espera)
@@ -902,6 +925,74 @@ class ResponderTests(unittest.TestCase):
                 self.assertNotIn("en_espera", out)
                 self.assertEqual([e["code"] for e in events], ["ok"])
                 self.assertEqual(self._lecturas(), [])
+
+    def _lista(self, *filas):
+        return json.dumps({"ok": True, "result": {"terminals": list(filas), "truncated": False}})
+
+    def _fallos(self, events):
+        return [(e["level"], e.get("cause_code")) for e in events if e["code"] == "recipient_check_failed"]
+
+    def test_reply_a_una_pestania_despertada_con_otro_handle_no_queda_en_espera(self):
+        despertada = self._lista({"handle": "term_despertada", "tabId": "tab_a", "leafId": "leaf_a", "connected": True})
+        casos = {
+            "coordinador del run": ("run:run_asker", (("term_antes", "tab_a:leaf_a"),)),
+            "pestaña que preguntó": ("term_antes", (("term_antes", "tab_a:leaf_a"),)),
+            # Las respuestas que Orca registra a nombre de un handle no traen pane.
+            "el último mensaje no trae pane": ("term_antes", (("term_antes", "tab_a:leaf_a"), ("term_antes", None))),
+        }
+        for name, (to_handle, buzon) in casos.items():
+            with self.subTest(name):
+                out, events = self._responder_por_reply(
+                    to_handle, buzon=buzon, terminals=despertada,
+                    run_show=self._run_show(coordinator_handle="term_antes"))
+                self.assertNotIn("en_espera", out)
+                self.assertEqual([e["code"] for e in events], ["ok"])
+
+    def test_reply_a_un_pane_sin_pestania_viva_queda_en_espera(self):
+        casos = {
+            "el pane no está": self._lista({"handle": "term_otra", "tabId": "tab_b", "leafId": "leaf_b"}),
+            "el pane está muerto": self._lista({"handle": "term_otra", "tabId": "tab_gone", "leafId": "leaf_gone",
+                                                "verdict": "exited", "connected": False}),
+        }
+        for name, terminals in casos.items():
+            with self.subTest(name):
+                out, _ = self._responder_por_reply("term_gone", terminals=terminals)
+                self.assertEqual(out.get("en_espera"), "recipient_not_bound")
+
+    def test_reply_sin_pane_conocido_es_una_duda(self):
+        casos = {"sin mensajes": (), "de otro handle": (("term_otro", "tab_a:leaf_a"),),
+                 "sin pane": (("term_gone", None),)}
+        for name, buzon in casos.items():
+            with self.subTest(name):
+                out, events = self._responder_por_reply("term_gone", buzon=buzon)
+                self.assertNotIn("en_espera", out)
+                self.assertEqual(self._fallos(events), [("WARNING", "unknown_pane")])
+
+    def test_reply_con_buzon_ilegible_o_lento_es_una_duda(self):
+        casos = {
+            "falla": (dict(fail="orchestration inbox"), "fixture_error"),
+            "no es JSON": (dict(buzon_crudo="{{{"), "invalid_output"),
+            "sin lista": (dict(buzon_crudo='{"ok": true, "result": {"messages": {"a": 1}}}'), "invalid_output"),
+            "filas que no son objetos": (dict(buzon_crudo='{"ok": true, "result": {"messages": [1]}}'),
+                                         "invalid_output"),
+            "colgado": (dict(slow=json.dumps({"orchestration inbox": 20})), "orca_timeout"),
+            "las tres juntas": (dict(slow=json.dumps({"orchestration run-show": 1.2, "terminal list": 1.2,
+                                                      "orchestration inbox": 1.2})), "orca_timeout"),
+        }
+        for name, (fixtures, cause) in casos.items():
+            with self.subTest(name):
+                to_handle = "run:run_asker" if name == "las tres juntas" else "term_gone"
+                if to_handle.startswith("run:"):
+                    fixtures["run_show"] = self._run_show(coordinator_handle="term_gone")
+                out, events = self._responder_por_reply(to_handle, **fixtures)
+                self.assertNotIn("en_espera", out)
+                self.assertEqual(self._fallos(events), [("WARNING", cause)])
+                self.assertLess(self.duro, 8)
+
+    def test_reply_a_un_run_sin_pestania_atada_no_mira_el_buzon(self):
+        self._responder_por_reply("run:run_asker", run_show=self._run_show(coordinator_handle=None))
+        self.assertEqual([c[:2] for c in self._orca_calls()],
+                         [["orchestration", "reply"], ["orchestration", "run-show"]])
 
     def _tanda_con_replies(self, *replies, **fixtures):
         """Una tanda con tantas preguntas como `replies`: `(to_handle, código de aviso de Orca o None)` de cada envío."""
