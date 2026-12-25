@@ -212,11 +212,12 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
 toda esta sección y seguí `ai-native-sdlc`, incluido su flujo de revisión de cierre y archivo,
 sin crear un supervisor.
 
-1. **Tu run:** si el prompt trae `run-use --id <run>`, corré primero
-   `orca orchestration run-use --id <run>`, sin mirar antes `orca orchestration run-current`; si
-   falla, avisale al usuario sin dar la toma por hecha ni crear otro run y esperá su decisión,
-   y si funciona seguí con ese run, sin `run-current`. Si no, y `run-current` da `none` o un
-   `objective` de otro intent, `orca orchestration run-create --objective "<intent>"`.
+1. **Tu run:** si el prompt trae `run-use --id <run>`, o si retomás y conocés tu run, corré
+   primero, antes del `alta:`, `orca orchestration run-use --id <run>`, sin mirar antes
+   `orca orchestration run-current`; si falla, avisale al usuario sin dar la toma por hecha ni
+   crear otro run y esperá su decisión, y si funciona seguí con ese run, sin `run-current`. Si no,
+   y `run-current` da `none` o un `objective` de otro intent,
+   `orca orchestration run-create --objective "<intent>"`.
    Workers y concilios van en ese único run.
    Todo se lanza, consultas incluidas, con `repartir despachar`.
 2. **Mensajes:** solo estos cuatro, con

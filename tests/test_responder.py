@@ -419,6 +419,200 @@ class ResponderTests(unittest.TestCase):
         orca_tanda.chmod(0o755)
         return dict(self.env, FIXTURE_REPO=str(self.base), ORCA_TERMINAL_HANDLE="term_sup")
 
+    def test_pestania_que_pregunto_ya_no_existe_entrega_al_run_del_alta(self):
+        alta = dict(subject="alta: intent/export/intent.md", created_at="2026-01-02T12:00:30Z",
+                    body=f"proyecto: {self.worktree} · rama: feat/demo · run: run_export")
+        env = self._preparar_tanda_env([
+            dict(alta, id="msg_alta_old", from_handle="term_old"),
+            dict(id="msg_q", created_at="2026-01-02T12:01:00Z", subject="pregunta: ¿Formato?",
+                 body="opciones: a) CSV · b) JSON", from_handle="term_old"),
+            dict(alta, id="msg_alta_new", created_at="2026-01-02T12:02:00Z", from_handle="term_new"),
+        ])
+        script = self.orca.read_text(encoding="utf-8").replace(
+            'if command == os.environ.get("FIXTURE_FAIL"):',
+            'if command == "orchestration reply":\n'
+            '    print(json.dumps({"ok": False, "error": {"code": "terminal_not_found", "data": {"effectsApplied": False}}}))\n'
+            '    sys.exit(1)\n'
+            'if command == "orchestration send":\n'
+            '    print(json.dumps({"ok": True, "result": {"messageId": "msg_sent"}}))\n'
+            '    sys.exit(0)\n'
+            'if command == os.environ.get("FIXTURE_FAIL"):', 1)
+        self.orca.write_text(script, encoding="utf-8")
+
+        res = self._run("--id", "msg_q", "--canal", "panel", "--proyecto", str(self.repo),
+                        "--body", "a) CSV", env=env)
+
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(["orchestration", "send", "--to", "run:run_export", "--thread-id", "msg_q",
+                       "--subject", "Re: pregunta: ¿Formato?", "--body", "a) CSV", "--json"], self._orca_calls())
+        self.assertIn('"reply_id":"msg_sent"', (self.repo / ".git/supervisar/respuestas.jsonl").read_text())
+
+    def _preparar_pestania_cerrada(self, *messages, reply_error=None, sucesora=True):
+        """term_old preguntó y ya no existe; el send falso deja la respuesta en el buzón de run_export."""
+        alta = dict(subject="alta: intent/export/intent.md", created_at="2026-01-02T12:00:30Z",
+                    body=f"proyecto: {self.worktree} · rama: feat/demo · run: run_export")
+        # Sin una alta posterior de la pestaña nueva, estado da el run por caído.
+        nueva = [dict(alta, id="msg_alta_new", created_at="2026-01-02T12:02:30Z", from_handle="term_new")]
+        env = self._preparar_tanda_env(
+            [dict(alta, id="msg_alta_old", from_handle="term_old"), *messages, *(nueva if sucesora else [])])
+        error = reply_error or {"code": "terminal_not_found", "data": {"effectsApplied": False}}
+        fake = (
+            'if command == "orchestration reply":\n'
+            '    if "-" in args:\n'
+            '        sys.stdin.buffer.read()\n'
+            f'    print({json.dumps(json.dumps({"id": "req_dead", "ok": False, "error": error}))})\n'
+            '    sys.exit(1)\n'
+            'if command == "orchestration send":\n'
+            '    if os.environ.get("FIXTURE_HANG_SEND") == "1":\n'
+            '        import time\n'
+            '        time.sleep(5)\n'
+            '    if "--body" in args:\n'
+            '        body = args[args.index("--body") + 1]\n'
+            '    else:\n'
+            '        source = args[args.index("--body-file") + 1]\n'
+            '        body = sys.stdin.read() if source == "-" else Path(source).read_text()\n'
+            '    row = {"id": "msg_sent", "created_at": "2026-12-01T00:00:00Z", "from_handle": "term_sup",\n'
+            '           "subject": args[args.index("--subject") + 1], "body": body,\n'
+            '           "thread_id": args[args.index("--thread-id") + 1]}\n'
+            f'    Path({str(self.base / "fixtures_orca")!r}, "orchestration-inbox-run_export.json").write_text(\n'
+            '        json.dumps({"result": {"messages": [row]}}))\n'
+            '    print(json.dumps({"ok": True, "result": {"messageId": "msg_sent"}}))\n'
+            '    sys.exit(0)\n'
+        )
+        marker = 'if command == os.environ.get("FIXTURE_FAIL"):'
+        self.orca.write_text(self.orca.read_text(encoding="utf-8").replace(marker, fake + marker, 1), encoding="utf-8")
+        return env
+
+    def _sends(self):
+        return [c for c in self._orca_calls() if c[:2] == ["orchestration", "send"]]
+
+    def _pregunta_de_la_cerrada(self, msg_id="msg_q", extra=""):
+        return dict(id=msg_id, created_at="2026-01-02T12:01:00Z", subject="pregunta: ¿Formato?",
+                    body=extra + "opciones: a) CSV (recomendada) · b) JSON", from_handle="term_old")
+
+    def test_pestania_cerrada_no_manda_dos_veces_y_avisa_en_warn(self):
+        env = self._preparar_pestania_cerrada(self._pregunta_de_la_cerrada())
+        args = ("--id", "msg_q", "--canal", "panel", "--proyecto", str(self.repo), "--body", "a) CSV")
+
+        first = self._run(*args, env=env)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        warning, done = self._stderr_events(first)
+        self.assertEqual((warning["level"], warning["code"], warning["run"], warning["orca_code"],
+                          warning["orca_request_id"]),
+                         ("WARNING", "sent_to_run", "run_export", "terminal_not_found", "req_dead"))
+        self.assertEqual(done["level"], "INFO")
+        self.assertNotIn("a) CSV", first.stderr)
+
+        # La pregunta ya figura respondida: un reintento no vuelve a mandar.
+        second = self._run(*args, env=env)
+        self.assertEqual(second.returncode, 1, second.stderr)
+        self.assertEqual(len(self._sends()), 1)
+
+    def test_pestania_cerrada_en_tanda(self):
+        tanda = "export@0123456789ab"
+        env = self._preparar_pestania_cerrada(
+            self._pregunta_de_la_cerrada("msg_q1", f"tanda: {tanda} 1/2 · "),
+            self._pregunta_de_la_cerrada("msg_q2", f"tanda: {tanda} 2/2 · "),
+        )
+        res = self._run("--tanda", tanda, "--recomendadas", "--canal", "supervisor",
+                        "--proyecto", str(self.repo), env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([(c[c.index("--thread-id") + 1], c[c.index("--body") + 1]) for c in self._sends()],
+                         [("msg_q1", "a) CSV"), ("msg_q2", "a) CSV")])
+
+    def test_pestania_cerrada_cuerpo_por_stdin_y_por_archivo(self):
+        body_file = self.base / "cuerpo.txt"
+        body_file.write_text("b) JSON\nsegunda línea\n", encoding="utf-8")
+        sent = self.base / "fixtures_orca/orchestration-inbox-run_export.json"
+        for body_arg, input_text in (("-", "b) JSON\nsegunda línea\n"), (str(body_file), None)):
+            with self.subTest(body_file=body_arg):
+                env = self._preparar_pestania_cerrada(self._pregunta_de_la_cerrada())
+                res = self._run("--id", "msg_q", "--canal", "panel", "--proyecto", str(self.repo),
+                                "--body-file", body_arg, input_text=input_text, env=env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(self._sends()[-1][-3:], ["--body-file", body_arg, "--json"])
+                row = json.loads(sent.read_text(encoding="utf-8"))["result"]["messages"][0]
+                self.assertEqual((row["subject"], row["body"]),
+                                 ("Re: pregunta: ¿Formato?", "b) JSON\nsegunda línea\n"))
+
+    def test_pestania_cerrada_send_vencido_queda_sin_saber(self):
+        wrapper = (
+            "import importlib.machinery, importlib.util, subprocess, sys\n"
+            "real_run = subprocess.run\n"
+            "def wrapped_run(cmd, *a, **kw):\n"
+            "    if list(cmd[:3]) == ['orca', 'orchestration', 'send']:\n"
+            "        kw = {**kw, 'timeout': 0.35}\n"
+            "    return real_run(cmd, *a, **kw)\n"
+            "subprocess.run = wrapped_run\n"
+            "loader = importlib.machinery.SourceFileLoader('responder_mod', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_loader('responder_mod', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            "sys.exit(mod.main(sys.argv[2:]))\n"
+        )
+        env = self._preparar_pestania_cerrada(self._pregunta_de_la_cerrada())
+        res = subprocess.run(
+            [sys.executable, "-c", wrapper, str(RESPONDER), "--id", "msg_q", "--canal", "panel",
+             "--proyecto", str(self.repo), "--body", "a) CSV"],
+            env=dict(env, FIXTURE_HANG_SEND="1"), capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(res.returncode, 3, res.stderr)
+        event = self._stderr_events(res)[-1]
+        self.assertEqual((event["operation"], event["outcome"], event["code"]),
+                         ("orca orchestration send", "unknown", "orca_timeout"))
+        self.assertIn("no se sabe si la respuesta salió", event["detail"])
+        self.assertEqual(len(self._sends()), 1)
+        self.assertFalse((self.repo / ".git/supervisar/respuestas.jsonl").exists())
+
+    def test_pestania_cerrada_otro_error_de_orca_no_usa_el_desvio(self):
+        for error in (
+            {"code": "message_not_found", "data": {"effectsApplied": False}},
+            {"code": "terminal_not_found", "data": {"effectsApplied": True}},
+            {"code": "terminal_not_found"},
+        ):
+            with self.subTest(error=error):
+                env = self._preparar_pestania_cerrada(self._pregunta_de_la_cerrada(), reply_error=error)
+                res = self._run("--id", "msg_q", "--canal", "panel", "--proyecto", str(self.repo),
+                                "--body", "a) CSV", env=env)
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertEqual(self._stderr_events(res)[-1]["code"], error["code"])
+                self.assertEqual(self._sends(), [])
+
+    def test_pestania_cerrada_pregunta_sin_run_da_error_claro(self):
+        env = self._preparar_pestania_cerrada(
+            dict(self._pregunta_de_la_cerrada(), from_handle="term_desconocida"))
+        res = self._run("--id", "msg_q", "--canal", "panel", "--proyecto", str(self.repo),
+                        "--body", "a) CSV", env=env)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        event = self._stderr_events(res)[-1]
+        self.assertEqual(event["detail"],
+                         "La pestaña que preguntó ya no existe. Pedile al orquestador que repita la pregunta.")
+        self.assertEqual((event["code"], event["orca_code"], event["orca_request_id"]),
+                         ("tab_gone_without_run", "terminal_not_found", "req_dead"))
+        self.assertEqual(self._sends(), [])
+
+    def test_pestania_cerrada_entrega_pregunta_en_conflicto_o_de_un_caido(self):
+        conflict = (
+            dict(id="msg_r", created_at="2026-01-02T12:02:00Z", subject="Re: ¿Formato?",
+                 body="a", from_handle="term_sup", thread_id="msg_q"),
+            dict(id="msg_d", created_at="2026-01-02T12:03:00Z", subject="decisión: msg_q",
+                 body="b", from_handle="term_old"),
+        )
+        for name, messages, sucesora in (("conflicts", conflict, True), ("caidos", (), False)):
+            with self.subTest(lista=name):
+                env = self._preparar_pestania_cerrada(
+                    self._pregunta_de_la_cerrada(), *messages, sucesora=sucesora)
+                state = subprocess.run([sys.executable, str(SCRIPTS_DIR / "estado"), "--json", "--pregunta", "msg_q"],
+                                       cwd=self.repo, env=env, capture_output=True, text=True, timeout=10)
+                report = json.loads(state.stdout)
+                self.assertEqual(report["questions"], [], "el caso no prueba la lista esperada")
+                self.assertTrue(report[name])
+                before = len(self._sends())
+                res = self._run("--id", "msg_q", "--canal", "panel", "--proyecto", str(self.repo),
+                                "--body", "definitiva: a", env=env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(len(self._sends()), before + 1)
+
     def test_tanda_recomendadas_solo_contesta_abiertas_elegibles_de_esa_tanda(self):
         tanda = "export@0123456789ab"
         otra = "export@fedcba987654"
