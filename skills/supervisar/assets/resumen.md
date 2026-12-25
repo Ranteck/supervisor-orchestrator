@@ -26,7 +26,7 @@
 - `<run>` (<intent>) · pestaña `<handle>` dormida · en `<worktree>` · <perfil y sesión, o sin sesión> · <qué espera> · Te toca · `<msg_id>` · avisado <AAAA-MM-DD HH:MM> UTC
 
 ## En espera
-- `<run>` (<intent>) · <qué espera, o «No avisó qué espera»> · Te toca
+- `<run>` (<intent>) · <qué espera, o «No avisó qué espera»> · Te toca · `<msg_id>`
 
 ## Duplicados y bloqueos
 - <runs> sobre <el mismo intent, o la misma rama>

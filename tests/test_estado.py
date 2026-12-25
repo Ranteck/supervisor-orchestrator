@@ -2692,8 +2692,8 @@ class EstadoTest(unittest.TestCase):
     def test_la_respuesta_sin_leer_le_toca_a_denis_si_esta_cerrado_o_dormido(self):
         marked = {"waiting": self.UNREAD, "te_toca": True, "waiting_msg": "msg_two"}
         free = {"waiting": "Espera que el orquestador lea tu respuesta a: ¿Dos?", "waiting_msg": "msg_two"}
-        for state in ("cerrada", "dormida", "abierta"):
-            for body, read in (("a", 0), ("a", 1), ("después", 0), ("después", 1), ("a", None)):
+        for state in ("cerrada", "suspendida", "dormida", "abierta"):
+            for body, read in (("a", 0), ("definitiva: a", 0), ("a", 1), ("después", 0), ("después", 1), ("a", None)):
                 with self.subTest(state, body=body, read=read):
                     self.tab_fixtures(state, messages=[self.ask(), self.answer(body, read)])
                     if read == 0 and state != "abierta":
@@ -2724,6 +2724,13 @@ class EstadoTest(unittest.TestCase):
         self.tab_fixtures("cerrada", messages=[self.ask(), self.answer(), newer])
         self.assertEqual(self.shown("cerrada"), {
             "waiting": "Espera tu respuesta: ¿Nueva?", "te_toca": True, "waiting_msg": "msg_new"})
+
+        for text in ("¿Nueva? (reemplaza a msg_two) ahora", "¿Nueva? reemplaza a msg_two ahora"):
+            with self.subTest(text=text):
+                mid = self.ask("msg_mid", 50, text)
+                self.tab_fixtures("cerrada", messages=[self.ask(), self.answer(), mid])
+                self.assertEqual(self.shown("cerrada"), {
+                    "waiting": "Espera tu respuesta: ¿Nueva? ahora", "te_toca": True, "waiting_msg": "msg_mid"})
 
     def test_gana_lo_mas_viejo_y_cuenta_el_resto_sin_repetir(self):
         later = self.ask("msg_three", 30, "¿Tres?")
