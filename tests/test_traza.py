@@ -68,6 +68,11 @@ elif cmd == "orchestration-worker-show":
     text = json.dumps({"id": "show", "ok": True, "result": {"dispatch": dispatch}})
 elif cmd == "terminal-list":
     text = (fix_dir / "terminal-list.json").read_text(encoding="utf-8")
+elif cmd == "worktree-ps":
+    text = json.dumps({"id": "wp", "ok": True, "result": {"worktrees": []}})
+elif cmd == "terminal-read":
+    print(json.dumps({"id": "tr", "ok": False, "error": {"code": "not_supported"}}))
+    sys.exit(1)
 else:
     print(json.dumps({"id": "fix", "ok": False, "error": {"code": "unknown_command"}}))
     sys.exit(1)
@@ -2091,6 +2096,272 @@ class TrazaTest(unittest.TestCase):
         datos["result"]["workers"][0]["projection"]["provider"] = {"id": "codex", "model": "gpt-6.2-sol"}
         ruta.write_text(json.dumps(datos), encoding="utf-8")
         self.assertIn("| codex | gpt-6.2-sol | sin datos | sin datos | sin datos |", self._salida_traza())
+
+    def test_recientes_json_abierto_cerrado_6_dias_archivado_y_excluye_8_dias(self):
+        from datetime import timedelta
+        ahora = datetime.now(timezone.utc).replace(microsecond=0)
+        ts = lambda delta: (ahora + delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def _msg(mid, run_id, de, a, asunto, cuerpo, creado, seq):
+            return {
+                "id": mid, "run_id": run_id, "delivery_contract": "current_delivery",
+                "from_handle": de, "to_handle": a, "subject": asunto, "body": cuerpo,
+                "type": "status", "priority": "normal", "thread_id": None, "payload": None,
+                "read": 1, "sequence": seq, "created_at": creado, "delivered_at": creado,
+            }
+
+        # Intent archivado en disco (cerrado hace 6 días)
+        arch_dir = self.repo / "intent/archivo/arch6"
+        arch_dir.mkdir(parents=True)
+        (arch_dir / "intent.md").write_text("# Archivado\nEstado: aceptado\n", encoding="utf-8")
+        # Worktree del abierto
+        wt_abierto = self.repo / "abierto"
+        wt_abierto.mkdir()
+
+        mensajes = [
+            _msg("m_old_a", "run_abierto_viejo", "term_old", "run:run_sup",
+                 "alta: intent/abierto/intent.md",
+                 f"proyecto: {wt_abierto} · rama: feat/abierto · run: run_abierto_viejo · perfil: claude",
+                 ts(timedelta(days=-3)), 1),
+            _msg("m_old_c", "run_abierto_viejo", "term_old", "run:run_sup",
+                 "cierre: intent/abierto/intent.md", "resultado: terminado · " + "a" * 40,
+                 ts(timedelta(days=-2)), 2),
+            _msg("m_ab_a", "run_abierto", "term_ab", "run:run_sup",
+                 "alta: intent/abierto/intent.md",
+                 f"proyecto: {wt_abierto} · rama: feat/abierto · run: run_abierto · perfil: claude",
+                 ts(timedelta(hours=-2)), 3),
+            _msg("m_arch_a", "run_arch6", "term_arch", "run:run_sup",
+                 "alta: intent/arch6/intent.md",
+                 f"proyecto: {self.repo}/arch6 · rama: feat/arch6 · run: run_arch6 · perfil: claude",
+                 ts(timedelta(days=-7)), 4),
+            _msg("m_arch_c", "run_arch6", "term_arch", "run:run_sup",
+                 "cierre: intent/arch6/intent.md", "resultado: terminado · " + "b" * 40,
+                 ts(timedelta(days=-6)), 5),
+            _msg("m_aban_a", "run_aband3", "term_aban", "run:run_sup",
+                 "alta: intent/aband3/intent.md",
+                 f"proyecto: {self.repo}/aband3 · rama: feat/aband3 · run: run_aband3 · perfil: claude",
+                 ts(timedelta(days=-4)), 6),
+            _msg("m_aban_c", "run_aband3", "term_aband", "run:run_sup",
+                 "cierre: intent/aband3/intent.md", "resultado: abandonado",
+                 ts(timedelta(days=-3)), 7),
+            _msg("m_v8_a", "run_viejo8", "term_v8", "run:run_sup",
+                 "alta: intent/viejo8/intent.md",
+                 f"proyecto: {self.repo}/viejo8 · rama: feat/viejo8 · run: run_viejo8 · perfil: claude",
+                 ts(timedelta(days=-9)), 8),
+            _msg("m_v8_c", "run_viejo8", "term_v8", "run:run_sup",
+                 "cierre: intent/viejo8/intent.md", "resultado: terminado · " + "c" * 40,
+                 ts(timedelta(days=-8)), 9),
+        ]
+        (self.fix_dir / "inbox.json").write_text(json.dumps({
+            "id": "fix", "ok": True, "result": {"messages": mensajes, "count": len(mensajes)},
+        }), encoding="utf-8")
+        (self.fix_dir / "terminal-list.json").write_text(json.dumps({
+            "id": "fix", "ok": True, "result": {"terminals": [
+                {"handle": "term_sup", "worktreePath": str(self.repo)},
+                {"handle": "term_ab", "worktreePath": str(wt_abierto)},
+            ]},
+        }), encoding="utf-8")
+        for run_id in ("run_abierto", "run_abierto_viejo", "run_arch6", "run_aband3", "run_viejo8"):
+            (self.fix_dir / f"task-list-{run_id}.json").write_text(json.dumps({
+                "id": "t", "ok": True, "result": {"tasks": []},
+            }), encoding="utf-8")
+
+        res = self._correr_traza("--recientes", "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(set(data.keys()), {"version", "trabajos"})
+        self.assertEqual(data["version"], 1)
+        for item in data["trabajos"]:
+            self.assertEqual(set(item.keys()), {"run", "intent", "estado", "cerrado"})
+        por_run = {item["run"]: item for item in data["trabajos"]}
+        self.assertEqual(set(por_run.keys()), {"run_abierto", "run_arch6", "run_aband3"})
+        self.assertEqual(por_run["run_abierto"]["intent"], "intent/abierto/intent.md")
+        self.assertEqual(por_run["run_abierto"]["estado"], "abierto")
+        self.assertIsNone(por_run["run_abierto"]["cerrado"])
+        self.assertEqual(por_run["run_arch6"]["estado"], "terminado")
+        self.assertEqual(por_run["run_arch6"]["cerrado"], ts(timedelta(days=-6)))
+        self.assertEqual(por_run["run_aband3"]["estado"], "abandonado")
+        self.assertEqual(por_run["run_aband3"]["cerrado"], ts(timedelta(days=-3)))
+
+    def test_recientes_json_sin_supervisor_devuelve_lista_vacia(self):
+        sin_sup = self.base / "sin_sup"
+        sin_sup.mkdir()
+        self._git(sin_sup, "init", "-q", "-b", "main")
+        (sin_sup / "README.md").write_text("x\n", encoding="utf-8")
+        self._git(sin_sup, "add", "README.md")
+        self._git(sin_sup, "commit", "-qm", "init", date="2026-12-14T10:00:00Z")
+
+        res = self._correr_traza("--recientes", "--json", cwd=sin_sup)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout), {"version": 1, "trabajos": []})
+
+    def test_json_claves_contrato_y_paridad_con_markdown(self):
+        res_md = self._correr_traza("intent/demo/intent.md")
+        res_js = self._correr_traza("intent/demo/intent.md", "--json")
+        self.assertEqual(res_md.returncode, 0, res_md.stderr)
+        self.assertEqual(res_js.returncode, 0, res_js.stderr)
+        data = json.loads(res_js.stdout)
+
+        # Exact keys from decisiones/1-contrato-de-la-linea.md
+        self.assertEqual(set(data.keys()), {
+            "version", "run", "intent", "trace_id", "estado", "calculado", "inicio",
+            "duracion_s", "fase_actual", "fases", "tiempos", "consumo", "marcas", "agentes",
+        })
+        self.assertEqual(data["version"], 1)
+        self.assertEqual(data["run"], "run_demo")
+        self.assertEqual(data["intent"], "intent/demo/intent.md")
+        self.assertEqual(data["estado"], "terminado")
+        self.assertIsNone(data["fase_actual"])
+        self.assertEqual(set(data["tiempos"].keys()), {
+            "trabajando_s", "respuesta_s", "quieto_s", "sin_causa_s", "aproximado",
+        })
+        consumo_keys = {"entrada", "cache", "salida", "costo_usd", "parcial"}
+        self.assertEqual(set(data["consumo"].keys()), consumo_keys)
+        self.assertEqual(set(data["marcas"].keys()), {"sin_entregar", "repetido"})
+        for fase in data["fases"]:
+            self.assertEqual(set(fase.keys()), {"fase", "estado", "fecha", "duracion_s"})
+        self.assertEqual(len(data["agentes"]), 3)
+        for agente in data["agentes"]:
+            self.assertEqual(set(agente.keys()), {
+                "id", "rol", "titulo", "estado", "inicio", "duracion_s",
+                "aproximada", "consumo", "marcas",
+            })
+            self.assertEqual(set(agente["consumo"].keys()), consumo_keys)
+            self.assertRegex(agente["id"], r"^[0-9a-f]{16}$")
+
+        # Parity with Markdown (same trace_id, duration, times, consumption)
+        self.assertIn(f"**Trace ID:** `{data['trace_id']}`", res_md.stdout)
+        self.assertIn("**Total:** 8m 0s", res_md.stdout)
+        self.assertEqual(data["duracion_s"], 480)
+        self.assertEqual(data["tiempos"], {
+            "trabajando_s": 170, "respuesta_s": 120, "quieto_s": 80,
+            "sin_causa_s": 110, "aproximado": True,
+        })
+        self.assertIn("**Trabajando:** 2m 50s", res_md.stdout)
+        self.assertIn("**Pregunta abierta:** 2m 0s", res_md.stdout)
+        self.assertIn("**Agente quieto:** 1m 20s", res_md.stdout)
+        self.assertIn("**Sin causa:** 1m 50s", res_md.stdout)
+        self.assertIn(f"entrada sin caché: {data['consumo']['entrada']}", res_md.stdout)
+        self.assertIn(f"caché: {data['consumo']['cache']}", res_md.stdout)
+        self.assertIn(f"salida: {data['consumo']['salida']}", res_md.stdout)
+        self.assertIn(f"${data['consumo']['costo_usd']:.4f}", res_md.stdout)
+
+    def test_json_sin_senuelos_ni_langfuse_ni_colector(self):
+        senuelos = {
+            "pregunta": "SENUELO_PREGUNTA_9f1a",
+            "respuesta": "SENUELO_RESPUESTA_8e2b",
+            "mensaje": "SENUELO_MENSAJE_7d3c",
+            "cierre": "SENUELO_CIERRE_6c4d",
+        }
+        def editar(ms):
+            for m in ms:
+                if m["id"] == "msg_q1":
+                    m["subject"] = f"pregunta: {senuelos['pregunta']}?"
+                    m["body"] = f"opciones: a) si · b) no · contexto: {senuelos['pregunta']}"
+                elif m["id"] == "msg_re_1":
+                    m["subject"] = f"Re: pregunta: {senuelos['pregunta']}?"
+                    m["body"] = f"a) {senuelos['respuesta']}"
+                elif m["id"] == "msg_cierre_demo":
+                    m["body"] = f"resultado: terminado · {senuelos['cierre']}"
+            ms.append(dict(ms[3], id="msg_extra_senuelo", thread_id=None,
+                           subject=f"aviso: {senuelos['mensaje']}", body=senuelos["mensaje"]))
+        self._mensajes(editar)
+
+        # Ensure no Langfuse env and collector port is closed
+        with socket.socket() as closed_sock:
+            closed_sock.bind(("127.0.0.1", 0))
+            closed_port = closed_sock.getsockname()[1]
+        res = self._correr_traza(
+            "intent/demo/intent.md", "--json",
+            extra_env={"SUPERVISAR_OTEL_PORT": str(closed_port)},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["version"], 1)
+        for valor in senuelos.values():
+            self.assertNotIn(valor, res.stdout)
+            self.assertNotIn(valor, res.stderr)
+
+    def test_json_sin_handles_con_sesion_y_consulta_reales(self):
+        self._metricas_codex(("term_consulta_real", "gpt-6.2-sol", 1200, 100, 300))
+        ruta = self.otel_dir / "2026-12-14.jsonl"
+        ev = json.loads(ruta.read_text(encoding="utf-8").splitlines()[0])
+        ev["recurso"]["orca.worktree.id"] = f"repo::{self.worktree}"
+        ruta.write_text(json.dumps(ev) + "\n", encoding="utf-8")
+
+        res = self._correr_traza("intent/demo/intent.md", "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("term_", res.stdout)
+        self.assertNotIn("term_", res.stderr)
+
+        traza = _cargar_traza()
+        data = json.loads(res.stdout)
+        roles = [a["rol"] for a in data["agentes"]]
+        self.assertIn("orquestador", roles)
+        self.assertIn("consulta", roles)
+        consulta = next(a for a in data["agentes"] if a["rol"] == "consulta")
+        self.assertEqual(consulta["id"], traza.span_id_para_registro("consulta:run_demo:term_consulta_real"))
+        self.assertIsNone(consulta["titulo"])
+        self.assertIsNone(consulta["estado"])
+        for a in data["agentes"]:
+            if a["rol"] == "orquestador":
+                self.assertIsNone(a["titulo"])
+
+    def test_json_rutas_colisionadas_a_b_y_a_guion_b(self):
+        def _msg(mid, run_id, de, asunto, cuerpo, creado, seq):
+            return {
+                "id": mid, "run_id": run_id, "delivery_contract": "current_delivery",
+                "from_handle": de, "to_handle": "run:run_sup", "subject": asunto, "body": cuerpo,
+                "type": "status", "priority": "normal", "thread_id": None, "payload": None,
+                "read": 1, "sequence": seq, "created_at": creado, "delivered_at": creado,
+            }
+
+        mensajes = [
+            _msg("m_ab_a", "run_slash", "term_slash", "alta: intent/a/b/intent.md",
+                 f"proyecto: {self.repo}/a-b-slash · rama: feat/slash · run: run_slash · perfil: claude",
+                 "2026-12-14T10:00:00Z", 1),
+            _msg("m_ab_c", "run_slash", "term_slash", "cierre: intent/a/b/intent.md",
+                 "resultado: terminado · abc1234", "2026-12-14T10:05:00Z", 2),
+            _msg("m_dash_a", "run_dash", "term_dash", "alta: intent/a-b/intent.md",
+                 f"proyecto: {self.repo}/a-b-dash · rama: feat/dash · run: run_dash · perfil: claude",
+                 "2026-12-14T10:00:00Z", 3),
+            _msg("m_dash_c", "run_dash", "term_dash", "cierre: intent/a-b/intent.md",
+                 "resultado: terminado · def5678", "2026-12-14T10:06:00Z", 4),
+        ]
+        (self.fix_dir / "inbox.json").write_text(json.dumps({
+            "id": "fix", "ok": True, "result": {"messages": mensajes, "count": len(mensajes)},
+        }), encoding="utf-8")
+        for run_id in ("run_slash", "run_dash"):
+            (self.fix_dir / f"task-list-{run_id}.json").write_text(
+                json.dumps({"id": "t", "ok": True, "result": {"tasks": []}}), encoding="utf-8"
+            )
+            (self.fix_dir / f"worker-list-{run_id}.json").write_text(
+                json.dumps({"id": "w", "ok": True, "result": {
+                    "workers": [], "page": {"limit": 100, "total": 0, "hasMore": False, "nextCursor": None},
+                }}), encoding="utf-8"
+            )
+
+        r_slash = self._correr_traza("intent/a/b/intent.md", "--json")
+        r_dash = self._correr_traza("intent/a-b/intent.md", "--json")
+        self.assertEqual(r_slash.returncode, 0, r_slash.stderr)
+        self.assertEqual(r_dash.returncode, 0, r_dash.stderr)
+        d_slash = json.loads(r_slash.stdout)
+        d_dash = json.loads(r_dash.stdout)
+        self.assertEqual((d_slash["run"], d_slash["intent"]), ("run_slash", "intent/a/b/intent.md"))
+        self.assertEqual((d_dash["run"], d_dash["intent"]), ("run_dash", "intent/a-b/intent.md"))
+
+    def test_json_error_stdout_vacio_y_evento_en_stderr(self):
+        r = self._correr_traza("intent/inexistente/intent.md", "--json")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout, "")
+        ev = json.loads(r.stderr.strip().splitlines()[-1])
+        self.assertEqual(ev["outcome"], "error")
+        self.assertEqual(ev["code"], "intent_not_found")
+        self.assertNotIn("inexistente", r.stderr)
+
+        r_rec = self._correr_traza("--recientes")
+        self.assertNotEqual(r_rec.returncode, 0)
+        self.assertEqual(r_rec.stdout, "")
 
 
 if __name__ == "__main__":
