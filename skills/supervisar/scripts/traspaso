@@ -2226,7 +2226,9 @@ def _manejar_stop(
     if actual == "falla":
         return
 
-    if actual == "abriendo":
+    espera_subagente = turnos <= TURNOS_MARGEN and _tiene_subagente_en_ejecucion(payload)
+
+    if actual == "abriendo" and not espera_subagente:
         # El turno terminó sin el resultado del create (Escape); si llega igual, su id lo reconoce.
         ok, estado = _actualizar_estado(sesion, lambda e: {
             **e,
@@ -2264,7 +2266,7 @@ def _manejar_stop(
             })
             return
 
-    if turnos <= TURNOS_MARGEN and _tiene_subagente_en_ejecucion(payload):
+    if espera_subagente:
         _registrar(
             "stop_espera_subagente",
             sesion=sesion,

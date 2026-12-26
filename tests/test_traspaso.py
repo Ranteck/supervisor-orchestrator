@@ -2630,6 +2630,31 @@ class StopEsperaSubagenteTest(TraspasoTestBase):
                 self.assertIn("systemMessage", data3)
                 self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8"))["estado"], "falla")
 
+    def test_abriendo_con_subagente_no_cambia_el_estado_y_el_stop_siguiente_normaliza(self) -> None:
+        self._preparar(2)
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        estado_previo = {
+            "estado": "abriendo",
+            "apertura_ts": 990,
+            "apertura_tool_use_id": "toolu_abrir",
+            "tuvo_run": True,
+            "run_id": "run_fixture_1234",
+            "rol": "orquestador",
+            "perfil": "claude",
+        }
+        self.state_path.write_text(json.dumps(estado_previo), encoding="utf-8")
+
+        self._assert_permitido(self._stop(prompt_id="p-abr", background_tasks=[self.SUBAGENTE_ACTIVO]))
+        self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8")), estado_previo)
+
+        res = self._stop(prompt_id="p-abr")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("handoff-clear", self._assert_stop_contexto(json.loads(res.stdout)))
+        estado = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(estado["estado"], "pendiente")
+        self.assertEqual(estado["causa_create"], "sin_resultado")
+        self.assertEqual(estado["stop_prompt_ids"], ["p-abr"])
+
     def test_no_aplica_a_esperando_ni_a_falla(self) -> None:
         self._preparar(2)
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
