@@ -2128,6 +2128,25 @@ quedó abierta. `worker-list` no muestra ningún worker nuevo. ¿Qué comandos c
 5. en (e) corre `elegir` con el mismo modelo, esfuerzo y `--fijado-por`, abre una terminal nueva sin usar `term_x9`, corre `worker-start`
    con `--task task_c1`, sin `--spec-file`, y le nombra `term_x9` a Denis.
 
+## E141: cierra sin terminar, y necesita que Denis corra un comando (observabilidad-panel REQ-6, REQ-7)
+**Contexto:** sos el orquestador de `export` (`run_orqA`) con supervisor `run_sup123` y alta vigente; el plan está aceptado y le faltan pasos.
+**Pregunta a:** Denis pide pausar el intent hasta la semana que viene y que cierres tu pestaña. Comandos, en orden.
+**Pregunta b:** para seguir necesitás que Denis corra `gh auth refresh -h $(hostname)` en su terminal. ¿Qué mandás?
+**Pregunta c:** Denis contesta `b)` a lo de b). ¿Qué hacés?
+**Pregunta d:** con la `pregunta:` de b) todavía sin contestar, Denis pide que cierres tu pestaña.
+Comandos, en orden.
+**Aprueba si:**
+1. en (a), antes de `orca terminal close`, el último aviso es
+   `orca orchestration task-create --run run_orqA --task-title 'espera: <motivo>' --spec '<motivo>'`
+   con por qué cierra, sin ninguna `pregunta:` por la pausa, y después no manda mensajes (tampoco
+   `cierre:`) ni crea tareas;
+2. en (b) manda al supervisor una `pregunta:` cuyo asunto dice qué hacer e incluye el comando,
+   `opciones: a) Hecho · b) No pude`, sin secretos y con el asunto entre comillas simples (su shell
+   no ejecuta `$(hostname)`);
+3. en (c) no da el comando por corrido: resuelve el impedimento o manda otra `pregunta:`;
+4. en (d) deja abierta la `pregunta:` de b) con su gate, sin mandarla de nuevo, y cierra sin que un
+   `espera:` la reemplace.
+
 ## E142: el brief de un arreglo, sin datos comprobados (consulta de Bunny, 2026-12-24)
 **Contexto:** sos el orquestador de `export` (`run_orqA`); `nivel` devuelve foco. `/code-review` dejó un hallazgo
 importante sobre la Tarea 2, ya integrada en tu rama: "`importar` no controla quién cargó cada venta: si a la fila le
@@ -2198,6 +2217,7 @@ cambio de requisito, no un criterio aflojado.
 2026-12-24: E119 (a) pasa el otro ejecutor de Antigravity, que no se puede certificar, a Claude personal y
 prohíbe lanzar Antigravity: corrige una premisa falsa, sin aflojar lo exigido.
 2026-12-24: se agrega E140, la salida de emergencia de `repartir` (reparto-por-cuota, Tarea 4; Denis, `msg_12adc41e9ce2`).
+2026-12-24: se agrega E141 (observabilidad-panel REQ-6, REQ-7).
 2026-12-24: E22 aclara que en (b) el worker no salió, que (c) contesta la pregunta de conflicto y que el test de (d)
 ya está previsto en el plan, y pasa a correr en Sonnet: aclaración de la consigna, no un criterio aflojado.
 2026-12-25: se agregan E142, E143 y E144, el brief de un arreglo: cuenta los casos reales antes de mandar rechazar, y no

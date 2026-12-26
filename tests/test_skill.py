@@ -42,6 +42,25 @@ class SupervisarSkillTest(unittest.TestCase):
         self.assertIn("`pregunta:`", rule)
         self.assertIn("no es un paso", rule)
 
+    def test_closing_unfinished_and_manual_actions_reach_denis(self):
+        root = Path(__file__).resolve().parents[1]
+        skill = (root / "skills/supervisar/SKILL.md").read_text()
+        section = skill.split("\n## Si reportás a uno\n", 1)[1].split("\n## ", 1)[0]
+        items = [" ".join(item.split()) for item in re.split(r"(?m)^(?=\d+\. )", section)]
+        closing = next(item for item in items if item.startswith("11. "))
+        unfinished = closing[closing.index("Antes de cerrar"):]
+        for text in ("sin terminar", "traspaso", "`espera:`", "`pregunta:`", "una pausa que él pidió",
+                     "con su gate (paso 9)"):
+            self.assertIn(text, unfinished)
+        messages = next(item for item in items if item.startswith("2. "))
+        for text in ("link", "comando", "qué hacer",
+                     "`opciones: a) Hecho · b) No pude · contexto: <archivo donde se decide>`", "sin secretos",
+                     "Con `b)`"):
+            self.assertIn(text, messages)
+        scenario = (root / "tests/escenarios.md").read_text().split("\n## E141:", 1)[1].split("\n## ", 1)[0]
+        for text in ("REQ-6, REQ-7", "Pregunta a:", "Pregunta b:", "Pregunta d:", "Aprueba si:"):
+            self.assertIn(text, scenario)
+
     def test_question_in_the_tab_carries_its_message_id(self):
         skill = Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md"
         section = skill.read_text().split("\n## Si reportás a uno\n", 1)[1].split("\n## ", 1)[0]
