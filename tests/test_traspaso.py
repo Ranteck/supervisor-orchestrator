@@ -211,6 +211,13 @@ class TraspasoTestBase(unittest.TestCase):
         self.assertEqual(hso["permissionDecision"], "deny", msg)
         return hso["permissionDecisionReason"]
 
+    def _assert_stop_contexto(self, data: dict, msg: str = "") -> str:
+        self.assertNotIn("decision", data, msg)
+        self.assertNotIn("reason", data, msg)
+        hso = data["hookSpecificOutput"]
+        self.assertEqual(hso["hookEventName"], "Stop", msg)
+        return hso["additionalContext"]
+
 
 class PluginJsonTest(unittest.TestCase):
     def test_registra_hooks_con_timeout_y_matchers(self) -> None:
@@ -546,12 +553,12 @@ class StopYErroresTest(TraspasoTestBase):
         res1 = self._correr_hook(payload)
         self.assertEqual(res1.returncode, 0, res1.stderr)
         data = json.loads(res1.stdout)
-        self.assertEqual(data["decision"], "block")
-        self.assertIn("cron-7", data["reason"])
-        self.assertIn("7 * * * *", data["reason"])
-        self.assertIn("task-9", data["reason"])
-        self.assertIn("loop langfuse", data["reason"])
-        self.assertIn("handoff-clear", data["reason"])
+        ctx = self._assert_stop_contexto(data)
+        self.assertIn("cron-7", ctx)
+        self.assertIn("7 * * * *", ctx)
+        self.assertIn("task-9", ctx)
+        self.assertIn("loop langfuse", ctx)
+        self.assertIn("handoff-clear", ctx)
 
         # Mismo prompt_id: pasa a falla, avisa por systemMessage (sin archivo run) y deja terminar
         payload_dup = dict(payload, stop_hook_active=True)
@@ -968,13 +975,13 @@ class Tarea3Test(TraspasoTestBase):
             self._base_payload("Stop", prompt_id="prompt-1", stop_hook_active=False),
             env_extra=self._env(1000),
         )
-        self.assertEqual(json.loads(res1.stdout)["decision"], "block")
+        self._assert_stop_contexto(json.loads(res1.stdout))
         # Sin segundo Stop de prompt-1: el usuario interrumpió y mandó prompt-2
         res2 = self._correr_hook(
             self._base_payload("Stop", prompt_id="prompt-2", stop_hook_active=False),
             env_extra=self._env(1010),
         )
-        self.assertEqual(json.loads(res2.stdout)["decision"], "block")
+        self._assert_stop_contexto(json.loads(res2.stdout))
 
     def test_abriendo_esperando_handle_de_la_llamada_correcta_y_texto_plano_y_sin_handle(self) -> None:
         self._preparar_dos_turnos()
@@ -986,7 +993,7 @@ class Tarea3Test(TraspasoTestBase):
             self._base_payload("Stop", prompt_id="prompt-a", stop_hook_active=False),
             env_extra=self._env(1005),
         )
-        self.assertEqual(json.loads(res_stop.stdout)["decision"], "block")
+        self._assert_stop_contexto(json.loads(res_stop.stdout))
 
         # PostToolBatch con otra llamada que trae otro term_ y la llamada real con terminal-create.json
         batch = self._base_payload(
@@ -1105,8 +1112,8 @@ class Tarea3Test(TraspasoTestBase):
                 env_extra=self._env(ts),
             )
             data = json.loads(res_s.stdout)
-            self.assertEqual(data["decision"], "block")
-            self.assertTrue("orca terminal wait" in data["reason"] or "run-current" in data["reason"])
+            ctx = self._assert_stop_contexto(data)
+            self.assertTrue("orca terminal wait" in ctx or "run-current" in ctx)
 
         # A los 5 minutos exactos (1300): pasa a falla, avisa una vez y deja terminar
         res_fin = self._correr_hook(
@@ -1313,7 +1320,7 @@ class Tarea3Test(TraspasoTestBase):
         self._preparar_dos_turnos()
         # Primera falla: Stop dos veces en pendiente
         res1 = self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=False), env_extra=self._env(1000))
-        self.assertEqual(json.loads(res1.stdout)["decision"], "block")
+        self._assert_stop_contexto(json.loads(res1.stdout))
         self._assert_permitido(
             self._correr_hook(self._base_payload("Stop", prompt_id="p1", stop_hook_active=True), env_extra=self._env(1005))
         )
@@ -1941,11 +1948,11 @@ class Tarea3Test(TraspasoTestBase):
                 self.state_path.unlink(missing_ok=True)
                 self._over()
                 self._vivos()
-                self.assertEqual(self._fin(1000)["decision"], "block")
+                self._assert_stop_contexto(self._fin(1000))
                 self._abrir(ahora=1010)
                 self._cuota(1100)
                 salida = self._fin(1400, **extra)
-                self.assertIn("cerrá term_nueva-A y abrí otra", salida["reason"])
+                self.assertIn("cerrá term_nueva-A y abrí otra", self._assert_stop_contexto(salida))
                 self.assertEqual(self._estado()["estado"], "pendiente")
                 self.assertEqual(self._preguntas(), [])
                 self.assertTrue(self._denegado(self._cmd(self.CMD_CIERRE, 1410, "toolu_3")))
@@ -1956,7 +1963,7 @@ class Tarea3Test(TraspasoTestBase):
         self._abrir(ahora=1010)
         self._cuota(1100)
         self._batch("echo ok", "ok", 1400, "toolu_9")
-        self.assertEqual(self._fin(1410)["decision"], "block")
+        self._assert_stop_contexto(self._fin(1410))
         self.assertEqual(self._preguntas(), [])
 
     # 3
@@ -2144,7 +2151,7 @@ class Tarea3Test(TraspasoTestBase):
         self._over(2)
         self._cmd(self.CMD_PROPIO)
         salida = self._fin(1005)
-        self.assertIn("orca terminal list", salida["reason"])
+        self.assertIn("orca terminal list", self._assert_stop_contexto(salida))
         self.assertEqual(self._estado()["estado"], "pendiente")
         self._fin(1006)
         self.assertIn("pestaña nueva", self._contexto_unico())
@@ -2420,7 +2427,7 @@ class Tarea3Test(TraspasoTestBase):
         self._traspaso_fallido(1000)
         self._cmd(self.CMD_PROPIO, 1010)
         contexto = self._contexto(self._batch(self.CMD_PROPIO, {"exit_code": 1, "stdout": ""}, 1011))
-        motivo = self._fin(1012, prompt_id="nuevo")["reason"]
+        motivo = self._assert_stop_contexto(self._fin(1012, prompt_id="nuevo"))
         for texto in (contexto, motivo):
             self.assertIn("lanzamientos están bloqueados", texto)
             self.assertNotRegex(texto, r"antes de bloquear|Quedan? \d|margen")
@@ -2466,6 +2473,186 @@ class Tarea3Test(TraspasoTestBase):
         self._fin(1011)
         anulacion = self._llamadas_send()[-2]
         self.assertEqual(self._extraer_flag_argv(anulacion, "--body"), "anulada: la reemplaza un aviso nuevo")
+
+
+class StopEsperaSubagenteTest(TraspasoTestBase):
+    SUBAGENTE_ACTIVO = {
+        "id": "a00beeee1adecb16d",
+        "type": "subagent",
+        "status": "running",
+        "description": "Preparar «Sin arrancar» para integrar",
+    }
+    SHELL_ACTIVO = {
+        "id": "task-9",
+        "type": "shell",
+        "status": "running",
+        "description": "loop langfuse",
+        "command": "watch -n 60 echo hi",
+    }
+
+    def _preparar(self, turnos: int) -> None:
+        self._instalar_orca_falso()
+        _escribir_transcript(self.transcript, [300_000] * turnos)
+
+    def _stop(self, prompt_id: str = "prompt-sub", stop_hook_active: bool = False, **extra) -> subprocess.CompletedProcess[str]:
+        return self._correr_hook(
+            self._base_payload("Stop", prompt_id=prompt_id, stop_hook_active=stop_hook_active, **extra),
+            env_extra={"SUPERVISAR_TRASPASO_AHORA": "1000"},
+        )
+
+    def test_subagente_en_ejecucion_deja_terminar_en_turnos_1_y_5_y_ordena_en_6(self) -> None:
+        for turno in (1, 5):
+            with self.subTest(turno=turno):
+                self.state_path.unlink(missing_ok=True)
+                self.log_path.unlink(missing_ok=True)
+                self._preparar(turno)
+                # Primero con estado existente ya resuelto para comprobar que no lo modifica ni toca stop_prompt_ids.
+                self.state_path.parent.mkdir(parents=True, exist_ok=True)
+                estado_previo = {
+                    "estado": "pendiente",
+                    "stop_prompt_ids": ["previo"],
+                    "tuvo_run": True,
+                    "run_id": "run_fixture_1234",
+                    "rol": "orquestador",
+                    "perfil": "claude",
+                }
+                self.state_path.write_text(json.dumps(estado_previo), encoding="utf-8")
+
+                res = self._stop(prompt_id="p-sub", background_tasks=[self.SUBAGENTE_ACTIVO])
+                self._assert_permitido(res)
+                self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8")), estado_previo)
+
+                eventos = [e for e in self._leer_log() if e.get("event") == "stop_espera_subagente"]
+                self.assertEqual(len(eventos), 1)
+                self.assertEqual(eventos[0]["codigo"], "subagente_en_ejecucion")
+                self.assertEqual(eventos[0]["turno"], turno)
+                self.assertNotIn("Sin arrancar", json.dumps(eventos[0], ensure_ascii=False))
+                self.assertNotIn("a00beeee1adecb16d", json.dumps(eventos[0], ensure_ascii=False))
+
+        # Turno 6: ya sin margen, sigue como hoy y emite la orden.
+        self.state_path.unlink(missing_ok=True)
+        self.log_path.unlink(missing_ok=True)
+        self._preparar(6)
+        res6 = self._stop(prompt_id="p-sub-6", background_tasks=[self.SUBAGENTE_ACTIVO])
+        self.assertEqual(res6.returncode, 0, res6.stderr)
+        ctx = self._assert_stop_contexto(json.loads(res6.stdout))
+        self.assertIn("handoff-clear", ctx)
+        self.assertIn("a00beeee1adecb16d", ctx)
+        estado6 = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(estado6["estado"], "pendiente")
+        self.assertIn("p-sub-6", estado6["stop_prompt_ids"])
+        self.assertFalse([e for e in self._leer_log() if e.get("event") == "stop_espera_subagente"])
+
+    def test_subagente_terminado_y_comando_de_fondo_no_postergan_el_stop(self) -> None:
+        casos = [
+            ("completed", [{"id": "s1", "type": "subagent", "status": "completed"}]),
+            ("killed", [{"id": "s2", "type": "subagent", "status": "killed"}]),
+            ("failed", [{"id": "s3", "type": "subagent", "status": "failed"}]),
+            ("stopped", [{"id": "s4", "type": "subagent", "status": "stopped"}]),
+            ("shell_running", [self.SHELL_ACTIVO]),
+        ]
+        for nombre, tareas in casos:
+            with self.subTest(caso=nombre):
+                self.state_path.unlink(missing_ok=True)
+                self.log_path.unlink(missing_ok=True)
+                self._preparar(1)
+                res = self._stop(prompt_id=f"p-{nombre}", background_tasks=tareas)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                ctx = self._assert_stop_contexto(json.loads(res.stdout))
+                self.assertIn("handoff-clear", ctx)
+                self.assertFalse([e for e in self._leer_log() if e.get("event") == "stop_espera_subagente"])
+
+    def test_background_tasks_ausente_o_mal_formado_sigue_como_hoy(self) -> None:
+        casos: list[tuple[str, dict]] = [
+            ("ausente", {}),
+            ("none", {"background_tasks": None}),
+            ("string", {"background_tasks": "subagent"}),
+            ("dict", {"background_tasks": self.SUBAGENTE_ACTIVO}),
+            ("lista_vacia", {"background_tasks": []}),
+            ("items_no_dict", {"background_tasks": ["subagent", None, 42]}),
+            ("sin_type", {"background_tasks": [{"id": "x", "status": "running"}]}),
+            ("sin_status", {"background_tasks": [{"id": "x", "type": "subagent"}]}),
+            ("tipos_invalidos", {"background_tasks": [{"id": "x", "type": ["subagent"], "status": True}]}),
+        ]
+        for nombre, extra in casos:
+            with self.subTest(caso=nombre):
+                self.state_path.unlink(missing_ok=True)
+                self._preparar(1)
+                res = self._stop(prompt_id=f"p-{nombre}", **extra)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self._assert_stop_contexto(json.loads(res.stdout))
+
+    def test_mezcla_con_un_subagente_en_ejecucion_si_espera(self) -> None:
+        self._preparar(1)
+        res = self._stop(
+            prompt_id="p-mix",
+            background_tasks=[
+                None,
+                "malo",
+                self.SHELL_ACTIVO,
+                {"id": "done", "type": "subagent", "status": "completed"},
+                self.SUBAGENTE_ACTIVO,
+            ],
+        )
+        self._assert_permitido(res)
+        estado_mix = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertIsNone(estado_mix.get("estado"))
+        self.assertFalse(estado_mix.get("stop_prompt_ids"))
+
+    def test_tras_esperar_siguiente_stop_sin_subagente_recibe_orden_y_no_falla(self) -> None:
+        for activo in (False, True):
+            with self.subTest(stop_hook_active=activo):
+                self.state_path.unlink(missing_ok=True)
+                self.orca_calls.unlink(missing_ok=True)
+                self._preparar(1)
+                self._assert_permitido(self._stop(prompt_id="p-wait", background_tasks=[self.SUBAGENTE_ACTIVO]))
+                estado_wait = json.loads(self.state_path.read_text(encoding="utf-8"))
+                self.assertIsNone(estado_wait.get("estado"))
+                self.assertFalse(estado_wait.get("stop_prompt_ids"))
+
+                self._preparar(2)
+                res2 = self._stop(prompt_id="p-wait", stop_hook_active=activo)
+                self.assertEqual(res2.returncode, 0, res2.stderr)
+                data2 = json.loads(res2.stdout)
+                ctx = self._assert_stop_contexto(data2)
+                self.assertNotIn("systemMessage", data2)
+                self.assertIn("handoff-clear", ctx)
+                estado = json.loads(self.state_path.read_text(encoding="utf-8"))
+                self.assertEqual(estado["estado"], "pendiente")
+                self.assertEqual(estado["stop_prompt_ids"], ["p-wait"])
+
+                # Un segundo Stop de la orden con el mismo prompt_id sin subagente sí pasa a falla.
+                res3 = self._stop(prompt_id="p-wait", stop_hook_active=True)
+                self.assertEqual(res3.returncode, 0, res3.stderr)
+                data3 = json.loads(res3.stdout)
+                self.assertNotIn("hookSpecificOutput", data3)
+                self.assertNotIn("decision", data3)
+                self.assertIn("systemMessage", data3)
+                self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8"))["estado"], "falla")
+
+    def test_no_aplica_a_esperando_ni_a_falla(self) -> None:
+        self._preparar(2)
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        # Estado esperando: sigue frenando aunque haya subagente running.
+        self.state_path.write_text(
+            json.dumps({"estado": "esperando", "handle_nuevo": "term_nueva-A", "apertura_ts": 990}),
+            encoding="utf-8",
+        )
+        res_esp = self._stop(prompt_id="p-esp", background_tasks=[self.SUBAGENTE_ACTIVO])
+        self.assertEqual(res_esp.returncode, 0, res_esp.stderr)
+        ctx_esp = self._assert_stop_contexto(json.loads(res_esp.stdout))
+        self.assertTrue("orca terminal wait" in ctx_esp or "run-current" in ctx_esp)
+        self.assertFalse([e for e in self._leer_log() if e.get("event") == "stop_espera_subagente"])
+
+        # Estado falla: deja terminar sin registrar stop_espera_subagente.
+        self.log_path.unlink(missing_ok=True)
+        self.state_path.write_text(
+            json.dumps({"estado": "falla", "motivo_falla": "traspaso", "aviso_enviado": True}),
+            encoding="utf-8",
+        )
+        self._assert_permitido(self._stop(prompt_id="p-falla", background_tasks=[self.SUBAGENTE_ACTIVO]))
+        self.assertFalse([e for e in self._leer_log() if e.get("event") == "stop_espera_subagente"])
+
 
 if __name__ == "__main__":
     unittest.main()
