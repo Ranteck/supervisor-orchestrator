@@ -111,7 +111,7 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    de traspaso o cambio de modelo por cuota), verificá que siga abierta y respondé con
    `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal reglas --proyecto <carpeta del proyecto> --body "<opción>"`,
    con solo el identificador exacto de la opción (p. ej. `a`), sin explicación, push ni mostrarla al usuario.
-   Nunca uses `orca orchestration reply` directo (`metricas` no sabría el canal): con salida 0 la respuesta ya salió aunque diga `"recorded": false`; con salida 3 no se sabe, así que mirá en `estado` si la pregunta sigue abierta antes de repetirla.
+   Nunca uses `orca orchestration reply` directo (`metricas` no sabría el canal): con salida 0 la respuesta ya salió aunque diga `"recorded": false` (con `en_espera`, avisale al usuario que quedó guardada sin leer); con salida 3 no se sabe, así que mirá en `estado` si la pregunta sigue abierta antes de repetirla.
    Para otras `pregunta:`, sin `PushNotification` en ningún canal, consultá
    `python3 <carpeta de esta skill>/scripts/canal` (sin argumentos):
    - si `panel` está en los activos (`Canales: …`), mostrala con `AskUserQuestion` y cerrá con
@@ -146,6 +146,7 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    elija cuál vale, verificá en `estado` que siga abierto y mandá
    `python3 <carpeta de esta skill>/scripts/responder --id <msg_id> --canal supervisor --proyecto <carpeta del proyecto> --body 'definitiva: <elección>'`
    (con su rótulo si eligió una opción; escapá las comillas simples como en `send`); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
+   Tus preguntas a Denis también van a tu run como `pregunta:`, citando su `msg_…`.
    Si `estado` lista un caído (releelo ante `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<comando de estado>"` (en foco, tal cual; en segundo plano, envuelto en `aislado`).
    Si dice «sin sesión», proponé nueva con perfil del alta, `run-use --id <run>` en el prompt, esfuerzo y tope de Contexto. En ambos, esperá OK explícito para retomar.
    Si llega `vigía: orquestador quieto`, mostrale al usuario el run y el resultado del despertar
@@ -212,11 +213,12 @@ repo; si difieren, vale el archivo, y tu memoria no cuenta. Si arrancás sin sup
 toda esta sección y seguí `ai-native-sdlc`, incluido su flujo de revisión de cierre y archivo,
 sin crear un supervisor.
 
-1. **Tu run:** si el prompt trae `run-use --id <run>`, corré primero
-   `orca orchestration run-use --id <run>`, sin mirar antes `orca orchestration run-current`; si
-   falla, avisale al usuario sin dar la toma por hecha ni crear otro run y esperá su decisión,
-   y si funciona seguí con ese run, sin `run-current`. Si no, y `run-current` da `none` o un
-   `objective` de otro intent, `orca orchestration run-create --objective "<intent>"`.
+1. **Tu run:** si el prompt trae `run-use --id <run>`, o si retomás y conocés tu run, corré
+   primero, antes del `alta:`, `orca orchestration run-use --id <run>`, sin mirar antes
+   `orca orchestration run-current`; si falla, avisale al usuario sin dar la toma por hecha ni
+   crear otro run y esperá su decisión, y si funciona seguí con ese run, sin `run-current`. Si no,
+   y `run-current` da `none` o un `objective` de otro intent,
+   `orca orchestration run-create --objective "<intent>"`.
    Workers y concilios van en ese único run.
    Todo se lanza, consultas incluidas, con `repartir despachar`.
 2. **Mensajes:** solo estos cuatro, con
@@ -240,7 +242,7 @@ sin crear un supervisor.
    `CLAUDE_CONFIG_DIR`: si termina en `.claude-personal` es
    `claude-personal`; si no está o es `~/.claude`, `claude`. En tu pestaña, preguntá con texto y
    terminá el turno, sin AskUserQuestion: bloquea la pestaña y no deja entrar la respuesta del
-   supervisor.
+   supervisor. Ahí el `msg_…` de la pregunta va en la misma línea: sin él ni el mismo texto abierto, un hook frena el turno.
 3. Si un envío da `run_not_found`, avisale al usuario y seguí sin supervisor. Con el alta enviada
    sin ese error, renombrá tu pestaña con
    `orca terminal rename --terminal "$ORCA_TERMINAL_HANDLE" --title "orq-<slug>"` (si falla, avisá
@@ -356,6 +358,7 @@ sin crear un supervisor.
    - Creá pasos faltantes (reemplazos tras cancelar el anterior): `orca orchestration task-create --run <tu run> --task-title "paso <n>: <título>" --spec "<texto del paso>"` textual del plan.
    - Plan recién aceptado: traspaso a medium (Contexto).
    - Despachá al worker, no al paso: `repartir despachar … --spec-file <brief> --parent <id del paso>`, nunca con `--task <id del paso>`.
+   - **Brief:** si manda rechazar, negar o cortar algo (falta un campo, vence un tope), poné cuántos casos reales caerían hoy y de dónde lo sacaste. Si no lo sabés, el primer paso del worker es contarlos y avisarte antes de seguir.
    - Una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato compartido, modelo de datos) va en `intent/<feature>/decisiones/<n>-<tema>.md` desde `assets/decision.md` de `ai-native-sdlc`, antes de despachar a quienes la usan.
    - **Aceptar:** revisá la entrega (8.2 de las house rules). Un arreglo con `Fixes:` lleva en el mismo commit
      `Severity: critico|importante|menor` (vale para todos sus `Fixes:`); si falta, se corrige antes de integrar.

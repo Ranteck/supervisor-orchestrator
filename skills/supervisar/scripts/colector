@@ -40,6 +40,15 @@ _IDENTIFICADOR_NOMBRE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./:-]{0,127}$")
 _ENTERO_RE = re.compile(r"^[+-]?\d+$")
 _HEX_16_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _HEX_8_RE = re.compile(r"^[0-9a-fA-F]{16}$")
+# Codex manda un punto por token_type; se juntan con los nombres que usa su registro.
+_CONTADORES_CODEX = {
+    "input": "input_token_count",
+    "cached_input": "cached_token_count",
+    "cache_write_input": "cache_write_token_count",
+    "output": "output_token_count",
+    "reasoning_output": "reasoning_token_count",
+    "total": "total_tokens",
+}
 
 
 class ValidationError(Exception):
@@ -259,6 +268,7 @@ def _parsear_metrics(payload, recibido):
     for r_idx, res_met in enumerate(_lista_objetos(payload, "resourceMetrics", "resourceMetrics")):
         r_path = f"resourceMetrics[{r_idx}]"
         recurso, servicio = _recurso_filtrado(res_met, r_path)
+        turnos = {}
         for s_idx, scope_met in enumerate(_lista_objetos(res_met, "scopeMetrics", f"{r_path}.scopeMetrics")):
             s_path = f"{r_path}.scopeMetrics[{s_idx}]"
             for m_idx, metric in enumerate(_lista_objetos(scope_met, "metrics", f"{s_path}.metrics")):
@@ -266,6 +276,8 @@ def _parsear_metrics(payload, recibido):
                 nombre_crudo = metric.get("name")
                 if not isinstance(nombre_crudo, str) or not nombre_crudo:
                     raise ValidationError("invalid_payload", "métrica sin nombre", f"{m_path}.name")
+                if nombre_crudo.startswith(genai.PREFIJO_CODEX) and nombre_crudo not in genai.METRICAS_CODEX:
+                    continue
                 nombre = _nombre_acotado(nombre_crudo)
                 for kind in tipos:
                     bloque = metric.get(kind)
@@ -276,6 +288,17 @@ def _parsear_metrics(payload, recibido):
                     for d_idx, dp in enumerate(_lista_objetos(bloque, "dataPoints", f"{m_path}.{kind}.dataPoints")):
                         d_path = f"{m_path}.{kind}.dataPoints[{d_idx}]"
                         raw_attrs = _parsear_atributos(dp.get("attributes"), f"{d_path}.attributes")
+                        valor = _valor_metrica(dp, kind, d_path)
+                        contador = clave_turno = None
+                        if nombre == genai.METRICA_TOKENS_CODEX:
+                            tipo = raw_attrs.pop("token_type", None)
+                            contador = _CONTADORES_CODEX.get(tipo) if isinstance(tipo, str) else None
+                            if contador is None or valor is None:
+                                continue
+                            clave_turno = json.dumps(raw_attrs, sort_keys=True)
+                            if clave_turno in turnos:
+                                turnos[clave_turno]["atributos"][contador] = valor
+                                continue
                         registros.append({
                             "recibido": recibido,
                             "senal": "metrics",
@@ -285,10 +308,14 @@ def _parsear_metrics(payload, recibido):
                             "inicio": _iso_desde_nanos(dp.get("startTimeUnixNano"), f"{d_path}.startTimeUnixNano"),
                             "fin": _iso_desde_nanos(dp.get("timeUnixNano"), f"{d_path}.timeUnixNano"),
                             "atributos": genai.permitir("metrics", nombre, raw_attrs),
-                            "valor": _valor_metrica(dp, kind, d_path),
+                            "valor": valor,
                             "trace_id": None,
                             "span_id": None,
                         })
+                        if contador:
+                            turnos[clave_turno] = registros[-1]
+                            registros[-1]["valor"] = None
+                            registros[-1]["atributos"][contador] = valor
     return registros
 
 

@@ -39,7 +39,8 @@ class ReabrirOrderTest(unittest.TestCase):
         output = self.estado("--json")
         self.assertEqual(output.returncode, 0, output.stderr)
         self.assertEqual(json.loads(output.stdout)["closed_questions"]["msg_oldest"],
-                         {"reason": "answered", "answers": ["a) CSV"], "origin": "other"})
+                         {"reason": "answered", "answers": ["a) CSV"], "origin": "other",
+                          "terminal": "term_new", "created_at": fixtures.fixture_stamp("12:02:00"), "question": "¿Qué formato?"})
 
 
 if __name__ == "__main__":

@@ -61,6 +61,13 @@ class SupervisarSkillTest(unittest.TestCase):
         for text in ("REQ-6, REQ-7", "Pregunta a:", "Pregunta b:", "Pregunta d:", "Aprueba si:"):
             self.assertIn(text, scenario)
 
+    def test_question_in_the_tab_carries_its_message_id(self):
+        skill = Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md"
+        section = skill.read_text().split("\n## Si reportás a uno\n", 1)[1].split("\n## ", 1)[0]
+        step = " ".join(re.search(r"(?ms)^2\. .*?(?=^3\. )", section).group(0).split())
+        self.assertIn("el `msg_…` de la pregunta va en la misma línea", step)
+        self.assertIn("sin él ni el mismo texto abierto, un hook frena el turno", step)
+
     def test_moved_distribution_rules_live_only_in_repartir(self):
         """REQ-11: cada regla mudada aparece una vez y nada nombra la tabla vieja."""
         root = Path(__file__).resolve().parents[2]
