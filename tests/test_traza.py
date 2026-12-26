@@ -2364,5 +2364,16 @@ class TrazaTest(unittest.TestCase):
         self.assertEqual(r_rec.stdout, "")
 
 
+    def test_fases_no_dependen_de_los_prefijos_del_diff_configurados(self):
+        _, antes = self._modelo()
+        for clave in ("diff.noprefix", "diff.mnemonicPrefix"):
+            with self.subTest(clave):
+                self._git(self.repo, "config", clave, "true")
+                try:
+                    _, despues = self._modelo()
+                    self.assertEqual(despues["fases"], antes["fases"])
+                finally:
+                    self._git(self.repo, "config", "--unset", clave)
+
 if __name__ == "__main__":
     unittest.main()
