@@ -65,6 +65,9 @@ elif cmd == "orchestration-worker-show":
     did = args[args.index("--dispatch") + 1]
     path = fix_dir / f"{did}.json"
     dispatch = json.loads(path.read_text()) if path.exists() else {}
+    if "error_code" in dispatch:
+        print(json.dumps({"id": "show", "ok": False, "error": {"code": dispatch["error_code"]}}))
+        sys.exit(1)
     text = json.dumps({"id": "show", "ok": True, "result": {"dispatch": dispatch}})
 elif cmd == "terminal-list":
     text = (fix_dir / "terminal-list.json").read_text(encoding="utf-8")
@@ -2205,7 +2208,7 @@ class TrazaTest(unittest.TestCase):
         # Exact keys from decisiones/1-contrato-de-la-linea.md
         self.assertEqual(set(data.keys()), {
             "version", "run", "intent", "trace_id", "estado", "calculado", "inicio",
-            "duracion_s", "fase_actual", "fases", "tiempos", "consumo", "marcas", "agentes",
+            "duracion_s", "fase_actual", "fases", "tiempos", "consumo", "marcas", "agentes", "incompleto",
         })
         self.assertEqual(data["version"], 1)
         self.assertEqual(data["run"], "run_demo")
@@ -2374,6 +2377,155 @@ class TrazaTest(unittest.TestCase):
                     self.assertEqual(despues["fases"], antes["fases"])
                 finally:
                     self._git(self.repo, "config", "--unset", clave)
+
+    def _commit_plan(self, texto, minuto):
+        (self.worktree / "intent/demo/plan.md").write_text(texto, encoding="utf-8")
+        self._git(self.worktree, "commit", "-qam", f"plan {minuto}", date=f"2026-12-14T10:{minuto}:00Z")
+
+    def _fase_plan(self):
+        with patch.dict(os.environ, self.env):
+            fases = _cargar_traza()._fases_git(self.repo, "intent/demo/intent.md", "feat/demo", "t")
+        return next((f for f in fases if f["fase"] == "plan"), None)
+
+    MENCIONES = (
+        "- marcar `Estado: aceptado` al firmar\n"
+        "El artefacto pasa a Estado: aceptado con la firma.\n"
+        "`Estado: aceptado`\n"
+        "Finalización · «intent y plan en Estado: aceptado»\n"
+        "Autor: Denis · Nota: «Estado: aceptado» solo citado\n"
+    )
+
+    def test_una_mencion_del_estado_aceptado_no_acepta(self):
+        self._commit_plan("# Plan\nEstado: borrador\n", "05")
+        self._commit_plan("# Plan\nEstado: borrador\n" + self.MENCIONES, "06")
+        self.assertIsNone(self._fase_plan())
+
+    def test_borrar_una_mencion_no_retira_la_aceptacion(self):
+        self._commit_plan("# Plan\nEstado: aceptado\n\ncuerpo\n\n" + self.MENCIONES, "05")
+        self._commit_plan("# Plan\nEstado: aceptado\n\ncuerpo\n", "06")
+        self.assertEqual(self._fase_plan()["fecha"].minute, 4)
+
+    def test_las_cabeceras_reales_aceptan(self):
+        cabeceras = (
+            "Estado: aceptado · Firmó: orquestador",
+            "Estado: aceptado (`msg_1`, a)",
+            "Estado: aceptado por Denis el 2026-12-14",
+            "Autor: Denis · Estado: aceptado · Fecha: 2026-12-14",
+        )
+        for i, cabecera in enumerate(cabeceras):
+            with self.subTest(cabecera=cabecera):
+                self._commit_plan(f"# Plan {i}\nEstado: borrador\n", f"{10 + 2 * i}")
+                self._commit_plan(f"# Plan {i}\n{cabecera}\n", f"{11 + 2 * i}")
+                self.assertEqual(self._fase_plan()["fecha"].minute, 11 + 2 * i)
+
+    def test_intento_anterior_en_la_misma_terminal_no_deja_el_consumo_parcial(self):
+        ruta = self.fix_dir / "worker-list-run_demo.json"
+        datos = json.loads(ruta.read_text())
+        workers = datos["result"]["workers"]
+        workers.append(dict(workers[0], dispatchId="anterior", dispatchStatus="failed",
+                            workerState="stopped", projection={"outcome": "stopped"}))
+        datos["result"]["page"]["total"] = 2
+        ruta.write_text(json.dumps(datos))
+        self._metricas_codex(("term_w1", "gpt-6.2-sol", 200, 20, 40))
+        _, m = self._modelo()
+        worker = next(a for a in m["agentes"] if a["rol"] == "worker")
+        self.assertFalse(worker["consumo"]["parcial"])
+        self.assertIn("repetido", worker["marcas"])
+        self.assertEqual(next(c["reintentos"] for c in m["consumos"] if c["rol"] == "worker"), 1)
+
+    def _sin_workers(self):
+        for tipo in ("task", "worker"):
+            ruta = self.fix_dir / f"{tipo}-list-run_demo.json"
+            datos = json.loads(ruta.read_text())
+            datos["result"][tipo + "s"] = []
+            if tipo == "worker":
+                datos["result"]["page"]["total"] = 0
+            ruta.write_text(json.dumps(datos))
+
+    def _json(self):
+        res = self._correr_traza("demo", "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout)
+
+    def test_json_incompleto_si_orca_ya_no_tiene_el_run(self):
+        self._sin_workers()
+        datos = self._json()
+        self.assertEqual((datos["incompleto"], datos["consumo"]["parcial"]), (False, False))
+        for fuente in ("task-list", "worker-list"):
+            with self.subTest(fuente=fuente):
+                ruta = self.fix_dir / f"{fuente}-run_demo.json"
+                guardado = ruta.read_text()
+                ruta.unlink()
+                datos = self._json()
+                self.assertEqual((datos["incompleto"], datos["consumo"]["parcial"]), (True, True))
+                ruta.write_text(guardado)
+
+    def test_telemetria_invalida_deja_el_consumo_parcial(self):
+        self._sin_workers()
+        self.assertFalse(self._json()["consumo"]["parcial"])
+        with (self.otel_dir / "2026-12-14.jsonl").open("a", encoding="utf-8") as archivo:
+            archivo.write("{json-roto\n")
+        self.assertTrue(self._json()["consumo"]["parcial"])
+
+    def test_otlp_exporta_la_fase_aceptada_antes_de_la_primera_alta(self):
+        def mover(ms):
+            ms[-1]["created_at"] = "2026-12-14T10:01:00Z"
+        self._mensajes(mover)
+        traza, m = self._modelo()
+        intent = m["fases"][0]
+        spans = traza.construir_otlp_payload(m)["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        span = next((s for s in spans if s["name"] == "fase:intent"), None)
+        self.assertIsNotNone(span)
+        fecha = traza._nanos_str(intent["fecha"])
+        self.assertEqual((span["startTimeUnixNano"], span["endTimeUnixNano"]), (fecha, fecha))
+        self.assertEqual(self._attrs_dict(span)["orca.commit"], intent["commit"])
+
+    def test_worker_activo_en_un_trabajo_abierto_dura_hasta_ahora(self):
+        self._mensajes(lambda ms: ms.pop(0))
+        for tipo, cambios in (("task", {"status": "dispatched"}),
+                              ("worker", {"dispatchStatus": "dispatched", "workerState": "working",
+                                          "projection": {"outcome": "in_progress"}})):
+            ruta = self.fix_dir / f"{tipo}-list-run_demo.json"
+            datos = json.loads(ruta.read_text())
+            datos["result"][tipo + "s"][-1].update(cambios)
+            ruta.write_text(json.dumps(datos))
+        (self.fix_dir / "ctx_w1.json").write_text(json.dumps({"dispatchedAt": "2026-12-14T10:05:00Z"}))
+        _, m = self._modelo(datetime(2026, 12, 14, 10, 10, tzinfo=timezone.utc))
+        worker = m["agentes"][-1]
+        self.assertEqual((worker["estado"], worker["marcas"], worker["duracion_s"]), ("trabajando", [], 300))
+
+    def test_abandonado_con_plan_aceptado_no_tiene_implementacion(self):
+        self._mensajes(lambda ms: ms[0].update(body="resultado: abandonado · abc1234"))
+        _, m = self._modelo()
+        self.assertEqual(m["fases"][2]["estado"], "aceptada")
+        implementacion = m["fases"][3]
+        self.assertEqual((implementacion["estado"], implementacion["fecha"], implementacion["duracion_s"]),
+                         ("no aplica", None, None))
+        self.assertIsNone(m["fase_actual"])
+
+    def test_un_traspaso_corta_la_espera_de_la_sesion_vieja(self):
+        for entregado, delivered, avisado in (("10:05:10", "10:05:10", 110), ("10:07:20", None, 0)):
+            with self.subTest(entregado=entregado):
+                original = (self.fix_dir / "inbox.json").read_text()
+                self._aviso(created_at="2026-12-14T10:05:00Z", delivered_at=f"2026-12-14T{entregado}Z")
+                _, m = self._modelo()
+                espera = next(e for e in m["esperas_mensajes"] if e["id"] == "aviso")
+                self.assertEqual(
+                    (espera["delivered_at"].strftime("%H:%M:%S") if espera["delivered_at"] else None,
+                     espera["avisado_s"]), (delivered, avisado))
+                (self.fix_dir / "inbox.json").write_text(original)
+
+    def test_worker_show_sin_el_despacho_deja_la_duracion_nula_y_otro_error_corta(self):
+        ruta = self.fix_dir / "ctx_w1.json"
+        ruta.write_text(json.dumps({"error_code": "dispatch_not_found"}))
+        self.assertIsNone(next(a for a in self._json()["agentes"] if a["rol"] == "worker")["duracion_s"])
+        ruta.write_text(json.dumps({"error_code": "runtime_unavailable"}))
+        res = self._correr_traza("demo", "--json")
+        self.assertEqual((res.returncode, res.stdout), (1, ""))
+
+    def test_json_marca_aproximada_solo_sin_telemetria(self):
+        aproximadas = {(a["rol"], a["aproximada"]) for a in self._json()["agentes"]}
+        self.assertEqual(aproximadas, {("worker", True), ("orquestador", False)})
 
 if __name__ == "__main__":
     unittest.main()

@@ -171,7 +171,7 @@ class AdversarioLineaTest(unittest.TestCase):
         editar(datos["result"]["messages"])
         ruta.write_text(json.dumps(datos), encoding="utf-8")
 
-    # ── DEFECT PROBES ──────────────────────────────────────────────────────────
+    # ── REGRESSIONS ────────────────────────────────────────────────────────────
 
     def test_cargar_telemetria_error_de_lectura_a_mitad_de_archivo_es_traza_error(self):
         """Mid-file OSError in _cargar_telemetria must raise TrazaError(telemetry_read_failed), not crash unhandled or silently drop lines."""
