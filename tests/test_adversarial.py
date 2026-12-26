@@ -460,10 +460,16 @@ class AdversarialTrazaTest(unittest.TestCase):
                 return terminals or []
             return []
 
+        def fake_orca_result(args, operation, *, missing_run):
+            if args[:2] == ("orchestration", "worker-show"):
+                raise traza.estado.ReadError(operation, "dispatch_not_found", "Dispatch inexistente")
+            self.fail(f"Comando de Orca sin simular: {args}")
+
         with patch.dict("os.environ", {"SUPERVISAR_OTEL_DIR": str(otel_dir)}), \
              patch.object(traza, "_resolver_repo", return_value=(root, root, "run_sup", "term_sup")), \
              patch.object(traza.estado, "inbox", return_value=msgs_sorted), \
              patch.object(traza.estado, "orca_rows", side_effect=fake_orca), \
+             patch.object(traza.estado, "_orca_result", side_effect=fake_orca_result), \
              patch.object(traza.estado, "git", return_value=f"worktree {root}\0"), \
              patch.object(traza, "_fases_git", return_value=[]):
             return traza._construir_modelo_traza("fuzz")
