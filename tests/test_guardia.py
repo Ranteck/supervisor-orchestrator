@@ -3,9 +3,11 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 TESTS = Path(__file__).resolve().parent
@@ -157,6 +159,17 @@ class GuardiaTest(unittest.TestCase):
             "if args[:2] == ['orchestration', 'inbox']:\n"
             "    print(json.dumps({'id': 'i1', 'ok': True, 'result': {'messages': []}}))\n"
             "    sys.exit(0)\n"
+            "if args[:2] == ['orchestration', 'send']:\n"
+            "    mode_file = Path(os.environ['FAKE_SEND_MODE'])\n"
+            "    mode = mode_file.read_text(encoding='utf-8').strip() if mode_file.exists() else 'ok'\n"
+            "    if mode == 'fail':\n"
+            "        print(json.dumps({'ok': False, 'error': {'code': 'no_active_sender_terminal'}}))\n"
+            "        sys.exit(1)\n"
+            "    result = {'messageId': 'msg_1'}\n"
+            "    if mode == 'held':\n"
+            "        result['warnings'] = ['recipient_delivery_held: draft']\n"
+            "    print(json.dumps({'id': 's1', 'ok': True, 'result': result}))\n"
+            "    sys.exit(0)\n"
             "if args[:2] == ['worktree', 'ps']:\n"
             "    print(json.dumps({'id': 'w1', 'ok': True, 'result': {'worktrees': []}}))\n"
             "    sys.exit(0)\n"
@@ -256,6 +269,9 @@ class GuardiaTest(unittest.TestCase):
             SUPERVISAR_ESTADO_BIN=str(self.fake_estado),
             SUPERVISAR_AHORA=self.clock.strftime("%Y-%m-%dT%H:%M:%SZ"),
             FAKE_ORCA_STATE=str(self.orca_state_file),
+            FAKE_SEND_MODE=str(self.base / "send_mode.txt"),
+            FAKE_GH_STATE=str(self.base / "gh_state.json"),
+            FAKE_GH_LOG=str(self.logs_dir / "gh.jsonl"),
             FAKE_ORCA_LOG=str(self.logs_dir / "orca.jsonl"),
             FAKE_ESTADO_STATE=str(self.estado_state_file),
             FAKE_NOTIFY_LOG=str(self.logs_dir / "notify.jsonl"),
@@ -1457,6 +1473,222 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(len(self._notify_calls()), 1)
         self.assertIn("orca", " ".join(self._notify_calls()[0]).casefold())
 
+
+    # --- Chequeos de `main` (REQ-11) ---
+
+    def _activar_chequeos(self, valor="chequeos.yml"):
+        subprocess.run(["git", "-C", str(self.alpha), "config", "--local", "supervisar.chequeos", valor], check=True)
+        gh = self.bin_dir / "gh"
+        gh.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys, time\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "with open(os.environ['FAKE_GH_LOG'], 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(args) + '\\n')\n"
+            "state = json.loads(Path(os.environ['FAKE_GH_STATE']).read_text(encoding='utf-8'))\n"
+            "time.sleep(state.get('sleep_s', 0))\n"
+            "if state.get('exit'):\n"
+            "    sys.stderr.write('secreto-de-gh\\n')\n"
+            "    sys.exit(state['exit'])\n"
+            "if 'raw' in state:\n"
+            "    print(state['raw'])\n"
+            "    sys.exit(0)\n"
+            "def opt(name):\n"
+            "    return args[args.index(name) + 1]\n"
+            "rows = [r for r in state['runs'] if r['status'] == opt('--status') and r['event'] == opt('--event')\n"
+            "        and r['headBranch'] == opt('--branch')]\n"
+            "rows.sort(key=lambda r: r['databaseId'], reverse=True)\n"
+            "print(json.dumps(rows[:int(opt('--limit'))]))\n",
+            encoding="utf-8",
+        )
+        gh.chmod(0o755)
+
+    @staticmethod
+    def _corrida(numero, conclusion="failure", status="completed"):
+        sha = f"{numero:040x}"[::-1]
+        return {
+            "databaseId": numero, "conclusion": conclusion, "status": status, "event": "push",
+            "headBranch": "main", "headSha": sha, "url": f"https://github.com/o/r/actions/runs/{numero}",
+        }
+
+    def _gh(self, *runs, **extra):
+        (self.base / "gh_state.json").write_text(json.dumps({"runs": list(runs), **extra}), encoding="utf-8")
+
+    def _envios(self):
+        return [c for c in self._orca_calls() if c[:2] == ["orchestration", "send"]]
+
+    def _asuntos(self):
+        return [c[c.index("--subject") + 1] for c in self._envios()]
+
+    def _pasada(self):
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self._advance()
+        return self._evento(res.stderr)
+
+    def _guardado(self):
+        return json.loads((self.control_dir / "guardia.json").read_text(encoding="utf-8"))
+
+    def test_chequeos_rojos_un_mensaje_por_corrida(self):
+        self._activar_chequeos()
+        roja = self._corrida(10)
+        self._gh(roja)
+        self._pasada()
+        self._pasada()
+        self.assertEqual(self._asuntos(), [f"chequeos en rojo: alpha · {roja['headSha'][:7]}"])
+        envio = self._envios()[0]
+        self.assertEqual(envio[envio.index("--to") + 1], "run:run_sup_alpha")
+        self.assertEqual(envio[envio.index("--from") + 1], "term_sup_alpha")
+        cuerpo = envio[envio.index("--body") + 1]
+        for dato in ("failure", roja["headSha"], roja["url"]):
+            self.assertIn(dato, cuerpo)
+
+        self._gh(roja, self._corrida(11))
+        self._pasada()
+        self.assertEqual(len(self._envios()), 2)
+
+    def test_chequeos_verdes_callan_y_una_en_curso_no_tapa_la_ultima_terminada(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(10, "success"))
+        ev = self._pasada()
+        self.assertEqual(ev["outcome"], "success")
+        self.assertEqual(self._envios(), [])
+
+        self._gh(self._corrida(11), self._corrida(12, None, "in_progress"), self._corrida(13, None, "queued"))
+        self._pasada()
+        self.assertEqual(len(self._envios()), 1)
+
+    def test_chequeos_cancelados_o_vencidos_avisan_con_su_resultado(self):
+        self._activar_chequeos()
+        for numero, resultado in ((10, "cancelled"), (11, "timed_out")):
+            self._gh(self._corrida(numero, resultado))
+            self._pasada()
+            self.assertIn(resultado, self._envios()[-1][self._envios()[-1].index("--body") + 1])
+        self.assertEqual(len(self._envios()), 2)
+
+    def test_chequeos_sin_leer_un_aviso_a_la_segunda_pasada_y_las_caidas_siguen(self):
+        self._activar_chequeos()
+        casos = {
+            "gh falla": {"exit": 1},
+            "salida no JSON": {"raw": "no es json{"},
+            "campo inválido": {"raw": json.dumps([{**self._corrida(1), "headSha": "x; rm"}])},
+            "sin corridas": {},
+        }
+        for nombre, extra in casos.items():
+            with self.subTest(nombre):
+                (self.control_dir / "guardia.json").unlink(missing_ok=True)
+                (self.logs_dir / "orca.jsonl").unlink(missing_ok=True)
+                self._gh(**extra)
+                ev = self._pasada()
+                self.assertEqual(ev["outcome"], "degraded")
+                self.assertEqual(self._envios(), [])
+                self._pasada()
+                self._pasada()
+                self.assertEqual(self._asuntos(), ["chequeos sin leer: alpha"])
+                self.assertIn("2026-12-20T", self._envios()[0][self._envios()[0].index("--body") + 1])
+                self.assertNotIn("secreto-de-gh", json.dumps(self._envios()))
+
+    def test_chequeos_con_gh_ausente_avisan_sin_leer(self):
+        self._activar_chequeos()
+        (self.bin_dir / "gh").unlink()
+        herramientas = self.base / "herramientas"
+        herramientas.mkdir()
+        for nombre, real in (("git", shutil.which("git")), ("python3", sys.executable)):
+            (herramientas / nombre).symlink_to(real)
+        env_original = self._env
+        self._env = lambda **kw: {**env_original(**kw), "PATH": f"{self.bin_dir}:{herramientas}"}
+        self._pasada()
+        self._pasada()
+        self.assertEqual(self._asuntos(), ["chequeos sin leer: alpha"])
+
+    def test_chequeos_volver_a_leer_rearma_el_aviso(self):
+        self._activar_chequeos()
+        self._gh(exit=1)
+        self._pasada()
+        self._pasada()
+        self._gh(self._corrida(10, "success"))
+        self._pasada()
+        self._gh(exit=1)
+        self._pasada()
+        self.assertEqual(len(self._envios()), 1)
+        self._pasada()
+        self.assertEqual(self._asuntos(), ["chequeos sin leer: alpha"] * 2)
+
+    def test_chequeos_gh_colgada_no_frena_el_aviso_de_una_caida(self):
+        self._activar_chequeos()
+        self._gh(sleep_s=40)
+        self._write_estado_state({
+            str(self.alpha.resolve()): {"report": self._estado_report(
+                "alpha",
+                orchestrators=[{"run": "run_a1", "intent": "intent/a/intent.md", "status": "sin sesiones y sin cierre",
+                                "open": True, "paused": False}],
+                caidos=[{"run": "run_a1", "intent": "intent/a/intent.md"}],
+            )},
+        })
+        for _ in range(2):
+            inicio = time.monotonic()
+            self._pasada()
+            self.assertLess(time.monotonic() - inicio, 30)
+        self.assertTrue(any("orquestador caído" in json.dumps(c, ensure_ascii=False) for c in self._notify_calls()))
+        self.assertEqual(self._asuntos(), ["chequeos sin leer: alpha"])
+
+    def test_chequeos_envio_fallido_no_se_anota_y_se_reintenta(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(10))
+        (self.base / "send_mode.txt").write_text("fail", encoding="utf-8")
+        ev = self._pasada()
+        self.assertEqual(ev["outcome"], "degraded")
+        (self.base / "send_mode.txt").write_text("ok", encoding="utf-8")
+        self._pasada()
+        self._pasada()
+        self.assertEqual(len(self._envios()), 2)
+
+    def test_chequeos_retenido_por_borrador_no_repite(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(10))
+        (self.base / "send_mode.txt").write_text("held", encoding="utf-8")
+        self._pasada()
+        self._pasada()
+        self.assertEqual(len(self._envios()), 1)
+
+    def test_chequeos_supervisor_caido_no_anota_y_avisa_al_volver(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(10))
+        vivo = json.loads(self.orca_state_file.read_text(encoding="utf-8"))
+        self._write_orca_state(repos=vivo["repos"], terminals=[])
+        self._pasada()
+        self.assertEqual(self._envios(), [])
+        self.orca_state_file.write_text(json.dumps(vivo), encoding="utf-8")
+        self._pasada()
+        self.assertEqual(len(self._envios()), 1)
+
+    def test_chequeos_proyecto_sin_la_clave_no_consulta_ni_avisa(self):
+        self._activar_chequeos()
+        subprocess.run(["git", "-C", str(self.alpha), "config", "--unset", "supervisar.chequeos"], check=True)
+        self._gh(self._corrida(10))
+        self._pasada()
+        self.assertFalse((self.logs_dir / "gh.jsonl").exists())
+        self.assertEqual(self._envios(), [])
+
+    def test_chequeos_valor_que_no_es_un_workflow_no_llega_a_gh(self):
+        self._activar_chequeos("--repo=otro/repo")
+        self._gh(self._corrida(10))
+        self._pasada()
+        self._pasada()
+        self.assertFalse((self.logs_dir / "gh.jsonl").exists())
+        self.assertEqual(self._asuntos(), ["chequeos sin leer: alpha"])
+
+    def test_chequeos_guardia_json_anterior_se_sigue_leyendo(self):
+        self._pasada()
+        viejo = self._guardado()
+        viejo.pop("chequeos", None)
+        (self.control_dir / "guardia.json").write_text(json.dumps(viejo), encoding="utf-8")
+        self._activar_chequeos()
+        self._gh(self._corrida(10))
+        self._pasada()
+        self.assertEqual(len(self._envios()), 1)
+        self.assertEqual(self._guardado()["version"], 1)
 
 if __name__ == "__main__":
     unittest.main()

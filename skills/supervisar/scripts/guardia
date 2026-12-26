@@ -20,6 +20,8 @@ Archivos de estado bajo `~/.local/state/supervisar-control/` (o `--estado-dir` /
   - `avisos_sin_entregar` (list[dict]): avisos cuyo push falló tras el reintento (`id`, `episode`,
     `kind`, `projects`, `project_paths`, `common_dirs`, `message`, `created_at`, `failed_at`, `reason`;
     como máximo los 50 últimos). Lo lee `estado` directamente.
+  - `chequeos` (dict[str, dict], opcional): por ruta de repo con `supervisar.chequeos` en su config local de
+    git, `{"notificado": int|null, "fallas": int, "desde": str|null, "sin_leer_avisado": bool}`.
 - `guardia-envios/<push_id>.json`: resultado atómico escrito por `guardia enviar-push`
   (`{"id": str, "sent": bool, "reason": str, "finished_at": str}`).
 
@@ -74,6 +76,23 @@ ESTADO_TIMEOUT_S = 25
 PUSH_RESULT_TIMEOUT_S = 150
 DEFAULT_HOOK_SLEEP_S = 65
 PTY_TIMEOUT_S = 120
+# En paralelo con `estado`: GIT + GH no pasan de ESTADO_TIMEOUT_S. El envío es la única espera que suman.
+GIT_TIMEOUT_S = 3
+GH_TIMEOUT_S = 18
+SEND_TIMEOUT_S = 8
+_WORKFLOW_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\.ya?ml")
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_CONCLUSION_RE = re.compile(r"[a-z_]{1,32}")
+_URL_RE = re.compile(r"https://[^\s]{1,300}")
+_MOTIVOS_SIN_LEER = {
+    "config_failed": "no se pudo leer la configuración de git del proyecto",
+    "invalid_workflow": "supervisar.chequeos no es el nombre de un archivo de workflow",
+    "gh_missing": "no se encontró gh",
+    "gh_timeout": "gh no respondió a tiempo",
+    "gh_failed": "gh no pudo consultar GitHub (sin red, sin sesión iniciada o sin ese workflow)",
+    "invalid_output": "gh devolvió una respuesta que no se entiende",
+    "no_runs": "no hay ninguna corrida terminada en main",
+}
 _TERMINAL_RE = re.compile(r"term_[A-Za-z0-9_-]+")
 _RUN_RE = re.compile(r"run_[\w-]+")
 _ANSI_CSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
@@ -200,6 +219,7 @@ def _estado_inicial(boot_id: str, now_iso: str) -> dict:
         "inventario": {"proyectos": {}},
         "episodios": {},
         "avisos_sin_entregar": [],
+        "chequeos": {},
     }
 
 
@@ -219,6 +239,16 @@ def _validar_estado(data: object) -> dict:
         raise GuardiaError("leer guardia.json", "invalid_guardia_state", "episodios inválidos en guardia.json")
     if not isinstance(data.get("avisos_sin_entregar"), list):
         raise GuardiaError("leer guardia.json", "invalid_guardia_state", "avisos_sin_entregar inválidos en guardia.json")
+    chequeos = data.setdefault("chequeos", {})
+    if not isinstance(chequeos, dict) or not all(
+        isinstance(e, dict)
+        and isinstance(e.get("fallas"), int)
+        and isinstance(e.get("sin_leer_avisado"), bool)
+        and isinstance(e.get("notificado"), (int, type(None)))
+        and isinstance(e.get("desde"), (str, type(None)))
+        for e in chequeos.values()
+    ):
+        raise GuardiaError("leer guardia.json", "invalid_guardia_state", "chequeos inválidos en guardia.json")
     rs = data.get("reboot_suppressed")
     if rs is None:
         data["reboot_suppressed"] = {"orca": False, "projects": {}}
@@ -293,6 +323,102 @@ def _estado_json(project_path: Path, estado_bin: Path) -> tuple[dict | None, str
     if not isinstance(report, dict) or not isinstance(report.get("orchestrators"), list):
         return None, "invalid_report"
     return report, None
+
+
+def _consultar_chequeos(project_path: Path) -> tuple[dict | None, str | None] | None:
+    """Última corrida terminada de `main`; None si el proyecto no tiene `supervisar.chequeos`."""
+    try:
+        config = subprocess.run(
+            ["git", "-C", str(project_path), "config", "--local", "--get", "supervisar.chequeos"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None, "config_failed"
+    if config.returncode == 1:
+        return None
+    if config.returncode != 0:
+        return None, "config_failed"
+    workflow = config.stdout.decode("utf-8", errors="replace").strip()
+    if not _WORKFLOW_RE.fullmatch(workflow):
+        return None, "invalid_workflow"
+    try:
+        proc = subprocess.run(
+            ["gh", "run", "list", "--workflow", workflow, "--branch", "main", "--event", "push",
+             "--status", "completed", "--limit", "1", "--json", "databaseId,status,conclusion,headSha,url"],
+            cwd=project_path, stdin=subprocess.DEVNULL, capture_output=True, timeout=GH_TIMEOUT_S,
+        )
+    except FileNotFoundError:
+        return None, "gh_missing"
+    except subprocess.TimeoutExpired:
+        return None, "gh_timeout"
+    except (OSError, subprocess.SubprocessError):
+        return None, "gh_failed"
+    if proc.returncode != 0:
+        return None, "gh_failed"
+    try:
+        rows = json.loads(proc.stdout.decode("utf-8"))
+    except ValueError:
+        return None, "invalid_output"
+    if rows == []:
+        return None, "no_runs"
+    row = rows[0] if isinstance(rows, list) else None
+    if not (
+        isinstance(row, dict)
+        and type(row.get("databaseId")) is int
+        and row.get("status") == "completed"
+        and all(
+            isinstance(row.get(campo), str) and patron.fullmatch(row[campo])
+            for campo, patron in (("conclusion", _CONCLUSION_RE), ("headSha", _SHA_RE), ("url", _URL_RE))
+        )
+    ):
+        return None, "invalid_output"
+    return {k: row[k] for k in ("databaseId", "conclusion", "headSha", "url")}, None
+
+
+def _aviso_chequeos(entrada: dict, corrida: dict | None, code: str | None, name: str, now_iso: str):
+    """Actualiza la entrada con la lectura y devuelve `(asunto, cuerpo, marca si sale)` o None."""
+    if corrida is None:
+        entrada["fallas"] += 1
+        entrada["desde"] = entrada["desde"] or now_iso
+        if entrada["fallas"] < 2 or entrada["sin_leer_avisado"]:
+            return None
+        return (
+            f"chequeos sin leer: {name}",
+            f"{_MOTIVOS_SIN_LEER[code]} · sin leer desde {entrada['desde']}",
+            {"sin_leer_avisado": True},
+        )
+    entrada.update(fallas=0, desde=None, sin_leer_avisado=False)
+    if corrida["conclusion"] == "success" or corrida["databaseId"] == entrada["notificado"]:
+        return None
+    return (
+        f"chequeos en rojo: {name} · {corrida['headSha'][:7]}",
+        f"resultado: {corrida['conclusion']} · commit: {corrida['headSha']} · {corrida['url']}",
+        {"notificado": corrida["databaseId"]},
+    )
+
+
+def _enviar_al_supervisor(run: str, terminal: str, asunto: str, cuerpo: str) -> str | None:
+    """None si Orca aceptó el mensaje, aunque lo retenga; si no, el código de la falla."""
+    # Sin respuesta (tope o salida ilegible) no se anota y se repite: un duplicado se ve, un aviso perdido no.
+    try:
+        proc = subprocess.run(
+            ["orca", "orchestration", "send", "--to", f"run:{run}", "--from", terminal,
+             "--subject", asunto, "--body", cuerpo, "--json"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=SEND_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return type(error).__name__
+    try:
+        payload = json.loads(proc.stdout.decode("utf-8"))
+    except ValueError:
+        return "invalid_json"
+    if not isinstance(payload, dict):
+        return "invalid_json"
+    if proc.returncode == 0 and payload.get("ok") is True:
+        return None
+    err = payload.get("error")
+    code = err.get("code") if isinstance(err, dict) else None
+    return code if isinstance(code, str) and _ORCA_CODE_RE.fullmatch(code) else "orca_failed"
 
 
 def _nombre_limpio(raw_name: str, fallback_path: Path) -> str:
@@ -380,6 +506,7 @@ def _proyectos_supervisados(
             "name": pname,
             "common_dir": common_dir,
             "supervisor_terminal": sup_terminal,
+            "supervisor_run": run_val,
             "_es_principal": es_principal,
         }
         prev = por_common.get(common_dir)
@@ -733,6 +860,7 @@ def _vigilar(args, unit_id: str) -> int:
             # La reconciliación ya avisó y consumió los resultados: se guarda antes de consultar a Orca.
             _escribir_estado(guardia_path, state)
         nuevos_episodios = 0
+        chequeos_eventos: dict[str, dict] = {}
 
         # 1. Cambio de boot_id con trabajo abierto en el inventario guardado -> reinicio (agrupa los demás).
         if not is_new and state["boot_id"] != boot_id:
@@ -740,6 +868,9 @@ def _vigilar(args, unit_id: str) -> int:
             state["boot_id"] = boot_id
             state["orca_failures"] = 0
             state["estado_failures"] = {}
+            for entrada in state["chequeos"].values():
+                if not entrada["sin_leer_avisado"]:
+                    entrada.update(fallas=0, desde=None)
             con_trabajo = _proyectos_con_trabajo_guardado(state["inventario"])
             if con_trabajo:
                 nombres = _nombres_unicos([nombre for _, nombre, _, _ in con_trabajo])
@@ -863,6 +994,7 @@ def _vigilar(args, unit_id: str) -> int:
                 state["inventario"]["proyectos"],
                 state["estado_failures"],
                 state["reboot_suppressed"].get("projects", {}),
+                state["chequeos"],
             ):
                 for viejo in list(mapa):
                     if viejo not in vigentes:
@@ -870,14 +1002,18 @@ def _vigilar(args, unit_id: str) -> int:
 
             # Ejecutar estado --json en paralelo por proyecto para cumplir < 60 s.
             reports = {}
+            consultas = {}
             if proyectos:
-                with ThreadPoolExecutor(max_workers=min(8, len(proyectos))) as pool:
+                with ThreadPoolExecutor(max_workers=min(16, 2 * len(proyectos))) as pool:
                     futuros = {
                         p["key"]: pool.submit(_estado_json, p["path"], estado_bin)
                         for p in proyectos
                     }
+                    futuros_gh = {p["key"]: pool.submit(_consultar_chequeos, p["path"]) for p in proyectos}
                     for key, fut in futuros.items():
                         reports[key] = fut.result()
+                    for key, fut in futuros_gh.items():
+                        consultas[key] = fut.result()
 
             sup_projects = state["reboot_suppressed"].setdefault("projects", {})
             for p in proyectos:
@@ -971,6 +1107,38 @@ def _vigilar(args, unit_id: str) -> int:
                     _emitir_episodio(ep_key, spec, state, control_dir, guardia_path, now_ts, now_iso, notify_failures)
                     nuevos_episodios += 1
 
+            # 3. Chequeos de `main`: después de las caídas, para que nunca las demoren.
+            pendientes = []
+            for p in proyectos:
+                pkey = p["key"]
+                consulta = consultas[pkey]
+                if consulta is None:
+                    state["chequeos"].pop(pkey, None)
+                    continue
+                corrida, code = consulta
+                chequeos_eventos[pkey] = {"code": code or corrida["conclusion"]}
+                if code == "config_failed" and pkey not in state["chequeos"]:
+                    continue
+                entrada = state["chequeos"].setdefault(
+                    pkey, {"notificado": None, "fallas": 0, "desde": None, "sin_leer_avisado": False}
+                )
+                aviso = _aviso_chequeos(entrada, corrida, code, p["name"], now_iso)
+                # Sin supervisor vivo no se anota nada: el aviso sale cuando vuelve.
+                if aviso and _supervisor_vivo(p["supervisor_terminal"], live_terminals):
+                    pendientes.append((p, entrada, aviso))
+            if pendientes:
+                _escribir_estado(guardia_path, state)
+                with ThreadPoolExecutor(max_workers=min(8, len(pendientes))) as pool:
+                    envios = [
+                        pool.submit(_enviar_al_supervisor, p["supervisor_run"], p["supervisor_terminal"], asunto, cuerpo)
+                        for p, _, (asunto, cuerpo, _) in pendientes
+                    ]
+                    for (p, entrada, (_, _, marca)), envio in zip(pendientes, envios):
+                        error = envio.result()
+                        chequeos_eventos[p["key"]]["send"] = error or "accepted"
+                        if error is None:
+                            entrada.update(marca)
+
         state["updated_at"] = now_iso
         _escribir_estado(guardia_path, state)
         resultado = {
@@ -987,16 +1155,25 @@ def _vigilar(args, unit_id: str) -> int:
             resultado["orca_error"] = orca_error_code
         if estado_error_codes:
             resultado["estado_errors"] = estado_error_codes
+        if chequeos_eventos:
+            resultado["chequeos"] = chequeos_eventos
         return resultado
 
     resumen = _con_lock(control_dir, _pasada)
-    degraded = bool(resumen.get("notify_failures") or resumen.get("orca_error") or resumen.get("estado_errors"))
+    chequeos_fallidos = any(
+        e["code"] in _MOTIVOS_SIN_LEER or e.get("send", "accepted") != "accepted"
+        for e in resumen.get("chequeos", {}).values()
+    )
+    degraded = bool(chequeos_fallidos or resumen.get("notify_failures") or resumen.get("orca_error")
+                    or resumen.get("estado_errors"))
     if resumen.get("orca_error"):
         event_code = resumen["orca_error"]
     elif resumen.get("estado_errors"):
         event_code = "estado_failed"
     elif resumen.get("notify_failures"):
         event_code = "notify_failed"
+    elif chequeos_fallidos:
+        event_code = "chequeos_failed"
     else:
         event_code = "ok"
     if args.json:
