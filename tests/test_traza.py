@@ -61,6 +61,11 @@ elif cmd in ("orchestration-task-list", "orchestration-worker-list"):
         print(json.dumps({"id": "fix", "ok": False, "error": {"code": "run_not_found"}}))
         sys.exit(1)
     text = path.read_text(encoding="utf-8")
+elif cmd == "orchestration-worker-show":
+    did = args[args.index("--dispatch") + 1]
+    path = fix_dir / f"{did}.json"
+    dispatch = json.loads(path.read_text()) if path.exists() else {}
+    text = json.dumps({"id": "show", "ok": True, "result": {"dispatch": dispatch}})
 elif cmd == "terminal-list":
     text = (fix_dir / "terminal-list.json").read_text(encoding="utf-8")
 else:
@@ -115,6 +120,9 @@ class TrazaTest(unittest.TestCase):
         self.fix_dir = self.base / "orca_fixtures"
         shutil.copytree(FIXTURES, self.fix_dir)
 
+        (self.fix_dir / "ctx_w1.json").write_text(json.dumps({
+            "dispatchedAt": "2026-12-14T10:05:00Z", "completedAt": "2026-12-14T10:07:00Z",
+        }))
         self.otel_dir = self.base / "otel"
         self.otel_dir.mkdir()
         jsonl_src = (FIXTURES / "2026-12-14.jsonl").read_text(encoding="utf-8")
@@ -156,6 +164,239 @@ class TrazaTest(unittest.TestCase):
             text=True,
             timeout=15,
         )
+
+    def _modelo(self, ahora=None):
+        traza = _cargar_traza()
+        with patch.dict(os.environ, self.env), \
+             patch.object(traza, "_resolver_repo", return_value=(self.repo, self.repo, "run_sup", "term_sup")):
+            modelo = traza._construir_modelo_traza("demo", ahora) if ahora else traza._construir_modelo_traza("demo")
+        return traza, modelo
+
+    def _mensajes(self, editar):
+        ruta = self.fix_dir / "inbox.json"
+        datos = json.loads(ruta.read_text())
+        editar(datos["result"]["messages"])
+        ruta.write_text(json.dumps(datos))
+
+    def test_reaceptacion_reemplaza_fecha_y_commit(self):
+        ruta = self.worktree / "intent/demo/plan.md"
+        for nombre, minuto in (("borrador", 5), ("aceptado", 6)):
+            ruta.write_text(f"Estado: {nombre}\n")
+            self._git(self.worktree, "commit", "-qam", nombre, date=f"2026-12-14T10:0{minuto}:00Z")
+        _, m = self._modelo()
+        self.assertEqual(m["fases"][2]["fecha"].minute, 6)
+        self.assertEqual(m["fases"][2]["duracion_s"], 165)
+
+    def test_abierto_hasta_ahora_con_pregunta_de_dos_horas(self):
+        def abrir(ms):
+            del ms[:-2]
+        self._mensajes(abrir)
+        (self.otel_dir / "2026-12-14.jsonl").write_text("")
+        ahora = datetime(2026, 12, 14, 12, 1, tzinfo=timezone.utc)
+        _, m = self._modelo(ahora)
+        self.assertEqual(m["tiempos"]["respuesta_s"], 7200)
+        self.assertEqual(m["calculado"], ahora)
+        self.assertEqual(m["fase_actual"], "implementación")
+        self.assertEqual(m["agentes"][0]["estado"], "en curso")
+        self.assertEqual(m["duracion_s"], 7260)
+
+    def test_cierre_posterior_al_alta_no_se_extiende_por_aviso(self):
+        def aviso(ms):
+            ms.insert(0, dict(ms[2], id="aviso", created_at="2026-12-14T11:08:00Z"))
+        self._mensajes(aviso)
+        _, m = self._modelo()
+        self.assertEqual(m["fin"].hour, 10)
+        self.assertEqual(m["duracion_s"], 480)
+        self.assertIsNone(m["fase_actual"])
+        self.assertEqual([f["duracion_s"] for f in m["fases"]], [30, 165, 75, 210])
+        self.assertEqual(m["fases"][-1]["fecha"], m["fin"])
+
+    def test_aceptacion_previa_no_alarga_la_primera_alta(self):
+        def mover(ms):
+            ms[-1]["created_at"] = "2026-12-14T10:01:00Z"
+        self._mensajes(mover)
+        _, m = self._modelo()
+        self.assertEqual(m["inicio"].minute, 1)
+        self.assertIsNone(m["fases"][0]["duracion_s"])
+        self.assertEqual(m["fases"][0]["fecha"].second, 30)
+        self.assertEqual(m["fases"][1]["duracion_s"], 135)
+
+    def test_entregado_a_dispatch_sin_telemetria_no_inventa_reaccion(self):
+        def aviso(ms):
+            ms.append(dict(ms[3], id="directo", thread_id=None, subject="aviso",
+                           to_handle="dispatch:ctx_w1", created_at="2026-12-14T10:04:30Z",
+                           delivered_at="2026-12-14T10:04:40Z"))
+        self._mensajes(aviso)
+        _, m = self._modelo()
+        self.assertEqual(next(e["avisado_s"] for e in m["esperas_mensajes"] if e["id"] == "directo"), 0)
+
+    def test_spec_retirado_y_plan_pendiente(self):
+        for nombre in ("plan", "spec"):
+            ruta = self.worktree / f"intent/demo/{nombre}.md"
+            ruta.write_text("Estado: borrador\n")
+        self._git(self.worktree, "commit", "-qam", "withdraw approvals", date="2026-12-14T10:05:00Z")
+        self._mensajes(lambda ms: ms.pop(0))
+        _, m = self._modelo(datetime(2026, 12, 14, 10, 10, tzinfo=timezone.utc))
+        self.assertEqual(m["fase_actual"], "spec")
+        self.assertEqual(m["fases"][1]["duracion_s"], 570)
+        self.assertEqual(m["fases"][2]["estado"], "pendiente")
+        self.assertIsNone(m["fases"][2]["fecha"])
+        self.assertIsNone(m["fases"][2]["duracion_s"])
+
+    def test_pregunta_pisa_estimado_pero_no_trabajo_medido(self):
+        def retrasar(ms):
+            ms[3].update(created_at="2026-12-14T10:06:00Z", delivered_at="2026-12-14T10:06:00Z")
+        self._mensajes(retrasar)
+        _, m = self._modelo()
+        self.assertEqual(m["reparto"]["pregunta_abierta"], 290)
+        t = m["tiempos"]
+        self.assertEqual(t["trabajando_s"] + t["respuesta_s"] + t["quieto_s"] + t["sin_causa_s"], m["duracion_s"])
+        self.assertTrue(t["aproximado"])
+
+    def test_retenido_termina_con_la_siguiente_senal_y_entregado_sin_datos_no_suma(self):
+        def avisos(ms):
+            ms.append(dict(ms[3], id="aviso", thread_id=None, subject="aviso",
+                           created_at="2026-12-14T10:04:30Z", delivered_at=None))
+            ms.append(dict(ms[3], id="entregado", thread_id=None, subject="aviso",
+                           to_handle="dispatch:ctx_w1", created_at="2026-12-14T10:05:00Z",
+                           delivered_at="2026-12-14T10:05:10Z"))
+        self._mensajes(avisos)
+        _, m = self._modelo()
+        esperas = {e["id"]: e for e in m["esperas_mensajes"]}
+        self.assertEqual(esperas["aviso"]["retenido_s"], 20)
+        self.assertEqual(esperas["entregado"]["avisado_s"], 0)
+        self.assertEqual(m["tiempos"]["quieto_s"], 110)
+
+    def test_sesiones_consecutivas_y_ultimo_estado(self):
+        def repetir(ms):
+            ms.append(dict(ms[-1], id="otra", created_at="2026-12-14T10:00:20Z"))
+        self._mensajes(repetir)
+        _, m = self._modelo()
+        self.assertEqual([(a["estado"], a["duracion_s"]) for a in m["agentes"] if a["rol"] == "orquestador"],
+                         [("traspasada", 420), ("terminada", 60)])
+
+    def test_dispatch_define_duracion_y_aceptacion_gana_al_worker_parado(self):
+        ruta = self.fix_dir / "worker-list-run_demo.json"
+        datos = json.loads(ruta.read_text())
+        worker = datos["result"]["workers"][0]
+        worker.update(workerState="stopped", dispatchStatus="failed", projection={"outcome": "stopped"})
+        ruta.write_text(json.dumps(datos))
+        (self.fix_dir / "ctx_w1.json").write_text(json.dumps({
+            "dispatchedAt": "2026-12-14T10:05:39Z", "completedAt": "2026-12-14T10:06:39Z",
+        }))
+        _, m = self._modelo()
+        w = next(a for a in m["agentes"] if a["rol"] == "worker")
+        self.assertEqual(w["duracion_s"], 60)
+        self.assertEqual((w["estado"], w["marcas"]), ("terminado", []))
+        ruta = self.fix_dir / "task-list-run_demo.json"
+        datos = json.loads(ruta.read_text())
+        datos["result"]["tasks"][1]["status"] = "blocked"
+        ruta.write_text(json.dumps(datos))
+        _, m = self._modelo()
+        self.assertEqual(m["agentes"][-1]["marcas"], ["sin_entregar"])
+        self.assertEqual(m["marcas"]["sin_entregar"], 1)
+
+    def test_marcas_por_tarea_con_despacho(self):
+        titulos = ["arreglo sin padre", "prueba final", "revisión intent/x", "revisión intent/x",
+                   "impl cancelada", "impl relanzada", "revisión intent/x"]
+        tareas, workers = [], []
+        for i, titulo in enumerate(titulos):
+            tareas.append(dict(id=str(i), task_title=titulo, status="completed",
+                               created_at=f"2026-12-14T10:0{i}:00Z", completed_at=f"2026-12-14T10:0{i}:45Z"))
+            workers.append(dict(taskId=str(i), dispatchId=f"d{i}", agentTerminalHandle=f"term_{i}",
+                                dispatchStatus="completed"))
+            (self.fix_dir / f"d{i}.json").write_text(json.dumps({
+                "dispatchedAt": f"2026-12-14T10:0{i}:10Z", "completedAt": f"2026-12-14T10:0{i}:40Z",
+            }))
+        tareas[1]["result"] = json.dumps({"body": "prueba final: falla · commit abc"})
+        tareas[4].update(status="failed", result="cancelado")
+        workers[4]["dispatchStatus"] = "stopped"
+        workers.append(dict(workers[5], dispatchId="anterior", agentTerminalHandle="term_ant",
+                            dispatchStatus="failed"))
+        (self.fix_dir / "anterior.json").write_text(json.dumps({
+            "dispatchedAt": "2026-12-14T10:04:30Z", "completedAt": "2026-12-14T10:04:50Z",
+        }))
+        tareas[6].update(created_at=tareas[2]["created_at"])
+        (self.fix_dir / "d6.json").write_text((self.fix_dir / "d2.json").read_text())
+        for tipo, filas in (("worker", workers), ("task", tareas)):
+            ruta = self.fix_dir / f"{tipo}-list-run_demo.json"
+            datos = json.loads(ruta.read_text())
+            datos["result"][tipo + "s"] = filas
+            if tipo == "worker":
+                datos["result"]["page"]["total"] = len(filas)
+            ruta.write_text(json.dumps(datos))
+        _, m = self._modelo()
+        por_titulo = [a for a in m["agentes"] if a["titulo"]]
+        self.assertEqual([a["marcas"] for a in por_titulo], [
+            ["repetido"], ["repetido"], [], ["repetido"], ["sin_entregar"], ["repetido"], [],
+        ])
+        self.assertEqual(m["marcas"], {"repetido": 4, "sin_entregar": 1})
+        self.assertEqual(por_titulo[5]["duracion_s"], 70)
+
+    def test_consultas_exigen_worktree_y_mil_tokens_incluso_en_otlp(self):
+        self._metricas_codex(("term_mil", "gpt-6.2-sol", 920, 0, 80),
+                             ("term_999", "gpt-6.2-sol", 919, 0, 80),
+                             ("term_fuera", "gpt-6.2-sol", 3000, 0, 80),
+                             ("term_sup", "gpt-6.2-sol", 6000, 0, 80))
+        ruta = self.otel_dir / "2026-12-14.jsonl"
+        eventos = [json.loads(linea) for linea in ruta.read_text().splitlines()]
+        for ev in eventos:
+            wt = self.repo if ev["recurso"]["orca.terminal.handle"] == "term_fuera" else self.worktree
+            ev["recurso"]["orca.worktree.id"] = f"repo::{wt}"
+        ruta.write_text("".join(json.dumps(ev) + "\n" for ev in eventos))
+        traza, m = self._modelo()
+        self.assertEqual([a["handle"] for a in m["participantes"] if a["rol"] == "consulta"], ["term_mil"])
+        self.assertEqual(m["consumo"]["entrada"], 920)
+        self.assertIsNone(m["agentes"][-1]["estado"])
+        self.assertIsNone(m["agentes"][-1]["titulo"])
+        spans = traza.construir_otlp_payload(m)["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        self.assertEqual([self._attrs_dict(s)[genai.GEN_AI_USAGE_INPUT_TOKENS] for s in spans
+                          if s["name"] == genai.GEN_AI_OPERACION_CHAT], [920])
+
+    def test_consumo_parcial_suma_solo_valores_conocidos_y_separa_cache(self):
+        _, m = self._modelo()
+        self.assertEqual(m["consumo"], {"entrada": 530, "cache": 400, "salida": 235,
+                                        "costo_usd": 0.06, "parcial": True})
+        self.assertEqual(m["agentes"][-1]["consumo"], dict.fromkeys(
+            ("entrada", "cache", "salida", "costo_usd")) | {"parcial": True})
+        self._metricas_codex(("term_w1", "modelo-sin-tarifa", 450, 400, 50))
+        _, m = self._modelo()
+        self.assertIsNone(m["consumo"]["costo_usd"])
+        self.assertTrue(m["agentes"][-1]["consumo"]["parcial"])
+        self.assertTrue(m["consumo"]["parcial"])
+        self.assertEqual(m["consumo"]["entrada"], 50)
+
+    def test_markdown_y_otlp_usan_tramos_del_modelo_y_omiten_pendientes_sin_commit(self):
+        self._git(self.worktree, "branch", "solo-intent", "HEAD~2")
+        def abrir(ms):
+            ms.pop(0)
+            for msg in ms:
+                msg["body"] = msg["body"].replace("feat/demo", "solo-intent")
+        self._mensajes(abrir)
+        traza, m = self._modelo(datetime(2026, 12, 14, 10, 10, tzinfo=timezone.utc))
+        md = traza.render_markdown(m)
+        self.assertIn("**Consumo total", md)
+        self.assertIn("$0.0600", md)
+        self.assertIn("9m 30s", md)
+        self.assertIn("pendiente", md)
+        spans = traza.construir_otlp_payload(m)["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        fases = {s["name"]: s for s in spans if s["name"].startswith("fase:")}
+        self.assertEqual(set(fases), {"fase:intent", "fase:spec"})
+        for f in m["fases"][:2]:
+            span = fases["fase:" + f["fase"]]
+            self.assertEqual(span["startTimeUnixNano"], traza._nanos_str(f["inicio"]))
+            self.assertEqual(span["endTimeUnixNano"], traza._nanos_str(f["fin"]))
+
+    def test_registro_no_expone_el_nombre_del_trabajo(self):
+        r = self._correr_traza("demo")
+        self.assertNotIn("demo", r.stderr)
+        self.assertNotIn("inexistente", self._correr_traza("inexistente").stderr)
+
+    def test_despacho_sin_inicio_y_sin_telemetria_deja_duracion_nula(self):
+        (self.fix_dir / "ctx_w1.json").write_text("{}")
+        _, m = self._modelo()
+        self.assertIsNone(m["participantes"][-1]["inicio"])
+        self.assertIsNone(m["participantes"][-1]["duracion_s"])
 
     def test_linea_de_tiempo_completa_traspaso_worker_pregunta_retenido_y_cobertura(self):
         res = self._correr_traza("demo")
@@ -867,7 +1108,7 @@ class TrazaTest(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertIn(f"| {titulo} | `term_w1` | worker |", res.stdout)
 
-    def _evento_codex_worker(self, handle="term_w1", **atributos):
+    def _evento_codex_worker(self, handle="term_w1", worktree=None, **atributos):
         ruta = self.otel_dir / "2026-12-14.jsonl"
         evento = {
             "recibido": "2026-12-14T10:06:00Z",
@@ -883,6 +1124,8 @@ class TrazaTest(unittest.TestCase):
                 **atributos,
             },
         }
+        if worktree:
+            evento["recurso"]["orca.worktree.id"] = f"repo::{worktree}"
         with ruta.open("a", encoding="utf-8") as archivo:
             archivo.write(json.dumps(evento) + "\n")
 
@@ -1181,11 +1424,11 @@ class TrazaTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         out = res.stdout
 
-        self.assertIn("`term_otro_orq` | otro orquestador", out)
-        self.assertIn("intent/otro/intent.md", out)
+        self.assertNotIn("term_otro_orq", out)
+        self.assertNotIn("intent/otro/intent.md", out)
         self.assertNotIn("`term_otro_orq` | consulta", out)
         self.assertNotIn("consulta term_otro_orq", out)
-        self.assertIn("`term_consulta_real` | consulta", out)
+        self.assertNotIn("term_consulta_real", out)
 
     def test_sesion_vieja_del_supervisor_no_es_consulta_ni_lleva_tokens_al_export(self):
         traza = _cargar_traza()
@@ -1207,7 +1450,7 @@ class TrazaTest(unittest.TestCase):
             _msg("msg_real", "term_consulta_real", "run:run_demo", "8.4: diseño listo"),
         ]
         for term, tokens in (("term_sup_vieja", 7771), ("term_consulta_real", 5551)):
-            self._evento_codex_worker(handle=term, input_token_count=tokens)
+            self._evento_codex_worker(handle=term, input_token_count=tokens, worktree=self.worktree)
         with patch.dict("os.environ", self.env, clear=False), \
              patch.object(traza, "_resolver_repo", return_value=(self.repo, self.repo, "run_sup", "term_sup")), \
              patch.object(traza.estado, "inbox", return_value=inbox_msgs), \
@@ -1683,7 +1926,9 @@ class TrazaTest(unittest.TestCase):
         self._duracion_codex()
         out = self._salida_traza()
         self.assertIn("| sin datos | sin datos | sin datos | 900 ms |", out)
-        self.assertNotIn("parcial", out)
+        self.assertIn("Consumo total", out)
+        self.assertIn("parcial", out)
+        self.assertNotIn("estimado, parcial", out)
 
     def test_codex_reintento_interrumpido_deja_el_total_parcial(self):
         ruta = self.fix_dir / "worker-list-run_demo.json"
