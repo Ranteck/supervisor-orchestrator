@@ -97,6 +97,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    Remote Control. Si tomás el run de otro supervisor, reenviá a tu run cada `pregunta:` propia de
    él que tu prompt traiga sin respuesta, con el mismo cuerpo y el mismo asunto más
    ` · reemplaza a <msg_id>`: al cerrarse su pestaña, el panel deja de mostrarlas.
+   Al arrancar o retomar, corré `estado`; por cada aceptado de «Sin arrancar», leé el intent y su
+   `avance.md`, y proponele a Denis abrir los que no tengan trabajo hecho ni una condición pendiente.
 2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox. `alta:` y `decisión:`
    no llevan `PushNotification`. Por cada `cierre:` (en cualquier canal), si
    `PushNotification` es diferida y no está disponible, cargala con `ToolSearch`

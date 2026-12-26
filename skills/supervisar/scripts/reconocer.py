@@ -49,6 +49,12 @@ def clave(texto: str) -> str:
     return " ".join(_RE_MARCAS.sub("", texto).split()).casefold()
 
 
+def codigos(texto: str) -> tuple[str, ...]:
+    """El código en línea tal cual: `clave` le saca marcas y mayúsculas que ahí distinguen una ruta."""
+    hallados = (m.group()[len(m[1]):-len(m[1])].strip() for m in _RE_CODIGO.finditer(unicodedata.normalize("NFC", texto)))
+    return tuple(codigo for codigo in hallados if not _RE_ID.fullmatch(codigo))
+
+
 def _tapar(coincidencia: re.Match) -> str:
     return re.sub(r"[^\n]", _TAPADO, coincidencia.group())
 

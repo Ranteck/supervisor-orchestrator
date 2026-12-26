@@ -1,5 +1,6 @@
 """Tests del hook supervisar/skills/supervisar/scripts/sin-mandar, con el `estado` real y un `orca` falso."""
 from datetime import datetime, timedelta, timezone
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -10,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -470,12 +472,13 @@ class FrenoTest(SinMandarBase):
         self.assertNotIn("worktree", self.archivo().read_text(encoding="utf-8"))
         self.assertNotIn("Mergeo", self.archivo().read_text(encoding="utf-8"))
 
-        # Mandar una pregunta después del freno resuelve las dos aunque cite otra.
+        # La segunda se sumó en otro `Stop`: un envío no cubre las dos, dos sí, aunque cite otra.
         nueva = datetime.fromtimestamp(freno + 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.orca["messages"].append({**mensaje("msg_nueva", f"pregunta: {segunda}"), "created_at": nueva})
-        self.assertEqual(self.correr("¿Otra? (msg_vieja)", prompt_id="p1"), {})
-        self.assertIs(self.leer_archivo()["aviso"], False)
-        self.assertIs(self.leer_archivo()["pendiente"], False)
+        for msg_id, asunto, falta in (("msg_nueva", segunda, True), ("msg_nueva2", PREGUNTA, False)):
+            self.orca["messages"].append({**mensaje(msg_id, f"pregunta: {asunto}"), "created_at": nueva})
+            self.assertEqual(self.correr("¿Otra? (msg_vieja)", prompt_id="p1"), {})
+            self.assertIs(self.leer_archivo()["aviso"], falta)
+            self.assertIs(self.leer_archivo()["pendiente"], falta)
 
     def test_frenadas_arranca_de_cero_si_lo_anterior_ya_estaba_resuelto(self) -> None:
         self.assert_bloquea(self.correr(PREGUNTA))
@@ -744,6 +747,103 @@ class FrenoTest(SinMandarBase):
         self.assertIs(datos["aviso"], True)
         self.assertIs(datos["pendiente"], True)
         self.assertEqual([e["outcome"] for e in self.registro()], ["frenado", "aviso"])
+
+
+    def _frenada_por_a_la_manda_y_pregunta_b(self, prompt_id: str) -> dict:
+        self.orca["messages"] = []
+        self.assert_bloquea(self.correr(PREGUNTA, prompt_id=prompt_id))
+        # Con hora posterior al `Stop` de B: el peor caso de «mismo segundo».
+        creada = datetime.fromtimestamp(int(time.time()) + 30, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_a", f"pregunta: {PREGUNTA}"), "created_at": creada}]
+        self.assertEqual(self.correr("¿Mergeo ahora?", prompt_id=prompt_id, activo=True), {})
+        datos = self.leer_archivo()
+        self.assertIs(datos["aviso"], True)
+        self.assertEqual(len(datos["frenadas"]), 2)
+        return datos
+
+    def test_tercer_stop_no_apaga_el_aviso_de_b_con_el_envio_de_a(self) -> None:
+        for prompt_id, tercero in (("sin_preguntas", "Listo."), ("repite_b", "¿Mergeo ahora?")):
+            with self.subTest(tercero=tercero):
+                datos = self._frenada_por_a_la_manda_y_pregunta_b(prompt_id)
+                self.assertEqual(self.correr(tercero, prompt_id=prompt_id, activo=True), {})
+                actual = self.leer_archivo()
+                self.assertIs(actual["aviso"], True)
+                self.assertEqual(actual["frenadas"], datos["frenadas"])
+                self.assertEqual(actual["freno_at"], datos["freno_at"])
+
+    def test_mandar_b_enseguida_apaga_su_aviso(self) -> None:
+        for prompt_id, tercero in (("listo", "Listo."), ("repite_b", "¿Mergeo ahora?")):
+            with self.subTest(tercero=tercero):
+                datos = self._frenada_por_a_la_manda_y_pregunta_b(prompt_id)
+                creada = datetime.fromtimestamp(datos["freno_at"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.orca["messages"].append(
+                    {**mensaje("msg_b", "pregunta: ¿Mergeo ahora?"), "created_at": creada})
+                self.assertEqual(self.correr(tercero, prompt_id=prompt_id, activo=True), {})
+                self.assertIs(self.leer_archivo()["aviso"], False)
+
+    def test_repetir_la_ya_mandada_despues_de_mandar_b_no_deja_aviso(self) -> None:
+        self.assert_bloquea(self.correr(PREGUNTA))
+        freno = self.leer_archivo()["freno_at"]
+        creada = datetime.fromtimestamp(freno, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_a", "pregunta: ¿Elimino el worktree de T3?"), "created_at": creada}]
+        self.assertEqual(self.correr(f"{PREGUNTA} ¿Mergeo ahora?", activo=True), {})
+        datos = self.leer_archivo()
+        self.assertIs(datos["aviso"], True)
+        creada = datetime.fromtimestamp(datos["freno_at"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"].append({**mensaje("msg_b", "pregunta: ¿Mergeo ahora?"), "created_at": creada})
+
+        self.assertEqual(self.correr(PREGUNTA, activo=True), {})
+
+        self.assertIs(self.leer_archivo()["aviso"], False)
+
+    def test_codigo_distinto_no_es_la_misma_pregunta(self) -> None:
+        for i, (abierta, nueva) in enumerate((
+            ("cache", "_cache"), ("dist/", "dist/*"), ("__pycache__", "pycache"), ("Cache", "cache"),
+        )):
+            with self.subTest(abierta=abierta, nueva=nueva):
+                self.orca["messages"] = [mensaje("msg_abc", f"pregunta: ¿Borro `{abierta}`?")]
+                self.assert_bloquea(self.correr(f"¿Borro `{nueva}`?", prompt_id=f"p{i}"))
+                self.assertEqual(self.correr(f"¿Borro `{abierta}`?", prompt_id=f"q{i}"), {})
+
+    def test_sin_codigo_de_un_lado_se_compara_como_antes(self) -> None:
+        for i, (asunto, texto) in enumerate((
+            ("¿Borro `cache`?", "¿Borro cache?"), ("¿Borro cache?", "¿Borro `cache`?"),
+            ("¿Borro `cache`?", "¿Borro `cache`? (`msg_otro`)"),
+        )):
+            with self.subTest(asunto=asunto, texto=texto):
+                self.orca["messages"] = [mensaje("msg_abc", f"pregunta: {asunto}")]
+                self.assertEqual(self.correr(texto, prompt_id=f"p{i}"), {})
+
+    def test_ya_contestada_con_otro_codigo_no_trae_su_respuesta(self) -> None:
+        self.orca["messages"] = [
+            mensaje("msg_abc", "pregunta: ¿Borro `cache`?"),
+            mensaje("msg_resp", "Re: pregunta: ¿Borro `cache`?", cuerpo="a) sí", minuto=2, hilo="msg_abc"),
+        ]
+        motivo = self.assert_bloquea(self.correr("¿Borro `_cache`?"))
+        self.assertNotIn("contestada", motivo)
+
+    def test_ya_frenada_con_otro_codigo_no_se_da_por_resuelta(self) -> None:
+        self.assert_bloquea(self.correr("¿Borro `cache`?"))
+        freno = self.leer_archivo()["freno_at"]
+        creada = datetime.fromtimestamp(freno, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_a", "pregunta: ¿Otra?"), "created_at": creada}]
+        self.assertEqual(self.correr("¿Borro `_cache`?", activo=True), {})
+        self.assertIs(self.leer_archivo()["aviso"], True)
+
+    def test_hashes_de_la_version_instalada_no_rompen(self) -> None:
+        freno = int(time.time()) - 10
+        vieja = hashlib.sha256("¿borro cache?".encode()).hexdigest()
+        creada = datetime.fromtimestamp(freno + 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.orca["messages"] = [{**mensaje("msg_a", "pregunta: ¿Otra?"), "created_at": creada}]
+        self.archivo().parent.mkdir(parents=True)
+        for texto, aviso in (("¿Borro cache?", False), ("¿Borro `_cache`?", True)):
+            with self.subTest(texto=texto):
+                self.archivo().write_text(json.dumps({
+                    "version": 1, "sesion": "ses-1", "prompt_id": "p1", "at": freno, "freno_at": freno,
+                    "aviso": False, "pendiente": True, "frenadas": [vieja],
+                }), encoding="utf-8")
+                self.assertEqual(self.correr(texto, activo=True), {})
+                self.assertIs(self.leer_archivo()["aviso"], aviso)
 
 
 class ContratoEstadoTest(SinMandarBase):
