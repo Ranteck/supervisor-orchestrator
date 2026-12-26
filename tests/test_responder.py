@@ -999,12 +999,15 @@ class ResponderTests(unittest.TestCase):
     def test_reply_lectura_dudosa_no_da_por_sin_lector(self):
         llena = self.base / "lista_llena.json"
         llena.write_text(self._terminals(*["term_x"] * 10_000), encoding="utf-8")
+        anidado = self.base / "anidado.json"
+        # Cuánto anidado desborda depende de la pila: con 16 MB, 100_000 niveles no alcanzan.
+        anidado.write_text("[" * 2_000_000, encoding="utf-8")
         nulo = dict(coordinator_handle=None)
         casos = {
             "lista llena sin aviso de Orca": ("term_gone", dict(terminals=f"@{llena}"), "truncated"),
             "sin ok": ("run:run_asker", dict(run_show=json.dumps({"result": {"run": nulo}})), "invalid_output"),
             "salida 1": ("run:run_asker", dict(run_show=self._run_show(**nulo), exit="1"), "invalid_output"),
-            "JSON demasiado anidado": ("term_gone", dict(terminals="[" * 100_000), "RecursionError"),
+            "JSON demasiado anidado": ("term_gone", dict(terminals=f"@{anidado}"), "RecursionError"),
         }
         for name, (to_handle, fixtures, cause) in casos.items():
             with self.subTest(name):
