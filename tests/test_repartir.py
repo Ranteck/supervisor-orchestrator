@@ -40,6 +40,11 @@ def out(data, rc=0):
 cmd = " ".join(args[:2])
 if "--retry-of" in args and "--task" not in args:
     out({"ok": False, "error": {"code": "invalid_argument"}}, 1)
+if cmd == "worktree show":
+    out({"ok": True, "result": {"worktree": {"repoId": "r1", "path": cfg["worktree"]}}})
+if cmd == "worktree list":
+    rows = [{"path": p, "hostId": "local", "isArchived": False} for p in cfg["worktrees"]]
+    out({"ok": True, "result": {"worktrees": rows, "truncated": False}})
 if cmd == "terminal create":
     with open(base / "calls") as f:
         n = sum('"create"' in line for line in f)
@@ -48,7 +53,12 @@ if cmd == "terminal wait":
     time.sleep(cfg.get("sleep", 0))
     out({"ok": not cfg.get("wait_fail"), "result": {}, "error": cfg.get("wait_error")})
 if cmd == "terminal read":
-    out(cfg["screen"])
+    handle = args[args.index("--terminal") + 1]
+    rows = [json.loads(line)["args"] for line in (base / "calls").read_text().splitlines()]
+    commands = [a[a.index("--command") + 1] for a in rows if a[:2] == ["terminal", "create"]]
+    n = int(handle[5:]) if handle[5:].isdigit() else 0
+    agy = 0 < n <= len(commands) and commands[n - 1].startswith("agy ")
+    out(cfg["screen_agy" if agy else "screen"])
 if cmd == "orchestration run-current":
     out({"ok": True, "result": {"runId": "run_1"}})
 if cmd == "orchestration worker-start":
@@ -123,6 +133,9 @@ class Base(unittest.TestCase):
 
     def orca(self, **cfg):
         cfg.setdefault("screen", CLAUDE_SCREEN)
+        cfg.setdefault("worktree", str(self.repo.resolve()))
+        cfg.setdefault("worktrees", [str(self.repo.resolve())])
+        cfg.setdefault("screen_agy", json.loads((PANTALLAS / "agy-lista.json").read_text()))
         (self.fake / "cfg.json").write_text(json.dumps(cfg))
 
     def quota(self, **bolsas):
@@ -475,16 +488,53 @@ class DespacharTests(Base):
         self.assertEqual(done["libre"]["5h"]["libre"], 60)
         self.assertTrue(done["leida"] and done["motivo"] and done["proyecto"] and done["hora"])
 
-    def test_foreground_others_use_agent(self):
-        self.full(claude_personal=1, codex=1)
+    def agy_screen(self, name):
+        return json.loads((PANTALLAS / f"agy-{name}.json").read_text())
+
+    def test_foreground_codex_uses_agent(self):
+        self.full(claude_personal=1)
         self.dispatch("implementar", "--task", "task_old", "--retry-of", "ctx_old")
         self.assertEqual(self.calls("terminal create"), [])
         [start] = self.calls("orchestration worker-start")
-        self.assertEqual(self.flag(start, "--agent"), "antigravity")
-        self.assertEqual(self.flag(start, "--model"), "gemini-helium-high")
-        self.assertNotIn("--effort", start["args"])
+        self.assertEqual(self.flag(start, "--agent"), "codex")
+        self.assertEqual(self.flag(start, "--effort"), "medium")
         self.assertEqual(self.flag(start, "--worktree"), "branch:w0")
         self.assertEqual(self.flag(start, "--retry-of"), "ctx_old")
+
+    def test_foreground_antigravity_opens_its_own_terminal_in_auto_mode(self):
+        self.full(claude_personal=1, codex=1)
+        self.dispatch("implementar", "--task", "task_old", "--retry-of", "ctx_old")
+        [create] = self.calls("terminal create")
+        self.assertEqual(self.flag(create, "--command"), "agy --model gemini-helium-high --mode auto")
+        self.assertEqual(self.flag(create, "--worktree"), "branch:w0")
+        [start] = self.calls("orchestration worker-start")
+        self.assertEqual(self.flag(start, "--terminal"), "term_1")
+        self.assertEqual(self.flag(start, "--retry-of"), "ctx_old")
+        for flag in ("--agent", "--model", "--effort", "--worktree"):
+            self.assertNotIn(flag, start["args"])
+
+    def test_antigravity_menu_or_typed_text_is_left_untouched(self):
+        self.full(claude_personal=1, codex=1)
+        draft = self.agy_screen("lista")
+        draft["result"]["terminal"]["tail"][-3] = "> borrar todo"
+        for name, shown in (("trust", self.agy_screen("menu-confianza")), ("draft", draft)):
+            with self.subTest(name):
+                self.orca(screen_agy=shown)
+                self.dispatch("implementar", rc=4)
+        self.assertEqual(self.calls("orchestration worker-start"), [])
+
+    def test_antigravity_needs_the_idle_footer_and_no_esc_hint(self):
+        self.full(claude_personal=1, codex=1)
+        tail = self.agy_screen("lista")["result"]["terminal"]["tail"]
+        card = ["│ press esc to dismiss │"]
+        cases = {"mid_turn": [*tail[:-1], "esc to cancel"], "card_above": [*tail[:-4], *card, *tail[-4:]],
+                 "no_footer": tail[:-1], "footer_above": [tail[-1], *tail[:-1]],
+                 "both_footers": [*tail, "esc to cancel"]}
+        for name, shown in cases.items():
+            with self.subTest(name):
+                self.orca(screen_agy=screen(*shown))
+                self.dispatch("implementar", rc=4)
+        self.assertEqual(self.calls("orchestration worker-start"), [])
 
     def test_background_codex_uses_aislado_and_certification_phrase(self):
         self.full()
@@ -702,7 +752,10 @@ class DespacharTests(Base):
         self.assertEqual(self.lines(), [])
         self.dispatch("concilio", worktrees=2)
         starts = self.calls("orchestration worker-start")
-        self.assertEqual([self.flag(c, "--worktree") for c in starts], ["branch:w0", "branch:w1"])
+        # Gemini abre su terminal: su worktree va en `terminal create`, no en `worker-start`.
+        [create] = self.calls("terminal create")
+        self.assertEqual([self.flag(c, "--worktree") for c in (starts[0], create)], ["branch:w0", "branch:w1"])
+        self.assertEqual(self.flag(starts[1], "--terminal"), "term_1")
         self.assertEqual([r["bolsa"] for r in self.lines("despacho")], ["codex", "gemini"])
 
     def test_two_concurrent_dispatches_do_not_count_the_same_quota(self):
@@ -732,6 +785,132 @@ class DespacharTests(Base):
         self.orca(screen=CODEX_SCREEN, start={"ok": False, "error": {"code": "invalid_argument"}}, start_rc=1)
         self.dispatch("prueba-final", rc=1)
         self.choose("prueba-final")
+
+
+class ConfianzaAntigravityTests(Base):
+    """El settings es el del HOME temporal: el real no se toca."""
+
+    def setUp(self):
+        super().setUp()
+        self.settings = self.home / ".gemini/antigravity-cli/settings.json"
+        self.ruta = str(self.repo.resolve())
+        self.full(claude_personal=1, codex=1)
+
+    def guardar(self, text, mode=0o640):
+        self.settings.parent.mkdir(parents=True, exist_ok=True)
+        self.settings.write_text(text)
+        self.settings.chmod(mode)
+
+    def test_adds_the_exact_worktree_keeping_the_rest(self):
+        self.guardar('{"colorScheme": "ñandú", "trustedWorkspaces": ["/otro"], "permissions": {"allow": []}}')
+        self.dispatch("implementar")
+        expected = {"colorScheme": "ñandú", "trustedWorkspaces": ["/otro", self.ruta], "permissions": {"allow": []}}
+        self.assertEqual(self.settings.read_text(), json.dumps(expected, ensure_ascii=False, indent=2) + "\n")
+        self.assertEqual(self.settings.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(os.listdir(self.settings.parent), ["settings.json"])
+
+    def test_the_event_says_the_worktree_was_trusted_only_when_added(self):
+        self.guardar('{"secreto": "valor"}')
+        first, second = self.dispatch("implementar"), self.dispatch("implementar")
+        [added], [already] = ([e for e in events(r) if e["code"] == "lanzado"] for r in (first, second))
+        self.assertIs(added.get("worktree_confiado"), True)
+        self.assertNotIn("worktree_confiado", already)
+        self.assertNotIn("secreto", first.stderr + first.stdout)
+
+    def test_a_failed_launch_still_says_the_worktree_was_trusted(self):
+        self.orca(screen_agy=screen("> No, exit"))
+        result = self.dispatch("implementar", rc=4)
+        [error] = [e for e in events(result) if e["level"] == "ERROR"]
+        self.assertIs(error.get("worktree_confiado"), True)
+
+    def test_does_not_duplicate_or_rewrite(self):
+        original = json.dumps({"trustedWorkspaces": [self.ruta + "/"]})
+        self.guardar(original)
+        self.dispatch("implementar")
+        self.assertEqual(self.settings.read_text(), original)
+
+    def test_absent_file_is_created_private(self):
+        self.dispatch("implementar")
+        self.assertEqual(json.loads(self.settings.read_text()), {"trustedWorkspaces": [self.ruta]})
+        self.assertEqual(self.settings.stat().st_mode & 0o777, 0o600)
+
+    def test_symlinked_settings_stays_a_link(self):
+        real = self.root / "dotfiles.json"
+        real.write_text("{}")
+        self.settings.parent.mkdir(parents=True)
+        self.settings.symlink_to(real)
+        self.dispatch("implementar")
+        self.assertTrue(self.settings.is_symlink())
+        self.assertEqual(json.loads(real.read_text()), {"trustedWorkspaces": [self.ruta]})
+
+    def test_unreadable_or_odd_settings_are_left_alone_and_nothing_launches(self):
+        for text in ('{"secreto": ', '[]', '{"trustedWorkspaces": "/x"}', '{"trustedWorkspaces": [1]}', '{"a": NaN}'):
+            with self.subTest(text):
+                self.guardar(text)
+                result = self.dispatch("implementar", rc=3)
+                self.assertEqual(json.loads(result.stdout)["codigo"], "confianza_ilegible")
+                self.assertNotIn("secreto", result.stdout + result.stderr)
+                self.assertEqual(self.settings.read_text(), text)
+        self.assertEqual(self.calls("terminal create"), [])
+        self.assertEqual(len(self.lines("anulada")), 5)
+
+    def test_project_mismatch_and_unlisted_worktree_have_distinct_remedies(self):
+        otro = self.root / "otro"
+        subprocess.run(["git", "init", "-q", str(otro)], check=True)
+        distinto = self.dispatch("implementar", "--proyecto", str(otro), rc=3)
+        self.assertIn("--proyecto", json.loads(distinto.stdout)["mensaje"])
+
+        self.orca(worktrees=[])
+        ausente = self.dispatch("implementar", rc=3)
+        self.assertIn("Orca", json.loads(ausente.stdout)["mensaje"])
+        self.assertNotIn("--proyecto", json.loads(ausente.stdout)["mensaje"])
+        self.assertEqual(self.calls("terminal create"), [])
+        self.assertFalse(self.settings.exists())
+
+    def test_trust_io_failure_names_the_worktree_and_returns_the_reservation(self):
+        # La reserva ya tomó el primer candado cuando Orca lista los worktrees.
+        fake = (self.bin / "orca").read_text().replace(
+            'if cmd == "worktree list":',
+            'if cmd == "worktree list":\n'
+            '    lock = Path(os.environ["HOME"]) / ".local/state/supervisar/despachos.lock"\n'
+            '    lock.unlink(); lock.mkdir()')
+        self.script("orca", fake)
+        result = self.dispatch("implementar", rc=3)
+        error = json.loads(result.stdout)
+        self.assertEqual(error["codigo"], "EISDIR")
+        self.assertIn("worktree", error["mensaje"])
+        self.assertNotIn("encargo", error["mensaje"])
+        self.assertIn(("confiar_worktree", "EISDIR"), [(e["operation"], e["code"]) for e in events(result)])
+        self.assertEqual([r["evento"] for r in self.lines()], ["reserva", "anulada"])
+        self.assertEqual(self.calls("terminal create"), [])
+        self.assertFalse(self.settings.exists())
+
+    def test_only_a_listed_worktree_of_the_project_is_trusted(self):
+        home, other = str(self.home.resolve()), str(self.root.resolve() / "otro")
+        cases = {"unlisted": (other, [self.ruta]), "other_repo": (other, [other]),
+                 "home": (home, [self.ruta, home]),
+                 "home_parent": (str(self.root.resolve()), [self.ruta, str(self.root.resolve())])}
+        for name, (target, listed) in cases.items():
+            with self.subTest(name):
+                self.orca(worktree=target, worktrees=listed)
+                result = self.dispatch("implementar", rc=3)
+                self.assertEqual(json.loads(result.stdout)["codigo"], "worktree_no_confiable")
+        self.assertFalse(self.settings.exists())
+        self.assertEqual(self.calls("terminal create"), [])
+
+    def test_claude_and_codex_do_not_touch_it(self):
+        for quota, shown in (({"codex": 1}, CLAUDE_SCREEN), ({"claude_personal": 1}, CODEX_SCREEN)):
+            self.full(**quota)
+            self.orca(screen=shown)
+            self.dispatch("implementar")
+        self.assertFalse(self.settings.exists())
+
+    def test_background_neither_trusts_nor_launches(self):
+        self.background("antigravity")
+        result = self.dispatch("implementar", rc=3)
+        self.assertEqual(json.loads(result.stdout)["codigo"], "sin_certificado")
+        self.assertFalse(self.settings.exists())
+        self.assertEqual(self.calls("terminal create"), [])
 
 
 if __name__ == "__main__":

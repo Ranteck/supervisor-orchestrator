@@ -1,0 +1,19 @@
+{
+  "ok": true,
+  "result": {
+    "terminal": {
+      "source": "screen",
+      "tail": [
+        "      ▄▀▀▄        Antigravity CLI 1.6.4",
+        "     ▀▀▀▀▀▀       cuenta@example.com (plan)",
+        "    ▀▀▀▀▀▀▀▀      Gemini Helium (Medium)",
+        "   ▄▀▀    ▀▀▄     /tmp/proyecto",
+        "  ▄▀▀      ▀▀▄",
+        "────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+        "────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "? for shortcuts                                                  auto · Gemini Helium · medium"
+      ]
+    }
+  }
+}

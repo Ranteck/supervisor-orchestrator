@@ -1480,6 +1480,16 @@ def _recortar(texto: object, limite: int = 180) -> str:
     return limpio if len(limpio) <= limite else limpio[: limite - 1] + "…"
 
 
+def _tiene_subagente_en_ejecucion(payload: dict) -> bool:
+    tareas = payload.get("background_tasks")
+    if not isinstance(tareas, list):
+        return False
+    return any(
+        isinstance(t, dict) and t.get("type") == "subagent" and t.get("status") == "running"
+        for t in tareas
+    )
+
+
 def _formatear_pendientes_stop(payload: dict) -> str:
     lineas: list[str] = []
     crons = payload.get("session_crons")
@@ -1743,6 +1753,18 @@ def _adoptar_apertura(sesion: str, rol: str, run_id: str | None, cwd: str, estad
     return nuevo if ok else estado
 
 
+def _apertura_sin_resultado(e: dict) -> dict | None:
+    # Si llega el resultado tarde, el id permite reconocerlo.
+    if e.get("estado") != "abriendo":
+        return None
+    return {
+        **e,
+        "estado": "pendiente",
+        "aviso_cancelada": True,
+        "causa_create": "sin_resultado",
+    }
+
+
 def _revisar_vencimiento_espera(
     sesion: str,
     rol: str,
@@ -1758,7 +1780,7 @@ def _revisar_vencimiento_espera(
     """Evalúa si venció el plazo de 5 min en esperando/abriendo.
 
     Devuelve (resultado, estado_actualizado, system_message):
-    resultado: "cuota" | "falla" | None (no venció o error de lock).
+    resultado: "cancelada" | "cuota" | "falla" | None (no venció o error de lock).
     """
     perfil = _perfil_actual()
     estado_actual = _leer_estado(sesion)
@@ -1775,9 +1797,16 @@ def _revisar_vencimiento_espera(
     if ahora < desde + PLAZO_ESPERA_S:
         return None, estado_actual, None
 
+    if estado_actual.get("estado") == "abriendo":
+        ok, nuevo_e = _actualizar_estado(sesion, _apertura_sin_resultado)
+        if ok and nuevo_e.get("estado") == "pendiente":
+            _registrar("apertura_vencida", sesion=sesion, rol=rol, run=run_id, turno=turnos, codigo="apertura_cancelada")
+            return "cancelada", nuevo_e, None
+        return None, nuevo_e, None
+
     if _hay_cuota_posterior(sesion, perfil, float(apertura_ts)):
         def _a_pendiente_cuota(e: dict) -> dict | None:
-            if e.get("estado") not in ("esperando", "abriendo"):
+            if e.get("estado") != "esperando":
                 return None
             nuevo = dict(e)
             nuevo["estado"] = "pendiente"
@@ -1796,7 +1825,7 @@ def _revisar_vencimiento_espera(
     razon_llana = "pasaron 5 minutos sin que la nueva tomara el trabajo"
 
     def _a_falla(e: dict) -> dict | None:
-        if e.get("estado") not in ("esperando", "abriendo"):
+        if e.get("estado") != "esperando":
             return None
         nuevo = dict(e)
         nuevo["estado"] = "falla"
@@ -2056,6 +2085,15 @@ def _manejar_pre_tool_use(
         resultado, nuevo_e, sys_msg = _revisar_vencimiento_espera(
             sesion, rol, nombre, run_id, sup_run, repo_root, repo_name, cwd, ahora, turnos
         )
+        reabre = any(
+            tipo == "orca terminal create" and _es_apertura_propia(args, nombre)
+            for tipo, args in lanzamientos or []
+        )
+        # La apertura vencida pudo haber creado la pestaña: se rechaza una vez para que el agente mire antes.
+        if resultado == "cancelada" and reabre:
+            razon = _texto_orden_pendiente(turnos, nombre, nuevo_e)
+            _emitir_json(_denegar_pre_tool_use(sesion, rol, run_id, turnos, razon, "apertura_sin_resultado"))
+            return
         if resultado is not None:
             estado = nuevo_e
             if sys_msg:
@@ -2216,14 +2254,10 @@ def _manejar_stop(
     if actual == "falla":
         return
 
-    if actual == "abriendo":
-        # El turno terminó sin el resultado del create (Escape); si llega igual, su id lo reconoce.
-        ok, estado = _actualizar_estado(sesion, lambda e: {
-            **e,
-            "estado": "pendiente",
-            "aviso_cancelada": True,
-            "causa_create": "sin_resultado",
-        } if e.get("estado") == "abriendo" else None)
+    espera_subagente = turnos <= TURNOS_MARGEN and _tiene_subagente_en_ejecucion(payload)
+
+    if actual == "abriendo" and not espera_subagente:
+        ok, estado = _actualizar_estado(sesion, _apertura_sin_resultado)
         if not ok:
             return
         actual = estado.get("estado")
@@ -2246,8 +2280,24 @@ def _manejar_stop(
                 return
             razon = _texto_esperando(run_id, nuevo_e.get("handle_nuevo"))
             _registrar("stop_bloqueo", sesion=sesion, rol=rol, run=run_id, turno=turnos, codigo="stop_esperando")
-            _emitir_json({"decision": "block", "reason": razon})
+            _emitir_json({
+                "hookSpecificOutput": {
+                    "hookEventName": "Stop",
+                    "additionalContext": razon,
+                }
+            })
             return
+
+    if espera_subagente and not por_cuota:
+        _registrar(
+            "stop_espera_subagente",
+            sesion=sesion,
+            rol=rol,
+            run=run_id,
+            turno=turnos,
+            codigo="subagente_en_ejecucion",
+        )
+        return
 
     prompt_id = payload.get("prompt_id")
     tiene_prompt = isinstance(prompt_id, str) and bool(prompt_id)
@@ -2315,8 +2365,10 @@ def _manejar_stop(
 
     _registrar("stop_bloqueo", sesion=sesion, rol=rol, run=run_id, turno=turnos, codigo="stop_bloqueado")
     _emitir_json({
-        "decision": "block",
-        "reason": razon,
+        "hookSpecificOutput": {
+            "hookEventName": "Stop",
+            "additionalContext": razon,
+        }
     })
 
 
