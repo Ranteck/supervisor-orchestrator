@@ -43,8 +43,9 @@ puede haber salido: no relances, mirá `orca orchestration worker-list --run <ru
 contesta una persona.
 
 En foco, antes de abrir Antigravity `despachar` agrega el worktree a `trustedWorkspaces` de
-`~/.gemini/antigravity-cli/settings.json`, como hace Orca, solo si Orca lo lista en el repo del proyecto. Si no puede
-leer o escribir ese archivo, o el worktree no es del proyecto, sale con 3 sin lanzar: corregí la causa.
+`~/.gemini/antigravity-cli/settings.json` solo si Orca lo lista como local y activo en el repo del proyecto.
+Si estás en otro repo, pasá `--proyecto <carpeta del repo del worktree>` (por defecto, `.`).
+Si falla la comprobación del worktree o la lectura o escritura del archivo, sale con 3 sin lanzar.
 
 ## Salida de emergencia
 

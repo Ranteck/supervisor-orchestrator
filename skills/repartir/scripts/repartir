@@ -415,12 +415,18 @@ def rutas_del_proyecto(worktree, proyecto):
     listado = resultado_orca("worktree", "list", "--repo", f"id:{elegido.get('repoId')}", "--limit", "10000")
     suyas = {os.path.realpath(w["path"]) for w in listado.get("worktrees") or []
              if w.get("hostId") == "local" and not w.get("isArchived") and isinstance(w.get("path"), str)}
-    raiz = subprocess.run(["git", "-C", proyecto, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     ruta = os.path.realpath(elegido["path"]) if isinstance(elegido.get("path"), str) else None
-    if (raiz.returncode or os.path.realpath(raiz.stdout.strip()) not in suyas or ruta not in suyas
-            or Path.home().resolve().is_relative_to(ruta)):
+    if ruta not in suyas:
         raise Fallo("confiar_worktree", "worktree_no_confiable",
-                    "No se lanza: ese worktree no figura en Orca como propio del repo del proyecto", SALIDA_NO_SE_LANZA)
+                    "No se lanza: Orca no lista ese worktree como local y activo", SALIDA_NO_SE_LANZA)
+    if Path.home().resolve().is_relative_to(ruta):
+        raise Fallo("confiar_worktree", "worktree_no_confiable",
+                    "No se lanza: el worktree contiene la carpeta personal", SALIDA_NO_SE_LANZA)
+    raiz = subprocess.run(["git", "-C", proyecto, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if raiz.returncode or os.path.realpath(raiz.stdout.strip()) not in suyas:
+        raise Fallo("confiar_worktree", "worktree_no_confiable",
+                    "No se lanza: --proyecto debe apuntar al repo de ese worktree (por defecto, el directorio actual)",
+                    SALIDA_NO_SE_LANZA)
     return ruta
 
 

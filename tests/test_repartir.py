@@ -854,6 +854,19 @@ class ConfianzaAntigravityTests(Base):
         self.assertEqual(self.calls("terminal create"), [])
         self.assertEqual(len(self.lines("anulada")), 5)
 
+    def test_project_mismatch_and_unlisted_worktree_have_distinct_remedies(self):
+        otro = self.root / "otro"
+        subprocess.run(["git", "init", "-q", str(otro)], check=True)
+        distinto = self.dispatch("implementar", "--proyecto", str(otro), rc=3)
+        self.assertIn("--proyecto", json.loads(distinto.stdout)["mensaje"])
+
+        self.orca(worktrees=[])
+        ausente = self.dispatch("implementar", rc=3)
+        self.assertIn("Orca", json.loads(ausente.stdout)["mensaje"])
+        self.assertNotIn("--proyecto", json.loads(ausente.stdout)["mensaje"])
+        self.assertEqual(self.calls("terminal create"), [])
+        self.assertFalse(self.settings.exists())
+
     def test_only_a_listed_worktree_of_the_project_is_trusted(self):
         home, other = str(self.home.resolve()), str(self.root.resolve() / "otro")
         cases = {"unlisted": (other, [self.ruta]), "other_repo": (other, [other]),
