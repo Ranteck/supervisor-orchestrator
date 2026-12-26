@@ -42,12 +42,16 @@ Si `despachar` falla, hacé lo que dice su salida y no lances a mano, salvo en �
 puede haber salido: no relances, mirá `orca orchestration worker-list --run <run>`. Un menú abierto en la pestaña nueva lo
 contesta una persona.
 
+En foco, antes de abrir Antigravity `despachar` agrega el worktree a `trustedWorkspaces` de
+`~/.gemini/antigravity-cli/settings.json`, como hace Orca, solo si Orca lo lista en el repo del proyecto. Si no puede
+leer o escribir ese archivo, o el worktree no es del proyecto, sale con 3 sin lanzar: corregí la causa.
+
 ## Salida de emergencia
 
 Solo si `despachar` se rompe por un error propio (un traceback, o salida 1 con un pedido bien armado) y repetirlo
 una vez da lo mismo. No vale si:
 
-- decidió no lanzar (salida 3: cuota, certificado o tope);
+- decidió no lanzar (salida 3: cuota, certificado, tope o confianza del worktree);
 - hay un menú en la pantalla (salida 4);
 - el worker puede haber salido (salida 5, `outcome_unknown`, `despacho:` en la salida, o cualquier duda tras mirar
   `worker-list`);
@@ -57,12 +61,14 @@ una vez da lo mismo. No vale si:
    `--modelo`, `--esfuerzo` y `--fijado-por`. Si también falla o no elige, no lances: mandale a Denis una `pregunta:` y esperá.
 2. Lanzá con el ejecutor, el modelo y el esfuerzo que eligió, sin cambiarlos. No uses la terminal que `despachar` haya dejado
    abierta: puede tener otro modelo o un menú.
-   - Claude en foco, y todos en segundo plano: `orca terminal create --worktree <selector> --command '<comando>'`; leé su
-     pantalla y seguí solo si no hay un menú: `orca orchestration worker-start <encargo> --terminal <handle>`. El comando es
-     `<ejecutor> --model <m> --effort <e> --permission-mode auto`; en segundo plano, siempre dentro de `aislado` y sin
-     `--permission-mode`. Codex lleva `-c model_reasoning_effort=<e>` en vez de `--effort`.
-   - Codex y Antigravity en foco: `orca orchestration worker-start <encargo> --agent <ejecutor> --model <m> --effort <e>
-     --worktree <selector>`. Antigravity va sin `--effort`.
+   - Claude y Antigravity en foco, y todos en segundo plano: `orca terminal create --worktree <selector> --command '<comando>'`;
+     leé su pantalla y seguí solo si no hay un menú: `orca orchestration worker-start <encargo> --terminal <handle>`. El comando
+     es `<ejecutor> --model <m> --effort <e> --permission-mode auto`; en segundo plano, siempre dentro de `aislado` y sin
+     `--permission-mode`. Codex lleva `-c model_reasoning_effort=<e>` en vez de `--effort`, y Antigravity es
+     `agy --model <m> --mode auto`. A mano no se confía el worktree: si agy pregunta si confiás en la carpeta, no
+     contestes ni edites su configuración; mandale a Denis una `pregunta:`.
+   - Codex en foco: `orca orchestration worker-start <encargo> --agent codex --model <m> --effort <e>
+     --worktree <selector>`.
    - `<encargo>` es `--spec-file <brief> --task-title "<título>" --parent <id del paso>` o, si `despachar` iba con `--task`,
      `--task <id> --task-title "<título>"` y el mismo `--retry-of`. Con Codex en segundo plano, copiá al final del brief la
      `frase_codex` de `assets/reparto.json`.
