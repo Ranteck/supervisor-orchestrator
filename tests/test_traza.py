@@ -876,6 +876,90 @@ class TrazaTest(unittest.TestCase):
         self.assertEqual(ev_deg["code"], "partial_telemetry")
         self.assertEqual(ev_deg["invalid_telemetry_lines"], 1)
 
+    def _servidor_registro(self):
+        """Servidor local que anota cada pedido; rechaza los CONNECT de un proxy."""
+        recibidos = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                recibidos.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+
+            def do_CONNECT(self):
+                recibidos.append(self.path)
+                self.send_error(403)
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv.server_port, recibidos
+
+    def _config_langfuse(self, raiz, url):
+        env_dir = raiz / "supervisar/langfuse"
+        env_dir.mkdir(parents=True)
+        (env_dir / ".env").write_text(
+            f"SUPERVISAR_LANGFUSE_URL={url}\n"
+            "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-prueba\n"
+            "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-prueba\n",
+            encoding="utf-8",
+        )
+
+    def _usar_proxy(self, puerto):
+        for clave in [c for c in self.env if c.lower().endswith("_proxy")]:
+            del self.env[clave]
+        for clave in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"):
+            self.env[clave] = f"http://127.0.0.1:{puerto}"
+
+    def test_exportar_desde_worktree_usa_la_configuracion_de_la_carpeta_principal(self):
+        puerto_a, recibidos_a = self._servidor_registro()
+        puerto_b, recibidos_b = self._servidor_registro()
+        self._config_langfuse(self.worktree, f"http://127.0.0.1:{puerto_a}")
+        self._config_langfuse(self.repo, f"http://127.0.0.1:{puerto_b}")
+        res = self._correr_traza("demo", "--exportar", cwd=self.worktree)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(recibidos_b, ["/api/public/otel/v1/traces"])
+        self.assertEqual(recibidos_a, [])
+
+    def test_exportar_desde_worktree_sin_configuracion_principal_usa_el_colector(self):
+        puerto_a, recibidos_a = self._servidor_registro()
+        puerto_colector, recibidos_colector = self._servidor_registro()
+        self._config_langfuse(self.worktree, f"http://127.0.0.1:{puerto_a}")
+        res = self._correr_traza("demo", "--exportar", cwd=self.worktree,
+                                 extra_env={"SUPERVISAR_OTEL_PORT": str(puerto_colector)})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(recibidos_colector, ["/v1/traces"])
+        self.assertEqual(recibidos_a, [])
+
+    def test_exportar_a_loopback_va_directo(self):
+        puerto_proxy, recibidos_proxy = self._servidor_registro()
+        puerto, recibidos = self._servidor_registro()
+        self._usar_proxy(puerto_proxy)
+        extra = {"SUPERVISAR_OTEL_PORT": str(puerto)}
+        for destino, ruta in (("colector", "/v1/traces"), ("langfuse", "/api/public/otel/v1/traces")):
+            with self.subTest(destino=destino):
+                if destino == "langfuse":
+                    self._config_langfuse(self.repo, f"http://127.0.0.1:{puerto}")
+                recibidos.clear()
+                recibidos_proxy.clear()
+                res = self._correr_traza("demo", "--exportar", extra_env=extra)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(recibidos_proxy, [])
+                self.assertEqual(recibidos, [ruta])
+
+    def test_exportar_fuera_de_loopback_usa_el_proxy_del_entorno(self):
+        puerto_proxy, recibidos_proxy = self._servidor_registro()
+        self._usar_proxy(puerto_proxy)
+        self._config_langfuse(self.repo, "https://langfuse.invalid")
+        res = self._correr_traza("demo", "--exportar")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertEqual(recibidos_proxy, ["langfuse.invalid:443"])
+
     def test_exportar_sin_colector_registra_error_de_conexion(self):
         with socket.socket() as sin_colector:
             sin_colector.bind(("127.0.0.1", 0))
