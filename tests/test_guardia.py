@@ -164,6 +164,8 @@ class GuardiaTest(unittest.TestCase):
             "    mode = mode_file.read_text(encoding='utf-8').strip() if mode_file.exists() else 'ok'\n"
             "    saved = Path(os.environ['SUPERVISAR_CONTROL_DIR']) / 'guardia.json'\n"
             "    Path(os.environ['FAKE_SEND_MODE'] + '.guardia').write_bytes(saved.read_bytes() if saved.exists() else b'{}')\n"
+            "    if mode == 'hang':\n"
+            "        time.sleep(60)\n"
             "    if mode == 'exit1':\n"
             "        print(json.dumps({'ok': True, 'result': {}}))\n"
             "        sys.exit(1)\n"
@@ -1666,8 +1668,11 @@ class GuardiaTest(unittest.TestCase):
         self._gh(self._corrida(10))
         vivo = json.loads(self.orca_state_file.read_text(encoding="utf-8"))
         self._write_orca_state(repos=vivo["repos"], terminals=[])
-        self._pasada()
+        ev = self._pasada()
         self.assertEqual(self._envios(), [])
+        self.assertEqual(ev["chequeos"][str(self.alpha)]["send"], "supervisor_no_vivo")
+        # Con el supervisor caído la pasada sigue sana en lo que toca a `chequeos`.
+        self.assertNotEqual(ev["code"], "chequeos_failed")
         self.orca_state_file.write_text(json.dumps(vivo), encoding="utf-8")
         self._pasada()
         self.assertEqual(len(self._envios()), 1)
@@ -1834,6 +1839,107 @@ class GuardiaTest(unittest.TestCase):
         self._pasada()
         self._pasada()
         self.assertEqual(len(self._envios()), 2)
+
+    def test_chequeos_gh_con_error_deja_su_codigo_de_salida_sin_stderr(self):
+        self._activar_chequeos()
+        self._gh(exit=1)
+        res = self._run()
+        self.assertEqual(self._evento(res.stderr)["chequeos"][str(self.alpha)], {"code": "gh_failed", "exit_code": 1})
+        self.assertNotIn("secreto-de-gh", res.stdout + res.stderr)
+        self._gh(exit=4)
+        (self.control_dir / "guardia.json").unlink()
+        self.assertEqual(self._pasada()["chequeos"][str(self.alpha)], {"code": "gh_auth", "exit_code": 4})
+
+    def test_chequeos_una_pasada_sin_leer_el_run_no_repite_el_rojo(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(10))
+        self._pasada()
+        run = self.alpha / ".git" / "supervisar" / "run"
+        original = run.read_text(encoding="utf-8")
+        run.write_text("no es un run\n", encoding="utf-8")
+        self._pasada()
+        run.write_text(original, encoding="utf-8")
+        self._pasada()
+        self.assertEqual(len(self._envios()), 1)
+
+    def test_chequeos_un_repo_sin_common_dir_conserva_lo_anotado_por_el_inventario(self):
+        # Si ni el `common_dir` se puede leer, solo el inventario (`preserved_keys`) dice de qué repo es.
+        self._activar_chequeos()
+        self._gh(self._corrida(10))
+        self._pasada()
+        git = self.alpha / ".git"
+        git.rename(self.alpha / "git-oculto")
+        git.write_text("roto\n", encoding="utf-8")
+        self._pasada()
+        git.unlink()
+        (self.alpha / "git-oculto").rename(git)
+        self._pasada()
+        self.assertEqual(len(self._envios()), 1)
+
+    def test_chequeos_un_worktree_sin_inventario_que_no_lee_conserva_lo_anotado(self):
+        # Otra ruta del mismo repo, fuera del inventario: solo `errores_lectura` trae el `common_dir`.
+        self._activar_chequeos()
+        self._gh(self._corrida(10))
+        self._pasada()
+        otro = self.base / "repos" / "alpha-wt"
+        subprocess.run(["git", "-C", str(self.alpha), "worktree", "add", "-q", "-b", "wt", str(otro)], check=True)
+        orca = json.loads(self.orca_state_file.read_text(encoding="utf-8"))
+        data = self._guardado()
+        data["inventario"]["proyectos"] = {}
+        (self.control_dir / "guardia.json").write_text(json.dumps(data), encoding="utf-8")
+        run = self.alpha / ".git" / "supervisar" / "run"
+        original = run.read_text(encoding="utf-8")
+        run.write_text("no es un run\n", encoding="utf-8")
+        self._write_orca_state(
+            repos=[{"id": "r", "path": str(otro), "displayName": "alpha", "kind": "git"}],
+            terminals=orca["terminals"],
+        )
+        self._pasada()
+        run.write_text(original, encoding="utf-8")
+        self.orca_state_file.write_text(json.dumps(orca), encoding="utf-8")
+        self._pasada()
+        self.assertEqual(len(self._envios()), 1)
+
+    def test_chequeos_un_reinicio_corta_las_pasadas_seguidas_sin_leer(self):
+        self._activar_chequeos()
+        self._gh(exit=1)
+        self._pasada()
+        self.boot_id_file.write_text("boot-2\n", encoding="utf-8")
+        self._pasada()  # la pasada del reinicio no consulta los chequeos
+        self._pasada()
+        self.assertEqual(self._envios(), [])
+        self._pasada()
+        self.assertEqual(self._asuntos(), ["chequeos sin leer: alpha"])
+        self.boot_id_file.write_text("boot-3\n", encoding="utf-8")
+        for _ in range(3):
+            self._pasada()
+        self.assertEqual(len(self._envios()), 1)
+
+    def test_chequeos_config_que_falla_en_un_repo_sin_entrada_no_avisa(self):
+        self._activar_chequeos()
+        git = self.bin_dir / "git"
+        git.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "if 'supervisar.chequeos' in sys.argv:\n"
+            "    sys.exit(128)\n"
+            f"os.execv({shutil.which('git')!r}, ['git', *sys.argv[1:]])\n",
+            encoding="utf-8",
+        )
+        git.chmod(0o755)
+        self._pasada()
+        self._pasada()
+        self.assertEqual(self._envios(), [])
+
+    def test_chequeos_envio_colgado_termina_por_el_tope_y_no_se_anota(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(10))
+        (self.base / "send_mode.txt").write_text("hang", encoding="utf-8")
+        inicio = time.monotonic()
+        ev = self._pasada()
+        self.assertLess(time.monotonic() - inicio, 8 + 4)  # SEND_TIMEOUT_S y el resto de la pasada
+        self.assertEqual(ev["chequeos"][str(self.alpha)]["send"], "TimeoutExpired")
+        self.assertIsNone(self._guardado()["chequeos"][str(self.alpha / ".git")]["notificado"])
 
 if __name__ == "__main__":
     unittest.main()

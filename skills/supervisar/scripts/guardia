@@ -77,23 +77,25 @@ ESTADO_TIMEOUT_S = 25
 PUSH_RESULT_TIMEOUT_S = 150
 DEFAULT_HOOK_SLEEP_S = 65
 PTY_TIMEOUT_S = 120
-# En paralelo con `estado`: GIT + GH no pasan de ESTADO_TIMEOUT_S. El envío es la única espera que suman.
+# Hasta 8 proyectos, las consultas corren en paralelo con `estado` (GIT + GH no pasan de ESTADO_TIMEOUT_S) y
+# solo el envío suma espera; con más, hay cola.
 GIT_TIMEOUT_S = 3
 GH_TIMEOUT_S = 18
 SEND_TIMEOUT_S = 8
 _WORKFLOW_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\.ya?ml")
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _CONCLUSION_RE = re.compile(r"[a-z_]{1,32}")
-_URL_RE = re.compile(r"https://[!-~]{1,300}")  # solo ASCII imprimible, sin espacios
+# La URL viene de afuera y va al mensaje de un agente: solo ASCII imprimible, sin espacios.
+_URL_RE = re.compile(r"https://[!-~]{1,300}")
 _MOTIVOS_SIN_LEER = {
     "config_failed": "no se pudo leer la configuración de git del proyecto",
     "invalid_workflow": "supervisar.chequeos no es el nombre de un archivo de workflow",
     "gh_missing": "no se encontró gh",
     "gh_timeout": "gh no respondió a tiempo",
     "gh_auth": "gh no tiene sesión iniciada",
-    "gh_failed": "gh no pudo consultar GitHub (sin red o sin ese workflow)",
+    "gh_failed": "gh no pudo consultar GitHub (p. ej., sin red o sin ese workflow)",
     "invalid_output": "gh devolvió una respuesta que no se entiende",
-    "no_runs": "no hay ninguna corrida terminada en main",
+    "no_runs": "no hay ninguna corrida de push terminada en main",
 }
 _TERMINAL_RE = re.compile(r"term_[A-Za-z0-9_-]+")
 _RUN_RE = re.compile(r"run_[\w-]+")
@@ -328,8 +330,9 @@ def _estado_json(project_path: Path, estado_bin: Path) -> tuple[dict | None, str
     return report, None
 
 
-def _consultar_chequeos(project_path: Path) -> tuple[dict | None, str | None] | None:
-    """Última corrida terminada de `main`; None si el proyecto no tiene `supervisar.chequeos`."""
+def _consultar_chequeos(project_path: Path) -> tuple | None:
+    """`(corrida, código)` de la última corrida terminada de `main`, más el código de salida si `gh` falló;
+    None si el proyecto no tiene `supervisar.chequeos`."""
     try:
         config = subprocess.run(
             ["git", "-C", str(project_path), "config", "--local", "--get", "supervisar.chequeos"],
@@ -357,9 +360,9 @@ def _consultar_chequeos(project_path: Path) -> tuple[dict | None, str | None] | 
     except (OSError, subprocess.SubprocessError):
         return None, "gh_failed"
     if proc.returncode == 4:  # `gh help exit-codes`: necesita autenticación
-        return None, "gh_auth"
+        return None, "gh_auth", proc.returncode
     if proc.returncode != 0:
-        return None, "gh_failed"
+        return None, "gh_failed", proc.returncode
     try:
         rows = json.loads(proc.stdout.decode("utf-8"))
     except ValueError:
@@ -1123,7 +1126,8 @@ def _vigilar(args, unit_id: str) -> int:
                     _emitir_episodio(ep_key, spec, state, control_dir, guardia_path, now_ts, now_iso, notify_failures)
                     nuevos_episodios += 1
 
-            # 3. Chequeos de `main`: después de las caídas, para que nunca las demoren.
+            # 3. Chequeos de `main`. Los envíos van después de las caídas para no demorarlas; la consulta a `gh`
+            # ya se esperó arriba, junto con `estado`, y puede demorar una caída hasta GIT_TIMEOUT_S + GH_TIMEOUT_S.
             pendientes = []
             for p in proyectos:
                 pkey = p["key"]
@@ -1132,17 +1136,23 @@ def _vigilar(args, unit_id: str) -> int:
                 if consulta is None:
                     state["chequeos"].pop(repo, None)
                     continue
-                corrida, code = consulta
+                corrida, code, *salida = consulta
                 chequeos_eventos[pkey] = {"code": code or corrida["conclusion"]}
+                if salida:
+                    chequeos_eventos[pkey]["exit_code"] = salida[0]
                 if code == "config_failed" and repo not in state["chequeos"]:
                     continue
                 entrada = state["chequeos"].setdefault(
                     repo, {"visto": None, "notificado": None, "fallas": 0, "desde": None, "sin_leer_avisado": False}
                 )
                 aviso = _aviso_chequeos(entrada, corrida, code, p["name"], now_iso)
-                # Sin supervisor vivo no se anota nada: el aviso sale cuando vuelve.
-                if aviso and _supervisor_vivo(p["supervisor_terminal"], live_terminals):
+                if not aviso:
+                    continue
+                # Sin supervisor vivo no se anota que se avisó: si al volver sigue rojo, sale entonces.
+                if _supervisor_vivo(p["supervisor_terminal"], live_terminals):
                     pendientes.append((p, entrada, aviso))
+                else:
+                    chequeos_eventos[pkey]["send"] = "supervisor_no_vivo"
             if pendientes:
                 _escribir_estado(guardia_path, state)
                 with ThreadPoolExecutor(max_workers=min(8, len(pendientes))) as pool:
@@ -1181,7 +1191,7 @@ def _vigilar(args, unit_id: str) -> int:
 
     resumen = _con_lock(control_dir, _pasada)
     chequeos_fallidos = any(
-        e["code"] in _MOTIVOS_SIN_LEER or e.get("send", "accepted") != "accepted"
+        e["code"] in _MOTIVOS_SIN_LEER or e.get("send", "accepted") not in ("accepted", "supervisor_no_vivo")
         for e in resumen.get("chequeos", {}).values()
     )
     degraded = bool(chequeos_fallidos or resumen.get("notify_failures") or resumen.get("orca_error")
