@@ -2147,6 +2147,28 @@ class Tarea3Test(TraspasoTestBase):
         self.assertTrue(self._denegado(self._cmd('orca orchestration worker-start --spec "x"', 1005)))
 
     # 9
+    def test_abriendo_vencido_tras_esperar_subagente_permite_lanzar_y_reordena_en_stop(self) -> None:
+        self._over(2)
+        self._cmd(self.CMD_PROPIO)
+        self.assertEqual(self._fin(1010, background_tasks=[StopEsperaSubagenteTest.SUBAGENTE_ACTIVO]), {})
+
+        self.assertFalse(self._denegado(self._cmd(self.CMD_WORKER, 1400, "toolu_2")))
+        estado = self._estado()
+        self.assertEqual(estado["estado"], "pendiente")
+        self.assertTrue(estado["aviso_cancelada"])
+        self.assertEqual(estado["causa_create"], "sin_resultado")
+        self.assertEqual(self._preguntas(), [])
+        orden = self._assert_stop_contexto(self._fin(1410, prompt_id="p2"))
+        self.assertIn("handoff-clear", orden)
+        self.assertIn("orca terminal list", orden)
+
+    def test_abriendo_en_turno_6_con_subagente_advierte_antes_de_reabrir(self) -> None:
+        self._over(6)
+        self._cmd(self.CMD_PROPIO)
+        salida = self._fin(1001, background_tasks=[StopEsperaSubagenteTest.SUBAGENTE_ACTIVO])
+        self.assertEqual(self._estado()["causa_create"], "sin_resultado")
+        self.assertIn("orca terminal list", self._assert_stop_contexto(salida))
+
     def test_p9_stop_en_abriendo_vuelve_a_pendiente_y_el_aviso_dice_que_fallo_la_apertura(self) -> None:
         self._over(2)
         self._cmd(self.CMD_PROPIO)

@@ -1753,6 +1753,18 @@ def _adoptar_apertura(sesion: str, rol: str, run_id: str | None, cwd: str, estad
     return nuevo if ok else estado
 
 
+def _apertura_sin_resultado(e: dict) -> dict | None:
+    # Si llega el resultado tarde, el id permite reconocerlo.
+    if e.get("estado") != "abriendo":
+        return None
+    return {
+        **e,
+        "estado": "pendiente",
+        "aviso_cancelada": True,
+        "causa_create": "sin_resultado",
+    }
+
+
 def _revisar_vencimiento_espera(
     sesion: str,
     rol: str,
@@ -1768,7 +1780,7 @@ def _revisar_vencimiento_espera(
     """Evalúa si venció el plazo de 5 min en esperando/abriendo.
 
     Devuelve (resultado, estado_actualizado, system_message):
-    resultado: "cuota" | "falla" | None (no venció o error de lock).
+    resultado: "cancelada" | "cuota" | "falla" | None (no venció o error de lock).
     """
     perfil = _perfil_actual()
     estado_actual = _leer_estado(sesion)
@@ -1785,9 +1797,16 @@ def _revisar_vencimiento_espera(
     if ahora < desde + PLAZO_ESPERA_S:
         return None, estado_actual, None
 
+    if estado_actual.get("estado") == "abriendo":
+        ok, nuevo_e = _actualizar_estado(sesion, _apertura_sin_resultado)
+        if ok and nuevo_e.get("estado") == "pendiente":
+            _registrar("orden", sesion=sesion, rol=rol, run=run_id, turno=turnos, codigo="apertura_cancelada")
+            return "cancelada", nuevo_e, None
+        return None, nuevo_e, None
+
     if _hay_cuota_posterior(sesion, perfil, float(apertura_ts)):
         def _a_pendiente_cuota(e: dict) -> dict | None:
-            if e.get("estado") not in ("esperando", "abriendo"):
+            if e.get("estado") != "esperando":
                 return None
             nuevo = dict(e)
             nuevo["estado"] = "pendiente"
@@ -1806,7 +1825,7 @@ def _revisar_vencimiento_espera(
     razon_llana = "pasaron 5 minutos sin que la nueva tomara el trabajo"
 
     def _a_falla(e: dict) -> dict | None:
-        if e.get("estado") not in ("esperando", "abriendo"):
+        if e.get("estado") != "esperando":
             return None
         nuevo = dict(e)
         nuevo["estado"] = "falla"
@@ -2229,13 +2248,7 @@ def _manejar_stop(
     espera_subagente = turnos <= TURNOS_MARGEN and _tiene_subagente_en_ejecucion(payload)
 
     if actual == "abriendo" and not espera_subagente:
-        # El turno terminó sin el resultado del create (Escape); si llega igual, su id lo reconoce.
-        ok, estado = _actualizar_estado(sesion, lambda e: {
-            **e,
-            "estado": "pendiente",
-            "aviso_cancelada": True,
-            "causa_create": "sin_resultado",
-        } if e.get("estado") == "abriendo" else None)
+        ok, estado = _actualizar_estado(sesion, _apertura_sin_resultado)
         if not ok:
             return
         actual = estado.get("estado")
