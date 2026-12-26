@@ -226,50 +226,109 @@ def _fases_git(root, intent_path, rama, trace_id):
     fases = {}
     commit_sha = None
     commit_dt = None
+    ruta_prev = None
+    ruta_nueva = None
+    archivo_prev = None
     archivo_actual = None
+    en_hunk = False
     hunk_tenia_aceptado = False
     hunk_tiene_aceptado = False
+    borrados = {}
+    creados = {}
+    retiros = set()
+    aceptaciones = set()
 
     def _cerrar_hunk():
-        if archivo_actual and hunk_tenia_aceptado and not hunk_tiene_aceptado:
-            fases.pop(archivo_actual.removesuffix(".md"), None)
-        if archivo_actual and hunk_tiene_aceptado and not hunk_tenia_aceptado and commit_sha and commit_dt:
+        if not en_hunk:
+            return
+        es_borrado = archivo_prev is not None and ruta_nueva is None
+        es_creado = ruta_prev is None and archivo_actual is not None
+        if es_borrado:
+            if hunk_tenia_aceptado:
+                clave = archivo_prev.removesuffix(".md")
+                borrados.setdefault(clave, set()).add(ruta_prev)
+        elif es_creado:
+            if hunk_tiene_aceptado:
+                clave = archivo_actual.removesuffix(".md")
+                creados.setdefault(clave, set()).add(ruta_nueva)
+        elif archivo_actual:
             clave = archivo_actual.removesuffix(".md")
-            if clave not in fases:
+            if hunk_tenia_aceptado and not hunk_tiene_aceptado:
+                retiros.add(clave)
+            elif hunk_tiene_aceptado and not hunk_tenia_aceptado and commit_sha and commit_dt:
+                aceptaciones.add(clave)
+
+    def _cerrar_commit():
+        nonlocal borrados, creados, retiros, aceptaciones
+        _cerrar_hunk()
+        for clave in set(borrados) | set(creados) | retiros | aceptaciones:
+            rutas_borradas = borrados.get(clave, ())
+            rutas_creadas = creados.get(clave, ())
+            # Con diff.renames=false, archivar o reabrir aparece como borrado en una ruta y alta en la otra.
+            es_movimiento = any(
+                r_creada != r_borrada
+                for r_borrada in rutas_borradas
+                for r_creada in rutas_creadas
+            )
+            if es_movimiento:
+                continue
+            if clave in retiros or rutas_borradas:
+                fases.pop(clave, None)
+            if (clave in aceptaciones or rutas_creadas) and clave not in fases and commit_sha and commit_dt:
                 fases[clave] = {
                     "id": f"{clave}:{commit_sha}",
                     "fase": clave,
-                    "archivo": archivo_actual,
+                    "archivo": f"{clave}.md",
                     "commit": commit_sha,
                     "fecha": commit_dt,
                 }
+        borrados = {}
+        creados = {}
+        retiros = set()
+        aceptaciones = set()
 
     for linea in res.stdout.splitlines():
-        if linea.startswith(("diff --git ", "@@@COMMIT ")):
-            _cerrar_hunk()
-            hunk_tenia_aceptado = hunk_tiene_aceptado = False
-            archivo_actual = None
         if linea.startswith("@@@COMMIT "):
+            _cerrar_commit()
+            hunk_tenia_aceptado = hunk_tiene_aceptado = False
+            en_hunk = False
+            ruta_prev = ruta_nueva = None
+            archivo_prev = archivo_actual = None
             partes = linea[len("@@@COMMIT "):].split(" ", 2)
             if len(partes) >= 2:
                 commit_sha = partes[0]
                 commit_dt = _parsear_fecha(partes[1], "git.author_date")
-        elif linea.startswith("+++ b/"):
+        elif linea.startswith("diff --git "):
             _cerrar_hunk()
-            hunk_tenia_aceptado = False
-            hunk_tiene_aceptado = False
-            ruta = linea[len("+++ b/"):]
-            archivo_actual = mapa_archivo.get(ruta)
+            hunk_tenia_aceptado = hunk_tiene_aceptado = False
+            en_hunk = False
+            ruta_prev = ruta_nueva = None
+            archivo_prev = archivo_actual = None
+        elif not en_hunk and linea.startswith("--- "):
+            if linea == "--- /dev/null":
+                ruta_prev = None
+                archivo_prev = None
+            elif linea.startswith("--- a/"):
+                ruta_prev = linea[len("--- a/"):]
+                archivo_prev = mapa_archivo.get(ruta_prev)
+        elif not en_hunk and linea.startswith("+++ "):
+            if linea == "+++ /dev/null":
+                ruta_nueva = None
+                archivo_actual = None
+            elif linea.startswith("+++ b/"):
+                ruta_nueva = linea[len("+++ b/"):]
+                archivo_actual = mapa_archivo.get(ruta_nueva)
         elif linea.startswith("@@ "):
             _cerrar_hunk()
             hunk_tenia_aceptado = False
             hunk_tiene_aceptado = False
-        elif archivo_actual:
+            en_hunk = True
+        elif en_hunk and (archivo_actual or archivo_prev):
             if _ESTADO_ACEPTADO_PREV_RE.match(linea):
                 hunk_tenia_aceptado = True
             elif _ESTADO_ACEPTADO_RE.match(linea):
                 hunk_tiene_aceptado = True
-    _cerrar_hunk()
+    _cerrar_commit()
     return sorted(fases.values(), key=lambda item: (item["fecha"], item["commit"]))
 
 

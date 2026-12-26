@@ -213,6 +213,57 @@ class TrazaTest(unittest.TestCase):
         _, m = self._modelo()
         self.assertEqual([f["estado"] for f in m["fases"]], ["aceptada"] * 4)
 
+    def test_plan_movido_fuera_recreado_y_reaceptado_usa_ultima_aceptacion(self):
+        destino = self.worktree / "archivo-externo"
+        destino.mkdir()
+        self._git(self.worktree, "mv", "intent/demo/plan.md", "archivo-externo/plan.md")
+        self._git(self.worktree, "commit", "-qm", "move plan out", date="2026-12-14T10:05:00Z")
+        plan = self.worktree / "intent/demo/plan.md"
+        plan.write_text("# Plan nuevo\nEstado: borrador\n", encoding="utf-8")
+        self._git(self.worktree, "add", "intent/demo/plan.md")
+        self._git(self.worktree, "commit", "-qm", "redraft plan", date="2026-12-14T10:06:00Z")
+        plan.write_text("# Plan nuevo\nEstado: aceptado\n", encoding="utf-8")
+        self._git(self.worktree, "add", "intent/demo/plan.md")
+        self._git(self.worktree, "commit", "-qm", "reaccept plan", date="2026-12-14T10:07:00Z")
+        sha = subprocess.check_output(
+            ["git", "-C", str(self.worktree), "rev-parse", "HEAD"], text=True
+        ).strip()
+        _, m = self._modelo()
+        self.assertEqual(m["fases"][2]["estado"], "aceptada")
+        self.assertEqual(m["fases"][2]["fecha"], datetime(2026, 12, 14, 10, 7, 0, tzinfo=timezone.utc))
+        self.assertEqual(m["fases"][2]["commit"], sha)
+
+    def test_plan_movido_fuera_sin_reaceptar_no_queda_aceptado(self):
+        destino = self.worktree / "archivo-externo"
+        destino.mkdir()
+        self._git(self.worktree, "mv", "intent/demo/plan.md", "archivo-externo/plan.md")
+        self._git(self.worktree, "commit", "-qm", "move plan out", date="2026-12-14T10:05:00Z")
+        plan = self.worktree / "intent/demo/plan.md"
+        plan.write_text("# Plan nuevo\nEstado: borrador\n", encoding="utf-8")
+        self._git(self.worktree, "add", "intent/demo/plan.md")
+        self._git(self.worktree, "commit", "-qm", "redraft plan", date="2026-12-14T10:06:00Z")
+        self._mensajes(lambda ms: ms.pop(0))
+        _, m = self._modelo(datetime(2026, 12, 14, 10, 10, tzinfo=timezone.utc))
+        self.assertNotEqual(m["fases"][2]["estado"], "aceptada")
+        self.assertIsNone(m["fases"][2]["fecha"])
+        self.assertEqual(m["fase_actual"], "plan")
+
+    def test_archivar_conserva_fecha_original_con_diff_renames_true_y_false(self):
+        fechas_esperadas = [
+            datetime(2026, 12, 14, 10, 0, 30, tzinfo=timezone.utc),
+            datetime(2026, 12, 14, 10, 3, 15, tzinfo=timezone.utc),
+            datetime(2026, 12, 14, 10, 4, 30, tzinfo=timezone.utc),
+        ]
+        (self.worktree / "intent/archivo").mkdir()
+        self._git(self.worktree, "mv", "intent/demo", "intent/archivo/demo")
+        self._git(self.worktree, "commit", "-qm", "archive", date="2026-12-14T10:06:00Z")
+        for valor in ("true", "false"):
+            with self.subTest(diff_renames=valor):
+                self._git(self.repo, "config", "diff.renames", valor)
+                _, m = self._modelo()
+                self.assertEqual([f["estado"] for f in m["fases"][:3]], ["aceptada"] * 3)
+                self.assertEqual([f["fecha"] for f in m["fases"][:3]], fechas_esperadas)
+
     def test_sin_entregar_termina_en_la_primera_senal_aunque_se_entregue_despues(self):
         self._aviso(created_at="2026-12-14T10:04:30Z", delivered_at="2026-12-14T10:05:30Z")
         _, m = self._modelo()
