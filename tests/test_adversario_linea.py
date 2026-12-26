@@ -468,6 +468,62 @@ class AdversarioLineaTest(unittest.TestCase):
             self.assertNotIn(s, res.stdout)
             self.assertNotIn(s, res.stderr)
 
+    def test_relanzamiento_en_la_misma_terminal_y_en_otra_suma_cada_consumo_una_vez(self):
+        ruta = self.fix_dir / "worker-list-run_demo.json"
+        datos = json.loads(ruta.read_text())
+        workers = datos["result"]["workers"]
+        for dispatch, handle in (("misma", "term_w1"), ("otra", "term_ant")):
+            workers.append(dict(workers[0], dispatchId=dispatch, agentTerminalHandle=handle,
+                                dispatchStatus="failed", workerState="stopped",
+                                projection={"outcome": "stopped"}))
+            (self.fix_dir / f"{dispatch}.json").write_text(json.dumps({
+                "dispatchedAt": "2026-12-14T10:05:00Z", "completedAt": "2026-12-14T10:05:05Z",
+            }))
+        datos["result"]["page"]["total"] = 3
+        ruta.write_text(json.dumps(datos))
+        (self.otel_dir / "2026-12-14.jsonl").write_text("".join(
+            json.dumps({
+                "recibido": "2026-12-14T10:06:00Z", "senal": "metrics", "servicio": "codex_exec",
+                "recurso": {"orca.terminal.handle": handle}, "nombre": "codex.turn.token_usage",
+                "inicio": None, "fin": "2026-12-14T10:06:00Z", "valor": None,
+                "atributos": {"model": "gpt-6.2-sol", "input_token_count": entrada,
+                              "cached_token_count": 0, "output_token_count": 10},
+            }) + "\n"
+            for handle, entrada in (("term_w1", 100), ("term_ant", 300))
+        ), encoding="utf-8")
+        _, m = self._modelo()
+        worker = next(a for a in m["agentes"] if a["rol"] == "worker")
+        self.assertEqual((worker["consumo"]["entrada"], worker["consumo"]["salida"]), (400, 20))
+        self.assertFalse(worker["consumo"]["parcial"])
+
+    def test_run_not_found_en_una_sola_lectura_no_filtra_el_dispatch_como_titulo(self):
+        for fuente in ("task-list", "worker-list"):
+            with self.subTest(fuente=fuente):
+                ruta = self.fix_dir / f"{fuente}-run_demo.json"
+                guardado = ruta.read_text()
+                ruta.unlink()
+                res = self._correr_traza("intent/demo/intent.md", "--json")
+                ruta.write_text(guardado)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                datos = json.loads(res.stdout)
+                self.assertEqual((datos["incompleto"], datos["consumo"]["parcial"]), (True, True))
+                for agente in datos["agentes"]:
+                    self.assertFalse((agente["titulo"] or "").startswith("ctx_"), agente["titulo"])
+
+    def test_las_cabeceras_aceptadas_del_repo_siguen_contando(self):
+        regex = _cargar_traza()._ESTADO_ACEPTADO_RE
+        intents = TESTS.parent.parent / "intent"
+        if not intents.is_dir():
+            self.skipTest("el espejo de la carpeta no trae los intents del monorepo")
+        cabeceras = [
+            linea
+            for ruta in intents.rglob("*.md") if ruta.name in ("intent.md", "spec.md", "plan.md")
+            for linea in ruta.read_text(encoding="utf-8").splitlines()[:5]
+            if linea.startswith(("Estado:", "Autor:")) and "Estado: aceptado" in linea
+        ]
+        self.assertGreater(len(cabeceras), 50)
+        self.assertEqual([c for c in cabeceras if not regex.match("+" + c)], [])
+
 
 if __name__ == "__main__":
     unittest.main()
