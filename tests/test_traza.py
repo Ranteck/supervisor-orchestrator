@@ -178,6 +178,71 @@ class TrazaTest(unittest.TestCase):
         editar(datos["result"]["messages"])
         ruta.write_text(json.dumps(datos))
 
+    def _fechas(self, dispatch, desde, hasta):
+        (self.fix_dir / f"{dispatch}.json").write_text(json.dumps({
+            "dispatchedAt": f"2026-12-14T{desde}Z", "completedAt": f"2026-12-14T{hasta}Z",
+        }))
+
+    def _aviso(self, **campos):
+        self._mensajes(lambda ms: ms.append(dict(ms[3], id="aviso", thread_id=None, subject="aviso", **campos)))
+
+    def _evento_suelto(self, handle, hora):
+        (self.otel_dir / "2026-12-14.jsonl").write_text(json.dumps({
+            "recibido": hora, "senal": "logs", "servicio": "codex_cli_rs", "nombre": "codex.sse_event",
+            "recurso": {"orca.terminal.handle": handle}, "inicio": hora, "fin": None,
+            "atributos": {"model": "gpt-6.2-sol", "input_token_count": 10, "output_token_count": 5},
+        }) + "\n")
+
+    def _agregar_intento_anterior(self):
+        ruta = self.fix_dir / "worker-list-run_demo.json"
+        datos = json.loads(ruta.read_text())
+        workers = datos["result"]["workers"]
+        workers.append(dict(workers[0], dispatchId="anterior", agentTerminalHandle="term_ant",
+                            dispatchStatus="failed", workerState="stopped", projection={"outcome": "stopped"}))
+        datos["result"]["page"]["total"] = 2
+        ruta.write_text(json.dumps(datos))
+        (self.fix_dir / "anterior.json").write_text(json.dumps({
+            "dispatchedAt": "2026-12-14T10:05:00Z", "completedAt": "2026-12-14T10:05:05Z",
+        }))
+
+    def test_archivar_el_intent_no_retira_sus_fases(self):
+        self._git(self.repo, "config", "diff.renames", "false")
+        (self.worktree / "intent/archivo").mkdir()
+        self._git(self.worktree, "mv", "intent/demo", "intent/archivo/demo")
+        self._git(self.worktree, "commit", "-qm", "archive", date="2026-12-14T10:06:00Z")
+        _, m = self._modelo()
+        self.assertEqual([f["estado"] for f in m["fases"]], ["aceptada"] * 4)
+
+    def test_sin_entregar_termina_en_la_primera_senal_aunque_se_entregue_despues(self):
+        self._aviso(created_at="2026-12-14T10:04:30Z", delivered_at="2026-12-14T10:05:30Z")
+        _, m = self._modelo()
+        self.assertEqual(next(e["retenido_s"] for e in m["esperas_mensajes"] if e["id"] == "aviso"), 20)
+
+    def test_un_traspaso_no_corta_la_espera_de_un_worker(self):
+        self._aviso(to_handle="dispatch:ctx_w1", created_at="2026-12-14T10:06:59Z",
+                    delivered_at="2026-12-14T10:07:20Z")
+        self._evento_suelto("term_w1", "2026-12-14T10:07:30Z")
+        _, m = self._modelo()
+        self.assertEqual(next(e["avisado_s"] for e in m["esperas_mensajes"] if e["id"] == "aviso"), 10)
+
+    def test_senal_es_la_telemetria_de_un_intento_anterior_y_no_un_despacho(self):
+        self._agregar_intento_anterior()
+        (self.fix_dir / "ctx_w1.json").write_text(json.dumps({"dispatchedAt": "2026-12-14T10:05:20Z"}))
+        self._aviso(created_at="2026-12-14T10:05:10Z", delivered_at=None)
+        self._evento_suelto("term_ant", "2026-12-14T10:05:40Z")
+        _, m = self._modelo()
+        self.assertEqual(next(e["retenido_s"] for e in m["esperas_mensajes"] if e["id"] == "aviso"), 30)
+
+    def test_ultimo_despacho_sin_fin_no_toma_el_fin_del_anterior(self):
+        self._agregar_intento_anterior()
+        (self.fix_dir / "ctx_w1.json").write_text(json.dumps({"dispatchedAt": "2026-12-14T10:06:00Z"}))
+        ruta = self.fix_dir / "task-list-run_demo.json"
+        datos = json.loads(ruta.read_text())
+        datos["result"]["tasks"][1]["status"] = "failed"
+        ruta.write_text(json.dumps(datos))
+        _, m = self._modelo()
+        self.assertIsNone(m["participantes"][-1]["duracion_s"])
+
     def test_reaceptacion_reemplaza_fecha_y_commit(self):
         ruta = self.worktree / "intent/demo/plan.md"
         for nombre, minuto in (("borrador", 5), ("aceptado", 6)):
@@ -357,8 +422,8 @@ class TrazaTest(unittest.TestCase):
         _, m = self._modelo()
         self.assertEqual(m["consumo"], {"entrada": 530, "cache": 400, "salida": 235,
                                         "costo_usd": 0.06, "parcial": True})
-        self.assertEqual(m["agentes"][-1]["consumo"], dict.fromkeys(
-            ("entrada", "cache", "salida", "costo_usd")) | {"parcial": True})
+        campos = ("entrada", "cache", "salida", "costo_usd", "parcial")
+        self.assertEqual([m["agentes"][-1]["consumo"][c] for c in campos], [None] * 4 + [True])
         self._metricas_codex(("term_w1", "modelo-sin-tarifa", 450, 400, 50))
         _, m = self._modelo()
         self.assertIsNone(m["consumo"]["costo_usd"])
@@ -389,7 +454,7 @@ class TrazaTest(unittest.TestCase):
 
     def test_registro_no_expone_el_nombre_del_trabajo(self):
         r = self._correr_traza("demo")
-        self.assertNotIn("demo", r.stderr)
+        self.assertNotIn("demo", r.stderr.replace("run_demo", ""))
         self.assertNotIn("inexistente", self._correr_traza("inexistente").stderr)
 
     def test_despacho_sin_inicio_y_sin_telemetria_deja_duracion_nula(self):
@@ -1312,6 +1377,9 @@ class TrazaTest(unittest.TestCase):
                 },
             ], "page": {"limit": 100, "total": 4, "hasMore": False, "nextCursor": None}},
         }), encoding="utf-8")
+        for did, desde, hasta in (("ctx_r1", "10:05:00", "10:05:30"), ("ctx_r2", "10:05:40", "10:07:00"),
+                                  ("ctx_r3", "10:05:10", "10:05:40"), ("ctx_r4", "10:05:50", "10:07:30")):
+            self._fechas(did, desde, hasta)
         (self.otel_dir / "2026-12-14.jsonl").write_text("", encoding="utf-8")
         self._evento_codex_worker("term_r1_codex")
 
@@ -1894,6 +1962,7 @@ class TrazaTest(unittest.TestCase):
         datos["result"]["workers"].append(segundo)
         datos["result"]["page"]["total"] = 2
         ruta.write_text(json.dumps(datos), encoding="utf-8")
+        self._fechas("ctx_w2", "10:07:10", "10:07:40")
         self._metricas_codex()
         self._tokens_codex(200, 40, recibido="2026-12-14T10:07:03Z")
         self._tokens_codex(400, 80, recibido="2026-12-14T10:07:45Z")

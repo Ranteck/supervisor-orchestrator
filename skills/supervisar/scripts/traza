@@ -231,6 +231,8 @@ def _fases_git(root, intent_path, rama, trace_id):
     hunk_tiene_aceptado = False
 
     def _cerrar_hunk():
+        if archivo_actual and hunk_tenia_aceptado and not hunk_tiene_aceptado:
+            fases.pop(archivo_actual.removesuffix(".md"), None)
         if archivo_actual and hunk_tiene_aceptado and not hunk_tenia_aceptado and commit_sha and commit_dt:
             clave = archivo_actual.removesuffix(".md")
             if clave not in fases:
@@ -243,11 +245,11 @@ def _fases_git(root, intent_path, rama, trace_id):
                 }
 
     for linea in res.stdout.splitlines():
-        if linea.startswith("@@@COMMIT "):
+        if linea.startswith(("diff --git ", "@@@COMMIT ")):
             _cerrar_hunk()
-            hunk_tenia_aceptado = False
-            hunk_tiene_aceptado = False
+            hunk_tenia_aceptado = hunk_tiene_aceptado = False
             archivo_actual = None
+        if linea.startswith("@@@COMMIT "):
             partes = linea[len("@@@COMMIT "):].split(" ", 2)
             if len(partes) >= 2:
                 commit_sha = partes[0]
@@ -269,6 +271,38 @@ def _fases_git(root, intent_path, rama, trace_id):
                 hunk_tiene_aceptado = True
     _cerrar_hunk()
     return sorted(fases.values(), key=lambda item: (item["fecha"], item["commit"]))
+
+
+def _tramos_fases(aceptaciones, inicio, fin, cerrado):
+    por_fase = {f["fase"]: f for f in aceptaciones}
+    fases = []
+    actual = None
+    desde = inicio
+    for clave in ("intent", "spec", "plan", "implementación"):
+        f = dict(por_fase.get(clave, {}))
+        f.setdefault("id", clave)
+        fecha = f.get("fecha")
+        if clave == "implementación" and cerrado and "plan" in por_fase:
+            fecha = fin
+        hasta = None
+        if fecha:
+            estado_fase = "aceptada"
+            hasta = fecha
+        elif cerrado:
+            estado_fase = "no aplica"
+        elif actual is None:
+            estado_fase = "en curso"
+            actual = clave
+            hasta = fin
+        else:
+            estado_fase = "pendiente"
+        duracion = round((hasta - desde).total_seconds()) if hasta and hasta >= desde else None
+        f.update(fase=clave, estado=estado_fase, fecha=fecha, duracion_s=duracion,
+                 inicio=desde if duracion is not None else None, fin=hasta)
+        fases.append(f)
+        if fecha:
+            desde = max(desde, fecha)
+    return fases, actual
 
 
 def _cargar_telemetria(otel_dir, inicio_ventana, fin_ventana):
@@ -384,7 +418,7 @@ def _fusionar_intervalos(intervalos):
     return [(a, b) for a, b in fusionados]
 
 
-def _particionar_tiempo(t_ini, t_fin, trabajando_ivs, pregunta_ivs, quieto_ivs):
+def _particionar_tiempo(t_ini, t_fin, trabajando_ivs, pregunta_ivs, quieto_ivs, estimados=()):
     """Particiona [t_ini, t_fin] por precedencia: trabajando > pregunta > quieto > sin_causa."""
     if t_fin <= t_ini:
         return {
@@ -403,8 +437,9 @@ def _particionar_tiempo(t_ini, t_fin, trabajando_ivs, pregunta_ivs, quieto_ivs):
     quiet_ret = _fusionar_intervalos(_recortar([iv[:2] for iv in quieto_ivs if iv[2] == "retenido"]))
     quiet_avi = _fusionar_intervalos(_recortar([iv[:2] for iv in quieto_ivs if iv[2] != "retenido"]))
 
+    cotas = _fusionar_intervalos(_recortar(estimados))
     cortes = {t_ini, t_fin}
-    for grupo in (trab, preg_denis, preg_sin, quiet_ret, quiet_avi):
+    for grupo in (trab, preg_denis, preg_sin, quiet_ret, quiet_avi, cotas):
         for a, b in grupo:
             cortes.add(a)
             cortes.add(b)
@@ -430,6 +465,8 @@ def _particionar_tiempo(t_ini, t_fin, trabajando_ivs, pregunta_ivs, quieto_ivs):
             dur["quieto_retenido"] += delta
         elif _cubre(quiet_avi, mid):
             dur["quieto_avisado"] += delta
+        elif _cubre(cotas, mid):
+            dur["trabajando"] += delta
         else:
             dur["sin_causa"] += delta
 
@@ -581,6 +618,23 @@ def _consumo_por_intento(eventos, agente, modelo, modelos_sin_tarifa):
         "costo_parcial": costo_parcial,
         "latencias_ms": _latencias(),
         "reintentos": _sumar("reintento"),
+    }
+
+
+def _consumo_linea(intentos):
+    valores = {}
+    for campo in ("tokens_entrada", "tokens_cache", "tokens_salida", "costo_usd"):
+        conocidos = [c[campo] for c in intentos if c[campo] is not None]
+        valores[campo] = sum(conocidos) if conocidos else None
+    entrada = valores["tokens_entrada"]
+    cache = valores["tokens_cache"]
+    return {
+        "entrada": entrada - (cache or 0) if entrada is not None else None,
+        "cache": cache,
+        "salida": valores["tokens_salida"],
+        "costo_usd": valores["costo_usd"],
+        "parcial": any(c["costo_parcial"] or c["costo_usd"] is None or c["tokens_entrada"] is None
+                       or c["tokens_salida"] is None for c in intentos),
     }
 
 
@@ -804,7 +858,36 @@ def _elegir_dispatch_principal(grupo, task, mensajes_run, indices_originales):
     return principal, anteriores
 
 
-def _construir_modelo_traza(slug_entrada):
+def _fechas_dispatch(worker):
+    # worker-list no incluye las fechas de ejecución. worker-show distingue los reintentos.
+    did = worker.get("dispatchId")
+    if not did:
+        return None, None
+    try:
+        resultado, _ = estado._orca_result(
+            ("orchestration", "worker-show", "--dispatch", did, "--full"),
+            "orca orchestration worker-show", missing_run=True,
+        )
+    except estado.ReadError as error:
+        if error.code != "dispatch_not_found":
+            raise
+        # Si desapareció entre ambas lecturas, la duración queda sin datos.
+        return None, None
+    dispatch = (resultado or {}).get("dispatch") or {}
+    return (_parsear_fecha(dispatch.get("dispatchedAt"), "dispatch.dispatchedAt"),
+            _parsear_fecha(dispatch.get("completedAt"), "dispatch.completedAt"))
+
+
+def _estado_agente(task, worker):
+    if task.get("status") == "completed":
+        return "terminado"
+    if (task.get("status") in ("failed", "cancelled", "canceled") or medidas._es_dispatch_parado(worker)
+            or worker.get("dispatchStatus") in ("completed", "canceled")):
+        return "sin_entregar"
+    return "trabajando"
+
+
+def _construir_modelo_traza(slug_entrada, ahora=None):
     """Reúne datos de Orca, Git y telemetría para un slug de intent."""
     slug_req = _validar_slug(slug_entrada)
     root, toplevel, supervisor, sup_terminal = _resolver_repo()
@@ -839,6 +922,10 @@ def _construir_modelo_traza(slug_entrada):
         if datos.get("run") == run_id and val == intent_path:
             altas_run.append((msg, datos))
     altas_run.sort(key=lambda par: _orden_mensaje(par[0]))
+    sesiones = []
+    for alta in altas_run:
+        if not sesiones or sesiones[-1][0]["from_handle"] != alta[0]["from_handle"]:
+            sesiones.append(alta)
 
     rama = alta_data.get("rama", "")
     worktree_principal = Path(alta_data.get("proyecto", str(root))).expanduser()
@@ -859,7 +946,6 @@ def _construir_modelo_traza(slug_entrada):
                              key="tasks", missing_run=True)
     workers = estado.orca_rows("orchestration", "worker-list", "--run", run_id, "--full",
                                "--limit", "100", key="workers", missing_run=True, limit=100, paginate=True)
-    terminals = estado.orca_rows("terminal", "list", "--limit", "10000", key="terminals", limit=10000)
 
     tasks_list = tasks or []
     workers_list = workers or []
@@ -891,9 +977,6 @@ def _construir_modelo_traza(slug_entrada):
 
     otros_orquestadores = _otros_orquestadores_de_identify(sup_messages, registered, senders, run_id, intent_path)
 
-    # También detectar consultas sin tarea u otros orquestadores que hayan mandado mensajes al run.
-    consultas_sin_tarea_handles = set()
-    otros_orquestadores_handles = set()
     mensajes_run = []
     for msg in mail:
         msg_run = msg.get("run_id")
@@ -910,11 +993,6 @@ def _construir_modelo_traza(slug_entrada):
         )
         if es_de_run:
             mensajes_run.append(msg)
-            if dest == f"run:{run_id}" and rem.startswith("term_") and rem not in handles_conocidos and rem not in sup_handles:
-                if rem in otros_orquestadores:
-                    otros_orquestadores_handles.add(rem)
-                else:
-                    consultas_sin_tarea_handles.add(rem)
 
     # Incluir respuestas / decisiones a preguntas del run aunque vayan a otro buzón.
     preguntas_ids = {
@@ -938,65 +1016,51 @@ def _construir_modelo_traza(slug_entrada):
     # Fases desde git.
     fases = _fases_git(root, intent_path, rama, trace_id)
 
-    # Calcular ventana temporal base antes de leer telemetría.
-    marcas_temporales = []
-    for msg in mensajes_run:
-        dt, _ = medidas.parsear_fecha(msg.get("created_at"))
-        if dt:
-            marcas_temporales.append(dt)
-        dt_del, _ = medidas.parsear_fecha(msg.get("delivered_at"))
-        if dt_del:
-            marcas_temporales.append(dt_del)
-    for t in tasks_list:
-        for campo in ("created_at", "completed_at"):
-            dt = _parsear_fecha(t.get(campo), f"task.{campo}")
-            if dt:
-                marcas_temporales.append(dt)
-    for f in fases:
-        marcas_temporales.append(f["fecha"])
-
-    if not marcas_temporales:
-        raise TrazaError("armar traza", "empty_timeline", f"no hay marcas temporales para {slug}", trace_id=trace_id)
-
-    t_ini_base = min(marcas_temporales)
-    t_fin_base = _parsear_fecha(cierre_msg["created_at"], "cierre.created_at") if cierre_msg else max(marcas_temporales)
+    calculado = ahora or datetime.now(timezone.utc)
+    t_ini_dt = _parsear_fecha(altas_run[0][0]["created_at"], "alta.created_at")
+    t_fin_dt = _parsear_fecha(cierre_msg["created_at"], "cierre.created_at") if cierre_msg else calculado
+    if not t_ini_dt or not t_fin_dt or t_fin_dt < t_ini_dt:
+        raise TrazaError("armar traza", "invalid_window", "ventana temporal inválida", trace_id=trace_id)
+    t_ini, t_fin = t_ini_dt.timestamp(), t_fin_dt.timestamp()
+    terminado = cierre_msg and not cierre_msg["body"].startswith("resultado: abandonado")
+    fases, fase_actual = _tramos_fases(fases, t_ini_dt, t_fin_dt, bool(cierre_msg))
+    if cierre_msg and not terminado:
+        fases[-1].update(estado="no aplica", fecha=None, inicio=None, fin=None, duracion_s=None)
+    mensajes_run = [m for m in mensajes_run if
+                    (medidas.parsear_fecha(m.get("created_at"))[0] or t_ini_dt) <= t_fin_dt]
 
     otel_dir = Path(os.environ.get("SUPERVISAR_OTEL_DIR", DIR_OTEL_DEFECTO)).expanduser()
-    telemetria_bruta, lineas_invalidas = _cargar_telemetria(otel_dir, t_ini_base, t_fin_base)
+    telemetria_bruta, lineas_invalidas = _cargar_telemetria(otel_dir, t_ini_dt, t_fin_dt)
 
-    # Filtrar telemetría relevante a la ventana (con margen de 120 s si el intent no cerró).
-    margen = timedelta(seconds=0 if cierre_msg else 120)
-    telemetria = [
-        ev for ev in telemetria_bruta
-        if (t_ini_base - margen) <= ev["_ts"] <= (t_fin_base + margen)
-    ]
+    telemetria = [ev for ev in telemetria_bruta if t_ini_dt <= ev["_ts"] <= t_fin_dt]
 
     # Construir participantes: sesiones (orquestadores), workers/tareas, consultas sin tarea.
     participantes = []
     por_handle = defaultdict(list)
 
     # 1) Sesiones del orquestador (traspasos)
-    for idx, (alta_msg, datos) in enumerate(altas_run):
+    for idx, (alta_msg, datos) in enumerate(sesiones):
         handle = alta_msg["from_handle"]
         ini_dt = _parsear_fecha(alta_msg["created_at"], "alta.created_at")
-        if idx + 1 < len(altas_run):
-            fin_dt = _parsear_fecha(altas_run[idx + 1][0]["created_at"], "alta_siguiente.created_at")
+        if idx + 1 < len(sesiones):
+            fin_dt = _parsear_fecha(sesiones[idx + 1][0]["created_at"], "alta_siguiente.created_at")
         else:
-            fin_dt = t_fin_base
+            fin_dt = t_fin_dt
         p = {
             "id": alta_msg["id"],
             "registro_id": alta_msg["id"],
             "clave": f"sesion:{handle}:{alta_msg['id']}",
             "handle": handle,
             "rol": "orquestador",
+            "estado": "traspasada" if idx + 1 < len(sesiones) else ("terminada" if cierre_msg else "en curso"),
             "nombre": f"sesión {handle}",
             "perfil": datos.get("perfil"),
             "sesion_id": datos.get("sesión"),
             "modelo": None,
-            "worktree": worktree_principal_res,
+            "worktree": _normalizar_worktree_ruta(datos.get("proyecto")),
             "inicio": ini_dt,
             "fin": fin_dt,
-            "anterior_id": altas_run[idx - 1][0]["id"] if idx > 0 else None,
+            "anterior_id": sesiones[idx - 1][0]["id"] if idx > 0 else None,
             "tiene_task": False,
         }
         participantes.append(p)
@@ -1015,7 +1079,7 @@ def _construir_modelo_traza(slug_entrada):
         grupos_por_tarea[clave_grupo].append(w)
 
     handles_intentos_anteriores = {}
-    for clave_grupo, grupo in grupos_por_tarea.items():
+    for grupo in grupos_por_tarea.values():
         task_id = grupo[0].get("taskId")
         task = tasks_by_id.get(task_id, {})
         w, anteriores = _elegir_dispatch_principal(grupo, task, mensajes_run, indices_workers)
@@ -1033,14 +1097,15 @@ def _construir_modelo_traza(slug_entrada):
             if wt_prev:
                 worker_worktrees.add(wt_prev)
         provider = (w.get("projection") or {}).get("provider") or {}
-        ini_dt = _parsear_fecha(task.get("created_at"), "task.created_at")
-        fin_dt_task = _parsear_fecha(task.get("completed_at"), "task.completed_at")
-        fin_dt = fin_dt_task
-        if fin_dt is None:
-            fin_dt = _parsear_fecha((w.get("resource") or {}).get("releaseCompletedAt"), "worker.releaseCompletedAt")
-        if fin_dt is None:
-            obs = ((w.get("projection") or {}).get("liveness") or {}).get("observedAt")
-            fin_dt = _parsear_fecha(obs, "worker.observedAt")
+        rangos = [_fechas_dispatch(intento) for intento in grupo]
+        ini_dt = min((a for a, _ in rangos if a), default=None)
+        # El fin es el del último despacho: el de uno anterior daría una duración corta.
+        fin_dt = max((r for r in rangos if r[0]), key=lambda r: r[0], default=(None, None))[1]
+        estado_worker = _estado_agente(task, w)
+        if estado_worker == "trabajando":
+            fin_dt = t_fin_dt
+        elif fin_dt:
+            fin_dt = min(fin_dt, t_fin_dt)
         titulo = task.get("task_title") or dispatch_id
         rol = _rol_de_titulo(titulo, "worker")
         intentos_anteriores = []
@@ -1074,8 +1139,8 @@ def _construir_modelo_traza(slug_entrada):
             "worktree_raw": wt_raw,
             "inicio": ini_dt,
             "fin": fin_dt,
-            "sin_completed_at": fin_dt_task is None,
-            "estado": task.get("status") or w.get("dispatchStatus"),
+            "estado": estado_worker,
+            "titulo": task.get("task_title"),
             "intentos_anteriores": intentos_anteriores,
             "tiene_task": True,
         }
@@ -1086,6 +1151,27 @@ def _construir_modelo_traza(slug_entrada):
             h_prev = it.get("handle")
             if h_prev and h_prev not in por_handle:
                 handles_intentos_anteriores[h_prev] = p
+
+    clasificacion = _clasificacion_tareas_otlp({"tasks": tasks, "workers": workers})
+    estructura, _, motivos = clasificacion
+    repetidas = {tid for tid, motivo in motivos.items() if motivo != "worker_parado_o_relanzado"}
+    revisiones = defaultdict(list)
+    for p in participantes:
+        p["marcas"] = []
+        if not p["tiene_task"]:
+            continue
+        if p["estado"] == "sin_entregar":
+            p["marcas"].append("sin_entregar")
+        if p["titulo"] and p["titulo"].casefold().startswith("revisión intent/"):
+            revisiones[p["titulo"]].append(p)
+        if (p["task_id"] in repetidas or p["intentos_anteriores"]
+                or (p["titulo"] or "").casefold().startswith("arreglo")):
+            p["marcas"].append("repetido")
+    for grupo in revisiones.values():
+        for p in grupo:
+            if (p["inicio"] and "repetido" not in p["marcas"]
+                    and any(q["fin"] and q["fin"] < p["inicio"] for q in grupo if q is not p)):
+                p["marcas"].append("repetido")
 
     # Worktrees del repositorio y worktrees dedicados al intent.
     root_res = str(root.resolve())
@@ -1099,26 +1185,12 @@ def _construir_modelo_traza(slug_entrada):
             except (OSError, RuntimeError):
                 repo_worktrees.add(ruta)
 
-    worktrees_dedicados = set()
-    if worktree_principal_res != root_res:
-        worktrees_dedicados.add(worktree_principal_res)
-    for wt in worker_worktrees:
-        if wt != root_res:
-            worktrees_dedicados.add(wt)
-
-    # También terminales vivas en el worktree dedicado del intent (para consultas sin tarea).
-    for term_row in terminals:
-        t_handle = term_row.get("handle")
-        t_wt = _normalizar_worktree_ruta(term_row.get("worktreePath"))
-        if (
-            t_handle
-            and t_wt in worktrees_dedicados
-            and t_handle not in por_handle
-            and t_handle not in handles_intentos_anteriores
-            and t_handle not in otros_orquestadores
-            and t_handle not in sup_handles
-        ):
-            consultas_sin_tarea_handles.add(t_handle)
+    worktrees_dedicados = set(worker_worktrees)
+    for _, datos in altas_run:
+        ruta = _normalizar_worktree_ruta(datos.get("proyecto"))
+        if ruta:
+            worktrees_dedicados.add(ruta)
+    worktrees_dedicados.discard(root_res)
 
     # Atribuir eventos de telemetría a participantes o como sin atribuir.
     eventos_por_participante = defaultdict(list)
@@ -1126,59 +1198,33 @@ def _construir_modelo_traza(slug_entrada):
     telemetria_por_handle = defaultdict(list)
     telemetria_sin_atribuir = []
 
-    # Primero descubrir handles en telemetría que corren en worktree dedicado del intent.
+    # El correo y las terminales vivas no prueban que una consulta trabajó en este intent.
+    consultas = defaultdict(list)
     for ev in telemetria:
         term, wt = _extraer_worktrees_y_terminales(ev)
-        wt_norm = _normalizar_worktree_ruta(wt)
-        if (
-            term
-            and term not in por_handle
-            and term not in handles_intentos_anteriores
-            and term not in otros_orquestadores
-            and term not in sup_handles
-            and wt_norm in worktrees_dedicados
-        ):
-            consultas_sin_tarea_handles.add(term)
+        if (term and term not in por_handle and term not in handles_intentos_anteriores
+                and term not in otros_orquestadores and term not in sup_handles
+                and _normalizar_worktree_ruta(wt) in worktrees_dedicados):
+            consultas[term].append(ev)
 
-    for handle in sorted(otros_orquestadores_handles):
-        info = otros_orquestadores[handle]
-        msgs_h = [m for m in mensajes_run if m["from_handle"] == handle or m["to_handle"] == handle]
-        fechas_h = [medidas.parsear_fecha(m.get("created_at"))[0] for m in msgs_h]
-        fechas_h = [f for f in fechas_h if f is not None]
-        wt_otro = _normalizar_worktree_ruta(info.get("worktree")) or worktree_principal_res
-        p = {
-            "id": handle,
-            "registro_id": f"otro_orquestador:{run_id}:{handle}",
-            "clave": f"otro_orquestador:{handle}",
-            "handle": handle,
-            "rol": "otro orquestador",
-            "nombre": info["intent"],
-            "perfil": info.get("perfil"),
-            "modelo": None,
-            "worktree": wt_otro,
-            "inicio": min(fechas_h) if fechas_h else None,
-            "fin": max(fechas_h) if fechas_h else None,
-            "tiene_task": False,
-        }
-        participantes.append(p)
-
-    for handle in sorted(consultas_sin_tarea_handles):
-        evs_h = [ev for ev in telemetria if _extraer_worktrees_y_terminales(ev)[0] == handle]
-        msgs_h = [m for m in mensajes_run if m["from_handle"] == handle or m["to_handle"] == handle]
-        fechas_h = [ev["_ts"] for ev in evs_h] + [medidas.parsear_fecha(m.get("created_at"))[0] for m in msgs_h]
-        fechas_h = [f for f in fechas_h if f is not None]
+    for handle, evs_h in sorted(consultas.items()):
+        uso = _consumo_por_intento(evs_h, None, None, set())
+        if (uso["tokens_entrada"] or 0) + (uso["tokens_salida"] or 0) < 1000:
+            continue
+        fechas_h = [ev["_ts"] for ev in evs_h]
         p = {
             "id": handle,
             "registro_id": f"consulta:{run_id}:{handle}",
             "clave": f"consulta:{handle}",
             "handle": handle,
             "rol": "consulta",
+            "estado": None,
             "nombre": f"consulta {handle}",
             "perfil": None,
             "modelo": None,
-            "worktree": worktree_principal_res,
-            "inicio": min(fechas_h) if fechas_h else None,
-            "fin": max(fechas_h) if fechas_h else None,
+            "worktree": _normalizar_worktree_ruta(_extraer_worktrees_y_terminales(evs_h[0])[1]),
+            "inicio": min(fechas_h),
+            "fin": max(fechas_h),
             "tiene_task": False,
         }
         participantes.append(p)
@@ -1196,6 +1242,8 @@ def _construir_modelo_traza(slug_entrada):
         asignado = None
         if term and term in por_handle:
             candidatos = por_handle[term]
+            if term in consultas and wt_norm not in worktrees_dedicados:
+                continue
             asignado = medidas._elegir_intervalo([(c["inicio"], c["fin"], c) for c in candidatos], ev["_ts"])
         elif term is None and wt_norm in worktrees_dedicados:
             candidatos_wt = [p for p in participantes if p.get("worktree") == wt_norm]
@@ -1215,29 +1263,6 @@ def _construir_modelo_traza(slug_entrada):
             )
             if not es_otro_repo:
                 telemetria_sin_atribuir.append((term, wt, ev))
-
-    # Calcular inicio/fin global del intent incluyendo telemetría atribuida.
-    todas_fechas = list(marcas_temporales)
-    for evs in eventos_por_participante.values():
-        for ev in evs:
-            todas_fechas.append(ev["_ts"])
-            if ev.get("_ts_inicio"):
-                todas_fechas.append(ev["_ts_inicio"])
-    for intentos_evs in eventos_intentos_anteriores.values():
-        for evs in intentos_evs.values():
-            for ev in evs:
-                todas_fechas.append(ev["_ts"])
-                if ev.get("_ts_inicio"):
-                    todas_fechas.append(ev["_ts_inicio"])
-    t_ini_dt = min(todas_fechas)
-    t_fin_dt = _parsear_fecha(cierre_msg["created_at"], "cierre.created_at") if cierre_msg else max(todas_fechas)
-    if cierre_msg and max(todas_fechas) > t_fin_dt:
-        t_fin_dt = max(todas_fechas)
-    for p in participantes:
-        if p.get("sin_completed_at") and p.get("fin") and p["fin"] > t_fin_dt:
-            p["fin"] = t_fin_dt
-    t_ini = t_ini_dt.timestamp()
-    t_fin = t_fin_dt.timestamp()
 
     registro_path = root / ".git/supervisar/respuestas.jsonl"
     try:
@@ -1316,6 +1341,17 @@ def _construir_modelo_traza(slug_entrada):
             return to_handle
         return None
 
+    senales = [dt for m in mensajes_run if m["from_handle"] in handles_conocidos or
+               m["from_handle"] in dispatches_conocidos
+               if (dt := medidas.parsear_fecha(m.get("created_at"))[0])]
+    senales.extend(dt for t in tasks_list if not estado.is_wait_task(t)
+                   if (dt := _parsear_fecha(t.get("created_at"), "task.created_at")))
+    senales.extend(ev["_ts"] for eventos in eventos_por_participante.values() for ev in eventos)
+    senales.extend(ev["_ts"] for intentos in eventos_intentos_anteriores.values()
+                   for eventos in intentos.values() for ev in eventos)
+    senales.sort()
+    traspasos = [_parsear_fecha(m["created_at"]) for m, _ in sesiones]
+
     for msg in mensajes_run:
         dest = msg["to_handle"]
         # Solo mensajes hacia un participante ejecutor del intent (no hacia el supervisor).
@@ -1324,13 +1360,20 @@ def _construir_modelo_traza(slug_entrada):
         if dest not in handles_conocidos and dest not in dispatches_conocidos:
             continue
         c_dt, _ = medidas.parsear_fecha(msg.get("created_at"))
-        if not c_dt:
+        if not c_dt or c_dt < t_ini_dt:
             continue
         d_raw = msg.get("delivered_at")
         d_dt, _ = medidas.parsear_fecha(d_raw) if d_raw is not None else (None, None)
         dest_handle = _handle_destinatario(dest, d_dt or c_dt)
 
-        retenido_fin = d_dt if d_dt is not None else t_fin_dt
+        # Un traspaso corta la espera de la sesión anterior, no la de un worker.
+        siguiente = t_fin_dt
+        if dest == f"run:{run_id}" or dest in sesion_handles:
+            siguiente = next((fecha for fecha in traspasos if fecha > c_dt), t_fin_dt)
+        if d_dt and d_dt > siguiente:
+            d_dt = None
+        senal = next((fecha for fecha in senales if fecha > c_dt), t_fin_dt)
+        retenido_fin = min(d_dt or senal, senal)
         retenido_s = 0
         if retenido_fin > c_dt:
             quieto_ivs.append((c_dt.timestamp(), retenido_fin.timestamp(), "retenido"))
@@ -1338,7 +1381,6 @@ def _construir_modelo_traza(slug_entrada):
 
         avisado_s = 0
         reaccion_dt = None
-        cota_reaccion = False
         if d_dt is not None:
             # Primer evento de telemetría del destinatario posterior a delivered_at.
             if dest_handle and telemetria_por_handle.get(dest_handle):
@@ -1355,17 +1397,7 @@ def _construir_modelo_traza(slug_entrada):
                         posteriores.append(ev_ts)
                 if posteriores:
                     reaccion_dt = min(posteriores)
-            if reaccion_dt is None and dest_handle:
-                # Sin un evento posterior a la entrega, usar la próxima acción en Orca o el fin como cota.
-                acciones_orca = [
-                    medidas.parsear_fecha(m.get("created_at"))[0] for m in mensajes_run
-                    if m["from_handle"] == dest_handle
-                ]
-                if cierre_msg and dest_handle in sesion_handles:
-                    acciones_orca.append(_parsear_fecha(cierre_msg["created_at"]))
-                acciones_orca = [a for a in acciones_orca if a is not None and a >= d_dt]
-                reaccion_dt = min(acciones_orca) if acciones_orca else t_fin_dt
-                cota_reaccion = True
+                reaccion_dt = min(reaccion_dt or siguiente, siguiente)
             if reaccion_dt and reaccion_dt > d_dt:
                 quieto_ivs.append((d_dt.timestamp(), reaccion_dt.timestamp(), "avisado"))
                 avisado_s = int(round((reaccion_dt - d_dt).total_seconds()))
@@ -1379,14 +1411,14 @@ def _construir_modelo_traza(slug_entrada):
                 "dest_handle": dest_handle,
                 "created_at": c_dt,
                 "delivered_at": d_dt,
-                "reaccion_at": reaccion_dt,
+                "reaccion_at": reaccion_dt or retenido_fin,
                 "retenido_s": retenido_s,
                 "avisado_s": avisado_s,
-                "cota": cota_reaccion,
             })
 
     # Intervalos de trabajo por participante.
     trabajando_ivs = []
+    estimados = []
     participantes_sin_telemetria = []
     modelos_sin_tarifa = set()
     consumos = []
@@ -1399,8 +1431,8 @@ def _construir_modelo_traza(slug_entrada):
         intento_por_handle = {it["handle"]: it for it in intentos_ant}
         principal = _consumo_por_intento(evs, p.get("perfil"), p.get("modelo"), modelos_sin_tarifa)
         consumos_intentos = [principal]
-        for handle, evs_intento in evs_anteriores.items():
-            intento = intento_por_handle[handle]
+        for handle, intento in intento_por_handle.items():
+            evs_intento = evs_anteriores.get(handle, [])
             consumos_intentos.append(
                 _consumo_por_intento(evs_intento, intento["agente"], intento["modelo"], modelos_sin_tarifa)
             )
@@ -1424,13 +1456,12 @@ def _construir_modelo_traza(slug_entrada):
         ivs_ev = _intervalos_trabajo_eventos(evs, t_ini)
         evs_extra = [ev for evs_intento in evs_anteriores.values() for ev in evs_intento]
         ivs_extra = _intervalos_trabajo_eventos(evs_extra, t_ini)
-        if ivs_ev:
+        if ivs_ev or ivs_extra:
             trabajando_ivs.extend(ivs_ev)
-            if ivs_extra:
-                trabajando_ivs.extend(ivs_extra)
+            trabajando_ivs.extend(ivs_extra)
             p["cota"] = False
         elif p.get("tiene_task") and p.get("inicio") and p.get("fin") and p["fin"] > p["inicio"]:
-            trabajando_ivs.append((p["inicio"].timestamp(), p["fin"].timestamp()))
+            estimados.append((p["inicio"].timestamp(), p["fin"].timestamp()))
             p["cota"] = True
             hay_cota_trabajo = True
         else:
@@ -1442,6 +1473,10 @@ def _construir_modelo_traza(slug_entrada):
         if p.get("inicio") and p.get("fin"):
             dur_p = max(0, int(round((p["fin"] - p["inicio"]).total_seconds())))
         p["duracion_s"] = dur_p
+        p["aproximada"] = p["cota"]
+        p.setdefault("titulo", None)
+        p.setdefault("marcas", [])
+        p["consumo"].update(_consumo_linea(consumos_intentos))
 
         reintentos_val = cons["reintentos"]
         if intentos_ant:
@@ -1455,7 +1490,22 @@ def _construir_modelo_traza(slug_entrada):
             "intentos_anteriores": intentos_ant,
         })
 
-    reparto = _particionar_tiempo(t_ini, t_fin, trabajando_ivs, pregunta_ivs, quieto_ivs)
+    reparto = _particionar_tiempo(t_ini, t_fin, trabajando_ivs, pregunta_ivs, quieto_ivs, estimados)
+    tiempos = {
+        "trabajando_s": reparto["trabajando"],
+        "respuesta_s": reparto["pregunta_abierta"],
+        "quieto_s": reparto["agente_quieto"],
+        "sin_causa_s": reparto["sin_causa"],
+        "aproximado": hay_cota_trabajo,
+    }
+
+    campos = ("entrada", "cache", "salida", "costo_usd")
+    consumo = {}
+    for campo in campos:
+        valores = [p["consumo"][campo] for p in participantes if p["consumo"][campo] is not None]
+        consumo[campo] = sum(valores) if valores else None
+    consumo["parcial"] = any(p["consumo"]["parcial"] for p in participantes)
+    marcas = {marca: sum(marca in p["marcas"] for p in participantes) for marca in ("sin_entregar", "repetido")}
 
     # Agrupar telemetría sin atribuir por (orca.terminal.handle, orca.worktree.id).
     sin_atribuir_grupos = defaultdict(int)
@@ -1468,7 +1518,8 @@ def _construir_modelo_traza(slug_entrada):
         dt = _parsear_fecha(alta_msg["created_at"])
         hitos.append((dt, 0, f"alta `{alta_msg['id']}` · sesión `{alta_msg['from_handle']}` (orquestador)"))
     for f in fases:
-        hitos.append((f["fecha"], 1, f"fase `{f['fase']}` aceptada · commit `{f['commit'][:7]}`"))
+        if f.get("commit"):
+            hitos.append((f["fecha"], 1, f"fase `{f['fase']}` aceptada · commit `{f['commit'][:7]}`"))
     for p in participantes:
         if p["rol"] != "orquestador" and p.get("inicio"):
             cota_txt = " (cota, sin telemetría)" if p.get("cota") else ""
@@ -1508,14 +1559,22 @@ def _construir_modelo_traza(slug_entrada):
         "estado": estado_intent,
         "inicio": t_ini_dt,
         "fin": t_fin_dt,
+        "calculado": calculado,
+        "duracion_s": reparto["total"],
+        "fase_actual": fase_actual,
         "fases": fases,
         "participantes": participantes,
+        "agentes": participantes,
+        "consumo": consumo,
+        "marcas": marcas,
+        "clasificacion": clasificacion,
         "tasks": tasks_list,
         "workers": workers_list,
         "preguntas": preguntas_detalle,
         "esperas_mensajes": esperas_mensajes,
         "hitos": hitos,
         "reparto": reparto,
+        "tiempos": tiempos,
         "hay_cota_trabajo": hay_cota_trabajo,
         "consumos": consumos,
         "participantes_sin_telemetria": participantes_sin_telemetria,
@@ -1540,20 +1599,23 @@ def render_markdown(modelo):
         f"- **Trace ID:** `{modelo['trace_id']}`",
         f"- **Estado:** {modelo['estado']} · **Inicio:** {_iso_utc(modelo['inicio'])}"
         f" · **Fin:** {_iso_utc(modelo['fin'])} · **Duración total:** {_formatear_duracion(rep['total'])}",
+        f"- **Calculado:** {_iso_utc(modelo['calculado'])} · **Fase actual:** {modelo['fase_actual'] or '—'}",
         "",
         "## Fases",
     ]
-    if modelo["fases"]:
-        for f in modelo["fases"]:
-            lines.append(f"- `{f['fase']}` aceptado: {_iso_utc(f['fecha'])} · commit `{f['commit'][:7]}` (`{f['archivo']}`)")
-    else:
-        lines.append("- Sin transiciones a `Estado: aceptado` en git.")
+    for f in modelo["fases"]:
+        if f.get("commit"):
+            detalle = f"aceptado: {_iso_utc(f['fecha'])} · commit `{f['commit'][:7]}` (`{f['archivo']}`)"
+        else:
+            detalle = f["estado"] + (f": {_iso_utc(f['fecha'])}" if f["fecha"] else "")
+        dur = _formatear_duracion(f["duracion_s"]) if f["duracion_s"] is not None else "sin datos"
+        lines.append(f"- `{f['fase']}` {detalle} · {dur}")
 
     lines.extend([
         "",
         "## Sesiones y participantes",
-        "| Participante | Handle | Rol | Proveedor / Modelo | Inicio | Fin | Duración |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| Participante | Handle | Rol | Proveedor / Modelo | Inicio | Fin | Duración | Estado | Marcas |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ])
     for p in modelo["participantes"]:
         proveedor = p.get("perfil") or p["consumo"].get("agente")
@@ -1567,6 +1629,7 @@ def render_markdown(modelo):
             dur_s = "sin datos"
         lines.append(
             f"| {p['nombre']} | `{p['handle']}` | {p['rol']} | {prov_modelo} | {ini_s} | {fin_s} | {dur_s} |"
+            f" {p['estado'] or '—'} | {', '.join(p['marcas']) or '—'} |"
         )
 
     lines.extend([
@@ -1650,6 +1713,12 @@ def render_markdown(modelo):
             f" | {tin} | {tout} | {costo_txt} | {lat_txt} | {rei_txt} |"
         )
 
+    total = modelo["consumo"]
+    costo = f"${total['costo_usd']:.4f}" if total["costo_usd"] is not None else "sin datos"
+    lines.extend(["", f"**Consumo total{' (parcial)' if total['parcial'] else ''}** · "
+                  f"entrada sin caché: {total['entrada'] if total['entrada'] is not None else 'sin datos'} · "
+                  f"caché: {total['cache'] if total['cache'] is not None else 'sin datos'} · "
+                  f"salida: {total['salida'] if total['salida'] is not None else 'sin datos'} · costo: {costo}"])
     lines.extend(["", "## Cobertura"])
     if modelo["lineas_telemetria_invalidas"]:
         lines.append(f"- Líneas de telemetría inválidas: {modelo['lineas_telemetria_invalidas']}")
@@ -1693,7 +1762,7 @@ def _attr(clave, valor):
 
 def _clasificacion_tareas_otlp(modelo):
     """Clasifica tareas y vueltas del run usando medidas sin duplicar reglas."""
-    if modelo.get("tasks_faltantes") or modelo.get("workers_faltantes"):
+    if modelo.get("tasks") is None or modelo.get("workers") is None:
         return None, {}, {}
     estructura = medidas.clasificar_tareas_y_vueltas(
         modelo.get("tasks") or [],
@@ -1705,7 +1774,7 @@ def _clasificacion_tareas_otlp(modelo):
     tareas_por_id = {t["id"]: t for t in estructura["tareas"]}
     vuelta_motivo_por_task_id = {}
     vueltas = estructura["vueltas"]
-    for item in (*vueltas["items"], *vueltas["arreglos_sin_padre"]):
+    for item in (*vueltas["items"], *vueltas["arreglos_sin_padre"], *vueltas["frutos"]):
         motivo = item["motivo"]
         vuelta_motivo_por_task_id[item["id"]] = motivo
         for hija_id in item.get("hijas_ids", ()):
@@ -1823,15 +1892,17 @@ def construir_otlp_payload(modelo):
             _attr("orca.intent.slug", modelo["slug"]),
             _attr("orca.run.id", modelo["run_id"]),
             _attr("orca.outcome", modelo["estado"]),
+            *[_attr("orca.tiempos." + k, v) for k, v in modelo["tiempos"].items()],
+            *[_attr("orca.marcas." + k, v) for k, v in modelo["marcas"].items()],
+            *[_attr("orca.consumo." + k, v) for k, v in modelo["consumo"].items() if v is not None],
             _attr("orca.span.kind", "intent"),
         ],
     })
 
-    for idx, f in enumerate(modelo["fases"]):
-        ini = f["fecha"]
-        fin = modelo["fases"][idx + 1]["fecha"] if idx + 1 < len(modelo["fases"]) else modelo["fin"]
-        if fin < ini:
-            fin = ini
+    for f in modelo["fases"]:
+        if f["inicio"] is None:
+            continue
+        ini, fin = f["inicio"], f["fin"]
         spans.append({
             "traceId": trace_id,
             "spanId": span_id_para_registro(f"fase:{modelo['run_id']}:{f['id']}"),
@@ -1843,11 +1914,12 @@ def construir_otlp_payload(modelo):
             "attributes": [
                 _attr("orca.span.kind", "fase"),
                 _attr("orca.fase", f["fase"]),
-                _attr("orca.commit", f["commit"]),
+                _attr("orca.fase.estado", f["estado"]),
+                *([_attr("orca.commit", f["commit"])] if f.get("commit") else []),
             ],
         })
 
-    estructura, tareas_por_id, vuelta_motivo_por_task_id = _clasificacion_tareas_otlp(modelo)
+    estructura, tareas_por_id, vuelta_motivo_por_task_id = modelo["clasificacion"]
     tiene_estructura = estructura is not None
     eventos_anteriores_por_clave = modelo.get("eventos_intentos_anteriores") or {}
 
@@ -1866,7 +1938,9 @@ def construir_otlp_payload(modelo):
         attrs = [
             _attr("orca.span.kind", p["rol"]),
             _attr("orca.record.id", p["registro_id"]),
-            _attr("orca.bounded", bool(p.get("cota"))),
+            _attr("orca.bounded", p["aproximada"]),
+            _attr("orca.repetido", "repetido" in p["marcas"]),
+            _attr("orca.sin_entregar", "sin_entregar" in p["marcas"]),
             _attr(genai.GEN_AI_AGENT_NAME, nombre),
             _attr(genai.GEN_AI_AGENT_ID, str(p["handle"])),
         ]
@@ -1957,7 +2031,6 @@ def construir_otlp_payload(modelo):
             "attributes": [
                 _attr("orca.span.kind", "agente_quieto"),
                 _attr("orca.record.id", esp["id"]),
-                _attr("orca.bounded", bool(esp.get("cota"))),
             ],
         })
 
@@ -2126,7 +2199,6 @@ def main(argv=None):
             trace_id,
             "degraded" if degraded else "success",
             "partial_telemetry" if modelo["lineas_telemetria_invalidas"] else "ok",
-            slug=modelo["slug"],
             run_id=modelo["run_id"],
             invalid_telemetry_lines=modelo["lineas_telemetria_invalidas"],
             missing_telemetry_participants=len(modelo["participantes_sin_telemetria"]),
@@ -2148,13 +2220,13 @@ def main(argv=None):
             )
     except TrazaError as error:
         tid = error.trace_id or trace_id
-        extra = {"operation": error.operation, "detail": str(error)}
+        extra = {"operation": error.operation}
         if error.status is not None:
             extra["status"] = error.status
         _log(logging.ERROR, "traza", tid, "error", error.code, **extra)
         return 1
     except estado.ReadError as error:
-        extra = {"operation": error.operation, "detail": str(error)}
+        extra = {"operation": error.operation}
         if error.request_id:
             extra["request_id"] = error.request_id
         _log(logging.ERROR, "traza", trace_id, "error", error.code, **extra)
