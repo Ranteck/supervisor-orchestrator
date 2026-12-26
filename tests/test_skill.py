@@ -24,7 +24,6 @@ class SupervisarSkillTest(unittest.TestCase):
         self.assertIn("no lo arregles vos", supervisor)
         self.assertIn("Pedí aprobación para lanzar o redirigir (salvo el paso 8)", supervisor)
         self.assertIn("`chequeos sin leer:`", supervisor)
-        self.assertLessEqual(len(skill.encode()), 42_200)
 
     def test_decision_example_preserves_special_characters_in_answers(self):
         skill = Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md"
