@@ -40,6 +40,7 @@ def _cargar_estado():
 
 estado = _cargar_estado()
 
+VERSION_JSON = 1
 DIR_OTEL_DEFECTO = "~/.local/state/supervisar/otel"
 PUERTO_COLECTOR_DEFECTO = 4318
 SERVICIO_TRAZA = "supervisar-traza"
@@ -157,13 +158,18 @@ def _feature_de_intent(intent_path):
     return str(PurePosixPath(intent_path).parent.relative_to("intent"))
 
 
-def _coincide_slug(entrada, intent_path, project_name):
+def _normalizar_entrada_intent(entrada):
     normalizado = entrada.strip().strip("/")
     if normalizado.startswith("intent/archivo/"):
         sufijo = normalizado.removeprefix("intent/archivo/")
         if sufijo.endswith("/intent.md"):
             sufijo = sufijo.removesuffix("/intent.md")
         normalizado = f"intent/{sufijo}/intent.md" if sufijo else "intent/intent.md"
+    return normalizado
+
+
+def _coincide_slug(entrada, intent_path, project_name):
+    normalizado = _normalizar_entrada_intent(entrada)
     slug = _slug_de_intent(intent_path, project_name)
     feature = _feature_de_intent(intent_path)
     candidatos = {
@@ -958,7 +964,9 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
     )
     registered, closed, latest, senders, mixed, invalid, _, latest_intent = estado.identify(sup_messages)
 
-    coincidencias = [
+    normalizado = _normalizar_entrada_intent(slug_req)
+    exactas = [intent_path for intent_path in latest_intent if intent_path == normalizado]
+    coincidencias = exactas or [
         intent_path for intent_path in latest_intent
         if _coincide_slug(slug_req, intent_path, root.name)
     ]
@@ -1647,6 +1655,128 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
     }
 
 
+def _consumo_json(consumo):
+    return {
+        "entrada": consumo["entrada"],
+        "cache": consumo["cache"],
+        "salida": consumo["salida"],
+        "costo_usd": consumo["costo_usd"],
+        "parcial": bool(consumo["parcial"]),
+    }
+
+
+def render_json(modelo):
+    """Serializa el modelo de traza con solo los campos permitidos por el contrato."""
+    return {
+        "version": VERSION_JSON,
+        "run": modelo["run_id"],
+        "intent": modelo["intent"],
+        "trace_id": modelo["trace_id"],
+        "estado": modelo["estado"],
+        "calculado": _iso_utc(modelo["calculado"]),
+        "inicio": _iso_utc(modelo["inicio"]),
+        "duracion_s": modelo["duracion_s"],
+        "fase_actual": modelo["fase_actual"],
+        "fases": [
+            {
+                "fase": f["fase"],
+                "estado": f["estado"],
+                "fecha": _iso_utc(f["fecha"]) if f["fecha"] is not None else None,
+                "duracion_s": f["duracion_s"],
+            }
+            for f in modelo["fases"]
+        ],
+        "tiempos": {
+            "trabajando_s": modelo["tiempos"]["trabajando_s"],
+            "respuesta_s": modelo["tiempos"]["respuesta_s"],
+            "quieto_s": modelo["tiempos"]["quieto_s"],
+            "sin_causa_s": modelo["tiempos"]["sin_causa_s"],
+            "aproximado": bool(modelo["tiempos"]["aproximado"]),
+        },
+        "consumo": _consumo_json(modelo["consumo"]),
+        "marcas": {
+            "sin_entregar": modelo["marcas"]["sin_entregar"],
+            "repetido": modelo["marcas"]["repetido"],
+        },
+        "agentes": [
+            {
+                "id": span_id_para_registro(p["registro_id"]),
+                "rol": p["rol"],
+                "titulo": p["titulo"] if p.get("tiene_task") else None,
+                "estado": p["estado"],
+                "inicio": _iso_utc(p["inicio"]) if p["inicio"] is not None else None,
+                "duracion_s": p["duracion_s"],
+                "aproximada": bool(p["aproximada"]),
+                "consumo": _consumo_json(p["consumo"]),
+                "marcas": list(p["marcas"]),
+            }
+            for p in modelo["agentes"]
+        ],
+    }
+
+
+def listar_recientes(ahora=None):
+    """Lista trabajos abiertos según estado y cerrados en los últimos 7 días."""
+    try:
+        _, _, supervisor, _ = _resolver_repo()
+    except TrazaError as error:
+        if error.code == "missing_run":
+            return {"version": VERSION_JSON, "trabajos": []}, True
+        raise
+
+    report = estado.snapshot()[0]
+    open_runs = {row["run"] for row in report["orchestrators"] if row.get("open")}
+    mail = estado.inbox()
+    sup_messages = sorted(
+        (msg for msg in mail if msg["to_handle"] == f"run:{supervisor}"),
+        key=_orden_mensaje,
+    )
+    _, closed, _, _, _, _, _, latest_intent = estado.identify(sup_messages)
+    altas_por_par = defaultdict(list)
+    for msg in sup_messages:
+        kind, _, val = msg["subject"].partition(": ")
+        if kind == "alta":
+            run_id = estado.fields(msg["body"]).get("run")
+            if run_id:
+                altas_por_par[(val, run_id)].append(msg)
+
+    ahora_dt = ahora or datetime.now(timezone.utc)
+    corte = ahora_dt - timedelta(days=7)
+    trabajos = []
+    for intent_path, alta_msg in sorted(latest_intent.items()):
+        run_id = estado.fields(alta_msg["body"]).get("run", "")
+        if not re.fullmatch(r"run_[A-Za-z0-9_-]+", run_id):
+            continue
+        cierre_msg = closed.get(run_id)
+        if cierre_msg is None:
+            handles = {m["from_handle"] for m in altas_por_par.get((intent_path, run_id), ())}
+            if handles:
+                for msg in reversed(sup_messages):
+                    kind, _, val = msg["subject"].partition(": ")
+                    if (kind == "cierre" and val == intent_path and msg["from_handle"] in handles
+                            and estado.order(msg) > estado.order(alta_msg)):
+                        cierre_msg = msg
+                        break
+        if cierre_msg is not None and run_id not in open_runs:
+            cierre_dt = _parsear_fecha(cierre_msg["created_at"], "cierre.created_at")
+            if cierre_dt is not None and cierre_dt >= corte:
+                estado_item = "abandonado" if cierre_msg["body"].startswith("resultado: abandonado") else "terminado"
+                trabajos.append({
+                    "run": run_id,
+                    "intent": intent_path,
+                    "estado": estado_item,
+                    "cerrado": _iso_utc(cierre_dt),
+                })
+        elif run_id in open_runs:
+            trabajos.append({
+                "run": run_id,
+                "intent": intent_path,
+                "estado": "abierto",
+                "cerrado": None,
+            })
+    return {"version": VERSION_JSON, "trabajos": trabajos}, False
+
+
 def render_markdown(modelo):
     """Renderiza el modelo de traza en Markdown legible."""
     rep = modelo["reparto"]
@@ -2235,17 +2365,45 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Genera la línea de tiempo y trace OTLP de un intent desde Orca y telemetría."
     )
-    parser.add_argument("slug", help="slug o ruta del intent (p. ej. observabilidad)")
+    parser.add_argument("slug", nargs="?", help="slug o ruta del intent (p. ej. observabilidad)")
+    parser.add_argument("--json", action="store_true",
+                        help="emite el resultado en JSON según el contrato del panel")
+    parser.add_argument("--recientes", action="store_true",
+                        help="lista los trabajos abiertos y los cerrados en los últimos 7 días (requiere --json)")
     parser.add_argument("--exportar", action="store_true",
                         help="exporta el trace por OTLP/HTTP JSON al colector o Langfuse")
     args = parser.parse_args(argv)
+    if args.recientes:
+        if not args.json:
+            parser.error("--recientes requiere --json")
+        if args.slug is not None:
+            parser.error("--recientes no acepta un slug")
+        if args.exportar:
+            parser.error("--recientes no admite --exportar")
+    elif args.slug is None:
+        parser.error("falta el slug o ruta del intent (o usá --recientes --json)")
 
     trace_id = "0" * 32
     try:
+        if args.recientes:
+            salida_recientes, sin_supervisor = listar_recientes()
+            print(json.dumps(salida_recientes, ensure_ascii=False, separators=(",", ":")))
+            _log(
+                logging.INFO,
+                "traza.recientes",
+                trace_id,
+                "success",
+                "no_supervisor" if sin_supervisor else "ok",
+                trabajos=len(salida_recientes["trabajos"]),
+            )
+            return 0
         root, toplevel, _, _ = _resolver_repo()
         modelo = _construir_modelo_traza(args.slug)
         trace_id = modelo["trace_id"]
-        salida = render_markdown(modelo)
+        salida = (
+            json.dumps(render_json(modelo), ensure_ascii=False, separators=(",", ":"))
+            if args.json else render_markdown(modelo)
+        )
         print(salida)
         degraded = bool(
             modelo["lineas_telemetria_invalidas"]

@@ -2141,7 +2141,7 @@ class TrazaTest(unittest.TestCase):
                  "alta: intent/aband3/intent.md",
                  f"proyecto: {self.repo}/aband3 · rama: feat/aband3 · run: run_aband3 · perfil: claude",
                  ts(timedelta(days=-4)), 6),
-            _msg("m_aban_c", "run_aband3", "term_aband", "run:run_sup",
+            _msg("m_aban_c", "run_aband3", "term_aban", "run:run_sup",
                  "cierre: intent/aband3/intent.md", "resultado: abandonado",
                  ts(timedelta(days=-3)), 7),
             _msg("m_v8_a", "run_viejo8", "term_v8", "run:run_sup",
