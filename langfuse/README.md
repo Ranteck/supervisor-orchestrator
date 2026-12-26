@@ -4,7 +4,7 @@ Basado en el [Docker Compose oficial de Langfuse](https://langfuse.com/self-host
 
 ## 1. Preparar secretos en `.env`
 
-`supervisar/langfuse/.env` está ignorado por Git. Crealo con secretos aleatorios antes del primer arranque (o copiando `.env.example` y completando los placeholders):
+`supervisar/langfuse/.env` está ignorado por Git. `traza` lo lee solo de la carpeta principal del repo, no de un worktree. Crealo con secretos aleatorios antes del primer arranque (o copiando `.env.example` y completando los placeholders):
 
 ```sh
 cd supervisar/langfuse
