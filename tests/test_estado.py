@@ -392,6 +392,7 @@ class EstadoTest(unittest.TestCase):
                     "questions": [], "session": "session-new", "profile": "claude-personal",
                     "worktree": str(self.repo / "export"), "effort": "medium",
                     "status": None, "terminal": "term_new",
+                    "waiting": "Espera tu respuesta: ¿Qué formato? (y 1 más)", "te_toca": True, "waiting_msg": "msg_oldest",
                 }])
                 self.assertEqual(report["caidos"], [])
                 self.assertEqual(report["suspendidos"], [])
@@ -743,7 +744,8 @@ class EstadoTest(unittest.TestCase):
             dict(run="run_export", intent="intent/export/intent.md", msg_id="msg_alta_11",
                  created_at=fixture_stamp("12:11:00"),
                  session=None, profile="claude-personal", worktree=str(self.repo / "export"),
-                 status="inactive", effort="medium", questions=[
+                 status="inactive", effort="medium", waiting="Espera tu respuesta: ¿Qué formato? (y 1 más)",
+                 te_toca=True, waiting_msg="msg_oldest", questions=[
                      dict(msg_id="msg_oldest", run="run_export", intent="intent/export/intent.md",
                           orchestrator="orq-export", created_at=fixture_stamp("12:02:00"),
                           question="¿Qué formato?", options=["a) CSV", "b) JSON"],
@@ -758,7 +760,7 @@ class EstadoTest(unittest.TestCase):
             dict(run="run_legacy", intent="intent/legacy/intent.md", msg_id="msg_alta_6",
                  created_at=fixture_stamp("12:06:00"),
                  session=None, profile=None, worktree=str(self.repo / "legacy"), status="inactive", effort="high",
-                 questions=[
+                 waiting="Espera tu respuesta: ¿Qué sigue?", te_toca=True, waiting_msg="msg_open", questions=[
                      dict(msg_id="msg_open", run="run_legacy", intent="intent/legacy/intent.md",
                           orchestrator="orq-legacy", created_at=fixture_stamp("12:07:00"),
                           question="¿Qué sigue?", options=["a) esperar"], options_text="a) esperar",
@@ -2306,8 +2308,9 @@ class EstadoTest(unittest.TestCase):
         expected_closed = {msg_id: full["closed_questions"][msg_id]} if msg_id in full["closed_questions"] else {}
         self.assertEqual(single["closed_questions"], expected_closed)
 
+        motive = ("waiting", "te_toca", "waiting_msg", "waiting_at")  # con --pregunta no van
         expected_caidos = [
-            {**row, "questions": [q for q in row["questions"] if q["msg_id"] == msg_id]}
+            {**{k: v for k, v in row.items() if k not in motive}, "questions": [q for q in row["questions"] if q["msg_id"] == msg_id]}
             for row in full["caidos"]
             if row["run"] in task_runs
         ]
@@ -2634,12 +2637,13 @@ class EstadoTest(unittest.TestCase):
                 self.assertEqual(self.waiting_by_run(), {"run_export": "Espera nuevo"})
 
     def test_en_espera_sin_motivo_o_dormido_sin_agente(self):
-        for label, agents, dormant, tasks in (("sin motivo", None, False, []),
-                                              ("sin motivo, dormido", None, True, []),
-                                              ("dormido sin agente", [], True, [self.wait_task()])):
+        for label, agents, dormant, tasks, expected in (
+                ("sin motivo", None, False, [], "No avisó qué espera"),
+                ("sin motivo, dormido", None, True, [], "No avisó qué espera"),
+                ("dormido sin agente", [], True, [self.motive_task()], "Espera la revisión")):
             with self.subTest(label):
                 self.waiting_fixtures(agents=agents, tasks=tasks, dormant=dormant)
-                self.assertEqual(self.waiting_by_run(), {"run_export": "No avisó qué espera"})
+                self.assertEqual(self.waiting_by_run(), {"run_export": expected})
 
     def test_en_espera_no_cambia_dormida_avance_ni_la_salida_sin_quietos(self):
         dormant = []
@@ -2708,6 +2712,229 @@ class EstadoTest(unittest.TestCase):
             {"result": {"messages": [newer]}}))
         self.assertEqual(self.waiting_by_run(), {})
 
+    # El inbox falso fecha los mensajes en el día de ayer; las tareas de estas pruebas, también.
+    DAY = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
+    LISTS = {"cerrada": "caidos", "suspendida": "suspendidos", "despertada": "suspendidos",
+             "dormida": "dormidas", "abierta": None}
+    UNREAD = "Nadie leyó tu respuesta, hay que reabrir el trabajo: ¿Dos?"
+    UNREAD_DORMANT = "Nadie leyó tu respuesta, hay que despertar la pestaña: ¿Dos?"
+    SILENT = "No avisó qué espera"
+
+    def motive_task(self, motive="la revisión", minute=0, **extra):
+        return dict(id=f"task_wait_{minute}", created_at=f"{self.DAY} 13:{minute:02d}:00",
+                    task_title=f"espera: {motive}", spec=motive, status="pending", parent_id=None,
+                    result=None, **extra)
+
+    def tab_fixtures(self, state, tasks=(), messages=(), agents=None):
+        """run_export en cada estado de pestaña; `despertada` es una suspendida con handle nuevo."""
+        fixtures = self.waiting_fixtures(agents=agents, tasks=tasks, messages=messages,
+                                         dormant=state == "dormida",
+                                         handle="term_woken" if state == "despertada" else "term_new")
+        if state in ("cerrada", "suspendida"):
+            for name, change in (("terminal-list.json", lambda result: result["terminals"].pop(0)),
+                                 ("worktree-ps.json", lambda result: result["worktrees"][0].update(
+                                     liveTerminalCount=0, agents=[]))):
+                payload = json.loads((fixtures / name).read_text())
+                change(payload["result"])
+                (fixtures / name).write_text(json.dumps(payload))
+        pauses = self.repo / ".git/supervisar/pausas"
+        pauses.unlink(missing_ok=True)
+        if state in ("suspendida", "despertada"):
+            pauses.write_text("export\n")
+
+    def export_row(self, state):
+        """La fila de run_export en su lista y en «En espera», sin lo que ya traía."""
+        report, _ = self._json_report()
+        keys = ("waiting", "te_toca", "waiting_msg", "waiting_at")
+        rows = []
+        for name in (self.LISTS[state], "en_espera"):
+            found = [row for row in report.get(name, []) if row["run"] == "run_export"] if name else []
+            rows.append({key: found[0][key] for key in keys if key in found[0]} if found else None)
+        return rows
+
+    def shown(self, state):
+        listed, waiting = self.export_row(state)
+        return listed if listed is not None else waiting
+
+    def ask(self, msg_id="msg_two", minute=20, text="¿Dos?"):
+        return dict(id=msg_id, created_at=f"2026-01-02T12:{minute}:00Z", subject=f"pregunta: {text}",
+                    body="opciones: a) sí · b) no", from_handle="term_new")
+
+    def answer(self, body="a", read=0, target="msg_two", name="msg_re"):
+        row = dict(id=name, created_at="2026-01-02T12:40:00Z", subject="Re: pregunta", thread_id=target,
+                   from_handle="term_other", body=body)
+        return row if read is None else dict(row, read=read)
+
+    def test_cada_pestana_quieta_dice_que_espera(self):
+        at = f"{self.DAY}T13:00:00Z"
+        for state in ("cerrada", "suspendida", "despertada", "dormida"):
+            for tasks in ([self.motive_task()], []):
+                with self.subTest(state, motive=bool(tasks)):
+                    self.tab_fixtures(state, tasks=tasks)
+                    listed, waiting = self.export_row(state)
+                    expected = {"waiting": "Espera la revisión" if tasks else self.SILENT}
+                    # Con hora de quietud (la despertada tiene agente) no hay `waiting_at`.
+                    if tasks and state != "despertada":
+                        expected["waiting_at"] = at
+                    if state == "dormida":
+                        # El agente de la dormida dice desde cuándo está quieta: no va `waiting_at`.
+                        expected.pop("waiting_at", None)
+                    self.assertEqual(listed, expected)
+                    if state in ("despertada", "dormida"):
+                        self.assertEqual(waiting, {"waiting": expected["waiting"]})
+                    else:
+                        self.assertIsNone(waiting)
+
+    def test_abierta_y_quieta_con_pregunta_o_conflicto_le_toca_en_espera(self):
+        conflict = [self.answer("a", 1), self.answer("b", 1, name="msg_re_b")]
+        for label, answers in (("sin contestar", []), ("conflicto", conflict)):
+            with self.subTest(label):
+                self.tab_fixtures("abierta", messages=[self.ask(), *answers])
+                self.assertIs(self.shown("abierta").get("te_toca"), True)
+
+    def test_dormida_quieta_no_usa_una_espera_anterior_a_esa_quietud(self):
+        self.tab_fixtures("dormida", tasks=[self.wait_task(before=3600)])
+        self.assertEqual(self.shown("dormida"), {"waiting": self.SILENT})
+
+    def test_pregunta_tras_despertar_contestada_con_otro_texto_o_sin_leer(self):
+        woken = dict(self.ask(), from_handle="term_woken", sender_pane_key="tab_alta:leaf_alta")
+        for read, lead, turn in (
+                (1, "Espera que el orquestador lea tu respuesta a: ¿Dos?", {}),
+                (0, self.UNREAD, {"te_toca": True})):
+            with self.subTest(read=read):
+                self.tab_fixtures("cerrada", messages=[woken, self.answer("otro texto", read)])
+                self.assertEqual(self.shown("cerrada"), {"waiting": lead, "waiting_msg": "msg_two", **turn})
+
+    def test_la_respuesta_sin_leer_le_toca_a_denis_si_esta_cerrado_o_dormido(self):
+        marked = {"waiting": self.UNREAD, "te_toca": True, "waiting_msg": "msg_two"}
+        free = {"waiting": "Espera que el orquestador lea tu respuesta a: ¿Dos?", "waiting_msg": "msg_two"}
+        for state in ("cerrada", "suspendida", "dormida", "abierta"):
+            for body, read in (("a", 0), ("definitiva: a", 0), ("a", 1), ("después", 0), ("después", 1), ("a", None)):
+                with self.subTest(state, body=body, read=read):
+                    self.tab_fixtures(state, messages=[self.ask(), self.answer(body, read)])
+                    if read == 0 and state != "abierta":
+                        expected = {**marked, "waiting": self.UNREAD_DORMANT} if state == "dormida" else marked
+                    else:
+                        expected = free if body == "después" else {"waiting": self.SILENT}
+                    if state == "abierta":
+                        expected = {"waiting": expected["waiting"]}
+                    self.assertEqual(self.shown(state), expected)
+                    if state == "dormida":
+                        in_waiting = {key: value for key, value in expected.items()
+                                      if key != "waiting_msg" or "te_toca" in expected}
+                        self.assertEqual(self.export_row(state)[1], in_waiting)
+
+    def test_lo_que_no_le_toca_a_denis_va_sin_marca(self):
+        conflict = [self.ask(), self.answer("a"), self.answer("b", name="msg_re_b")]
+        self.tab_fixtures("cerrada", messages=conflict)
+        self.assertEqual(self.shown("cerrada"), {
+            "waiting": "Espera que elijas cuál de tus respuestas vale: ¿Dos?", "te_toca": True,
+            "waiting_msg": "msg_two"})
+
+        annulled = dict(id="msg_void", created_at="2026-01-02T12:45:00Z", subject="decisión: msg_two",
+                        body="anulada: ya no", from_handle="term_panel")
+        self.tab_fixtures("cerrada", messages=[self.ask(), self.answer(), annulled])
+        self.assertEqual(self.shown("cerrada"), {"waiting": self.SILENT})
+
+        newer = self.ask("msg_new", 50, "¿Nueva? (reemplaza a msg_two)")
+        self.tab_fixtures("cerrada", messages=[self.ask(), self.answer(), newer])
+        self.assertEqual(self.shown("cerrada"), {
+            "waiting": "Espera tu respuesta: ¿Nueva?", "te_toca": True, "waiting_msg": "msg_new"})
+
+        for text in ("¿Nueva? (reemplaza a msg_two) ahora", "¿Nueva? reemplaza a msg_two ahora"):
+            with self.subTest(text=text):
+                mid = self.ask("msg_mid", 50, text)
+                self.tab_fixtures("cerrada", messages=[self.ask(), self.answer(), mid])
+                self.assertEqual(self.shown("cerrada"), {
+                    "waiting": "Espera tu respuesta: ¿Nueva? ahora", "te_toca": True, "waiting_msg": "msg_mid"})
+
+    def test_gana_lo_mas_viejo_y_cuenta_el_resto_sin_repetir(self):
+        later = self.ask("msg_three", 30, "¿Tres?")
+        self.tab_fixtures("cerrada", messages=[self.ask(), self.answer(), later])
+        self.assertEqual(self.shown("cerrada")["waiting"], f"{self.UNREAD} (y 1 más)")
+        self.tab_fixtures("cerrada", messages=[self.ask(minute=35), self.answer(), later])
+        self.assertEqual(self.shown("cerrada")["waiting"], "Espera tu respuesta: ¿Tres? (y 1 más)")
+
+    def test_un_caido_conserva_la_respuesta_con_otro_texto(self):
+        self.tab_fixtures("cerrada", messages=[self.ask(), self.answer("después\ndel almuerzo", 1)])
+        report, _ = self._json_report()
+        row, = report["caidos"][0]["questions"]
+        self.assertEqual(row["free_text"], "después\ndel almuerzo")
+        fallen = self.estado().stdout.split("## Orquestadores caídos")[1].split("\n## ")[0]
+        self.assertIn("respuesta: después del almuerzo", fallen)
+
+    def test_el_motivo_vale_hasta_que_el_orquestador_sigue(self):
+        def message(sender, **extra):
+            return dict(id="msg_later", created_at="2026-01-02T13:30:00Z", subject="worker_done", body="",
+                        from_handle=sender, **extra)
+
+        def later_task(**author):
+            return dict(id="task_later", created_at=f"{self.DAY} 13:30:00", task_title="paso 9: seguir",
+                        status="pending", parent_id=None, result=None, **author)
+
+        kept = {"waiting": "Espera la revisión", "waiting_at": f"{self.DAY}T13:00:00Z"}
+        voided = {"waiting": self.SILENT}
+        alta = dict(id="msg_alta_again", created_at="2026-01-02T13:30:00Z", subject="alta: intent/export/intent.md",
+                    body="proyecto: $REPO/export · rama: feat/export · run: run_export", from_handle="term_resumed",
+                    sender_pane_key="tab_alta:leaf_alta")
+        cases = [
+            ("mensaje del handle", [message("term_new")], [], voided),
+            ("mensaje del handle de un alta anterior", [message("term_old")], [], voided),
+            ("mensaje del pane", [message("term_woken", sender_pane_key="tab_alta:leaf_alta")], [], voided),
+            ("alta nueva", [alta], [], voided),
+            ("tarea del handle", [], [later_task(created_by_terminal_handle="term_new")], voided),
+            ("tarea del pane", [], [later_task(created_by_pane_key="tab_alta:leaf_alta")], voided),
+            ("tarea sin autor", [], [later_task()], voided),
+            ("worker_done de un worker", [message("term_worker", sender_pane_key="tab_w:leaf_w")], [], kept),
+            ("tarea de un worker", [], [later_task(created_by_terminal_handle="term_worker",
+                                                   created_by_pane_key="tab_w:leaf_w")], kept),
+            ("otra espera", [message("term_new")], [self.motive_task("el deploy", 45)],
+             {"waiting": "Espera el deploy", "waiting_at": f"{self.DAY}T13:45:00Z"}),
+        ]
+        for label, messages, tasks, expected in cases:
+            with self.subTest(label):
+                self.tab_fixtures("cerrada", tasks=[self.motive_task(), *tasks], messages=messages)
+                self.assertEqual(self.shown("cerrada"), expected)
+
+    def test_dormida_que_figura_trabajando_muestra_el_ultimo_motivo(self):
+        self.tab_fixtures("dormida", tasks=[self.motive_task()], agents=[self.agent("working")])
+        self.assertEqual(self.export_row("dormida"), [
+            {"waiting": "Espera la revisión", "waiting_at": f"{self.DAY}T13:00:00Z"}, None])
+
+    def test_el_texto_dice_lo_mismo_que_el_json(self):
+        sections = {"cerrada": "Orquestadores caídos", "suspendida": "Orquestadores suspendidos",
+                    "dormida": "Orquestadores dormidos"}
+        for state, title in sections.items():
+            for messages in ([], [self.ask()]):
+                with self.subTest(state, asked=bool(messages)):
+                    self.tab_fixtures(state, tasks=[self.motive_task()], messages=messages, agents=[])
+                    text = self.estado().stdout
+                    line = next(line for line in text.split(f"## {title}\n")[1].splitlines()
+                                if line.startswith("- `run_export`"))
+                    if messages:
+                        self.assertIn("Espera tu respuesta: ¿Dos? · Te toca · `msg_two`", line)
+                    else:
+                        self.assertIn(f"Espera la revisión · avisado {self.DAY} 13:00 UTC", line)
+                        self.assertNotIn("Te toca", text)
+                    if state == "dormida":
+                        waiting = text.split("## En espera\n")[1].split("\n## ")[0]
+                        self.assertEqual("· Te toca" in waiting, bool(messages))
+
+    def test_los_campos_nuevos_no_cambian_grupos_ni_salen_con_pregunta(self):
+        self.tab_fixtures("cerrada", messages=[self.ask(), self.answer()])
+        report, stderr = self._json_report()
+        self.assertEqual([row["run"] for row in report["caidos"]], ["run_export"])
+        self.assertEqual((report["suspendidos"], report["dormidas"]), ([], []))
+        self.assertEqual(report["caidos"][0]["questions"], [])
+        self.assertEqual(report["closed_questions"]["msg_two"],
+                         {"reason": "answered", "answers": ["a"], "origin": "other", "terminal": None,
+                          "created_at": f"{self.DAY}T12:20:00Z", "question": "¿Dos?"})
+        event = json.loads(stderr)
+        self.assertEqual((event["caidos"], event["questions"], event["en_espera"]), (1, 1, 0))
+        single = self.estado("--json", "--pregunta", "msg_two").stdout
+        self.assertNotIn("waiting", single)
+        self.assertNotIn("te_toca", single)
+
     def test_en_espera_agentes_invalidos_fallan_como_una_lectura_de_orca(self):
         self.waiting_fixtures(agents=["roto"])
         output = self.estado("--json")
@@ -2753,6 +2980,36 @@ class EstadoTest(unittest.TestCase):
                     {"terminal": "term_new", "name": "orq-export", "kind": "permiso",
                      "since": "2026-01-02T13:00:00Z"}])
                 self.assertNotIn("reservada", output.stdout + output.stderr)
+
+    def test_avisos_la_misma_pestana_quieta_da_el_aviso_y_la_fila_te_toca(self):
+        self.waiting_fixtures(agents=[self.permission_agent()], answered=False)
+        report, _ = self._json_report()
+        self.assertEqual([(row["terminal"], row["kind"]) for row in report["avisos_pestana"]],
+                         [("term_new", "permiso")])
+        row, = report["en_espera"]
+        self.assertEqual((row["run"], row["te_toca"], row["waiting_msg"]), ("run_export", True, "msg_oldest"))
+
+    def test_avisos_dormida_con_respuesta_sin_leer_da_aviso_y_filas_sin_cambiar_pregunta(self):
+        single = []
+        for read in (0, 1):
+            reply = dict(id="msg_unread", created_at="2026-01-02T12:25:00Z", subject="Re: pregunta",
+                         thread_id="msg_oldest", from_handle="term_sup", body="a", read=read)
+            other = dict(id="msg_done_other", created_at="2026-01-02T12:20:00Z", subject="decisión: msg_conflict",
+                         body="ya resuelta (panel)", from_handle="term_panel")
+            self.waiting_fixtures(dormant=True, answered=False, messages=[other, reply])
+            self.tab_file()
+            report, _ = self._json_report()
+            self.assertEqual([(row["terminal"], row["kind"]) for row in report["avisos_pestana"]],
+                             [("term_new", "sin_mandar")])
+            (dormant,), (waiting,) = report["dormidas"], report["en_espera"]
+            self.assertEqual(dormant["waiting"], waiting["waiting"])
+            self.assertEqual((dormant.get("te_toca"), waiting.get("te_toca")), (True, True) if not read else (None, None))
+            output = self.estado("--json", "--pregunta", "msg_oldest")
+            self.assertEqual(output.returncode, 0, output.stderr)
+            single.append(json.loads(output.stdout))
+        self.assertEqual(single[0], single[1])
+        self.assertNotIn("avisos_pestana", single[0])
+        self.assertNotIn("en_espera", single[0])
 
     def test_avisos_de_dos_orquestadores_del_mismo_intent_en_la_misma_carpeta(self):
         # shared: el alta nueva sale de la misma pestaña; dormant: la vieja se durmió.
