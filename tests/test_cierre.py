@@ -783,6 +783,10 @@ class CierreTests(unittest.TestCase):
             "telemetria-aislado": ("aprueba", [
                 "línea de revisión incomprensible: menor · supervisar/skills/supervisar/scripts/traza:569",
             ]),
+            # Cerró en foco.
+            "revision-por-riesgo": ("aprueba", [
+                "línea de revisión incomprensible: Finalización · intent, spec, plan",
+            ]),
             # Anterior al script `cierre`.
             "menos-tokens": ("aprueba", [
                 f"{FALLIDO}: configurar.py ver, aplicar interrumpido en total−2, aplicar mismo código, "
