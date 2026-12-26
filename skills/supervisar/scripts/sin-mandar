@@ -70,8 +70,10 @@ def _leer_archivo(ruta: Path) -> dict | None:
     return datos if isinstance(datos, dict) else None
 
 
-def _freno_at(datos: dict) -> int | None:
+def _freno_at(datos: dict | None) -> int | None:
     """Momento del freno en segundos enteros; cae a `at` si un archivo viejo no lo trae."""
+    if datos is None:
+        return None
     valor = datos.get("freno_at", datos.get("at"))
     if type(valor) in (int, float) and math.isfinite(valor):
         return math.floor(valor)
@@ -93,17 +95,24 @@ def _epoch(raw: object) -> float | None:
     return dt.timestamp()
 
 
-def _mandada_desde(enviadas: list[tuple[str, float]], handle: str, freno_at: int | None) -> bool:
+def _mandada_desde(enviadas: list[tuple[str, float, str]], handle: str, datos: dict | None) -> bool:
+    freno_at = _freno_at(datos)
     return freno_at is not None and any(
-        terminal == handle and momento >= freno_at for terminal, momento in enviadas
+        terminal == handle and momento >= freno_at and msg_id not in datos.get("antes", ())
+        for terminal, momento, msg_id in enviadas
     )
 
 
+def _ya_enviadas(enviadas: list[tuple[str, float, str]], handle: str, desde: int) -> list[str]:
+    """Lo mandado antes de un freno en su mismo segundo: las horas vienen enteras y no lo distinguen."""
+    return [msg_id for terminal, momento, msg_id in enviadas if terminal == handle and momento >= desde]
+
+
 def _guardar(traspaso, ruta: Path, sesion: str, prompt_id: str | None, aviso: bool, pendiente: bool,
-             freno_at: int, frenadas: list[str] | None = None) -> None:
+             freno_at: int, frenadas: list[str] | None, antes: list[str]) -> None:
     # `at` es el fin de este turno: con él `estado` vence el aviso.
     datos = {"version": 1, "sesion": sesion, "prompt_id": prompt_id, "at": int(time.time()), "aviso": aviso,
-             "pendiente": pendiente, "freno_at": freno_at}
+             "pendiente": pendiente, "freno_at": freno_at, "antes": antes}
     if frenadas is not None:
         datos["frenadas"] = frenadas
     # Deja el archivo en 0600.
@@ -159,8 +168,8 @@ def _codigo_de_estado(stderr: str) -> str:
     return f"estado:{codigo}" if isinstance(codigo, str) and _RE_CODIGO.fullmatch(codigo) else "estado_error"
 
 
-def _leer_estado(cwd: str) -> tuple[dict, dict[str, str], set, list[tuple[str, float]]]:
-    """Devuelve (contestadas {msg: respuestas}, abiertas {msg: asunto}, runs cerrados, (terminal, epoch) enviadas)."""
+def _leer_estado(cwd: str) -> tuple[dict, dict[str, str], set, list[tuple[str, float, str]]]:
+    """Devuelve (contestadas {msg: respuestas}, abiertas {msg: asunto}, runs cerrados, (terminal, epoch, msg) enviadas)."""
     try:
         proc = subprocess.run(
             [sys.executable, str(_DIR / "estado"), "--json"], cwd=cwd, stdin=subprocess.DEVNULL,
@@ -191,8 +200,10 @@ def _leer_estado(cwd: str) -> tuple[dict, dict[str, str], set, list[tuple[str, f
         sin_cierre = {fila["run"] for fila in informe["sessions"]}
         cerrados = {fila["run"] for fila in informe["orchestrators"]} - sin_cierre
         enviadas = [
-            (fila["terminal"], momento)
-            for fila in (*filas, *informe["closed_questions"].values())
+            (fila["terminal"], momento, msg_id)
+            for msg_id, fila in (
+                *((fila["msg_id"], fila) for fila in filas), *informe["closed_questions"].items()
+            )
             if isinstance(fila.get("terminal"), str)
             and not (isinstance(fila.get("question"), str) and _RE_PREGUNTA_TRASPASO.fullmatch(fila["question"]))
             and (momento := _epoch(fila.get("created_at"))) is not None
@@ -219,6 +230,10 @@ def _asuntos(ids: dict, cwd: str) -> dict[str, str]:
         }
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise SinComprobar("inbox_error") from exc
+
+
+def _sin_punto(clave: str) -> str:
+    return clave.rstrip(".")
 
 
 def _sin_punto(clave: str) -> str:
@@ -345,14 +360,14 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
 
     if revisar_pendiente:
         freno_at = _freno_at(previo_silencio)
-        if _mandada_desde(enviadas, handle, freno_at):
+        if _mandada_desde(enviadas, handle, previo_silencio):
             evento["outcome"] = "en_panel"
             _apagar(ruta, prompt_id, evento)
             return None
         try:
             _guardar(traspaso, ruta, sesion, prompt_id, True, True,
                      freno_at if freno_at is not None else int(time.time()),
-                     _frenadas_de(previo_silencio))
+                     _frenadas_de(previo_silencio), previo_silencio.get("antes", []))
         except OSError as exc:
             raise SinComprobar("archivo_error") from exc
         evento["outcome"] = "aviso"
@@ -375,10 +390,11 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
         if frenadas:
             freno_at = _freno_at(previo)
             actuales = {_hash_frase(frase) for frase in frases}
-            if not _mandada_desde(enviadas, handle, freno_at) and not all(h in actuales for h in frenadas):
+            if not _mandada_desde(enviadas, handle, previo) and not all(h in actuales for h in frenadas):
                 try:
                     _guardar(traspaso, ruta, sesion, prompt_id, True, True,
-                             freno_at if freno_at is not None else int(time.time()), frenadas)
+                             freno_at if freno_at is not None else int(time.time()), frenadas,
+                             previo.get("antes", []))
                 except OSError as exc:
                     raise SinComprobar("archivo_error") from exc
                 evento["outcome"] = "aviso"
@@ -412,20 +428,23 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
     try:
         if ya_frenado:
             # Si lo frenado antes ya se resolvió, esta es otra pregunta: lo mandado hasta acá no la cubre.
-            pendiente_previo = previo.get("pendiente") is True
-            freno_at = _freno_at(previo) if pendiente_previo else None
-            previas = _frenadas_de(previo) if pendiente_previo else None
-            if (previas and _mandada_desde(enviadas, handle, freno_at)
-                    and all(_ya_frenada(frase, previas) for frase in sin_mandar)):
-                evento["outcome"] = "en_panel"
-                _apagar(ruta, prompt_id, evento)
-                return None
-            frenadas = list(dict.fromkeys([*(previas or ()), *nuevas]))
-            _guardar(traspaso, ruta, sesion, prompt_id, True, True,
-                     freno_at if freno_at is not None else ahora, frenadas)
+            vigente = previo if previo.get("pendiente") is True else None
+            previas = _frenadas_de(vigente) or []
+            freno_at, antes = _freno_at(vigente), (vigente or {}).get("antes", [])
+            if _mandada_desde(enviadas, handle, vigente):
+                if previas and all(_ya_frenada(frase, previas) for frase in sin_mandar):
+                    evento["outcome"] = "en_panel"
+                    _apagar(ruta, prompt_id, evento)
+                    return None
+                # Las ya mandadas se quedan en `frenadas`: repetirlas después no es un aviso.
+                freno_at = None
+            if freno_at is None:
+                freno_at, antes = ahora, _ya_enviadas(enviadas, handle, ahora)
+            _guardar(traspaso, ruta, sesion, prompt_id, True, True, freno_at,
+                     list(dict.fromkeys([*previas, *nuevas])), antes)
         else:
             _guardar(traspaso, ruta, sesion, prompt_id, False, not todas_contestadas,
-                     ahora, list(dict.fromkeys(nuevas)))
+                     ahora, list(dict.fromkeys(nuevas)), _ya_enviadas(enviadas, handle, ahora))
     except OSError as exc:
         # Sin poder anotar el freno, frenar podría repetirse sin fin.
         raise SinComprobar("archivo_error") from exc
