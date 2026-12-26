@@ -2988,6 +2988,28 @@ class EstadoTest(unittest.TestCase):
         row, = report["en_espera"]
         self.assertEqual((row["run"], row["te_toca"], row["waiting_msg"]), ("run_export", True, "msg_oldest"))
 
+    def test_avisos_dormida_con_respuesta_sin_leer_da_aviso_y_filas_sin_cambiar_pregunta(self):
+        single = []
+        for read in (0, 1):
+            reply = dict(id="msg_unread", created_at="2026-01-02T12:25:00Z", subject="Re: pregunta",
+                         thread_id="msg_oldest", from_handle="term_sup", body="a", read=read)
+            other = dict(id="msg_done_other", created_at="2026-01-02T12:20:00Z", subject="decisión: msg_conflict",
+                         body="ya resuelta (panel)", from_handle="term_panel")
+            self.waiting_fixtures(dormant=True, answered=False, messages=[other, reply])
+            self.tab_file()
+            report, _ = self._json_report()
+            self.assertEqual([(row["terminal"], row["kind"]) for row in report["avisos_pestana"]],
+                             [("term_new", "sin_mandar")])
+            (dormant,), (waiting,) = report["dormidas"], report["en_espera"]
+            self.assertEqual(dormant["waiting"], waiting["waiting"])
+            self.assertEqual((dormant.get("te_toca"), waiting.get("te_toca")), (True, True) if not read else (None, None))
+            output = self.estado("--json", "--pregunta", "msg_oldest")
+            self.assertEqual(output.returncode, 0, output.stderr)
+            single.append(json.loads(output.stdout))
+        self.assertEqual(single[0], single[1])
+        self.assertNotIn("avisos_pestana", single[0])
+        self.assertNotIn("en_espera", single[0])
+
     def test_avisos_de_dos_orquestadores_del_mismo_intent_en_la_misma_carpeta(self):
         # shared: el alta nueva sale de la misma pestaña; dormant: la vieja se durmió.
         for branch, shared, dormant, expected in (
