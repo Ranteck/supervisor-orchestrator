@@ -16,7 +16,11 @@ class SupervisarSkillTest(unittest.TestCase):
         supervisor = " ".join(skill.split("## Si sos el supervisor")[1].split("\n## ")[0].split())
 
         self.assertIn("`chequeos en rojo:`", supervisor)
-        self.assertIn("delegá el arreglo sin preguntarle a Denis", supervisor)
+        self.assertIn("confirmá el rojo en su enlace", supervisor)
+        self.assertIn("Si ya hay un arreglo de `main` en curso, reenviale el aviso a su orquestador y no lances otro",
+                      supervisor)
+        self.assertIn("delegalo sin preguntarle a Denis", supervisor)
+        self.assertIn("(paso 5, sin esperar su aprobación para abrirlo)", supervisor)
         self.assertIn("no lo arregles vos", supervisor)
         self.assertIn("Pedí aprobación para lanzar o redirigir (salvo el paso 8)", supervisor)
         self.assertIn("`chequeos sin leer:`", supervisor)

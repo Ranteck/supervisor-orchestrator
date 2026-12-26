@@ -205,9 +205,11 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
 7. Todo se reconstruye de esas fuentes: no guardes notas propias. Pedí aprobación para lanzar
    o redirigir (salvo el paso 8); con su OK, la instrucción de lanzamiento o redirección va con
    `orca orchestration send --to run:<su run> --subject "…" --body "…"`.
-8. **`chequeos en rojo:`** (de la guardia): delegá el arreglo sin preguntarle a Denis, al orquestador
-   vivo del commit o, si no hay, a uno nuevo; no lo arregles vos. El arreglo sigue las puertas de
-   siempre. Ante `chequeos sin leer:`, decíselo a Denis; no des `main` por verde.
+8. **`chequeos en rojo:`** (de la guardia): confirmá el rojo en su enlace. Si ya hay un arreglo de
+   `main` en curso, reenviale el aviso a su orquestador y no lances otro. Si no, delegalo sin
+   preguntarle a Denis al orquestador vivo del commit o, si no hay, a uno nuevo (paso 5, sin esperar
+   su aprobación para abrirlo); no lo arregles vos. El arreglo sigue las puertas de siempre. Ante
+   `chequeos sin leer:`, decíselo a Denis; no des `main` por verde.
 
 ## Si reportás a uno
 
