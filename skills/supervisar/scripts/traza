@@ -3,7 +3,9 @@
 
 import argparse
 import base64
+from bisect import bisect_right
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.machinery
@@ -370,7 +372,7 @@ def _tramos_fases(aceptaciones, inicio, fin, cerrado):
     return fases, actual
 
 
-def _cargar_telemetria(otel_dir, inicio_ventana, fin_ventana):
+def _cargar_telemetria(otel_dir, inicio_ventana, fin_ventana, *, filtrar_ventana=False):
     """Lee líneas válidas del colector y reporta líneas corruptas sin tragarlas."""
     if not otel_dir.is_dir():
         return [], 0
@@ -386,32 +388,38 @@ def _cargar_telemetria(otel_dir, inicio_ventana, fin_ventana):
         if dia_archivo is not None and (dia_archivo < dia_ini or dia_archivo > dia_fin):
             continue
         try:
-            contenido = path.read_text(encoding="utf-8")
+            archivo = path.open("r", encoding="utf-8")
         except OSError as error:
             raise TrazaError("leer telemetría", "telemetry_read_failed",
                              f"no se pudo leer {path.name}") from error
-        for linea_raw in contenido.splitlines():
-            if not linea_raw.strip():
-                continue
-            try:
-                dato = json.loads(linea_raw)
-            except ValueError:
-                lineas_invalidas += 1
-                continue
-            if not isinstance(dato, dict):
-                lineas_invalidas += 1
-                continue
-            recurso = dato.get("recurso") if isinstance(dato.get("recurso"), dict) else {}
-            if dato.get("servicio") == SERVICIO_TRAZA or recurso.get("service.name") == SERVICIO_TRAZA:
-                continue
-            ts = _parsear_fecha(dato.get("fin") or dato.get("inicio") or dato.get("recibido"), "telemetria")
-            if ts is None:
-                lineas_invalidas += 1
-                continue
-            dato["_ts"] = ts
-            dato["_ts_inicio"] = _parsear_fecha(dato.get("inicio"), "telemetria.inicio")
-            dato["_ts_fin"] = _parsear_fecha(dato.get("fin"), "telemetria.fin")
-            eventos.append(dato)
+        with archivo:
+            for linea_raw in archivo:
+                if not linea_raw.strip():
+                    continue
+                try:
+                    dato = json.loads(linea_raw)
+                except ValueError:
+                    lineas_invalidas += 1
+                    continue
+                if not isinstance(dato, dict):
+                    lineas_invalidas += 1
+                    continue
+                recurso = dato.get("recurso") if isinstance(dato.get("recurso"), dict) else {}
+                if dato.get("servicio") == SERVICIO_TRAZA or recurso.get("service.name") == SERVICIO_TRAZA:
+                    continue
+                raw_fin = dato.get("fin")
+                raw_ini = dato.get("inicio")
+                raw_ts = raw_fin or raw_ini or dato.get("recibido")
+                ts = _parsear_fecha(raw_ts, "telemetria")
+                if ts is None:
+                    lineas_invalidas += 1
+                    continue
+                if filtrar_ventana and (ts < inicio_ventana or ts > fin_ventana):
+                    continue
+                dato["_ts"] = ts
+                dato["_ts_inicio"] = ts if raw_ini == raw_ts else _parsear_fecha(raw_ini, "telemetria.inicio")
+                dato["_ts_fin"] = ts if raw_fin == raw_ts else _parsear_fecha(raw_fin, "telemetria.fin")
+                eventos.append(dato)
     return eventos, lineas_invalidas
 
 
@@ -510,8 +518,20 @@ def _particionar_tiempo(t_ini, t_fin, trabajando_ivs, pregunta_ivs, quieto_ivs, 
             cortes.add(b)
     puntos = sorted(cortes)
 
-    def _cubre(grupo, mid):
-        return any(a <= mid <= b for a, b in grupo)
+    def _indexar(grupo):
+        return ([a for a, _ in grupo], grupo)
+
+    trab_idx = _indexar(trab)
+    preg_denis_idx = _indexar(preg_denis)
+    preg_sin_idx = _indexar(preg_sin)
+    quiet_ret_idx = _indexar(quiet_ret)
+    quiet_avi_idx = _indexar(quiet_avi)
+    cotas_idx = _indexar(cotas)
+
+    def _cubre(indexado, mid):
+        starts, grupo = indexado
+        pos = bisect_right(starts, mid) - 1
+        return pos >= 0 and mid <= grupo[pos][1]
 
     dur = defaultdict(float)
     for idx in range(len(puntos) - 1):
@@ -520,17 +540,17 @@ def _particionar_tiempo(t_ini, t_fin, trabajando_ivs, pregunta_ivs, quieto_ivs, 
         if delta <= 0:
             continue
         mid = (a + b) / 2.0
-        if _cubre(trab, mid):
+        if _cubre(trab_idx, mid):
             dur["trabajando"] += delta
-        elif _cubre(preg_denis, mid):
+        elif _cubre(preg_denis_idx, mid):
             dur["pregunta_denis"] += delta
-        elif _cubre(preg_sin, mid):
+        elif _cubre(preg_sin_idx, mid):
             dur["pregunta_sin_atribuir"] += delta
-        elif _cubre(quiet_ret, mid):
+        elif _cubre(quiet_ret_idx, mid):
             dur["quieto_retenido"] += delta
-        elif _cubre(quiet_avi, mid):
+        elif _cubre(quiet_avi_idx, mid):
             dur["quieto_avisado"] += delta
-        elif _cubre(cotas, mid):
+        elif _cubre(cotas_idx, mid):
             dur["trabajando"] += delta
         else:
             dur["sin_causa"] += delta
@@ -1097,9 +1117,43 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
                     (medidas.parsear_fecha(m.get("created_at"))[0] or t_ini_dt) <= t_fin_dt]
 
     otel_dir = Path(os.environ.get("SUPERVISAR_OTEL_DIR", DIR_OTEL_DEFECTO)).expanduser()
-    telemetria_bruta, lineas_invalidas = _cargar_telemetria(otel_dir, t_ini_dt, t_fin_dt)
+    fechas_por_dispatch = {}
+    dispatches_para_fechas = {w["dispatchId"]: w for w in workers_list if w.get("dispatchId")}
+    executor = ThreadPoolExecutor(max_workers=estado.TASK_LIST_WORKERS) if dispatches_para_fechas else None
+    try:
+        futuros = (
+            {did: executor.submit(_fechas_dispatch, w) for did, w in dispatches_para_fechas.items()}
+            if executor is not None else {}
+        )
+        telemetria_bruta, lineas_invalidas = _cargar_telemetria(
+            otel_dir, t_ini_dt, t_fin_dt, filtrar_ventana=True
+        )
+        for did, futuro in futuros.items():
+            fechas_por_dispatch[did] = futuro.result()
+    finally:
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
 
-    telemetria = [ev for ev in telemetria_bruta if t_ini_dt <= ev["_ts"] <= t_fin_dt]
+    wt_norm_cache = {}
+
+    def _norm_wt(worktree_id):
+        if not isinstance(worktree_id, str) or not worktree_id:
+            return None
+        cached = wt_norm_cache.get(worktree_id)
+        if cached is None and worktree_id not in wt_norm_cache:
+            cached = _normalizar_worktree_ruta(worktree_id)
+            wt_norm_cache[worktree_id] = cached
+        return cached
+
+    telemetria_por_terminal = defaultdict(list)
+    telemetria_sin_terminal = []
+    for ev in telemetria_bruta:
+        term, wt = _extraer_worktrees_y_terminales(ev)
+        item = (term, wt, _norm_wt(wt), ev)
+        if term:
+            telemetria_por_terminal[term].append(item)
+        else:
+            telemetria_sin_terminal.append(item)
 
     # Construir participantes: sesiones (orquestadores), workers/tareas, consultas sin tarea.
     participantes = []
@@ -1124,7 +1178,7 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
             "perfil": datos.get("perfil"),
             "sesion_id": datos.get("sesión"),
             "modelo": None,
-            "worktree": _normalizar_worktree_ruta(datos.get("proyecto")),
+            "worktree": _norm_wt(datos.get("proyecto")),
             "inicio": ini_dt,
             "fin": fin_dt,
             "anterior_id": sesiones[idx - 1][0]["id"] if idx > 0 else None,
@@ -1153,18 +1207,21 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
         dispatch_id = w.get("dispatchId")
         handle = w.get("agentTerminalHandle") or (w.get("resource") or {}).get("terminalHandle") or dispatch_id
         wt_raw = (w.get("resource") or {}).get("worktreeId") or ((w.get("projection") or {}).get("workspace") or {}).get("id")
-        wt_norm = _normalizar_worktree_ruta(wt_raw)
+        wt_norm = _norm_wt(wt_raw)
         if wt_norm:
             worker_worktrees.add(wt_norm)
         for w_prev in anteriores:
-            wt_prev = _normalizar_worktree_ruta(
+            wt_prev = _norm_wt(
                 (w_prev.get("resource") or {}).get("worktreeId")
                 or ((w_prev.get("projection") or {}).get("workspace") or {}).get("id")
             )
             if wt_prev:
                 worker_worktrees.add(wt_prev)
         provider = (w.get("projection") or {}).get("provider") or {}
-        rangos = [_fechas_dispatch(intento) for intento in grupo]
+        rangos = [
+            fechas_por_dispatch.get(intento.get("dispatchId"), (None, None))
+            for intento in grupo
+        ]
         ini_dt = min((a for a, _ in rangos if a), default=None)
         # El fin es el del último despacho: el de uno anterior daría una duración corta.
         fin_dt = max((r for r in rangos if r[0]), key=lambda r: r[0], default=(None, None))[1]
@@ -1183,10 +1240,11 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
                 or (w_prev.get("resource") or {}).get("terminalHandle")
                 or w_prev.get("dispatchId")
             )
+            evs_h_prev = [item[3] for item in telemetria_por_terminal.get(h_prev, ())] if h_prev else ()
             intentos_anteriores.append({
                 "dispatch_id": w_prev.get("dispatchId"),
                 "handle": h_prev,
-                "agente": _agente_de_dispatch(w_prev, mensajes_run, telemetria),
+                "agente": _agente_de_dispatch(w_prev, mensajes_run, evs_h_prev),
                 "modelo": provider_prev.get("model"),
                 "estado": _estado_final_worker(w_prev),
             })
@@ -1254,7 +1312,7 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
 
     worktrees_dedicados = set(worker_worktrees)
     for _, datos in altas_run:
-        ruta = _normalizar_worktree_ruta(datos.get("proyecto"))
+        ruta = _norm_wt(datos.get("proyecto"))
         if ruta:
             worktrees_dedicados.add(ruta)
     worktrees_dedicados.discard(root_res)
@@ -1265,71 +1323,83 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
     telemetria_por_handle = defaultdict(list)
     telemetria_sin_atribuir = []
 
+    def _es_otro_repo(wt_norm):
+        return (
+            isinstance(wt_norm, str)
+            and wt_norm.startswith("/")
+            and wt_norm not in repo_worktrees
+            and wt_norm not in worktrees_dedicados
+        )
+
     # El correo y las terminales vivas no prueban que una consulta trabajó en este intent.
-    consultas = defaultdict(list)
-    for ev in telemetria:
-        term, wt = _extraer_worktrees_y_terminales(ev)
-        if (term and term not in por_handle and term not in handles_intentos_anteriores
-                and term not in otros_orquestadores and term not in sup_handles
-                and _normalizar_worktree_ruta(wt) in worktrees_dedicados):
-            consultas[term].append(ev)
+    for term, items in sorted(telemetria_por_terminal.items()):
+        es_consulta = False
+        if (term not in por_handle and term not in handles_intentos_anteriores
+                and term not in otros_orquestadores and term not in sup_handles):
+            evs_ded = [(wt_norm, ev) for _, _, wt_norm, ev in items if wt_norm in worktrees_dedicados]
+            if evs_ded:
+                uso = _consumo_por_intento([ev for _, ev in evs_ded], None, None, set())
+                if (uso["tokens_entrada"] or 0) + (uso["tokens_salida"] or 0) >= 1000:
+                    fechas_h = [ev["_ts"] for _, ev in evs_ded]
+                    p = {
+                        "id": term,
+                        "registro_id": f"consulta:{run_id}:{term}",
+                        "clave": f"consulta:{term}",
+                        "handle": term,
+                        "rol": "consulta",
+                        "estado": None,
+                        "nombre": f"consulta {term}",
+                        "perfil": None,
+                        "modelo": None,
+                        "worktree": evs_ded[0][0],
+                        "inicio": min(fechas_h),
+                        "fin": max(fechas_h),
+                        "tiene_task": False,
+                    }
+                    participantes.append(p)
+                    por_handle[term].append(p)
+                    es_consulta = True
 
-    for handle, evs_h in sorted(consultas.items()):
-        uso = _consumo_por_intento(evs_h, None, None, set())
-        if (uso["tokens_entrada"] or 0) + (uso["tokens_salida"] or 0) < 1000:
+        if term in otros_orquestadores and term not in por_handle and term not in handles_intentos_anteriores:
             continue
-        fechas_h = [ev["_ts"] for ev in evs_h]
-        p = {
-            "id": handle,
-            "registro_id": f"consulta:{run_id}:{handle}",
-            "clave": f"consulta:{handle}",
-            "handle": handle,
-            "rol": "consulta",
-            "estado": None,
-            "nombre": f"consulta {handle}",
-            "perfil": None,
-            "modelo": None,
-            "worktree": _normalizar_worktree_ruta(_extraer_worktrees_y_terminales(evs_h[0])[1]),
-            "inicio": min(fechas_h),
-            "fin": max(fechas_h),
-            "tiene_task": False,
-        }
-        participantes.append(p)
-        por_handle[handle].append(p)
-
-    for ev in telemetria:
-        term, wt = _extraer_worktrees_y_terminales(ev)
-        wt_norm = _normalizar_worktree_ruta(wt)
-        if term and term in otros_orquestadores and term not in por_handle and term not in handles_intentos_anteriores:
-            continue
-        if term and term in handles_intentos_anteriores and term not in por_handle:
+        if term in handles_intentos_anteriores and term not in por_handle:
             p_retry = handles_intentos_anteriores[term]
-            eventos_intentos_anteriores[p_retry["clave"]].setdefault(term, []).append(ev)
+            eventos_intentos_anteriores[p_retry["clave"]].setdefault(term, []).extend(
+                ev for _, _, _, ev in items
+            )
             continue
-        asignado = None
-        if term and term in por_handle:
+        if term in por_handle:
             candidatos = por_handle[term]
-            if term in consultas and wt_norm not in worktrees_dedicados:
-                continue
-            asignado = medidas._elegir_intervalo([(c["inicio"], c["fin"], c) for c in candidatos], ev["_ts"])
-        elif term is None and wt_norm in worktrees_dedicados:
-            candidatos_wt = [p for p in participantes if p.get("worktree") == wt_norm]
-            if len(candidatos_wt) == 1:
-                asignado = candidatos_wt[0]
+            intervalos_cand = [(c["inicio"], c["fin"], c) for c in candidatos]
+            for _, wt, wt_norm, ev in items:
+                if es_consulta and wt_norm not in worktrees_dedicados:
+                    continue
+                asignado = medidas._elegir_intervalo(intervalos_cand, ev["_ts"])
+                if asignado is not None:
+                    eventos_por_participante[asignado["clave"]].append(ev)
+                    if asignado["handle"]:
+                        telemetria_por_handle[asignado["handle"]].append(ev)
+                elif not _es_otro_repo(wt_norm):
+                    telemetria_sin_atribuir.append((term, wt, ev))
+        else:
+            for _, wt, wt_norm, ev in items:
+                if not _es_otro_repo(wt_norm):
+                    telemetria_sin_atribuir.append((term, wt, ev))
 
-        if asignado is not None:
+    candidatos_por_wt = defaultdict(list)
+    for p in participantes:
+        wt_p = p.get("worktree")
+        if wt_p in worktrees_dedicados:
+            candidatos_por_wt[wt_p].append(p)
+    for _, wt, wt_norm, ev in telemetria_sin_terminal:
+        candidatos_wt = candidatos_por_wt.get(wt_norm)
+        if candidatos_wt and len(candidatos_wt) == 1:
+            asignado = candidatos_wt[0]
             eventos_por_participante[asignado["clave"]].append(ev)
             if asignado["handle"]:
                 telemetria_por_handle[asignado["handle"]].append(ev)
-        else:
-            es_otro_repo = (
-                isinstance(wt_norm, str)
-                and wt_norm.startswith("/")
-                and wt_norm not in repo_worktrees
-                and wt_norm not in worktrees_dedicados
-            )
-            if not es_otro_repo:
-                telemetria_sin_atribuir.append((term, wt, ev))
+        elif not _es_otro_repo(wt_norm):
+            telemetria_sin_atribuir.append((None, wt, ev))
 
     registro_path = root / ".git/supervisar/respuestas.jsonl"
     try:
