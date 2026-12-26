@@ -95,12 +95,18 @@ def _epoch(raw: object) -> float | None:
     return dt.timestamp()
 
 
+def _tandas(datos: dict | None) -> int:
+    """Cuántos `Stop` sumaron preguntas desde `freno_at`: cada uno pide su envío."""
+    valor = (datos or {}).get("tandas")
+    return valor if type(valor) is int and valor > 0 else 1
+
+
 def _mandada_desde(enviadas: list[tuple[str, float, str]], handle: str, datos: dict | None) -> bool:
     freno_at = _freno_at(datos)
-    return freno_at is not None and any(
-        terminal == handle and momento >= freno_at and msg_id not in datos.get("antes", ())
-        for terminal, momento, msg_id in enviadas
-    )
+    return freno_at is not None and len({
+        msg_id for terminal, momento, msg_id in enviadas
+        if terminal == handle and momento >= freno_at and msg_id not in datos.get("antes", ())
+    }) >= _tandas(datos)
 
 
 def _ya_enviadas(enviadas: list[tuple[str, float, str]], handle: str, desde: int) -> list[str]:
@@ -109,10 +115,11 @@ def _ya_enviadas(enviadas: list[tuple[str, float, str]], handle: str, desde: int
 
 
 def _guardar(traspaso, ruta: Path, sesion: str, prompt_id: str | None, aviso: bool, pendiente: bool,
-             freno_at: int, frenadas: list[str] | None, antes: list[str]) -> None:
+             freno_at: int, frenadas: list[str] | None, antes: list[str], tandas: int) -> None:
     # `at` es el fin de este turno: con él `estado` vence el aviso.
     datos = {"version": 1, "sesion": sesion, "prompt_id": prompt_id, "at": int(time.time()), "aviso": aviso,
-             "pendiente": pendiente, "freno_at": freno_at, "antes": antes}
+             "pendiente": pendiente, "freno_at": freno_at, "antes": antes,
+             "tandas": tandas}
     if frenadas is not None:
         datos["frenadas"] = frenadas
     # Deja el archivo en 0600.
@@ -394,7 +401,7 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
         try:
             _guardar(traspaso, ruta, sesion, prompt_id, True, True,
                      freno_at if freno_at is not None else int(time.time()),
-                     _frenadas_de(previo_silencio), previo_silencio.get("antes", []))
+                     _frenadas_de(previo_silencio), previo_silencio.get("antes", []), _tandas(previo_silencio))
         except OSError as exc:
             raise SinComprobar("archivo_error") from exc
         evento["outcome"] = "aviso"
@@ -423,7 +430,7 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
                 try:
                     _guardar(traspaso, ruta, sesion, prompt_id, True, True,
                              freno_at if freno_at is not None else int(time.time()), frenadas,
-                             previo.get("antes", []))
+                             previo.get("antes", []), _tandas(previo))
                 except OSError as exc:
                     raise SinComprobar("archivo_error") from exc
                 evento["outcome"] = "aviso"
@@ -468,12 +475,14 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
                 # Las ya mandadas se quedan en `frenadas`: repetirlas después no es un aviso.
                 freno_at = None
             if freno_at is None:
-                freno_at, antes = ahora, _ya_enviadas(enviadas, handle, ahora)
+                freno_at, antes, tandas = ahora, _ya_enviadas(enviadas, handle, ahora), 1
+            else:
+                tandas = _tandas(vigente) + (not all(_ya_frenada(frase, previas) for frase in sin_mandar))
             _guardar(traspaso, ruta, sesion, prompt_id, True, True, freno_at,
-                     list(dict.fromkeys([*previas, *nuevas])), antes)
+                     list(dict.fromkeys([*previas, *nuevas])), antes, tandas)
         else:
             _guardar(traspaso, ruta, sesion, prompt_id, False, not todas_contestadas,
-                     ahora, list(dict.fromkeys(nuevas)), _ya_enviadas(enviadas, handle, ahora))
+                     ahora, list(dict.fromkeys(nuevas)), _ya_enviadas(enviadas, handle, ahora), 1)
     except OSError as exc:
         # Sin poder anotar el freno, frenar podría repetirse sin fin.
         raise SinComprobar("archivo_error") from exc

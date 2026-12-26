@@ -472,12 +472,13 @@ class FrenoTest(SinMandarBase):
         self.assertNotIn("worktree", self.archivo().read_text(encoding="utf-8"))
         self.assertNotIn("Mergeo", self.archivo().read_text(encoding="utf-8"))
 
-        # Mandar una pregunta después del freno resuelve las dos aunque cite otra.
+        # La segunda se sumó en otro `Stop`: un envío no cubre las dos, dos sí, aunque cite otra.
         nueva = datetime.fromtimestamp(freno + 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.orca["messages"].append({**mensaje("msg_nueva", f"pregunta: {segunda}"), "created_at": nueva})
-        self.assertEqual(self.correr("¿Otra? (msg_vieja)", prompt_id="p1"), {})
-        self.assertIs(self.leer_archivo()["aviso"], False)
-        self.assertIs(self.leer_archivo()["pendiente"], False)
+        for msg_id, asunto, falta in (("msg_nueva", segunda, True), ("msg_nueva2", PREGUNTA, False)):
+            self.orca["messages"].append({**mensaje(msg_id, f"pregunta: {asunto}"), "created_at": nueva})
+            self.assertEqual(self.correr("¿Otra? (msg_vieja)", prompt_id="p1"), {})
+            self.assertIs(self.leer_archivo()["aviso"], falta)
+            self.assertIs(self.leer_archivo()["pendiente"], falta)
 
     def test_frenadas_arranca_de_cero_si_lo_anterior_ya_estaba_resuelto(self) -> None:
         self.assert_bloquea(self.correr(PREGUNTA))

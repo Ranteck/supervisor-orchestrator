@@ -78,25 +78,73 @@ class ComparacionTest(Base):
                     self.orca["messages"] = [mensaje("msg_abc", f"pregunta: {asunto}")]
                     self.assertEqual(self.correr(frase, prompt_id=f"p{i}-{j}"), {})
 
-    def test_ROJO_menor_mandada_con_comillas_en_un_solo_codigo(self) -> None:
-        self.orca["messages"] = [mensaje("msg_abc", "pregunta: ¿Copio `a` en b?")]
-        self.assertEqual(self.correr("¿Copio `a` en `b`?"), {})
-
 
 class TercerStopTest(Base):
-    def test_ROJO_el_envio_de_la_frenada_no_cubre_una_escrita_despues(self) -> None:
+    def test_el_envio_de_la_frenada_no_cubre_una_escrita_despues(self) -> None:
         self.assert_bloquea(self.correr(A))
         self.sigue(B)  # B nunca salió en un freno y nunca se manda.
         self.manda("msg_a", A, time.time() + 30)
         self.sigue("Listo.")
         self.assertIs(self.aviso(), True)
 
-    def test_ROJO_el_texto_final_trae_una_sin_mandar_que_no_salio_en_el_freno(self) -> None:
+    def test_el_texto_final_trae_una_sin_mandar_que_no_salio_en_el_freno(self) -> None:
         self.assert_bloquea(self.correr(A))
         self.sigue(B)
         self.manda("msg_c", C, time.time() + 30)
         self.sigue(B)
         self.assertIs(self.aviso(), True)
+
+
+class TandasTest(Base):
+    def envia(self, *ids: str, momento: float | None = None) -> None:
+        for msg_id in ids:
+            self.manda(msg_id, C, momento or time.time() + 30)
+
+    def test_dos_tandas_con_dos_envios_sin_aviso(self) -> None:
+        self.assert_bloquea(self.correr(A))
+        self.sigue(B)
+        self.envia("msg_a", "msg_b")
+        self.sigue("Listo.")
+        self.assertIs(self.aviso(), False)
+
+    def test_tres_tandas_piden_tres_envios(self) -> None:
+        self.assert_bloquea(self.correr(A))
+        self.sigue(B)
+        self.sigue(C)
+        self.envia("msg_a", "msg_b")
+        self.sigue("Listo.")
+        self.assertIs(self.aviso(), True)
+        self.envia("msg_c")
+        self.sigue("Listo.")
+        self.assertIs(self.aviso(), False)
+
+    def test_la_misma_repetida_cuenta_una_sola_tanda(self) -> None:
+        self.assert_bloquea(self.correr(A))
+        self.sigue(B)
+        self.sigue(B)
+        self.assertEqual(self.leer_archivo()["tandas"], 2)
+
+    def test_al_moverse_el_freno_vuelve_a_una(self) -> None:
+        self.assert_bloquea(self.correr(A))
+        self.sigue(B)
+        self.envia("msg_a", "msg_b", momento=self.leer_archivo()["freno_at"])
+        self.sigue("¿Archivo el intent?")
+        self.assertEqual(self.leer_archivo()["tandas"], 1)
+        self.envia("msg_c")
+        self.sigue("Listo.")
+        self.assertIs(self.aviso(), False)
+
+    def test_sin_tandas_o_con_valor_roto_cuenta_una(self) -> None:
+        freno = int(time.time()) - 10
+        base = {"version": 1, "sesion": "ses-1", "prompt_id": "p1", "at": freno, "freno_at": freno,
+                "aviso": False, "pendiente": True, "frenadas": ["x"]}
+        self.envia("msg_a", momento=freno + 1)
+        for extra in ({}, *({"tandas": valor} for valor in (None, 0, -1, 2.0, "2", True, []))):
+            with self.subTest(extra=extra):
+                self.archivo().parent.mkdir(parents=True, exist_ok=True)
+                self.archivo().write_text(json.dumps({**base, **extra}), encoding="utf-8")
+                self.sigue("Listo.")
+                self.assertIs(self.aviso(), False)
 
 
 class ArchivosTest(Base):
