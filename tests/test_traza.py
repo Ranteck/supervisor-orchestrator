@@ -2274,6 +2274,8 @@ class TrazaTest(unittest.TestCase):
         sin_sup = self.base / "sin_sup"
         sin_sup.mkdir()
         self._git(sin_sup, "init", "-q", "-b", "main")
+        self._git(sin_sup, "config", "user.name", "Fixture")
+        self._git(sin_sup, "config", "user.email", "fixture@example.test")
         (sin_sup / "README.md").write_text("x\n", encoding="utf-8")
         self._git(sin_sup, "add", "README.md")
         self._git(sin_sup, "commit", "-qm", "init", date="2026-12-14T10:00:00Z")
