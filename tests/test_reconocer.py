@@ -181,6 +181,10 @@ class IdsYClaveTest(unittest.TestCase):
         self.assertIn("«x»", reconocer.clave("¿Aprobás «X»?"))
         self.assertIn("run_current", reconocer.clave("¿Cambio `run_current`?"))
 
+    def test_codigos_sin_tocar_marcas_ni_mayusculas(self) -> None:
+        self.assertEqual(reconocer.codigos("¿Borro `_Cache` y `` dist/* ``?"), ("_Cache", "dist/*"))
+        self.assertEqual(reconocer.codigos("¿Borro cache? (`msg_ab12`)"), ())
+
     def test_la_frase_trae_su_clave(self) -> None:
         frase = reconocer.frases("¿Lo **borro**?")[0]
         self.assertEqual(frase.clave, reconocer.clave(frase.texto))

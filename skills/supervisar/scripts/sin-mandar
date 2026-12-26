@@ -236,43 +236,70 @@ def _sin_punto(clave: str) -> str:
     return clave.rstrip(".")
 
 
-def _sin_punto(clave: str) -> str:
-    return clave.rstrip(".")
+def _sha(texto: str) -> str:
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()
 
 
 def _hash_frase(frase: reconocer.Frase) -> str:
-    """SHA-256 de la frase normalizada sin sus `msg_…`, paréntesis/signos sueltos ni punto final."""
+    """SHA-256 de la frase normalizada sin sus `msg_…`, paréntesis/signos sueltos ni punto final.
+
+    Detrás de `:` va el de su código, vacío si no trae. Sin `:` es de una versión que no lo guardaba.
+    """
     sin_ids = _RE_ID_SUELTO.sub(" ", frase.clave)
     normalizada = _sin_punto(_RE_ESPACIO_ANTES_DE_SIGNO.sub(r"\1", " ".join(sin_ids.split())).strip())
-    return hashlib.sha256(normalizada.encode("utf-8")).hexdigest()
+    codigos = reconocer.codigos(frase.texto)
+    return f"{_sha(normalizada)}:{_sha(chr(0).join(codigos)) if codigos else ''}"
+
+
+def _mismo_hash(previo: str, actual: str) -> bool:
+    texto, dos_puntos, codigo = previo.partition(":")
+    texto_actual, _, codigo_actual = actual.partition(":")
+    if texto != texto_actual:
+        return False
+    # Sin saber si la vieja traía código, con código se toma por otra: como mucho, un aviso de más.
+    return not codigo_actual or (bool(dos_puntos) and codigo in ("", codigo_actual))
+
+
+def _esta_entre(frase: reconocer.Frase, previas: list[str]) -> bool:
+    actual = _hash_frase(frase)
+    return any(_mismo_hash(previa, actual) for previa in previas)
 
 
 def _ya_frenada(frase: reconocer.Frase, previas: list[str]) -> bool:
     """Si repite una ya frenada, sola o detrás de un anuncio («Te mandé al panel: ¿…?») que no pide nada."""
-    if _hash_frase(frase) in previas:
+    if _esta_entre(frase, previas):
         return True
     anuncio, signo, resto = frase.texto.partition("¿")
     if not signo or reconocer.frases(anuncio):
         return False
     pregunta = signo + resto
-    return _hash_frase(reconocer.Frase(pregunta, reconocer.clave(pregunta), frase.ids)) in previas
+    return _esta_entre(reconocer.Frase(pregunta, reconocer.clave(pregunta), frase.ids), previas)
 
 
-def _claves(preguntas: dict[str, str]) -> dict[str, set[str]]:
-    """Por pregunta, las claves con las que una frase la repite: el asunto entero o una de sus frases."""
+def _claves(preguntas: dict[str, str]) -> dict[str, list[tuple[str, tuple[str, ...]]]]:
+    """Por pregunta, las (clave, código) con las que una frase la repite: el asunto entero o una de sus frases."""
     claves = {}
     for msg_id, asunto in preguntas.items():
         sin_marca = _RE_REEMPLAZO.sub("", asunto)
-        claves[msg_id] = {
-            _sin_punto(clave)
-            for clave in (reconocer.clave(sin_marca), *(frase.clave for frase in reconocer.frases(sin_marca)))
-        }
+        claves[msg_id] = [
+            (_sin_punto(clave), reconocer.codigos(texto))
+            for texto, clave in (
+                (sin_marca, reconocer.clave(sin_marca)),
+                *((frase.texto, frase.clave) for frase in reconocer.frases(sin_marca)),
+            )
+        ]
     return claves
 
 
-def _coinciden(frase: reconocer.Frase, claves: dict[str, set[str]]) -> list[str]:
+def _coinciden(frase: reconocer.Frase, claves: dict[str, list[tuple[str, tuple[str, ...]]]]) -> list[str]:
     """Ids de las preguntas que la frase nombra o repite."""
-    return [msg_id for msg_id, suyas in claves.items() if msg_id in frase.ids or _sin_punto(frase.clave) in suyas]
+    clave, codigos = _sin_punto(frase.clave), reconocer.codigos(frase.texto)
+    return [
+        msg_id for msg_id, suyas in claves.items()
+        if msg_id in frase.ids or any(
+            clave == suya and (not codigos or not otros or codigos == otros) for suya, otros in suyas
+        )
+    ]
 
 
 def _como_dato(respuesta: str) -> str:
@@ -389,8 +416,10 @@ def _procesar(payload: dict, evento: dict) -> dict | None:
         ) else None
         if frenadas:
             freno_at = _freno_at(previo)
-            actuales = {_hash_frase(frase) for frase in frases}
-            if not _mandada_desde(enviadas, handle, previo) and not all(h in actuales for h in frenadas):
+            actuales = [_hash_frase(frase) for frase in frases]
+            if not _mandada_desde(enviadas, handle, previo) and not all(
+                any(_mismo_hash(previa, actual) for actual in actuales) for previa in frenadas
+            ):
                 try:
                     _guardar(traspaso, ruta, sesion, prompt_id, True, True,
                              freno_at if freno_at is not None else int(time.time()), frenadas,
