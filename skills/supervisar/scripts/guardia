@@ -20,8 +20,9 @@ Archivos de estado bajo `~/.local/state/supervisar-control/` (o `--estado-dir` /
   - `avisos_sin_entregar` (list[dict]): avisos cuyo push falló tras el reintento (`id`, `episode`,
     `kind`, `projects`, `project_paths`, `common_dirs`, `message`, `created_at`, `failed_at`, `reason`;
     como máximo los 50 últimos). Lo lee `estado` directamente.
-  - `chequeos` (dict[str, dict], opcional): por ruta de repo con `supervisar.chequeos` en su config local de
-    git, `{"notificado": int|null, "fallas": int, "desde": str|null, "sin_leer_avisado": bool}`.
+  - `chequeos` (dict[str, dict], opcional): por `common_dir` del repo con `supervisar.chequeos` en su config
+    local de git, `{"visto": int|null, "notificado": int|null, "fallas": int, "desde": str|null,
+    "sin_leer_avisado": bool}`; `visto` es el `databaseId` más alto leído.
 - `guardia-envios/<push_id>.json`: resultado atómico escrito por `guardia enviar-push`
   (`{"id": str, "sent": bool, "reason": str, "finished_at": str}`).
 
@@ -83,13 +84,14 @@ SEND_TIMEOUT_S = 8
 _WORKFLOW_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\.ya?ml")
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _CONCLUSION_RE = re.compile(r"[a-z_]{1,32}")
-_URL_RE = re.compile(r"https://[^\s]{1,300}")
+_URL_RE = re.compile(r"https://[!-~]{1,300}")  # solo ASCII imprimible, sin espacios
 _MOTIVOS_SIN_LEER = {
     "config_failed": "no se pudo leer la configuración de git del proyecto",
     "invalid_workflow": "supervisar.chequeos no es el nombre de un archivo de workflow",
     "gh_missing": "no se encontró gh",
     "gh_timeout": "gh no respondió a tiempo",
-    "gh_failed": "gh no pudo consultar GitHub (sin red, sin sesión iniciada o sin ese workflow)",
+    "gh_auth": "gh no tiene sesión iniciada",
+    "gh_failed": "gh no pudo consultar GitHub (sin red o sin ese workflow)",
     "invalid_output": "gh devolvió una respuesta que no se entiende",
     "no_runs": "no hay ninguna corrida terminada en main",
 }
@@ -245,6 +247,7 @@ def _validar_estado(data: object) -> dict:
         and isinstance(e.get("fallas"), int)
         and isinstance(e.get("sin_leer_avisado"), bool)
         and isinstance(e.get("notificado"), (int, type(None)))
+        and isinstance(e.get("visto"), (int, type(None)))
         and isinstance(e.get("desde"), (str, type(None)))
         for e in chequeos.values()
     ):
@@ -353,6 +356,8 @@ def _consultar_chequeos(project_path: Path) -> tuple[dict | None, str | None] | 
         return None, "gh_timeout"
     except (OSError, subprocess.SubprocessError):
         return None, "gh_failed"
+    if proc.returncode == 4:  # `gh help exit-codes`: necesita autenticación
+        return None, "gh_auth"
     if proc.returncode != 0:
         return None, "gh_failed"
     try:
@@ -388,7 +393,14 @@ def _aviso_chequeos(entrada: dict, corrida: dict | None, code: str | None, name:
             {"sin_leer_avisado": True},
         )
     entrada.update(fallas=0, desde=None, sin_leer_avisado=False)
-    if corrida["conclusion"] == "success" or corrida["databaseId"] == entrada["notificado"]:
+    # Al relanzar la última corrida, `gh` la omite y devuelve la anterior: una menor no dice nada nuevo.
+    if entrada.get("visto") is not None and corrida["databaseId"] < entrada["visto"]:
+        return None
+    entrada["visto"] = corrida["databaseId"]
+    if corrida["conclusion"] == "success":
+        entrada["notificado"] = None
+        return None
+    if corrida["databaseId"] == entrada["notificado"]:
         return None
     return (
         f"chequeos en rojo: {name} · {corrida['headSha'][:7]}",
@@ -990,14 +1002,18 @@ def _vigilar(args, unit_id: str) -> int:
             # Limpiar lo que ya no se supervisa; un error de lectura lo conserva. Las fallas no contadas
             # en esta pasada se olvidan para que "persiste" signifique pasadas seguidas.
             vigentes = claves_actuales | preserved_keys
-            for mapa in (
-                state["inventario"]["proyectos"],
-                state["estado_failures"],
-                state["reboot_suppressed"].get("projects", {}),
-                state["chequeos"],
+            # `chequeos` va por repo (`common_dir`): no depende de qué worktree elija Orca.
+            repos_vigentes = {p["common_dir"] for p in proyectos} | {
+                state["inventario"]["proyectos"].get(k, {}).get("common_dir") for k in preserved_keys
+            } | {e.get("common_dir") for e in errores_lectura}
+            for mapa, quedan in (
+                (state["inventario"]["proyectos"], vigentes),
+                (state["estado_failures"], vigentes),
+                (state["reboot_suppressed"].get("projects", {}), vigentes),
+                (state["chequeos"], repos_vigentes),
             ):
                 for viejo in list(mapa):
-                    if viejo not in vigentes:
+                    if viejo not in quedan:
                         mapa.pop(viejo)
 
             # Ejecutar estado --json en paralelo por proyecto para cumplir < 60 s.
@@ -1112,15 +1128,16 @@ def _vigilar(args, unit_id: str) -> int:
             for p in proyectos:
                 pkey = p["key"]
                 consulta = consultas[pkey]
+                repo = p["common_dir"]
                 if consulta is None:
-                    state["chequeos"].pop(pkey, None)
+                    state["chequeos"].pop(repo, None)
                     continue
                 corrida, code = consulta
                 chequeos_eventos[pkey] = {"code": code or corrida["conclusion"]}
-                if code == "config_failed" and pkey not in state["chequeos"]:
+                if code == "config_failed" and repo not in state["chequeos"]:
                     continue
                 entrada = state["chequeos"].setdefault(
-                    pkey, {"notificado": None, "fallas": 0, "desde": None, "sin_leer_avisado": False}
+                    repo, {"visto": None, "notificado": None, "fallas": 0, "desde": None, "sin_leer_avisado": False}
                 )
                 aviso = _aviso_chequeos(entrada, corrida, code, p["name"], now_iso)
                 # Sin supervisor vivo no se anota nada: el aviso sale cuando vuelve.
@@ -1134,7 +1151,10 @@ def _vigilar(args, unit_id: str) -> int:
                         for p, _, (asunto, cuerpo, _) in pendientes
                     ]
                     for (p, entrada, (_, _, marca)), envio in zip(pendientes, envios):
-                        error = envio.result()
+                        try:
+                            error = envio.result()
+                        except Exception as fallo:  # un envío roto no puede perder lo anotado de los demás
+                            error = type(fallo).__name__
                         chequeos_eventos[p["key"]]["send"] = error or "accepted"
                         if error is None:
                             entrada.update(marca)

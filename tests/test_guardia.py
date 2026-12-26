@@ -162,6 +162,14 @@ class GuardiaTest(unittest.TestCase):
             "if args[:2] == ['orchestration', 'send']:\n"
             "    mode_file = Path(os.environ['FAKE_SEND_MODE'])\n"
             "    mode = mode_file.read_text(encoding='utf-8').strip() if mode_file.exists() else 'ok'\n"
+            "    saved = Path(os.environ['SUPERVISAR_CONTROL_DIR']) / 'guardia.json'\n"
+            "    Path(os.environ['FAKE_SEND_MODE'] + '.guardia').write_bytes(saved.read_bytes() if saved.exists() else b'{}')\n"
+            "    if mode == 'exit1':\n"
+            "        print(json.dumps({'ok': True, 'result': {}}))\n"
+            "        sys.exit(1)\n"
+            "    if mode.startswith('nested ') and mode.split()[1] in args:\n"
+            "        print('[' * 1000000)\n"
+            "        sys.exit(0)\n"
             "    if mode == 'fail':\n"
             "        print(json.dumps({'ok': False, 'error': {'code': 'no_active_sender_terminal'}}))\n"
             "        sys.exit(1)\n"
@@ -1497,6 +1505,7 @@ class GuardiaTest(unittest.TestCase):
             "def opt(name):\n"
             "    return args[args.index(name) + 1]\n"
             "rows = [r for r in state['runs'] if r['status'] == opt('--status') and r['event'] == opt('--event')\n"
+            "        and r.get('workflow', 'chequeos.yml') == opt('--workflow')\n"
             "        and r['headBranch'] == opt('--branch')]\n"
             "rows.sort(key=lambda r: r['databaseId'], reverse=True)\n"
             "print(json.dumps(rows[:int(opt('--limit'))]))\n",
@@ -1559,13 +1568,13 @@ class GuardiaTest(unittest.TestCase):
         self._pasada()
         self.assertEqual(len(self._envios()), 1)
 
-    def test_chequeos_cancelados_o_vencidos_avisan_con_su_resultado(self):
+    def test_chequeos_cancelados_vencidos_neutros_o_salteados_avisan_con_su_resultado(self):
         self._activar_chequeos()
-        for numero, resultado in ((10, "cancelled"), (11, "timed_out")):
+        for numero, resultado in ((10, "cancelled"), (11, "timed_out"), (12, "neutral"), (13, "skipped")):
             self._gh(self._corrida(numero, resultado))
             self._pasada()
             self.assertIn(resultado, self._envios()[-1][self._envios()[-1].index("--body") + 1])
-        self.assertEqual(len(self._envios()), 2)
+        self.assertEqual(len(self._envios()), 4)
 
     def test_chequeos_sin_leer_un_aviso_a_la_segunda_pasada_y_las_caidas_siguen(self):
         self._activar_chequeos()
@@ -1689,6 +1698,142 @@ class GuardiaTest(unittest.TestCase):
         self._pasada()
         self.assertEqual(len(self._envios()), 1)
         self.assertEqual(self._guardado()["version"], 1)
+
+    def _segundo_proyecto(self, nombre="gama", display=None):
+        """Otro proyecto con supervisor vivo y los chequeos activados, además de alpha."""
+        repo = self._init_repo(nombre, with_run=True, terminal=f"term_sup_{nombre}")
+        subprocess.run(["git", "-C", str(repo), "config", "--local", "supervisar.chequeos", "chequeos.yml"], check=True)
+        orca = json.loads(self.orca_state_file.read_text(encoding="utf-8"))
+        self._write_orca_state(
+            repos=orca["repos"] + [{"id": nombre, "path": str(repo), "displayName": display or nombre, "kind": "git"}],
+            terminals=orca["terminals"]
+            + [{"handle": f"term_sup_{nombre}", "worktreePath": str(repo), "verdict": "live"}],
+        )
+        estados = json.loads(self.estado_state_file.read_text(encoding="utf-8"))
+        estados[str(repo)] = {"report": self._estado_report(nombre)}
+        self._write_estado_state(estados)
+
+    def test_chequeos_una_corrida_menor_que_la_vista_no_avisa_ni_cambia_lo_guardado(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(11))
+        self._pasada()
+        for vieja in (self._corrida(10), self._corrida(10, "success")):
+            self._gh(vieja)
+            self._pasada()
+            self._gh(self._corrida(11))
+            self._pasada()
+        self.assertEqual(len(self._envios()), 1)
+
+        self._gh(self._corrida(12, "success"))
+        self._pasada()
+        self._gh(self._corrida(11, "timed_out"))
+        self._pasada()
+        self.assertEqual(len(self._envios()), 1)
+
+    def test_chequeos_leer_una_corrida_menor_cuenta_como_lectura(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(11, "success"))
+        self._pasada()
+        for estado in ({"exit": 1}, None, {"exit": 1}):
+            self._gh(self._corrida(10), **(estado or {}))
+            self._pasada()
+        self.assertEqual(self._envios(), [])
+
+    def test_chequeos_la_misma_corrida_que_pasa_a_verde_y_vuelve_a_rojo_avisa(self):
+        self._activar_chequeos()
+        for resultado in ("failure", "success", "failure"):
+            self._gh(self._corrida(10, resultado))
+            self._pasada()
+        self.assertEqual(len(self._envios()), 2)
+
+    def test_chequeos_url_con_bytes_no_imprimibles_es_salida_invalida(self):
+        self._activar_chequeos()
+        for cola in ("\x00x", "\ud800", "\x1b]52;c;ZHVtbXk=\x07", "\u202e", "ñ"):
+            with self.subTest(cola=ascii(cola)):
+                (self.control_dir / "guardia.json").unlink(missing_ok=True)
+                self._gh({**self._corrida(10), "url": "https://github.com/o/r/10" + cola})
+                ev = self._pasada()
+                self.assertEqual(ev["chequeos"][str(self.alpha)]["code"], "invalid_output")
+                self.assertEqual(self._envios(), [])
+
+    def test_chequeos_un_envio_que_falla_no_pierde_lo_anotado_de_otro(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(10))
+        casos = {"nombre con byte nulo": ("alpha\x00x", "ok"), "respuesta que rompe el parser": (None, "nested run:run_sup_alpha")}
+        for caso, (display, modo) in casos.items():
+            with self.subTest(caso):
+                (self.control_dir / "guardia.json").unlink(missing_ok=True)
+                (self.logs_dir / "orca.jsonl").unlink(missing_ok=True)
+                orca = json.loads(self.orca_state_file.read_text(encoding="utf-8"))
+                orca["repos"][0]["displayName"] = display or "alpha"
+                self.orca_state_file.write_text(json.dumps(orca), encoding="utf-8")
+                if not (self.base / "repos" / "gama").exists():
+                    self._segundo_proyecto()
+                (self.base / "send_mode.txt").write_text(modo, encoding="utf-8")
+                for _ in range(2):
+                    ev = self._pasada()
+                    self.assertEqual(ev["outcome"], "degraded")
+                    self.assertNotEqual(ev["chequeos"][str(self.alpha)]["send"], "accepted")
+                gama = [c for c in self._envios() if c[c.index("--to") + 1] == "run:run_sup_gama"]
+                self.assertEqual(len(gama), 1)
+
+    def test_chequeos_otro_worktree_del_mismo_repo_no_repite_el_rojo(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(10))
+        otro = self.base / "repos" / "alpha-wt"
+        subprocess.run(["git", "-C", str(self.alpha), "worktree", "add", "-q", "-b", "wt", str(otro)], check=True)
+        estados = json.loads(self.estado_state_file.read_text(encoding="utf-8"))
+        estados[str(otro)] = {"report": self._estado_report("alpha")}
+        self._write_estado_state(estados)
+        orca = json.loads(self.orca_state_file.read_text(encoding="utf-8"))
+        for ruta in (otro, self.alpha, otro):
+            self._write_orca_state(
+                repos=[{"id": "r", "path": str(ruta), "displayName": "alpha", "kind": "git"}],
+                terminals=orca["terminals"],
+            )
+            self._pasada()
+        self.assertEqual(len(self._envios()), 1)
+
+    def test_chequeos_sin_sesion_de_gh_tiene_su_propio_motivo(self):
+        self._activar_chequeos()
+        self._gh(exit=4)
+        ev = self._pasada()
+        self.assertEqual(ev["chequeos"][str(self.alpha)]["code"], "gh_auth")
+        self._pasada()
+        self.assertIn("gh no tiene sesión iniciada", self._envios()[0][self._envios()[0].index("--body") + 1])
+
+    def test_chequeos_config_ilegible_no_se_toma_por_sin_clave(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(10, "success"))
+        self._pasada()
+        git = self.bin_dir / "git"
+        git.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "if 'supervisar.chequeos' in sys.argv:\n"
+            "    sys.exit(128)\n"
+            f"os.execv({shutil.which('git')!r}, ['git', *sys.argv[1:]])\n",
+            encoding="utf-8",
+        )
+        git.chmod(0o755)
+        self._pasada()
+        self._pasada()
+        self.assertEqual(self._asuntos(), ["chequeos sin leer: alpha"])
+
+    def test_chequeos_el_estado_se_guarda_antes_de_enviar(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(10))
+        self._pasada()
+        al_enviar = json.loads((self.base / "send_mode.txt.guardia").read_text(encoding="utf-8"))
+        self.assertEqual(len(al_enviar.get("chequeos", {})), 1)
+
+    def test_chequeos_send_con_codigo_distinto_de_cero_no_se_anota(self):
+        self._activar_chequeos()
+        self._gh(self._corrida(10))
+        (self.base / "send_mode.txt").write_text("exit1", encoding="utf-8")
+        self._pasada()
+        self._pasada()
+        self.assertEqual(len(self._envios()), 2)
 
 if __name__ == "__main__":
     unittest.main()
