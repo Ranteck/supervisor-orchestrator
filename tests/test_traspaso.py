@@ -2188,6 +2188,15 @@ class Tarea3Test(TraspasoTestBase):
         self.assertEqual(
             [e["event"] for e in self._leer_log() if e["codigo"] == "apertura_cancelada"], ["apertura_vencida"])
 
+    def test_abriendo_vencido_con_cuota_posterior_no_avisa_y_reordena_en_stop(self) -> None:
+        self._over(2)
+        self._cmd(self.CMD_PROPIO)
+        self._cuota(1100)
+        self.assertFalse(self._denegado(self._cmd(self.CMD_WORKER, 1400, "toolu_2")))
+        self.assertEqual(self._estado()["estado"], "pendiente")
+        self.assertIn("orca terminal list", self._assert_stop_contexto(self._fin(1410, prompt_id="p2")))
+        self.assertEqual(self._preguntas(), [])
+
     def test_abriendo_en_turno_6_con_subagente_advierte_antes_de_reabrir(self) -> None:
         self._over(6)
         self._cmd(self.CMD_PROPIO)
