@@ -1800,7 +1800,7 @@ def _revisar_vencimiento_espera(
     if estado_actual.get("estado") == "abriendo":
         ok, nuevo_e = _actualizar_estado(sesion, _apertura_sin_resultado)
         if ok and nuevo_e.get("estado") == "pendiente":
-            _registrar("orden", sesion=sesion, rol=rol, run=run_id, turno=turnos, codigo="apertura_cancelada")
+            _registrar("apertura_vencida", sesion=sesion, rol=rol, run=run_id, turno=turnos, codigo="apertura_cancelada")
             return "cancelada", nuevo_e, None
         return None, nuevo_e, None
 
@@ -2085,6 +2085,15 @@ def _manejar_pre_tool_use(
         resultado, nuevo_e, sys_msg = _revisar_vencimiento_espera(
             sesion, rol, nombre, run_id, sup_run, repo_root, repo_name, cwd, ahora, turnos
         )
+        reabre = any(
+            tipo == "orca terminal create" and _es_apertura_propia(args, nombre)
+            for tipo, args in lanzamientos or []
+        )
+        # La apertura vencida pudo haber creado la pestaña: se rechaza una vez para que el agente mire antes.
+        if resultado == "cancelada" and reabre:
+            razon = _texto_orden_pendiente(turnos, nombre, nuevo_e)
+            _emitir_json(_denegar_pre_tool_use(sesion, rol, run_id, turnos, razon, "apertura_sin_resultado"))
+            return
         if resultado is not None:
             estado = nuevo_e
             if sys_msg:

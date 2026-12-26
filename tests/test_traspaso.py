@@ -2171,6 +2171,23 @@ class Tarea3Test(TraspasoTestBase):
         self.assertIn("handoff-clear", orden)
         self.assertIn("orca terminal list", orden)
 
+    def test_create_tras_vencer_abriendo_se_rechaza_una_vez_y_pide_mirar(self) -> None:
+        self._over(2)
+        self._cmd(self.CMD_PROPIO)
+        self._vivos("term_nueva-A")  # existe, pero el hook nunca vio el resultado
+        salida = self._cmd(self.CMD_PROPIO, 1400, "toolu_2")
+        self.assertTrue(self._denegado(salida), salida)
+        self.assertIn("orca terminal list", salida["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertFalse(self._denegado(self._cmd(self.CMD_PROPIO, 1401, "toolu_3")))
+        self.assertEqual(self._preguntas(), [])
+
+    def test_vencimiento_de_abriendo_se_registra_como_apertura_vencida(self) -> None:
+        self._over(2)
+        self._cmd(self.CMD_PROPIO)
+        self.assertEqual(self._cmd(self.CMD_WORKER, 1400, "toolu_2"), {})
+        self.assertEqual(
+            [e["event"] for e in self._leer_log() if e["codigo"] == "apertura_cancelada"], ["apertura_vencida"])
+
     def test_abriendo_en_turno_6_con_subagente_advierte_antes_de_reabrir(self) -> None:
         self._over(6)
         self._cmd(self.CMD_PROPIO)
