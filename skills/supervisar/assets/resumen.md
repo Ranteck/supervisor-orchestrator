@@ -28,6 +28,9 @@
 ## En espera
 - `<run>` (<intent>) · <qué espera, o «No avisó qué espera»> · Te toca · `<msg_id>`
 
+## Sin arrancar
+- `intent/<feature>/` · <aceptado, sin orquestador · borrador, sin aceptar · `Estado:` ausente o no reconocido · archivo ilegible · carpeta ilegible>
+
 ## Duplicados y bloqueos
 - <runs> sobre <el mismo intent, o la misma rama>
 - <run>: <qué lo bloquea>

@@ -2942,6 +2942,185 @@ class EstadoTest(unittest.TestCase):
         event = json.loads(output.stderr)
         self.assertEqual((event["operation"], event["code"]), ("orca worktree ps", "invalid_rows"))
 
+    # «Sin arrancar»: intents de la carpeta principal sin ninguna alta.
+
+    def write_intent(self, feature, header="Autor: Denis · Estado: aceptado · Fecha: 2026-01-01", raw=None):
+        path = self.repo / "intent" / feature / "intent.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw if raw is not None else f"# Intención\n{header}\n\n## Problema\nx\n".encode())
+
+    def add_to_inbox(self, *messages, inbox="run_sup"):
+        fixtures = self.repo / "fixtures/orca"
+        if not fixtures.exists():
+            self.local_fixtures()
+        path = fixtures / f"orchestration-inbox-{inbox}.json"
+        payload = json.loads(path.read_text()) if path.exists() else {"result": {"messages": []}}
+        payload["result"]["messages"].extend(messages)
+        path.write_text(json.dumps(payload))
+
+    def alta(self, feature, folder="$REPO/export", run="run_new", name="msg_new_alta"):
+        return dict(id=name, created_at="2026-01-02T12:30:00Z", subject=f"alta: intent/{feature}/intent.md",
+                    body=f"proyecto: {folder} · rama: feat/{feature} · run: {run}", from_handle=f"term_{run}")
+
+    def not_started(self):
+        report, stderr = self._json_report()
+        return {row["intent"]: row["detail"] for row in report.get("sin_arrancar", [])}, json.loads(stderr)
+
+    def test_sin_arrancar_aceptado_borrador_y_anidado(self):
+        self.write_intent("nuevo")
+        self.write_intent("idea", "Estado: borrador")
+        self.write_intent("a/b")
+        rows, event = self.not_started()
+        self.assertEqual(rows, {"intent/a/b/intent.md": "aceptado, sin orquestador",
+                                "intent/idea/intent.md": "borrador, sin aceptar",
+                                "intent/nuevo/intent.md": "aceptado, sin orquestador"})
+        self.assertEqual(event["sin_arrancar"], 3)
+        self.assertEqual(event["outcome"], "success")
+        output = self.estado()
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertIn("## Sin arrancar\n"
+                      "- `intent/a/b/` · aceptado, sin orquestador\n"
+                      "- `intent/idea/` · borrador, sin aceptar\n"
+                      "- `intent/nuevo/` · aceptado, sin orquestador", output.stdout)
+
+    def test_sin_arrancar_va_despues_de_en_espera(self):
+        self.write_intent("nuevo")
+        self.waiting_fixtures(tasks=[self.wait_task()])
+        output = self.estado()
+        self.assertLess(output.stdout.index("## En espera"), output.stdout.index("## Sin arrancar"))
+
+    def test_sin_arrancar_con_alta_viva_o_cerrada_no_sale(self):
+        # export tiene un alta viva y closed una con su cierre.
+        self.write_intent("export")
+        self.write_intent("closed")
+        rows, _ = self.not_started()
+        self.assertEqual(rows, {})
+
+    def test_sin_arrancar_omite_raiz_y_archivados_y_no_muestra_la_seccion_vacia(self):
+        for feature in ("", "archivo/vieja", "archivo/a/b"):
+            self.write_intent(feature)
+        report, stderr = self._json_report()
+        self.assertNotIn("sin_arrancar", report)
+        self.assertEqual(json.loads(stderr)["sin_arrancar"], 0)
+        self.assertNotIn("## Sin arrancar", self.estado().stdout)
+
+    def test_sin_arrancar_desde_un_worktree_mira_la_carpeta_principal(self):
+        self.write_intent("nuevo")
+        output = self.estado("--json", cwd=self.repo / "export")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual([row["intent"] for row in json.loads(output.stdout)["sin_arrancar"]],
+                         ["intent/nuevo/intent.md"])
+
+    def test_sin_arrancar_no_supone_un_estado_ni_falla_con_un_archivo_ilegible(self):
+        self.write_intent("sin-cabecera", "Autor: Denis")
+        self.write_intent("otro-estado", "Estado: aprobado")
+        self.write_intent("cuerpo", raw=b"# x\n\n## Problema\nEstado: aceptado\n")
+        self.write_intent("latin1", raw="Estado: aceptado · ñ\n".encode("latin-1"))
+        rows, event = self.not_started()
+        missing = "`Estado:` ausente o no reconocido"
+        self.assertEqual(rows, {"intent/cuerpo/intent.md": missing,
+                                "intent/latin1/intent.md": "archivo ilegible",
+                                "intent/otro-estado/intent.md": missing,
+                                "intent/sin-cabecera/intent.md": missing})
+        self.assertEqual(event["outcome"], "degraded")
+        self.assertEqual(event["unreadable_intents"], ["intent/latin1/intent.md"])
+
+    def test_sin_arrancar_el_alta_de_otro_proyecto_no_cuenta(self):
+        self.write_intent("nuevo")
+        self.add_to_inbox(self.alta("nuevo", folder="/otro/proyecto"), inbox="run_ajeno")
+        rows, _ = self.not_started()
+        self.assertEqual(list(rows), ["intent/nuevo/intent.md"])
+
+    def test_sin_arrancar_cuenta_un_alta_en_otro_buzon_o_con_el_worktree_borrado(self):
+        self.write_intent("otro-buzon")
+        self.write_intent("borrado")
+        self.add_to_inbox(self.alta("otro-buzon"), inbox="run_anterior")
+        self.add_to_inbox(self.alta("borrado", folder="/ya/no/existe", run="run_gone", name="msg_gone"))
+        self.env["FIXTURE_UNKNOWN_RUN"] = "run_gone"
+        rows, _ = self.not_started()
+        self.assertEqual(rows, {})
+
+    def test_sin_arrancar_no_sale_con_pregunta(self):
+        self.write_intent("nuevo")
+        output = self.estado("--json", "--pregunta", "msg_open")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertNotIn("sin_arrancar", json.loads(output.stdout))
+
+    @unittest.skipIf(os.geteuid() == 0, "root lee cualquier carpeta")
+    def test_sin_arrancar_una_carpeta_sin_permiso_sale_ilegible_y_degrada(self):
+        self.write_intent("secreta")
+        for folder, mode, intent in (("intent/secreta", 0, "intent/secreta/intent.md"),
+                                     ("intent/secreta", 0o600, "intent/secreta/intent.md"),
+                                     ("intent", 0, "intent/intent.md")):
+            with self.subTest(folder=folder, mode=oct(mode)):
+                path = self.repo / folder
+                before = path.stat().st_mode & 0o7777
+                path.chmod(mode)
+                try:
+                    rows, event = self.not_started()
+                finally:
+                    path.chmod(before)
+                self.assertEqual(rows, {intent: "carpeta ilegible"})
+                self.assertEqual(event["outcome"], "degraded")
+                self.assertEqual(event["unreadable_intents"], [intent])
+
+    @unittest.skipIf(os.geteuid() == 0, "root lee cualquier carpeta")
+    def test_sin_arrancar_una_carpeta_archivada_sin_permiso_no_sale(self):
+        self.write_intent("archivo/vieja")
+        for folder in ("intent/archivo/vieja", "intent/archivo"):
+            with self.subTest(folder=folder):
+                path = self.repo / folder
+                before = path.stat().st_mode & 0o7777
+                path.chmod(0)
+                try:
+                    rows, event = self.not_started()
+                finally:
+                    path.chmod(before)
+                self.assertEqual(rows, {})
+                self.assertEqual(event["outcome"], "success")
+
+    def test_sin_arrancar_el_estado_puede_llevar_una_aclaracion(self):
+        self.write_intent("aceptado", 'Autor: D · Estado: aceptado (Denis: "dale") · Fecha: 2026-01-01')
+        self.write_intent("pegado", "Estado: aceptado(tanda 2)")
+        self.write_intent("borrador", "Estado: borrador (falta un dato)")
+        rows, _ = self.not_started()
+        self.assertEqual(rows, {"intent/aceptado/intent.md": "aceptado, sin orquestador",
+                                "intent/borrador/intent.md": "borrador, sin aceptar",
+                                "intent/pegado/intent.md": "aceptado, sin orquestador"})
+
+    def test_sin_arrancar_omite_los_descartados(self):
+        self.write_intent("baja", "Autor: D · Estado: descartado · Fecha: 2026-01-01")
+        self.write_intent("baja-con-motivo", "Estado: descartado (duplicado)")
+        rows, event = self.not_started()
+        self.assertEqual(rows, {})
+        self.assertEqual(event["outcome"], "success")
+
+    def test_sin_arrancar_lee_un_intent_largo(self):
+        self.write_intent("largo", raw="Estado: aceptado\n\n## Problema\n".encode() + b"x" * 100_000)
+        rows, _ = self.not_started()
+        self.assertEqual(rows, {"intent/largo/intent.md": "aceptado, sin orquestador"})
+
+    def test_sin_arrancar_el_buzon_propio_cuenta_sin_ningun_worktree_vivo(self):
+        self.write_intent("borrado")
+        path = self.local_fixtures() / "orchestration-inbox-run_sup.json"
+        payload = json.loads(path.read_text())
+        payload["result"]["messages"] = [
+            self.alta("borrado", folder="/ya/no/existe", run="run_gone", name="msg_gone")]
+        path.write_text(json.dumps(payload))
+        self.env["FIXTURE_UNKNOWN_RUN"] = "run_gone"
+        rows, _ = self.not_started()
+        self.assertEqual(rows, {})
+
+    def test_sin_arrancar_un_alta_sin_run_valido_o_de_otro_archivo_se_avisa(self):
+        self.write_intent("nuevo")
+        bad_run = self.alta("nuevo", run="sin-prefijo", name="msg_bad_run")
+        bad_name = dict(self.alta("nuevo", name="msg_bad_name"), subject="alta: intent/nuevo/plan.md")
+        self.add_to_inbox(bad_run, bad_name)
+        rows, event = self.not_started()
+        self.assertEqual(sorted(row["msg_id"] for row in event.get("invalid_registrations", [])),
+                         ["msg_bad_name", "msg_bad_run"])
+        self.assertEqual(list(rows), ["intent/nuevo/intent.md"])
+
     # «Pestañas que te esperan»: cartel de permiso, cartel de auto mode y pregunta sin mandar.
 
     AUTO_MODE = (TESTS / "fixtures/pantalla-auto-mode.txt").read_text().splitlines()
