@@ -2717,6 +2717,7 @@ class EstadoTest(unittest.TestCase):
     LISTS = {"cerrada": "caidos", "suspendida": "suspendidos", "despertada": "suspendidos",
              "dormida": "dormidas", "abierta": None}
     UNREAD = "Nadie leyó tu respuesta, hay que reabrir el trabajo: ¿Dos?"
+    UNREAD_DORMANT = "Nadie leyó tu respuesta, hay que despertar la pestaña: ¿Dos?"
     SILENT = "No avisó qué espera"
 
     def motive_task(self, motive="la revisión", minute=0, **extra):
@@ -2812,7 +2813,7 @@ class EstadoTest(unittest.TestCase):
                 with self.subTest(state, body=body, read=read):
                     self.tab_fixtures(state, messages=[self.ask(), self.answer(body, read)])
                     if read == 0 and state != "abierta":
-                        expected = marked
+                        expected = {**marked, "waiting": self.UNREAD_DORMANT} if state == "dormida" else marked
                     else:
                         expected = free if body == "después" else {"waiting": self.SILENT}
                     if state == "abierta":
