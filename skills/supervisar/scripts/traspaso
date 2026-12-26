@@ -2279,7 +2279,7 @@ def _manejar_stop(
             })
             return
 
-    if espera_subagente:
+    if espera_subagente and not por_cuota:
         _registrar(
             "stop_espera_subagente",
             sesion=sesion,

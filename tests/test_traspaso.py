@@ -1942,6 +1942,15 @@ class Tarea3Test(TraspasoTestBase):
         self.assertIsNone(self._estado()["handle_nuevo"])
 
     # 2
+    def test_cuota_vencida_con_subagente_ordena_reabrir_en_el_mismo_stop(self) -> None:
+        self._over(3)
+        self._abrir(ahora=1010)
+        self._cuota(1100)
+        salida = self._fin(1400, background_tasks=[StopEsperaSubagenteTest.SUBAGENTE_ACTIVO])
+        self.assertIn("cerrá term_nueva-A y abrí otra", self._assert_stop_contexto(salida))
+        self.assertEqual(self._estado()["stop_prompt_ids"], ["p1"])
+        self.assertEqual(self._preguntas(), [])
+
     def test_p2_cuota_en_stop_con_prompt_ya_visto_no_falla(self) -> None:
         for extra in ({"prompt_id": "p1", "stop_hook_active": True}, {"prompt_id": "", "stop_hook_active": True}):
             with self.subTest(extra=extra):
