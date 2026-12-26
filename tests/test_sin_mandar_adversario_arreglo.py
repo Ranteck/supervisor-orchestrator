@@ -24,17 +24,15 @@ class Base(SinMandarBase):
         return self.leer_archivo()["aviso"]
 
     def frenar_con_envio_en_el_mismo_segundo(self) -> None:
-        """Freno por A con C mandada antes, en el segundo exacto del `Stop`."""
-        for _ in range(10):
-            self.archivo().unlink(missing_ok=True)
-            self.orca["messages"] = []
-            time.sleep(1.02 - time.time() % 1)
-            segundo = int(time.time())
-            self.manda("msg_c", C, segundo)
-            self.assert_bloquea(self.correr(A))
-            if self.leer_archivo()["freno_at"] == segundo:
-                return
-        self.fail("no hubo un freno en el mismo segundo que el envío")
+        """Freno por A con C mandada en el segundo del `Stop`: hay un envío por cada segundo de la ventana,
+        así uno cae en el del freno tarde lo que tarde el hook."""
+        self.archivo().unlink(missing_ok=True)
+        self.orca["messages"] = []
+        inicio = int(time.time())
+        for delta in range(120):
+            self.manda(f"msg_c{delta}", C, inicio + delta)
+        self.assert_bloquea(self.correr(A))
+        self.assertLess(self.leer_archivo()["freno_at"], inicio + 120)
 
 
 class MismoSegundoTest(Base):
