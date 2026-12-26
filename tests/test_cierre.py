@@ -779,6 +779,10 @@ class CierreTests(unittest.TestCase):
             "review-md": ("aprueba", [
                 f"{FALLIDO}: git status --porcelain, primera lectura → falla:",
             ]),
+            # Cerró en foco.
+            "telemetria-aislado": ("aprueba", [
+                "línea de revisión incomprensible: menor · supervisar/skills/supervisar/scripts/traza:569",
+            ]),
             # Anterior al script `cierre`.
             "menos-tokens": ("aprueba", [
                 f"{FALLIDO}: configurar.py ver, aplicar interrumpido en total−2, aplicar mismo código, "
