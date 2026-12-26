@@ -11,6 +11,17 @@ class SupervisarSkillTest(unittest.TestCase):
                       "cambio: <qué cambiamos para que no se repita>`", skill)
         self.assertNotIn("causa: <qué la produjo> · cambio:", skill)
 
+    def test_red_main_is_delegated_by_the_supervisor_without_asking(self):
+        skill = (Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md").read_text()
+        supervisor = " ".join(skill.split("## Si sos el supervisor")[1].split("\n## ")[0].split())
+
+        self.assertIn("`chequeos en rojo:`", supervisor)
+        self.assertIn("delegá el arreglo sin preguntarle a Denis", supervisor)
+        self.assertIn("no lo arregles vos", supervisor)
+        self.assertIn("Pedí aprobación para lanzar o redirigir (salvo el paso 8)", supervisor)
+        self.assertIn("`chequeos sin leer:`", supervisor)
+        self.assertLessEqual(len(skill.encode()), 42_200)
+
     def test_decision_example_preserves_special_characters_in_answers(self):
         skill = Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md"
         example = re.search(r'`(orca orchestration send --to run:<tu run> --subject "decisión: <msg_id>" --body [^`]+)`',
