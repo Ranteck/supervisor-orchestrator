@@ -867,6 +867,24 @@ class ConfianzaAntigravityTests(Base):
         self.assertEqual(self.calls("terminal create"), [])
         self.assertFalse(self.settings.exists())
 
+    def test_trust_io_failure_names_the_worktree_and_returns_the_reservation(self):
+        # La reserva ya tomó el primer candado cuando Orca lista los worktrees.
+        fake = (self.bin / "orca").read_text().replace(
+            'if cmd == "worktree list":',
+            'if cmd == "worktree list":\n'
+            '    lock = Path(os.environ["HOME"]) / ".local/state/supervisar/despachos.lock"\n'
+            '    lock.unlink(); lock.mkdir()')
+        self.script("orca", fake)
+        result = self.dispatch("implementar", rc=3)
+        error = json.loads(result.stdout)
+        self.assertEqual(error["codigo"], "EISDIR")
+        self.assertIn("worktree", error["mensaje"])
+        self.assertNotIn("encargo", error["mensaje"])
+        self.assertIn(("confiar_worktree", "EISDIR"), [(e["operation"], e["code"]) for e in events(result)])
+        self.assertEqual([r["evento"] for r in self.lines()], ["reserva", "anulada"])
+        self.assertEqual(self.calls("terminal create"), [])
+        self.assertFalse(self.settings.exists())
+
     def test_only_a_listed_worktree_of_the_project_is_trusted(self):
         home, other = str(self.home.resolve()), str(self.root.resolve() / "otro")
         cases = {"unlisted": (other, [self.ruta]), "other_repo": (other, [other]),

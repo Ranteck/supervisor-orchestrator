@@ -525,7 +525,13 @@ def lanzar(args, plan, fondo, worktree):
         if propia:
             if not handle:
                 if plan["ejecutor"] == "antigravity" and not fondo:
-                    confiar_worktree(worktree, args.proyecto)
+                    try:
+                        confiar_worktree(worktree, args.proyecto)
+                    except OSError as error:
+                        codigo = errno.errorcode.get(error.errno, type(error).__name__)
+                        raise Fallo("confiar_worktree", codigo,
+                                    f"No se lanza: no se pudo establecer la confianza del worktree ({codigo})",
+                                    SALIDA_NO_SE_LANZA) from error
                 creada = resultado_orca("terminal", "create", "--worktree", worktree,
                                         "--command", comando_terminal(plan, fondo))
                 handle = (creada.get("terminal") or {}).get("handle")
