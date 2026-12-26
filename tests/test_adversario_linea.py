@@ -171,6 +171,123 @@ class AdversarioLineaTest(unittest.TestCase):
         editar(datos["result"]["messages"])
         ruta.write_text(json.dumps(datos), encoding="utf-8")
 
+    # ── DEFECT PROBES ──────────────────────────────────────────────────────────
+
+    def test_cargar_telemetria_error_de_lectura_a_mitad_de_archivo_es_traza_error(self):
+        """Mid-file OSError in _cargar_telemetria must raise TrazaError(telemetry_read_failed), not crash unhandled or silently drop lines."""
+        traza = _cargar_traza()
+        linea_valida = json.dumps({
+            "recibido": "2026-12-14T10:05:00Z", "senal": "logs",
+            "servicio": "codex_cli_rs", "nombre": "codex.sse_event",
+            "recurso": {"orca.terminal.handle": "term_w1"},
+            "atributos": {"model": "gpt-6.2-sol", "input_token_count": 1000, "output_token_count": 100},
+        }) + "\n"
+        (self.otel_dir / "2026-12-14.jsonl").write_text(linea_valida + linea_valida, encoding="utf-8")
+
+        class HalfBrokenFile:
+            def __init__(self, first_line):
+                self._lines = [first_line]
+                self._raised = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                if self._lines:
+                    return self._lines.pop(0)
+                if not self._raised:
+                    self._raised = True
+                    raise OSError(5, "Input/output error")
+                raise StopIteration
+
+        orig_open = Path.open
+
+        def fake_open(self_path, *args, **kwargs):
+            if self_path.name == "2026-12-14.jsonl":
+                return HalfBrokenFile(linea_valida)
+            return orig_open(self_path, *args, **kwargs)
+
+        t_ini = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
+        t_fin = datetime(2026, 12, 14, 11, 0, tzinfo=timezone.utc)
+        with patch.object(Path, "open", fake_open):
+            with self.assertRaises(traza.TrazaError) as ctx:
+                traza._cargar_telemetria(self.otel_dir, t_ini, t_fin, filtrar_ventana=True)
+        self.assertEqual(ctx.exception.code, "telemetry_read_failed")
+
+    def test_cargar_telemetria_bytes_utf8_invalidos_no_crashea_sin_manejar(self):
+        """Invalid UTF-8 bytes mid-file in telemetry JSONL must raise TrazaError or count invalid lines, not crash with UnicodeDecodeError."""
+        traza = _cargar_traza()
+        linea_valida = json.dumps({
+            "recibido": "2026-12-14T10:05:00Z", "senal": "logs",
+            "servicio": "codex_cli_rs", "nombre": "codex.sse_event",
+            "recurso": {"orca.terminal.handle": "term_w1"},
+            "atributos": {"model": "gpt-6.2-sol", "input_token_count": 1000, "output_token_count": 100},
+        }).encode("utf-8")
+        (self.otel_dir / "2026-12-14.jsonl").write_bytes(linea_valida + b"\n" + b"\xff\xfe\x00bad\n")
+        t_ini = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
+        t_fin = datetime(2026, 12, 14, 11, 0, tzinfo=timezone.utc)
+        try:
+            _, invalidas = traza._cargar_telemetria(self.otel_dir, t_ini, t_fin, filtrar_ventana=True)
+        except traza.TrazaError as err:
+            self.assertEqual(err.code, "telemetry_read_failed")
+            return
+        self.assertGreater(invalidas, 0)
+
+    def test_cargar_telemetria_timestamp_invalido_en_una_linea_degrada_en_vez_de_abortar(self):
+        """A single telemetry line with an unparseable timestamp must be counted as invalid, not abort the entire job."""
+        traza = _cargar_traza()
+        buena = json.dumps({
+            "recibido": "2026-12-14T10:05:00Z", "senal": "logs",
+            "servicio": "codex_cli_rs", "nombre": "codex.sse_event",
+            "recurso": {"orca.terminal.handle": "term_w1"},
+            "atributos": {"model": "gpt-6.2-sol", "input_token_count": 1000, "output_token_count": 100},
+        })
+        mala = json.dumps({
+            "recibido": "not-a-timestamp", "senal": "logs",
+            "servicio": "codex_cli_rs", "nombre": "codex.sse_event",
+        })
+        (self.otel_dir / "2026-12-14.jsonl").write_text(buena + "\n" + mala + "\n", encoding="utf-8")
+        t_ini = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
+        t_fin = datetime(2026, 12, 14, 11, 0, tzinfo=timezone.utc)
+        eventos, invalidas = traza._cargar_telemetria(self.otel_dir, t_ini, t_fin, filtrar_ventana=True)
+        self.assertEqual(len(eventos), 1)
+        self.assertEqual(invalidas, 1)
+
+    def test_cierre_anterior_al_alta_del_run_nuevo_no_se_toma_como_su_cierre(self):
+        """When the same handle closed an older run for the same intent before starting a new run, the new run must stay open."""
+        def editar(ms):
+            old_alta = {
+                "id": "m_old_alta", "run_id": "run_old", "delivery_contract": "current_delivery",
+                "from_handle": "term_orq_1", "to_handle": "run:run_sup",
+                "subject": "alta: intent/demo/intent.md",
+                "body": f"proyecto: {self.worktree} · rama: feat/demo · run: run_old · perfil: claude",
+                "type": "status", "priority": "normal", "thread_id": None, "payload": None,
+                "read": 1, "sequence": 1, "created_at": "2026-12-14T09:00:00Z", "delivered_at": "2026-12-14T09:00:00Z",
+            }
+            old_cierre = {
+                "id": "m_old_cierre", "run_id": "run_other_tag", "delivery_contract": "current_delivery",
+                "from_handle": "term_orq_1", "to_handle": "run:run_sup",
+                "subject": "cierre: intent/demo/intent.md",
+                "body": "resultado: terminado · old1234",
+                "type": "status", "priority": "normal", "thread_id": None, "payload": None,
+                "read": 1, "sequence": 2, "created_at": "2026-12-14T09:30:00Z", "delivered_at": "2026-12-14T09:30:00Z",
+            }
+            ms[:] = [m for m in ms if m["id"] != "msg_cierre_demo"]
+            ms.insert(0, old_cierre)
+            ms.insert(0, old_alta)
+
+        self._mensajes(editar)
+        ahora = datetime(2026, 12, 14, 10, 30, tzinfo=timezone.utc)
+        _, modelo = self._modelo("demo", ahora=ahora)
+        self.assertEqual(modelo["run_id"], "run_demo")
+        self.assertEqual(modelo["estado"], "abierto")
+
     # ── COVERAGE / INVARIANTS THAT SHOULD HOLD ────────────────────────────────
 
     def test_fases_archivado_y_reabierto_con_diff_renames_true_y_false(self):
@@ -214,6 +331,11 @@ class AdversarioLineaTest(unittest.TestCase):
                 self.assertEqual(m["fases"][1]["fecha"], datetime(2026, 12, 14, 10, 3, 15, tzinfo=timezone.utc))
                 self.assertEqual(m["fases"][2]["fecha"], datetime(2026, 12, 14, 10, 9, 0, tzinfo=timezone.utc))
 
+    def test_fases_con_diff_noprefix_true(self):
+        """User git config diff.noprefix=true must not break phase detection."""
+        self._git(self.repo, "config", "diff.noprefix", "true")
+        _, m = self._modelo()
+        self.assertEqual([f["estado"] for f in m["fases"][:3]], ["aceptada"] * 3)
 
     def test_tiempos_suman_duracion_con_entradas_generadas(self):
         """Property test: across 200 generated timelines with overlapping/replaced/voided questions, equal clocks and post-close notices, the four buckets sum to duracion_s."""
