@@ -43,6 +43,11 @@ ORCA = {
 }
 
 
+# Lo único que `sed -n` puede traer sin escribir ni ejecutar: un rango (números, $ o /patrón/) y `p`.
+_DIRECCION = r"(?:\d+|\$|/(?:\\.|[^/\\])*/)"
+RANGO = re.compile(rf"\s*{_DIRECCION}(?:,\+?{_DIRECCION})?p\s*")
+
+
 class Ilegible(Exception):
     pass
 
@@ -77,8 +82,24 @@ def segmentos(command):
         partes.extend(anidados)
     for parte in partes:
         while parte and (re.match(r"\w+=", parte[0]) or parte[0] == "rtk"):
-            parte.pop(0)
+            if parte.pop(0) == "rtk" and parte[:1] == ["proxy"]:
+                parte.pop(0)
     return [parte for parte in partes if parte]
+
+
+def sed_solo_imprime(args):
+    scripts, sueltos, resto = [], [], iter(args)
+    for arg in resto:
+        if arg == "-e":
+            scripts.append(next(resto, ""))
+        elif arg.startswith("-"):
+            if arg not in ("-n", "-E", "-r"):
+                return False
+        else:
+            sueltos.append(arg)
+    scripts = scripts or sueltos[:1]
+    return ("-n" in args and bool(scripts)
+            and all(RANGO.fullmatch(orden) for script in scripts for orden in script.split(";")))
 
 
 def inocuo(parte):
@@ -98,15 +119,20 @@ def inocuo(parte):
     if not tokens:
         return True
     name, args = os.path.basename(tokens[0]), tokens[1:]
+    opciones = {arg.split("=", 1)[0] for arg in args}
+    if name == "rg" and opciones & {"--pre", "--pre-glob"}:
+        return False
     if name in COMANDOS:
         return True
     if name == "command":
-        return args[:1] == ["-v"]
+        return args[:1] == ["-v"] or bool(args) and not args[0].startswith("-") and inocuo(args)
     if name == "find":
         return not any(arg.startswith(("-delete", "-exec", "-ok", "-fprint", "-fls")) for arg in args)
     if name == "sed":
-        return "-n" in args and not any(arg.startswith(("-i", "--in-place")) for arg in args)
+        return sed_solo_imprime(args)
     if name == "git":
+        if opciones & {"--output", "--ext-diff"}:
+            return False
         if args[:1] == ["-C"]:
             args = args[2:]
         return (args[:1] in (["rev-parse"], ["status"], ["log"], ["diff"], ["show"], ["ls-files"])
@@ -114,7 +140,10 @@ def inocuo(parte):
     if name in ("orca", "orca-ide"):
         return args[:1] in (["status"], ["search"]) or len(args) > 1 and args[1] in ORCA.get(args[0], ())
     if name == "python3" and args:
-        return os.path.basename(args[0]) == "nivel" and not {"fijar", "pausar", "reanudar"} & set(args)
+        script = os.path.basename(args[0])
+        if script in ("estado", "canal"):
+            return len(args) == 1
+        return script == "nivel" and not {"fijar", "pausar", "reanudar"} & set(args)
     return False
 
 
@@ -169,13 +198,18 @@ def blocks(entry):
 
 
 def entera(extra):
-    """El resultado de Read puede venir recortado o ser solo «sin cambios»."""
+    """El resultado de Read puede venir recortado o ser solo «sin cambios»; None si no trae con qué saberlo."""
     if not isinstance(extra, dict):
-        return True
+        return None
     if extra.get("type", "text") != "text":
         return False
-    file = extra.get("file") or {}
-    return file.get("startLine", 1) == 1 and file.get("numLines") == file.get("totalLines")
+    file = extra.get("file")
+    if not isinstance(file, dict):
+        return None
+    start, num, total = (file.get(key) for key in ("startLine", "numLines", "totalLines"))
+    if not all(type(value) is int for value in (start, num, total)):
+        return None
+    return start == 1 and num == total
 
 
 def events(entries):
@@ -200,7 +234,7 @@ def events(entries):
             extra = entry.get("toolUseResult", entry.get("tool_use_result"))
             for block in results:
                 ok = not block.get("is_error")
-                out.append(("result", ts, (block.get("tool_use_id"), ok, ok and entera(extra))))
+                out.append(("result", ts, (block.get("tool_use_id"), ok, entera(extra) if ok else False)))
             if text.startswith(BASE):
                 directory = text[len(BASE):].split("\n", 1)[0].strip()
                 if os.path.basename(directory) == "supervisar":
@@ -241,13 +275,15 @@ def load(path):
 
 
 def limite(evs, start):
-    """Índice de la primera acción que cambia algo o de la respuesta, desde `start`."""
+    """Índice de la primera acción que cambia algo o del texto que cierra el turno, desde `start`."""
     text = None
     for i in range(start, len(evs)):
         kind, _, data = evs[i]
-        if kind == "use" and cambia(data.get("name"), data["input"]):
-            return i if text is None else min(i, text)
-        if kind == "text":
+        if kind == "use":
+            if cambia(data.get("name"), data["input"]):
+                return i
+            text = None  # lo dicho antes de otra llamada del mismo turno era narración
+        elif kind == "text":
             text = i
         elif kind in ("turn", "boundary") and text is not None:
             return text
@@ -265,9 +301,35 @@ def lecturas(evs, directories):
                 tried.add(parte)
                 if not {"offset", "limit"} & set(data["input"]):
                     calls[data.get("id")] = parte
-        elif kind == "result" and data[0] in calls and data[2]:
-            full[calls[data[0]]].append(i)
+        elif kind == "result" and data[0] in calls:
+            if data[2] is None:
+                raise Ilegible(f"la lectura de {calls[data[0]]} no trae con qué saber si fue entera")
+            if data[2]:
+                full[calls[data[0]]].append(i)
     return full, tried
+
+
+def sin_releer(evs, full, esperadas):
+    """Qué faltó tras cada resumen posterior a la carga: su aviso o la relectura."""
+    load = next((i for i, (kind, _, data) in enumerate(evs) if kind == "load" and data[1]), len(evs))
+    boundaries = [i for i, event in enumerate(evs) if event[0] == "boundary"]
+    libres = [i for i, event in enumerate(evs) if event[0] == "aviso"]
+    fallas = [] if any(i > load for i in boundaries) else ["no hubo resumen"]
+    for n, boundary in enumerate(boundaries):
+        if boundary < load:
+            continue
+        # El aviso sale antes del límite (stream-json) o después (sesión guardada); cada uno vale por un resumen.
+        previo = boundaries[n - 1] if n else -1
+        siguiente = boundaries[n + 1] if n + 1 < len(boundaries) else len(evs)
+        aviso = next((i for i in libres if previo < i < siguiente), None)
+        if aviso is None:
+            fallas.append("no llegó el aviso tras un resumen")
+            continue
+        libres.remove(aviso)
+        start, end = max(boundary, aviso), limite(evs, boundary)
+        fallas.extend(f"no releyó {parte} tras un resumen antes de contestar o de actuar"
+                      for parte in esperadas if not any(start < i < end for i in full[parte]))
+    return fallas
 
 
 def registro(args):
@@ -278,12 +340,12 @@ def registro(args):
                 entry.get("type") == "assistant" for entry in entries[results[-1]:]):
             raise Ilegible("no termina con un resultado correcto")
         evs = events(entries)
+        directories = {data[0] for kind, _, data in evs if kind == "load" and data[1]}
+        full, tried = lecturas(evs, directories)
     except Ilegible as error:
         print(f"lecturas: {args.archivo}: {error}", file=sys.stderr)
         return 2
 
-    directories = {data[0] for kind, _, data in evs if kind == "load" and data[1]}
-    full, tried = lecturas(evs, directories)
     esperadas = {"supervisor": ["supervisor.md"], "orquestador": ["orquestador.md"], "ninguno": []}[args.rol]
     if args.por_reglas:
         esperadas = list(PARTES)
@@ -302,18 +364,7 @@ def registro(args):
         elif parte not in esperadas and parte in tried:
             fallas.append(f"abrió {parte}, que no es de su rol")
     if args.tras_resumen:
-        boundaries = [i for i, event in enumerate(evs) if event[0] == "boundary"]
-        avisos = [i for i, event in enumerate(evs) if event[0] == "aviso"
-                  and (len(boundaries) < 2 or i > boundaries[-2])]
-        if not boundaries:
-            fallas.append("no hubo resumen")
-        if not avisos:
-            fallas.append("no llegó el aviso tras el resumen")
-        if boundaries and avisos:
-            start, end = max(boundaries[-1], avisos[-1]), limite(evs, boundaries[-1])
-            for parte in esperadas:
-                if not any(start < i < end for i in full[parte]):
-                    fallas.append(f"no releyó {parte} tras el resumen antes de contestar o de actuar")
+        fallas.extend(sin_releer(evs, full, esperadas))
     print("no cumple: " + "; ".join(fallas) if fallas else "cumple")
     return 1 if fallas else 0
 
@@ -360,8 +411,12 @@ def avisar(subject, body):
         run = (Path(common) / "supervisar/run").read_text(encoding="utf-8").strip()
         if not re.fullmatch(r"run_[A-Za-z0-9_-]+", run):
             raise ValueError("el archivo run no tiene un id de run")
+        terminal = (Path(common) / "supervisar/terminal").read_text(encoding="utf-8").strip()
+        if not terminal:
+            raise ValueError("el archivo supervisar/terminal está vacío")
         sent = subprocess.run(
-            ["orca", "orchestration", "send", "--to", f"run:{run}", "--subject", subject, "--body", body],
+            ["orca", "orchestration", "send", "--to", f"run:{run}", "--subject", subject, "--body", body,
+             "--from", terminal],
             capture_output=True, text=True, timeout=60,
         )
         if sent.returncode:

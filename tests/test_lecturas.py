@@ -39,9 +39,12 @@ def result(call, error=False, **extra):
     return {"type": "user", "message": {"role": "user", "content": [block]}, **extra}
 
 
+FULL = {"type": "text", "file": {"startLine": 1, "numLines": 90, "totalLines": 90}}
+
+
 def read(path=ORQUESTADOR, **inputs):
     call = use("Read", file_path=path, **inputs)
-    return [assistant(call), result(call)]
+    return [assistant(call), result(call, tool_use_result=FULL)]
 
 
 def bash(command):
@@ -113,6 +116,61 @@ class RegistroTest(Base):
                 with self.subTest(data=data, key=key):
                     call = use("Read", file_path=ORQUESTADOR)
                     self.assert_code(1, load() + [assistant(call), result(call, **{key: data})] + answer() + END)
+
+    def test_read_without_length_data_is_unreadable(self):
+        for data in (
+            None,
+            {"type": "text"},
+            {"type": "text", "file": {"content": "x"}},
+            {"type": "text", "file": {"startLine": 1, "numLines": 9}},
+            {"type": "text", "file": {"numLines": 9, "totalLines": 9}},
+            {"type": "text", "file": {"startLine": 1, "numLines": "9", "totalLines": "9"}},
+        ):
+            with self.subTest(data=data):
+                call = use("Read", file_path=ORQUESTADOR)
+                extra = {} if data is None else {"tool_use_result": data}
+                self.assert_code(2, load() + [assistant(call), result(call, **extra)] + answer() + END)
+
+    def test_commands_that_write_or_execute_count_as_changes(self):
+        for command in (
+            "git diff --output=/tmp/salida",
+            "git -C /p log --output /tmp/salida",
+            "git diff --ext-diff",
+            "rg --pre=/bin/sh pat archivo",
+            "rg --pre /bin/sh pat archivo",
+            "rg --pre-glob '*.gz' pat archivo",
+            "sed -n '1w /tmp/salida' archivo",
+            "sed -n '1e touch /tmp/x' archivo",
+            "sed -n -f guion archivo",
+            "sed -n --file=guion archivo",
+            "sed -n -e 1p -e '1w /tmp/x' archivo",
+            "sed -n 's/a/b/w /tmp/x' archivo",
+            "command rm archivo",
+            "rtk proxy rm archivo",
+            "python3 /s/scripts/estado fijar",
+            "python3 /s/scripts/canal prender",
+        ):
+            with self.subTest(command=command):
+                self.assert_code(1, load() + bash(command) + read() + answer() + END)
+
+    def test_more_read_only_commands(self):
+        for command in (
+            "sed -n '1,5p' archivo",
+            "sed -n -e '10p' -e '/^## /,$p' archivo",
+            "command cat archivo",
+            "command -v rg",
+            "rtk proxy git status",
+            "python3 /s/scripts/estado",
+            "python3 /s/scripts/canal 2>&1",
+            "rg --pretty pat archivo",
+        ):
+            with self.subTest(command=command):
+                self.assert_code(0, load() + bash(command) + read() + answer() + END)
+
+    def test_text_followed_by_a_call_is_narration(self):
+        alta = bash("orca orchestration send --to run:run_s --subject 'alta: x'")
+        self.assert_code(0, load() + answer("Voy a leer mi parte.") + read() + alta + answer() + END)
+        self.assert_code(1, load() + answer("Voy a avisar.") + alta + read() + answer() + END)
 
     def test_absent_failed_and_pending_reads(self):
         failed = use("Read", file_path=ORQUESTADOR)
@@ -203,6 +261,21 @@ class RegistroTest(Base):
             with self.subTest(name):
                 self.assert_code(1, events, "orquestador", "--tras-resumen")
 
+    def test_every_compaction_needs_its_notice_and_reread(self):
+        first = load() + read() + answer() + END
+        send = bash("orca orchestration send --to run:run_s --subject 'alta: x'")
+        again = read() + answer() + END
+        args = ("orquestador", "--tras-resumen")
+        self.assert_code(0, first + HOOK + BOUNDARY + again + HOOK + BOUNDARY + again, *args)
+        self.assert_code(0, first + BOUNDARY + HOOK + again + BOUNDARY + HOOK + again, *args)
+        for name, events in (
+            ("sin relectura tras el primero", first + HOOK + BOUNDARY + send + HOOK + BOUNDARY + again),
+            ("sin aviso tras el primero", first + BOUNDARY + again + HOOK + BOUNDARY + again),
+            ("sin aviso tras el último", first + HOOK + BOUNDARY + again + BOUNDARY + again),
+        ):
+            with self.subTest(name):
+                self.assert_code(1, events, *args)
+
     def test_unreadable_logs_exit_2(self):
         good = load() + read() + answer() + END
         for name, events in (
@@ -285,6 +358,13 @@ class ContarTest(Base):
         self.put("comillas", session(load() + bash(ALTA.replace("secreto-inventado", "rama `x` $(y)"))))
         self.assertIn("comillas orquestador sin-leer", self.contar().stdout)
 
+    def test_read_without_length_data_is_reported_by_contar(self):
+        call = use("Read", file_path=ORQUESTADOR)
+        self.put("sin-datos", session(load() + [assistant(call), result(call)] + bash(ALTA)))
+        out = self.contar()
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn("sin-datos ilegible", out.stdout)
+
     def test_cut_file_is_reported(self):
         self.put("cortado", session(load()) + ['{"type": "assist'])
         out = self.contar()
@@ -299,6 +379,7 @@ class ContarTest(Base):
         script = Path(shutil.copy(LECTURAS, repo / "lecturas"))
         (repo / ".git/supervisar").mkdir()
         (repo / ".git/supervisar/run").write_text("run_sup123\n")
+        (repo / ".git/supervisar/terminal").write_text("term_sup123\n")
         fake = self.tmp / "bin" / "orca"
         fake.parent.mkdir()
         fake.write_text(
@@ -320,6 +401,18 @@ class ContarTest(Base):
         self.assertIn("vuelta atrás", sent[7])
         self.assertIn("no-leyo", sent[7])
         self.assertNotIn("secreto", sent[7])
+        self.assertEqual(sent[sent.index("--from") + 1], "term_sup123")
+
+    def test_avisar_without_a_terminal_is_reported(self):
+        script, path = self.avisar_setup()
+        terminal = script.parent / ".git/supervisar/terminal"
+        for content in ("\n", None):
+            with self.subTest(content=content):
+                terminal.unlink() if content is None else terminal.write_text(content)
+                out = self.contar("--avisar", script=script, path=path)
+                self.assertEqual(out.returncode, 3, out.stdout)
+                self.assertIn("terminal", out.stderr)
+                self.assertFalse((self.tmp / "orca.log").exists())
 
     def test_avisar_failure_is_reported(self):
         script, path = self.avisar_setup(code=1)
