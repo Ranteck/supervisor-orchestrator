@@ -3687,5 +3687,15 @@ class EstadoTest(unittest.TestCase):
                     fixtures / "orchestration-task-list-run_second.json")
         self.assertNotIn("run_export", self.fallen())
 
+    def test_caidos_por_shell_con_mas_de_7_dias_sigue_visible(self):
+        self.env["FIXTURE_AGE_DAYS"] = "8"
+        self.shell_fixtures()
+        report, _ = self._json_report()
+        row, = report["caidos"]
+        self.assertEqual(row["run"], "run_export")
+        self.assertEqual([q["msg_id"] for q in row["questions"]], ["msg_oldest", "msg_conflict"])
+        # Un caído sin pestaña conserva el corte de 7 días.
+        self.assertNotIn("run_legacy", [r["run"] for r in report["caidos"]])
+
 if __name__ == "__main__":
     unittest.main()
