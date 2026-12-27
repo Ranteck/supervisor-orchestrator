@@ -23,6 +23,7 @@ AVISO = (
     "Antes de seguir, volvé a cargar supervisar y leé entero el archivo que te toca según «Tu rol»."
 )
 BASE = "Base directory for this skill: "
+TU_ROL = re.compile(r"^## Tu rol\s*$", re.MULTILINE)
 # Herramientas que no tocan runs, archivos, pestañas, mensajes ni lanzamientos; el resto cuenta.
 INOCUAS = {
     "Read", "Grep", "Glob", "Skill", "ToolSearch", "LSP", "WebFetch", "WebSearch", "TodoWrite",
@@ -212,6 +213,19 @@ def entera(extra):
     return start == 1 and num == total
 
 
+def carga_por_read(extra):
+    """La carpeta de la skill nueva si este resultado es una lectura entera de su SKILL.md, o None."""
+    if not entera(extra):
+        return None
+    path, content = (extra["file"].get(key) for key in ("filePath", "content"))
+    if not isinstance(path, str) or not isinstance(content, str):
+        return None
+    directory, name = os.path.split(os.path.normpath(path))
+    if name != "SKILL.md" or os.path.basename(directory) != "supervisar" or not TU_ROL.search(content):
+        return None
+    return directory
+
+
 def events(entries):
     """Normaliza stream-json y sesiones guardadas a (tipo, fecha, dato)."""
     out = []
@@ -235,10 +249,13 @@ def events(entries):
             for block in results:
                 ok = not block.get("is_error")
                 out.append(("result", ts, (block.get("tool_use_id"), ok, entera(extra) if ok else False)))
+                directory = carga_por_read(extra) if ok else None
+                if directory:
+                    out.append(("load", ts, (directory, True)))
             if text.startswith(BASE):
                 directory = text[len(BASE):].split("\n", 1)[0].strip()
                 if os.path.basename(directory) == "supervisar":
-                    new = re.search(r"^## Tu rol\s*$", text, re.MULTILINE) is not None
+                    new = TU_ROL.search(text) is not None
                     out.append(("load", ts, (os.path.normpath(directory), new)))
             elif not results and not any(entry.get(flag) for flag in
                                          ("isMeta", "isSynthetic", "isCompactSummary", "isReplay")):
