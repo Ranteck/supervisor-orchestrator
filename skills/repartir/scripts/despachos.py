@@ -98,6 +98,9 @@ def _leer_tipos():
         return {}, type(error).__name__
 
 
+_OBJETIVO_ENLACE = "bot: ir a la pestaña"
+
+
 def _todos_los_runs():
     """run-list pagina con `nextCursor`, sin el objeto `page` que espera estado.orca_rows."""
     operacion = "orca orchestration run-list"
@@ -108,7 +111,10 @@ def _todos_los_runs():
         filas = data.get("runs")
         if not isinstance(filas, list) or not all(isinstance(f, dict) and isinstance(f.get("id"), str) for f in filas):
             raise estado.ReadError(operacion, "invalid_rows", "falta una lista válida en result.runs", request_id)
-        runs.extend(f["id"] for f in filas if f["id"] != "run_unbound")
+        runs.extend(
+            f["id"] for f in filas
+            if f["id"] != "run_unbound" and f.get("objective") != _OBJETIVO_ENLACE
+        )
         siguiente = data.get("nextCursor")
         if siguiente is None:
             return runs
