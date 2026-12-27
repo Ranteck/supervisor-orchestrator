@@ -424,7 +424,12 @@ class ResponderTests(unittest.TestCase):
 
     def test_req2_otros_errores_orca_siguen_saliendo_con_1(self):
         self.orca.chmod(0o644)
-        res = self._run("--id", "msg_q_err", "--canal", "supervisor", "--proyecto", str(self.repo), "--body", "a")
+        # Sin el resto del PATH: la búsqueda seguiría hasta el `orca` del sistema.
+        solo_git = self.base / "solo_git"
+        solo_git.mkdir()
+        (solo_git / "git").symlink_to(shutil.which("git"))
+        res = self._run("--id", "msg_q_err", "--canal", "supervisor", "--proyecto", str(self.repo), "--body", "a",
+                        env={**self.env, "PATH": f"{self.orca_dir}:{solo_git}"})
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertFalse((self.repo / ".git/supervisar/respuestas.jsonl").exists())
         events = self._stderr_events(res)

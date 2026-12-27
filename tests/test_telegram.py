@@ -994,7 +994,9 @@ base = Path(''', 1))
         self.assertEqual(datos, {f"a:{id_}:{canal}:{r}" for canal, id_ in
                                  (("telegram", telegram_id), ("bot", bot_id)) for r in ("si", "no")})
         self.assertEqual(len(self.calls), 2)
-        with patch.object(bot, "CANAL", SCRIPTS / "canal"), patch.dict(os.environ, {"HOME": str(self.tmp)}):
+        # El `canal` real consulta el bot con el `orca` del PATH.
+        with patch.object(bot, "CANAL", SCRIPTS / "canal"), patch.dict(os.environ, {
+                "HOME": str(self.tmp), "PATH": f"{self.tmp}:{os.environ['PATH']}"}):
             self.atender(self.callback(f"a:{bot_id}:bot:si"), self.leer())
         self.assertEqual(canales.leer(self.tmp).activos["bot"].anteriores, "si")
         self.assertEqual(canales.leer(self.tmp).activos["telegram"].anteriores, "pendiente")
