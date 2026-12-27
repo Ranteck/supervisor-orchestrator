@@ -45,8 +45,8 @@ implementar una story autónoma sin firma si no requiere decisiones; si las requ
 borradores y pasa a otra tarea. Los frenos rigen siempre.
 
 **Cuándo leer [assets/segundo-plano.md](assets/segundo-plano.md) entero:** con nivel `segundo-plano`
-(sus ramas, firmas, preguntas, lanzamientos y cierre sustituyen los de acá; respetá turno-noche; el
-evento de `nivel` trae la ruta en `detail`). Con cualquier nivel, antes de:
+(sus ramas, firmas, preguntas, lanzamientos y cierre sustituyen los de esta skill, también los del archivo de tu rol; respetá turno-noche;
+el evento de `nivel` trae la ruta en `detail`). Con cualquier nivel, antes de:
 - revertir o revisar una decisión de `intent/<slug>/decisiones/`;
 - mostrar el `cierre:` de una feature que pasó por segundo plano;
 - atender una `pregunta: regresión crítica:` o `pregunta: regresión importante:`, o avisar que una feature
@@ -99,6 +99,8 @@ intent explícitamente pausado; conserva sus preguntas.
 
 ### Formato de una pregunta
 
+Rige si sos el supervisor o si hay uno; si no, salteá este formato.
+
 | Cuándo | `--subject` | `--body` |
 | --- | --- | --- |
 | cada decisión que estas reglas no resuelven, una por mensaje, antes de preguntar en tu pestaña. Si se agota la cuota, seguí `repartir` | `pregunta: <la pregunta, en una línea>` | `opciones: a) <texto> · b) <texto> · … · contexto: <archivo donde se decide> · resumen: <opcional y al final, una línea de hasta 500 caracteres, sin " · ", sin secretos>` |
@@ -110,6 +112,8 @@ como `'\''`) para que tu shell no ejecute nada. Con `b)` no lo des por hecho: re
 impedimento o mandá otra `pregunta:` con el paso corregido.
 
 ### Chequeo de rama
+
+Solo cuando lo pide un paso del archivo de tu rol.
 
 prepará `<rama>` (`orca worktree ps` y `git branch --list <rama>`; si ya hay worktree ahí sin sesión viva en `ps`, reusalo; con sesión viva o rama sin worktree, avisá y frená; si no existe, `orca worktree create --name <slug> --branch <rama> --base-branch <rama principal>`, y verificá rama exacta `<rama>`)
 
