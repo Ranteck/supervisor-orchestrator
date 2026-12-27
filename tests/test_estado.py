@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -3489,6 +3490,202 @@ class EstadoTest(unittest.TestCase):
             "terminal": "term_new", "created_at": fixture_stamp("12:03:00"), "question": "¿Se publica?",
         })
 
+
+    def test_avisos_permiso_dice_que_pide(self):
+        cases = [
+            ("Bash", "git push origin rama", "correr git push"),
+            ("Bash", "cd /ruta/x && git push", "correr git push"),
+            ("Bash", "cd '/una ruta'; gh pr create --fill", "correr gh pr"),
+            ("Bash", "cd /x && rtk orca plugin update id", "correr orca plugin"),
+            ("Bash", "rtk bypass git commit -m x", "correr git commit"),
+            ("Bash", "claude plugin update x", "correr claude plugin"),
+            ("Bash", "claude arreglalo", "correr claude"),
+            ("Bash", "git status", "correr git"),
+            ("Bash", "git -C ruta push", "correr git"),
+            ("Bash", "git\npush", "correr git"),
+            ("Bash", "npm install paquete", "correr npm"),
+            ("Bash", "python3.12 x.py", "correr python3.12"),
+            ("Bash", "X=1 make", "correr un comando"),
+            ("Bash", "export X=1", "correr un comando"),
+            ("Bash", "./script.sh", "correr un comando"),
+            ("Bash", "/usr/bin/env x", "correr un comando"),
+            ("Bash", "'git' push", "correr un comando"),
+            ("Bash", "$EDITOR x", "correr un comando"),
+            ("Bash", "(cd x && ls)", "correr un comando"),
+            ("Bash", "cd x || exit", "correr un comando"),
+            ("Bash", "cd $(secreto) && ls", "correr un comando"),
+            ("Bash", "for x in a b; do ls; done", "correr un comando"),
+            ("Bash", "git;ls", "correr un comando"),
+            ("Bash", "", "correr un comando"),
+            ("Bash", None, "correr un comando"),
+            ("Bash", {"command": "git push"}, "correr un comando"),
+            ("Edit", "/ruta/x", "editar un archivo"),
+            ("Write", None, "editar un archivo"),
+            ("NotebookEdit", None, "editar un archivo"),
+            ("Read", "/ruta/x", "leer un archivo"),
+            ("WebFetch", "https://ejemplo.test", "abrir una página web"),
+            ("mcp__server__tool-name", {}, "usar mcp__server__tool-name"),
+            ("con espacios", None, None),
+            ("x" * 65, None, None),
+            (None, "git push", None),
+            (7, "git push", None),
+        ]
+        request = runpy.run_path(str(ESTADO))["permission_request"]
+        for tool, tool_input, expected in cases:
+            with self.subTest(tool=tool, tool_input=tool_input):
+                self.assertEqual(request(dict(toolName=tool, toolInput=tool_input)), expected)
+        self.assertIsNone(request({}))
+
+    def test_avisos_pide_llega_solo_en_el_permiso(self):
+        self.waiting_fixtures(agents=[dict(self.permission_agent(), toolName="Bash", toolInput="git push origin rama")])
+        row, = self.tab_notices()
+        self.assertEqual(row, {"terminal": "term_new", "name": "orq-export", "kind": "permiso",
+                               "since": "2026-01-02T13:00:00Z", "pide": "correr git push"})
+        self.assertNotIn("git push", self.estado().stdout)
+
+        self.waiting_fixtures(agents=[dict(self.agent(), toolName="Bash", toolInput="git push")])
+        self.tab_file()
+        row, = self.tab_notices()
+        self.assertEqual(row["kind"], "sin_mandar")
+        self.assertNotIn("pide", row)
+
+    def test_avisos_pide_no_deja_salir_nada_mas_del_comando(self):
+        secret = "s3cr3to9999"
+        key = "sk-" + "a1b2c3d4e5f6"
+        for command in (
+            f"CLAVE={secret} curl https://sitio.test/?token={secret}",
+            f"{secret}={secret} make",
+            f"{key} --flag",
+            f"ghp_{secret}",
+            f"AKIA{secret.upper()}",
+            "0f9e8d7c6b5a4f3e",
+            f"git {secret}",
+            f"claude {secret}",
+            f"git push https://{secret}@host.test/repo",
+            f"cd /ruta/{secret} && ls",
+            f"cd \"{secret}\"; ls",
+            f"ls; echo {secret}",
+            f"ls\necho {secret}",
+            f"# {secret}\nls",
+        ):
+            with self.subTest(command=command):
+                agent = dict(self.permission_agent(), toolName="Bash", toolInput=command)
+                agent["programStatus"]["message"] = f"approve Bash: {command} {secret}"
+                self.waiting_fixtures(agents=[agent])
+                for args in ((), ("--json",), ("--json", "--pregunta", "msg_oldest")):
+                    output = self.estado(*args)
+                    self.assertEqual(output.returncode, 0, output.stderr)
+                    for leaked in (secret, secret.upper(), key, "0f9e8d7c", "sitio.test", "/ruta/"):
+                        self.assertNotIn(leaked, output.stdout.replace(str(self.repo), "") + output.stderr)
+
+    def shell_fixtures(self, row=(), agents=(), other="claude", handle="term_new", pane=True, mail=()):
+        """La pestaña del alta de run_export en una fila de `terminal list`; `other` es la identidad de otra pestaña."""
+        fixtures = self.waiting_fixtures(agents=list(agents), answered=False, messages=mail)
+        path = fixtures / "terminal-list.json"
+        payload = json.loads(path.read_text())
+        rows = payload["result"]["terminals"]
+        tab = dict(handle=handle, worktreePath="$REPO/export", tabId="tab_alta", leafId="leaf_alta",
+                   ptyId="pty", connected=False, verdict="unverifiable")
+        tab.update(row)
+        rows[0] = tab
+        if other:
+            rows[1]["agentIdentity"] = other
+        path.write_text(json.dumps(payload))
+        if not pane:
+            inbox = fixtures / "orchestration-inbox-run_sup.json"
+            payload = json.loads(inbox.read_text())
+            for msg in payload["result"]["messages"]:
+                msg.pop("sender_pane_key", None)
+            inbox.write_text(json.dumps(payload))
+        return fixtures
+
+    def fallen(self, *args):
+        report, _ = self._json_report() if not args else (json.loads(self.estado("--json", *args).stdout), "")
+        return [row["run"] for row in report["caidos"]]
+
+    def test_caidos_por_shell_en_la_pestana_del_alta(self):
+        named = [self.agent()]
+        for name, row, agents, expected in (
+            ("dormida", dict(ptyId=None, connected=True, verdict="exited", agentIdentity="claude"), [], []),
+            ("despertando", dict(agentIdentity="claude"), [], []),
+            ("no reanudada", {}, [], ["run_export"]),
+            ("no reanudada, identidad null", dict(agentIdentity=None), [], ["run_export"]),
+            ("no reanudada, identidad vacía", dict(agentIdentity=""), [], ["run_export"]),
+            ("despierta sin foco", dict(agentIdentity="claude"), named, []),
+            # Solo dura los primeros 3 s, antes de que el agente mande su alta.
+            ("recién abierta, sin el campo", dict(connected=True, verdict="live"), [], ["run_export"]),
+            ("recién abierta", dict(connected=True, verdict="live", agentIdentity="claude"), named, []),
+            ("agents la nombra", {}, named, []),
+            ("agents nombra otra", {}, [self.agent(pane="tab_x:leaf_x")], ["run_export"]),
+            ("sin pane", dict(leafId=None), [], []),
+        ):
+            with self.subTest(name):
+                self.shell_fixtures(row, agents)
+                self.assertEqual(self.fallen(), expected)
+                self.assertEqual(self.fallen("--pregunta", "msg_oldest"), expected)
+
+    def test_caidos_por_shell_queda_como_hoy_sin_datos(self):
+        self.shell_fixtures(other=None)
+        self.assertEqual(self.fallen(), [])
+        fixtures = self.shell_fixtures()
+        path = fixtures / "worktree-ps.json"
+        payload = json.loads(path.read_text())
+        del payload["result"]["worktrees"][0]["agents"]
+        path.write_text(json.dumps(payload))
+        self.assertEqual(self.fallen(), [])
+
+    def test_caidos_por_shell_no_figura_vivo_en_ninguna_parte(self):
+        # La otra pestaña de la carpeta tiene sesión: igual está caído.
+        fixtures = self.shell_fixtures()
+        path = fixtures / "terminal-list.json"
+        payload = json.loads(path.read_text())
+        payload["result"]["terminals"].append(dict(
+            handle="term_other", worktreePath="$REPO/export", ptyId="pty2", connected=True, verdict="live",
+            agentIdentity="claude"))
+        path.write_text(json.dumps(payload))
+        self.screen(self.AUTO_MODE)
+        report, _ = self._json_report()
+        row, = report["caidos"]
+        self.assertEqual(row["run"], "run_export")
+        self.assertEqual([(q["msg_id"], q["terminal"]) for q in row["questions"]],
+                         [("msg_oldest", None), ("msg_conflict", None)])
+        self.assertNotIn("run_export", [q["run"] for q in report["questions"] + report["conflicts"]])
+        orchestrator, = [o for o in report["orchestrators"] if o["run"] == "run_export"]
+        self.assertEqual(orchestrator["status"], "sin sesiones y sin cierre")
+        self.assertFalse(next(s for s in report["sessions"] if s["run"] == "run_export")["live"])
+        self.assertNotIn("run_export", str(report["notices"]))
+        self.assertNotIn("term_new", str(report["notices"]))
+        self.assertNotIn("avisos_pestana", report)
+        self.assertNotIn("term_new", str(report["close_candidates"]))
+        single = json.loads(self.estado("--json", "--pregunta", "msg_oldest").stdout)
+        self.assertEqual(single["caidos"][0]["questions"][0]["terminal"], None)
+
+    def test_caidos_por_shell_de_la_pestana_despertada_con_otro_handle(self):
+        self.shell_fixtures(handle="term_woken")
+        self.assertEqual(self.fallen(), ["run_export"])
+        self.shell_fixtures(handle="term_woken", pane=False, other="claude")
+        report, _ = self._json_report()
+        # Sin pane no hay pestaña que mirar: sigue el camino de siempre.
+        self.assertFalse(next(s for s in report["sessions"] if s["run"] == "run_export")["live"])
+
+    def test_caidos_por_shell_en_pausa_sale_suspendido(self):
+        self.shell_fixtures()
+        (self.repo / ".git/supervisar/pausas").write_text("export\n")
+        report, _ = self._json_report()
+        self.assertEqual([r["run"] for r in report["suspendidos"]], ["run_export"])
+        self.assertEqual(report["caidos"], [])
+        self.assertEqual([q["terminal"] for q in report["questions"] if q["run"] == "run_export"], [None])
+
+    def test_caidos_por_shell_con_un_alta_mas_nueva_no_cuenta(self):
+        alta = next(row for row in json.loads((TESTS / "orca/orchestration-inbox-run_sup.json").read_text())
+                    ["result"]["messages"] if row["id"] == "msg_alta_11")
+        newer = dict(alta, id="msg_alta_newer", created_at="2026-01-02T13:00:00Z", sequence=10_000,
+                     from_handle="term_second", body=alta["body"].replace("run_export", "run_second"),
+                     sender_pane_key="tab_second:leaf_second")
+        fixtures = self.shell_fixtures(mail=[newer])
+        shutil.copy(fixtures / "orchestration-task-list-run_export.json",
+                    fixtures / "orchestration-task-list-run_second.json")
+        self.assertNotIn("run_export", self.fallen())
 
 if __name__ == "__main__":
     unittest.main()
