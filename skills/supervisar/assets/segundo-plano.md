@@ -267,7 +267,8 @@ hace Denis), registro de SHAs y vuelta atrás. Orden del cierre tras integrar y 
 1. Limpieza de workers: pará workers sin `released`, retirá sus worktrees limpios y limpiá sus
    ramas integradas con `freno limpiar <rama>` (nunca borres un worktree pendiente; si no se puede
    limpiar, preguntá).
-2. Archivo: mové `intent/<feature>/` a `intent/archivo/<feature>/` y commitealo en tu rama de trabajo.
+2. Archivo: mové `intent/<feature>/` a `intent/archivo/<feature>/` y commitealo en tu rama de trabajo. Antes de
+   integrarlo, corré las pruebas que pide `ai-native-sdlc`.
 3. Integración del archivo: traé la principal si avanzó, corré `freno comprobar`, `freno integrar <rama feature>`
    (y `freno publicar <principal>` si corresponde), inspeccionando su diff.
 4. Cierre y limpieza final: enviá el `cierre:` habitual según la skill y cerrá tu pestaña solo

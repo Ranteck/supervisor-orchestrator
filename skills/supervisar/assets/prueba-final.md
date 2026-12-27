@@ -28,7 +28,12 @@ Sos el worker de la prueba final: no trabajaste en este intent y no cambiás nad
 - Escenarios, cada uno pasa o falla:
   - Aprueba si <criterio del plan>
 - Suites completas, una por paquete de cada repo que toca el intent, incluidos los paquetes
-  intactos, cada una con exit 0: `<comando de la suite>`.
+  intactos, cada una con exit 0: `<comando de la suite>`. Si el repo corre pruebas en un pipeline
+  (p. ej. `.github/workflows/`), usá el mismo comando del pipeline, sin saltear ninguna, y sin lo
+  que tiene la PC y el pipeline no: herramientas, identidad y configuración de git, y carpeta
+  personal. Si el comando no lo aísla solo, aislalo vos (`HOME` vacía, `GIT_CONFIG_GLOBAL` y
+  `GIT_CONFIG_SYSTEM` en `/dev/null`, y un `PATH` sin esas herramientas). Corré a la vez las partes
+  que no dependan entre sí.
 - Entrega: el plan tiene `## Entrega y vuelta atrás` con sus cinco campos completos
   (`Antes de la prueba final:`, `Después del merge:`, `Comprobación:`,
   `Señal para volver atrás:`, `Cómo deshacer:`) o la línea `No aplica: <motivo>`; si no, `falla`.

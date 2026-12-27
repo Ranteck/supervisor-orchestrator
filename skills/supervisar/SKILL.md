@@ -344,7 +344,8 @@ sin crear un supervisor.
      entre `intent/` y `/intent.md` del alta, conservando las barras. Si ya existen las carpetas
      de origen y destino, avisá y frená. Mové la carpeta entera a `intent/archivo/<feature>/`
      según `ai-native-sdlc`, creando el directorio padre si falta. Commiteá
-     `docs: archive the <slug> intent` y avisá. El intent raíz y un `abandonado` no se archivan.
+     `docs: archive the <slug> intent`, corré las pruebas que pide `ai-native-sdlc` antes del
+     push y avisá. El intent raíz y un `abandonado` no se archivan.
    - Después del archivo (o de la limpieza, si no hay archivo), mandá `cierre:` con la ruta del
      alta (aunque se haya archivado).
    - En el `cierre` `terminado`, usá el commit probado que figura en el `body` de la última

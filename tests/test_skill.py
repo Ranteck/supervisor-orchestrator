@@ -25,6 +25,37 @@ class SupervisarSkillTest(unittest.TestCase):
         self.assertIn("Pedí aprobación para lanzar o redirigir (salvo el paso 8)", supervisor)
         self.assertIn("`chequeos sin leer:`", supervisor)
 
+    def test_archive_and_final_test_run_what_the_pipeline_runs(self):
+        """pruebas-como-github REQ-4, REQ-5 y REQ-6."""
+        root = Path(__file__).resolve().parents[2]
+        final = "supervisar/skills/supervisar/assets/prueba-final.md"
+        sdlc = "ai-native-sdlc/skills/ai-native-sdlc/SKILL.md"
+        skill = "supervisar/skills/supervisar/SKILL.md"
+        background = "supervisar/skills/supervisar/assets/segundo-plano.md"
+        texts = {path: " ".join((root / path).read_text(encoding="utf-8").split())
+                 for path in (final, sdlc, skill, background)}
+        expected = {
+            # Cada texto va pegado a lo que lo precede o lo sigue, para fijar también su lugar.
+            final: "`<comando de la suite>`. Si el repo corre pruebas en un pipeline (p. ej. "
+                   "`.github/workflows/`), usá el mismo comando del pipeline, sin saltear ninguna, y sin lo "
+                   "que tiene la PC y el pipeline no: herramientas, identidad y configuración de git, y "
+                   "carpeta personal. Si el comando no lo aísla solo, aislalo vos (`HOME` vacía, "
+                   "`GIT_CONFIG_GLOBAL` y `GIT_CONFIG_SYSTEM` en `/dev/null`, y un `PATH` sin esas "
+                   "herramientas). Corré a la vez las partes que no dependan entre sí. - Entrega:",
+            sdlc: "sin borrar nada. El `intent/intent.md` raíz nunca se archiva; borrar requiere otro OK. "
+                  "- Con el archivo commiteado y antes del push, corré otra vez todas las pruebas del repo, "
+                  "como en la prueba final: hay tests que leen `intent/`. Si algo falla, arreglalo antes de "
+                  "pushear. - Después del merge y antes de archivar",
+            skill: "Commiteá `docs: archive the <slug> intent`, corré las pruebas que pide `ai-native-sdlc` "
+                   "antes del push y avisá. El intent raíz y un `abandonado` no se archivan.",
+            background: "y commitealo en tu rama de trabajo. Antes de integrarlo, corré las pruebas que pide "
+                        "`ai-native-sdlc`. 3. Integración del archivo:",
+        }
+        for path, text in expected.items():
+            with self.subTest(path=path):
+                self.assertIn(text, texts[path])
+                self.assertNotIn("tests/ci.py", texts[path])
+
     def test_decision_example_preserves_special_characters_in_answers(self):
         skill = Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md"
         example = re.search(r'`(orca orchestration send --to run:<tu run> --subject "decisión: <msg_id>" --body [^`]+)`',
