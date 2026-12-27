@@ -145,7 +145,7 @@ def main():
     parser.add_argument("--effort")
     parser.add_argument("--variante", choices=("a", "b", "c"))
     parser.add_argument("--uso-real", action="store_true", help="Cargar la skill con Skill desde --plugin")
-    parser.add_argument("--plugin", type=Path, help="Carpeta del plugin a probar (con --uso-real)")
+    parser.add_argument("--plugin", type=Path, help="Raíz del plugin project-supervisor a probar (con --uso-real)")
     parser.add_argument("--registro", type=Path, help="Archivo donde queda el stream-json (con --uso-real)")
     parser.add_argument("--resumen", action="store_true", help="Compactar entre la carga y el caso")
     parser.add_argument("--dry-run", action="store_true")
@@ -168,7 +168,7 @@ def main():
     skill_dir = args.skill.resolve()
     if args.uso_real:
         plugin = args.plugin.resolve()
-        skill_dir = plugin / "skills" / "supervisar"
+        skill_dir = plugin / "supervisar/skills/supervisar"
     if not (skill_dir / "SKILL.md").is_file():
         parser.error(f"falta SKILL.md en {skill_dir}")
     model = args.model or ("sonnet" if args.scenario in SONNET else "haiku")

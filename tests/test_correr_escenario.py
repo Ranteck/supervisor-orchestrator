@@ -200,8 +200,8 @@ class CorrerEscenarioTest(unittest.TestCase):
 
     def plugin(self, directory):
         plugin = Path(directory).resolve() / "plugin"
-        (plugin / "skills/supervisar").mkdir(parents=True)
-        (plugin / "skills/supervisar/SKILL.md").write_text("copia")
+        (plugin / "supervisar/skills/supervisar").mkdir(parents=True)
+        (plugin / "supervisar/skills/supervisar/SKILL.md").write_text("copia")
         return plugin
 
     def test_effort_is_the_only_change(self):
@@ -228,13 +228,25 @@ class CorrerEscenarioTest(unittest.TestCase):
                     command, _, prompt = result.stdout.partition("\nPrompt:\n")
                     self.assertIn(f"--plugin-dir {plugin}", command)
                     self.assertIn("--tools Skill,Read,Grep,Glob", command)
-                    self.assertIn(f"--add-dir {plugin / 'skills/supervisar'}", command)
+                    self.assertIn(f"--add-dir {plugin / 'supervisar/skills/supervisar'}", command)
                     self.assertNotIn("--disable-slash-commands", command)
                     self.assertNotIn(str(RUNNER.parents[1] / "skills"), result.stdout)
                     self.assertNotIn("Contexto común", prompt)
                     self.assertNotIn("supervisor.md", prompt)
                     self.assertNotIn("orquestador.md", prompt)
                     self.assertNotIn(str(plugin), prompt)
+
+    def test_real_use_takes_the_root_of_this_repo_as_plugin(self):
+        root = RUNNER.parents[2]
+        result = subprocess.run(
+            [str(RUNNER), "E1", "--hc-dir", HC_DIR, "--uso-real", "--plugin", str(root),
+             "--registro", "r.jsonl", "--dry-run"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        command = result.stdout.partition("\nPrompt:\n")[0]
+        self.assertIn(f"--plugin-dir {root} ", command)
+        self.assertIn(f"--add-dir {root / 'supervisar/skills/supervisar'} ", command)
 
     def test_real_use_requires_plugin_and_log(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -267,7 +279,7 @@ class CorrerEscenarioTest(unittest.TestCase):
             for scenario in ("E148", "E149"):
                 with self.subTest(scenario=scenario):
                     result = self.run_with_fake(
-                        [scenario, "--uso-real", "--plugin", str(RUNNER.parents[1]),
+                        [scenario, "--uso-real", "--plugin", str(RUNNER.parents[2]),
                          "--registro", str(log), "--resumen"], directory, self.FAKE)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     sent = [json.loads(line)["echo"] for line in log.read_text().splitlines()
