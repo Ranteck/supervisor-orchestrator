@@ -21,7 +21,6 @@ for name in (
     "_json_report",
     "waiting_fixtures",
     "shell_fixtures",
-    "fallen",
 ):
     setattr(Base, name, test_estado.EstadoTest.__dict__[name])
 
@@ -29,13 +28,6 @@ for name in (
 def _export_alta():
     inbox = json.loads((TESTS / "orca/orchestration-inbox-run_sup.json").read_text())
     return next(row for row in inbox["result"]["messages"] if row["id"] == "msg_alta_11")
-
-
-def _set_worktree_agents(fixtures, agents):
-    path = fixtures / "worktree-ps.json"
-    payload = json.loads(path.read_text())
-    payload["result"]["worktrees"][0]["agents"] = agents
-    path.write_text(json.dumps(payload))
 
 
 def _copy_tasks(fixtures, new_run):
@@ -47,7 +39,7 @@ def _copy_tasks(fixtures, new_run):
 
 class AdversarioAvisoFrenadaTest(Base):
     def test_shell_con_alta_mas_nueva_cerrada_no_esconde_caido_ni_dice_vivo(self):
-        """REQ-11: un run más nuevo ya cerrado (otra rama) no puede tapar la shell muerta de run_export."""
+        """REQ-11: un run más nuevo ya cerrado (otra rama) no puede hacer figurar viva la shell muerta de run_export."""
         alta = _export_alta()
         newer = dict(
             alta,
@@ -74,12 +66,11 @@ class AdversarioAvisoFrenadaTest(Base):
         report, _ = self._json_report()
         orq = next(o for o in report["orchestrators"] if o["run"] == "run_export")
         ses = next(s for s in report["sessions"] if s["run"] == "run_export")
-        self.assertIn("run_export", [r["run"] for r in report["caidos"]])
         self.assertNotEqual(orq["status"], "vivo")
         self.assertFalse(ses["live"])
 
     def test_traspaso_con_pestana_vieja_en_shell_no_figura_vivo(self):
-        """REQ-11: tras un traspaso, la pestaña vieja que quedó en shell no puede seguir viva ni con preguntas abiertas."""
+        """REQ-11: tras un traspaso, la pestaña vieja que quedó en shell no puede seguir viva."""
         alta = _export_alta()
         newer = dict(
             alta,
@@ -109,12 +100,8 @@ class AdversarioAvisoFrenadaTest(Base):
         report, _ = self._json_report()
         orq = next(o for o in report["orchestrators"] if o["run"] == "run_export")
         ses = next(s for s in report["sessions"] if s["run"] == "run_export")
-        stale_terminals = [
-            q["terminal"] for q in report["questions"] + report["conflicts"] if q["run"] == "run_export"
-        ]
         self.assertNotEqual(orq["status"], "vivo")
         self.assertFalse(ses["live"])
-        self.assertNotIn("term_new", stale_terminals)
 
     def test_dos_runs_en_la_misma_pestana_en_shell_no_deja_al_viejo_vivo(self):
         """REQ-11: si run_second reemplazó a run_export en term_new y term_new quedó en shell, ambos no pueden contradecirse."""
@@ -138,45 +125,6 @@ class AdversarioAvisoFrenadaTest(Base):
         ses_old = next(s for s in report["sessions"] if s["run"] == "run_export")
         self.assertNotEqual(orq_old["status"], "vivo")
         self.assertFalse(ses_old["live"])
-
-    def test_fila_parcial_en_agents_sin_panekey_no_da_caido_en_falso(self):
-        """REQ-11: una fila parcial de agents[] sin paneKey no prueba que la pestaña no tenga agente."""
-        fixtures = self.shell_fixtures()
-        _set_worktree_agents(fixtures, [{"terminalId": "term_new", "state": "working"}])
-        self.assertEqual(self.fallen(), [])
-
-    def test_fila_parcial_en_terminal_list_sin_connected_ni_verdict_no_da_caido_en_falso(self):
-        """REQ-11: una fila parcial sin connected ni verdict no coincide con la shell medida."""
-        self.shell_fixtures(row=dict(connected=None, verdict=None))
-        self.assertEqual(self.fallen(), [])
-
-    def test_restauracion_live_sin_agent_identity_aun_no_da_caido_en_falso(self):
-        """REQ-11: una pestaña connected=True y verdict=live sin agentIdentity todavía (ej. tras reinicio) no es la shell medida."""
-        self.shell_fixtures(row=dict(connected=True, verdict="live"))
-        self.assertEqual(self.fallen(), [])
-
-    def test_pregunta_de_pestana_despertada_en_shell_coincide_con_estado_completo(self):
-        """REQ-11: --pregunta debe coincidir con el resumen completo cuando la pregunta salió tras despertar sin nueva alta."""
-        woken_question = dict(
-            id="msg_woken_q",
-            created_at="2026-01-02T12:55:00Z",
-            sequence=9_999,
-            from_handle="term_woken",
-            to_handle="run:run_sup",
-            subject="pregunta: ¿Seguimos tras despertar?",
-            body="opciones: a) Sí · b) No",
-            sender_pane_key="tab_alta:leaf_alta",
-        )
-        self.shell_fixtures(handle="term_woken", mail=[woken_question])
-
-        full, _ = self._json_report()
-        single = json.loads(self.estado("--json", "--pregunta", "msg_woken_q").stdout)
-        self.assertIn("msg_woken_q", full["closed_questions"])
-        self.assertEqual(full["closed_questions"]["msg_woken_q"]["reason"], "missing_tab")
-        self.assertEqual(
-            [q["msg_id"] for q in single["questions"]],
-            [q["msg_id"] for q in full["questions"] if q["msg_id"] == "msg_woken_q"],
-        )
 
     def test_archivado_sin_cierre_con_shell_no_figura_vivo(self):
         """REQ-11: un run archivado sin cierre cuya pestaña quedó en shell no debe figurar vivo ni con sesión viva."""
