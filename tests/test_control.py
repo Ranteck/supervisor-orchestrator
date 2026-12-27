@@ -531,6 +531,8 @@ class ControlTests(unittest.TestCase):
             ("opciones: a) Continuar (recomendada) · b) Rechazar", "definitiva: a, pero todavía no"),
             ("opciones: a) Continuar (recomendada) · b) Rechazar", "definitiva: a - no, mejor no"),
             ("opciones: a) Continuar (recomendada) · b) Rechazar", "a) Continuar (extra)"),
+            ("opciones: a) Autorizar · b) Rechazar", "dale"),
+            ("opciones: a) Autorizar · b) Rechazar", "a) Autorizar, dale"),
             ("sin opciones", "sí"),
         ]
         for idx, (q_body, r_body) in enumerate(rechazadas, start=1):
