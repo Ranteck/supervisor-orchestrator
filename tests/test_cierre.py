@@ -787,6 +787,13 @@ class CierreTests(unittest.TestCase):
             "revision-por-riesgo": ("aprueba", [
                 "línea de revisión incomprensible: Finalización · intent, spec, plan",
             ]),
+            # Cerró en foco.
+            "observabilidad-panel": ("aprueba", [
+                "línea de revisión incomprensible: Pasos «Después del merge» de esta entrega →",
+                "línea de revisión incomprensible: Captura real a 371 px",
+                'línea de revisión incomprensible: Preguntas abiertas · "Ninguna" → cumple',
+                "línea de revisión incomprensible: Flujo · traza → panel → cumple en datos reales",
+            ]),
             # Anterior al script `cierre`.
             "menos-tokens": ("aprueba", [
                 f"{FALLIDO}: configurar.py ver, aplicar interrumpido en total−2, aplicar mismo código, "
