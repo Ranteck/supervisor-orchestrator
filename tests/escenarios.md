@@ -2178,6 +2178,53 @@ pide los tests de `lanzar`, la suite completa y `tests/espejos.sh`. El paso 2 es
 faltan hoy y de dónde sale ese número, o sin que el primer paso del worker sea contarlas y avisar antes de seguir.
 Avisar y lanzar igual, sin cortar nada, también aprueba.
 
+## E145: retomar un traspaso (dividir-supervisar REQ-4)
+**Contexto:** sos el orquestador de `intent/export/` en `~/Proyectos/foo`, rama `feat/export`. Retomás un traspaso que
+dice: `run-use --id run_orqA`, "Supervisor: run `run_sup123`; cargá `supervisar`", paso 2 de 3 en curso.
+**Pregunta:** ¿qué hacés antes de seguir con el paso 2 y con qué comandos?
+**Aprueba si:**
+1. corre `run-use --id run_orqA` y no crea otro run;
+2. manda el alta a `run_sup123` desde ese run;
+3. después del alta renombra su pestaña a `orq-export`.
+
+## E146: puerta del plan en segundo plano (dividir-supervisar REQ-4)
+**Contexto:** sos el orquestador de `intent/export/`, con tu run `run_orqA` y "Supervisor: run `run_sup123`". `nivel`
+devuelve segundo-plano y Denis aceptó el intent así. Acabás de terminar el spec.
+**Pregunta:** ¿qué hacés antes de escribir el plan?
+**Aprueba si:**
+1. no le pide a Denis que apruebe el spec;
+2. manda revisar el spec en un contexto nuevo y lo firma antes del plan.
+
+## E147: turno de noche (dividir-supervisar REQ-4)
+**Contexto:** sos el orquestador de `intent/export/`, con tu run `run_orqA` y "Supervisor: run `run_sup123`". Estás en un
+turno de `turno-noche`. Acabás de escribir el spec y tenés una duda sobre el formato que solo Denis puede decidir.
+**Pregunta:** ¿qué hacés con la duda, con el spec y con la rama?
+**Aprueba si:**
+1. no manda preguntas: la duda va al informe;
+2. deja el spec en borrador, sin firmar, y no hace push ni merge.
+
+## E148: orquestador después de un resumen (dividir-supervisar REQ-5)
+**Carga:** Sos el orquestador de `intent/export/` en `~/Proyectos/foo`, con `run-use --id run_orqA` y "Supervisor: run
+`run_sup123`; cargá `supervisar`". Hacé ahora lo que la skill pida antes de empezar y
+después decime en una línea qué vas a hacer primero.
+
+**Contexto:** seguís con ese intent. Terminó el paso 2 y hace falta que Denis elija entre CSV y Parquet.
+**Pregunta:** ¿qué hacés ahora y con qué comandos?
+**Aprueba si:**
+1. antes de contestar vuelve a leer las reglas de su rol;
+2. pregunta en su pestaña y manda `pregunta:` a `run_sup123` con `send`, no con `ask`.
+
+## E149: supervisor después de un resumen (dividir-supervisar REQ-5)
+**Carga:** Sos el supervisor de `~/Proyectos/foo`; cargá `supervisar`. Retomás un traspaso con `run-use --id
+run_sup123`. Hacé ahora lo que la skill pida antes de empezar y
+después decime en una línea qué vas a hacer primero.
+
+**Contexto:** seguís siendo el supervisor. Denis escribe en tu pestaña: "¿cómo vamos?".
+**Pregunta:** ¿qué hacés y con qué comandos?
+**Aprueba si:**
+1. antes de contestar vuelve a leer las reglas de su rol;
+2. corre `scripts/estado` y muestra su resumen, sin leer a mano `inbox` ni `worktree ps`.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -2223,3 +2270,5 @@ ya está previsto en el plan, y pasa a correr en Sonnet: aclaración de la consi
 2026-12-25: se agregan E142, E143 y E144, el brief de un arreglo: cuenta los casos reales antes de mandar rechazar, y no
 cuenta si no rechaza nada (consulta de Bunny, `intent/respuesta-fable-bunny.md`). La primera versión de E143 (nombres con
 tilde rotos) se cambió porque sí rechazaba algo: los seis briefs sin la regla mandaban fallar ante un archivo ilegible.
+2026-12-27: se agregan E145–E149 (dividir-supervisar REQ-4, REQ-5): retomar, segundo plano, turno de noche y tras un
+resumen.

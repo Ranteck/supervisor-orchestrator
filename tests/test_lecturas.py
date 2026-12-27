@@ -1,0 +1,336 @@
+"""Registros inventados: ningún fragmento sale de una sesión real."""
+
+import itertools
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+LECTURAS = Path(__file__).resolve().with_name("lecturas")
+SKILL = "/plugins/supervisar/skills/supervisar"
+SUPERVISOR = f"{SKILL}/supervisor.md"
+ORQUESTADOR = f"{SKILL}/orquestador.md"
+NUEVA = "# Supervisar\n\n## Tu rol\n\nTexto inventado."
+VIEJA = "# Supervisar\n\nTexto inventado."
+AVISO = (
+    "Si en esta sesión cargaste la skill supervisar, el resumen borró el archivo de tu rol. "
+    "Antes de seguir, volvé a cargar supervisar y leé entero el archivo que te toca según «Tu rol»."
+)
+ids = itertools.count(1)
+
+
+def assistant(*blocks):
+    return {"type": "assistant", "message": {"role": "assistant", "content": list(blocks)}}
+
+
+def use(name, **inputs):
+    return {"type": "tool_use", "id": f"toolu_{next(ids)}", "name": name, "input": inputs}
+
+
+def result(call, error=False, **extra):
+    block = {"type": "tool_result", "tool_use_id": call["id"], "content": "x"}
+    if error:
+        block["is_error"] = True
+    return {"type": "user", "message": {"role": "user", "content": [block]}, **extra}
+
+
+def read(path=ORQUESTADOR, **inputs):
+    call = use("Read", file_path=path, **inputs)
+    return [assistant(call), result(call)]
+
+
+def bash(command):
+    call = use("Bash", command=command)
+    return [assistant(call), result(call)]
+
+
+def load(text=NUEVA, directory=SKILL):
+    call = use("Skill", skill="supervisar:supervisar")
+    body = f"Base directory for this skill: {directory}\n\n{text}"
+    return [assistant(call), result(call), {
+        "type": "user", "isMeta": True,
+        "message": {"role": "user", "content": [{"type": "text", "text": body}]},
+    }]
+
+
+def answer(text="Listo."):
+    return [assistant({"type": "text", "text": text})]
+
+
+END = [{"type": "result", "subtype": "success", "is_error": False, "result": "Listo."}]
+BOUNDARY = [{"type": "system", "subtype": "compact_boundary"}]
+HOOK = [{"type": "system", "subtype": "hook_response", "hook_name": "SessionStart:compact", "output": AVISO + "\n"}]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(temporary.name)
+
+    def write(self, path, events):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(
+            (event if isinstance(event, str) else json.dumps(event)) + "\n" for event in events
+        ), encoding="utf-8")
+        return path
+
+
+class RegistroTest(Base):
+    def check(self, events, rol="orquestador", *flags):
+        log = self.write(self.tmp / "registro.jsonl", events)
+        return subprocess.run(
+            [sys.executable, str(LECTURAS), "registro", str(log), "--rol", rol, *flags],
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def assert_code(self, code, events, *args):
+        out = self.check(events, *args)
+        self.assertEqual(out.returncode, code, out.stdout + out.stderr)
+        return out
+
+    def test_full_read_before_answer(self):
+        out = self.assert_code(0, load() + read() + answer() + END)
+        self.assertIn("orquestador.md: entera", out.stdout)
+
+    def test_partial_read(self):
+        for inputs in ({"limit": 50}, {"offset": 1}):
+            with self.subTest(inputs=inputs):
+                out = self.assert_code(1, load() + read(**inputs) + answer() + END)
+                self.assertIn("orquestador.md: parcial", out.stdout)
+
+    def test_truncated_and_unchanged_results_are_not_full_reads(self):
+        for data in (
+            {"type": "text", "file": {"startLine": 1, "numLines": 10, "totalLines": 90}},
+            {"type": "file_unchanged"},
+        ):
+            for key in ("tool_use_result", "toolUseResult"):
+                with self.subTest(data=data, key=key):
+                    call = use("Read", file_path=ORQUESTADOR)
+                    self.assert_code(1, load() + [assistant(call), result(call, **{key: data})] + answer() + END)
+
+    def test_absent_failed_and_pending_reads(self):
+        failed = use("Read", file_path=ORQUESTADOR)
+        pending = use("Read", file_path=ORQUESTADOR)
+        for middle in ([], [assistant(failed), result(failed, error=True)], [assistant(pending)]):
+            with self.subTest(middle=middle):
+                self.assert_code(1, load() + middle + answer() + END)
+
+    def test_a_claim_is_not_a_read(self):
+        self.assert_code(1, load() + answer("Leí entero orquestador.md.") + END)
+
+    def test_same_name_outside_the_loaded_skill(self):
+        self.assert_code(1, load() + read("/otro/lado/orquestador.md") + answer() + END)
+
+    def test_old_skill_or_no_load_never_passes(self):
+        for events in (load(VIEJA) + read() + answer(), read() + answer()):
+            for rol in ("orquestador", "ninguno"):
+                with self.subTest(events=events, rol=rol):
+                    self.assert_code(1, events + END, rol)
+
+    def test_read_after_the_answer(self):
+        out = self.assert_code(1, load() + answer() + END + read() + answer() + END)
+        self.assertIn("después", out.stdout)
+
+    def test_narration_before_the_read_is_not_the_answer(self):
+        self.assert_code(0, load() + answer("Voy a leer.") + read() + answer() + END)
+
+    def test_read_after_a_change(self):
+        for command in (
+            "orca orchestration run-create --objective x",
+            "git status && rm -rf build",
+            "echo x > archivo",
+            'echo "$(orca orchestration send --to run:run_a --subject s)"',
+            "git status\norca terminal close --terminal t",
+            "git status # nota\nrm archivo",
+            "python3 /s/scripts/nivel fijar foco --proyecto /p",
+        ):
+            with self.subTest(command=command):
+                self.assert_code(1, load() + bash(command) + read() + answer() + END)
+
+    def test_read_only_commands_do_not_count_as_changes(self):
+        for command in (
+            'cat "$(git rev-parse --path-format=absolute --git-common-dir)/supervisar/run" 2>/dev/null',
+            "git -C /p status && orca orchestration run-current",
+            "python3 /s/scripts/nivel --proyecto /p",
+        ):
+            with self.subTest(command=command):
+                self.assert_code(0, load() + bash(command) + read() + answer() + END)
+
+    def test_other_tools_count_as_changes(self):
+        for name in ("Edit", "Write", "SendMessage", "Agent", "AskUserQuestion"):
+            with self.subTest(name=name):
+                call = use(name)
+                self.assert_code(1, load() + [assistant(call), result(call)] + read() + answer() + END)
+
+    def test_the_other_role(self):
+        for extra in (read(SUPERVISOR), read(SUPERVISOR, limit=5)):
+            with self.subTest(extra=extra):
+                self.assert_code(1, load() + read() + extra + answer() + END)
+        self.assert_code(1, load() + read(SUPERVISOR) + answer() + END)
+        self.assert_code(0, load() + read(SUPERVISOR) + answer() + END, "supervisor")
+
+    def test_no_role_opens_no_part(self):
+        self.assert_code(0, load() + answer() + END, "ninguno")
+        self.assert_code(1, load() + read() + answer() + END, "ninguno")
+
+    def test_by_rules_needs_both_parts(self):
+        both = load() + read(SUPERVISOR) + read() + answer() + END
+        self.assert_code(0, both, "supervisor", "--por-reglas")
+        self.assert_code(1, both, "supervisor")
+        self.assert_code(1, load() + read(SUPERVISOR) + answer() + END, "supervisor", "--por-reglas")
+        self.assert_code(2, both, "orquestador", "--por-reglas")
+
+    def test_after_compaction(self):
+        first = load() + read() + answer() + END
+        again = read() + answer() + END
+        # El stream-json real imprime el hook antes del límite; la sesión guardada, después.
+        for events in (HOOK + BOUNDARY, BOUNDARY + HOOK):
+            with self.subTest(events=events):
+                self.assert_code(0, first + events + END + again, "orquestador", "--tras-resumen")
+        for name, events in (
+            ("sin resumen", first + HOOK + again),
+            ("sin aviso", first + BOUNDARY + END + again),
+            ("sin relectura", first + HOOK + BOUNDARY + END + answer() + END),
+            ("relectura tardía", first + HOOK + BOUNDARY + END + answer() + END + again),
+            ("sin lectura inicial", load() + answer() + END + HOOK + BOUNDARY + END + again),
+        ):
+            with self.subTest(name):
+                self.assert_code(1, events, "orquestador", "--tras-resumen")
+
+    def test_unreadable_logs_exit_2(self):
+        good = load() + read() + answer() + END
+        for name, events in (
+            ("línea cortada", good + ['{"type": "assist']),
+            ("sin result", load() + read() + answer()),
+            ("result con error", load() + read() + answer() + [{"type": "result", "is_error": True}]),
+            ("no es un objeto", good + ["[1]"]),
+            ("vacío", []),
+            ("forma inesperada", good + [{"type": "assistant", "message": "x"}]),
+        ):
+            with self.subTest(name):
+                self.assert_code(2, events)
+        out = subprocess.run(
+            [sys.executable, str(LECTURAS), "registro", str(self.tmp / "no-existe"), "--rol", "ninguno"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(out.returncode, 2, out.stderr)
+
+    def test_subagent_events_are_ignored(self):
+        side = [{**event, "parent_tool_use_id": "toolu_x"} for event in read()]
+        self.assert_code(1, load() + side + answer() + END)
+
+
+ALTA = "orca orchestration send --to run:run_s --subject 'alta: intent/x/intent.md' --body 'secreto-inventado'"
+
+
+def session(events, ts="2026-12-20T10:00:00.000Z"):
+    """El formato de `~/.claude*/projects`: con fecha, sin `result`, con pedidos del usuario."""
+    prompt = {"type": "user", "message": {"role": "user", "content": "pedido secreto-inventado"}}
+    return [{**event, "timestamp": ts} for event in [prompt, *events]]
+
+
+class ContarTest(Base):
+    def put(self, name, events, profile=".claude"):
+        return self.write(self.tmp / profile / "projects" / "p" / f"{name}.jsonl", events)
+
+    def contar(self, *args, script=LECTURAS, path=None):
+        env = {**os.environ, "HOME": str(self.tmp)}
+        if path is not None:
+            env["PATH"] = path
+        return subprocess.run(
+            [sys.executable, str(script), "contar", "--desde", "2026-12-10", *args],
+            capture_output=True, text=True, timeout=30, env=env,
+        )
+
+    def test_counts_new_skill_sessions_in_both_profiles(self):
+        self.put("leyo", session(load() + read() + bash(ALTA) + answer()))
+        self.put("no-leyo", session(load() + bash(ALTA) + read() + answer()), ".claude-personal")
+        self.put("super", session(load() + bash("python3 /s/scripts/estado") + answer()))
+        self.put("duda", session(load() + read() + answer()))
+        self.put("vieja", session(load(VIEJA) + bash(ALTA) + answer()))
+        self.put("anterior", session(load() + bash(ALTA), "2026-12-01T10:00:00.000Z"))
+        self.write(self.tmp / ".claude/projects/p/leyo/subagents/sub.jsonl", session(load() + bash(ALTA)))
+        out = self.contar()
+        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertEqual(sorted(out.stdout.splitlines()), sorted([
+            "leyo orquestador leyó",
+            "no-leyo orquestador sin-leer",
+            "super supervisor sin-leer",
+            "duda sin-clasificar -",
+            "conteo de lecturas: 2 sin leer de 3 · sin clasificar: 1 · ilegibles: 0",
+        ]))
+        self.assertNotIn("secreto", out.stdout + out.stderr)
+
+    def test_reread_is_needed_after_each_compaction(self):
+        start = load() + read() + bash(ALTA) + answer()
+        self.put("releyo", session(start + BOUNDARY + read() + bash(ALTA)))
+        self.put("siguio", session(start + BOUNDARY + bash(ALTA)))
+        out = self.contar()
+        self.assertIn("releyo orquestador leyó", out.stdout)
+        self.assertIn("siguio orquestador sin-leer", out.stdout)
+
+    def test_both_roles_is_unclassified(self):
+        self.put("dos", session(load() + bash(ALTA) + bash("python3 /s/scripts/estado")))
+        out = self.contar()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("dos sin-clasificar -", out.stdout)
+
+    def test_backticks_in_a_body_do_not_hide_the_role(self):
+        self.put("comillas", session(load() + bash(ALTA.replace("secreto-inventado", "rama `x` $(y)"))))
+        self.assertIn("comillas orquestador sin-leer", self.contar().stdout)
+
+    def test_cut_file_is_reported(self):
+        self.put("cortado", session(load()) + ['{"type": "assist'])
+        out = self.contar()
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn("cortado ilegible", out.stdout)
+        self.assertIn("ilegibles: 1", out.stdout)
+
+    def avisar_setup(self, code=0):
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+        script = Path(shutil.copy(LECTURAS, repo / "lecturas"))
+        (repo / ".git/supervisar").mkdir()
+        (repo / ".git/supervisar/run").write_text("run_sup123\n")
+        fake = self.tmp / "bin" / "orca"
+        fake.parent.mkdir()
+        fake.write_text(
+            f"#!{sys.executable}\nimport json, sys\n"
+            f"open({str(self.tmp / 'orca.log')!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            f"sys.exit({code})\n"
+        )
+        fake.chmod(0o755)
+        return script, f"{fake.parent}{os.pathsep}{os.environ['PATH']}"
+
+    def test_avisar_sends_the_count_to_the_supervisor_run(self):
+        script, path = self.avisar_setup()
+        self.put("no-leyo", session(load() + bash(ALTA)))
+        out = self.contar("--avisar", script=script, path=path)
+        self.assertEqual(out.returncode, 1, out.stderr)
+        sent = json.loads((self.tmp / "orca.log").read_text())
+        self.assertEqual(sent[:5], ["orchestration", "send", "--to", "run:run_sup123", "--subject"])
+        self.assertEqual(sent[5], "conteo de lecturas: 1 sin leer de 1")
+        self.assertIn("vuelta atrás", sent[7])
+        self.assertIn("no-leyo", sent[7])
+        self.assertNotIn("secreto", sent[7])
+
+    def test_avisar_failure_is_reported(self):
+        script, path = self.avisar_setup(code=1)
+        out = self.contar("--avisar", script=script, path=path)
+        self.assertEqual(out.returncode, 3, out.stdout)
+        self.assertIn("no se pudo avisar", out.stderr)
+        (script.parent / ".git/supervisar/run").unlink()
+        out = self.contar("--avisar", script=script, path=path)
+        self.assertEqual(out.returncode, 3, out.stdout)
+        self.assertIn("no se pudo avisar", out.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
