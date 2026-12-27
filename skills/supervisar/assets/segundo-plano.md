@@ -87,7 +87,7 @@ Quien la manda mantiene abierto su intent hasta la respuesta de Denis.
 
 Solo cuenta la respuesta de Denis por el panel, el bot o el supervisor. Si contesta en la pestaña
 del orquestador, pedile que responda por uno de esos canales; nadie manda `decisión:` por esa respuesta, tampoco el
-supervisor (excepción al paso 3 de `SKILL.md`), porque dejaría la pregunta trabada.
+supervisor (excepción al paso 3 de `supervisor.md`), porque dejaría la pregunta trabada.
 Si la pregunta quedó cerrada, anulada, en conflicto o con una respuesta no válida, mandá otra con
 el mismo comienzo de asunto (`pregunta: regresión crítica: …` o `pregunta: regresión importante: …`,
 nunca `pregunta: conflicto`) y ` · reemplaza a <msg_id>` al final; vale la respuesta a la nueva.
@@ -101,7 +101,7 @@ quien recibe la respuesta avisa a cada run `vivo` de `estado`, con
 reintentar la firma pendiente. Con b) en una importante no hay firmas que reanudar.
 
 Con a), en las dos, quien recibe la respuesta avisa al supervisor con asunto `decisión: <msg_id>` y
-cuerpo `a) volver a foco`, aunque haya llegado por `reply` (excepción a `SKILL.md`); ante ese aviso o
+cuerpo `a) volver a foco`, aunque haya llegado por `reply` (excepción a `orquestador.md`); ante ese aviso o
 si la respuesta pasó por él, el supervisor corre `python3 <scripts>/nivel fijar foco --proyecto <worktree>`.
 En una crítica no se firma hasta entonces, y el orquestador vuelve a firmar cuando Denis, después de
 ese paso por foco, pone otra vez el proyecto en `segundo-plano`. En foco las aprobaciones pendientes

@@ -998,7 +998,7 @@ def _llamar_terminal_list(cwd: str) -> tuple[bool, set[str], str | None]:
 def _llamar_send_orca(
     cwd: str, run_sup: str, asunto: str, cuerpo: str, *, timeout: float = TIMEOUT_ORCA
 ) -> tuple[bool, str | None, str | None]:
-    """Devuelve (ok, message_id, codigo_error). Nunca pasa --run (protocolo de SKILL.md)."""
+    """Devuelve (ok, message_id, codigo_error). Nunca pasa --run (protocolo de orquestador.md)."""
     try:
         proc = subprocess.run(
             [
