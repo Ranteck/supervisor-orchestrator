@@ -361,6 +361,12 @@ class ContarTest(Base):
         ]))
         self.assertNotIn("secreto", out.stdout + out.stderr)
 
+    def test_reading_skill_md_is_not_a_load_in_real_sessions(self):
+        self.put("editaba", session(read_skill() + bash(ALTA) + answer()))
+        out = self.contar()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.splitlines(), ["conteo de lecturas: 0 sin leer de 0 · sin clasificar: 0 · ilegibles: 0"])
+
     def test_reread_is_needed_after_each_compaction(self):
         start = load() + read() + bash(ALTA) + answer()
         self.put("releyo", session(start + BOUNDARY + read() + bash(ALTA)))

@@ -226,8 +226,11 @@ def carga_por_read(extra):
     return directory
 
 
-def events(entries):
-    """Normaliza stream-json y sesiones guardadas a (tipo, fecha, dato)."""
+def events(entries, por_read=False):
+    """Normaliza stream-json y sesiones guardadas a (tipo, fecha, dato).
+
+    `por_read` solo en corridas de prueba: en una sesión real, leer el SKILL.md puede ser para editarlo.
+    """
     out = []
     for entry in entries:
         if entry.get("isSidechain") or entry.get("parent_tool_use_id"):
@@ -249,7 +252,7 @@ def events(entries):
             for block in results:
                 ok = not block.get("is_error")
                 out.append(("result", ts, (block.get("tool_use_id"), ok, entera(extra) if ok else False)))
-                directory = carga_por_read(extra) if ok else None
+                directory = carga_por_read(extra) if ok and por_read else None
                 if directory:
                     out.append(("load", ts, (directory, True)))
             if text.startswith(BASE):
@@ -356,7 +359,7 @@ def registro(args):
         if not results or any(entries[i].get("is_error") for i in results) or any(
                 entry.get("type") == "assistant" for entry in entries[results[-1]:]):
             raise Ilegible("no termina con un resultado correcto")
-        evs = events(entries)
+        evs = events(entries, por_read=True)
         directories = {data[0] for kind, _, data in evs if kind == "load" and data[1]}
         full, tried = lecturas(evs, directories)
     except Ilegible as error:
