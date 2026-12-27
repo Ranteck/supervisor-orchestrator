@@ -72,7 +72,7 @@ def scenario_prompt(scenario, hc_dir, skill_dir, variant=None, real_use=False):
     if real_use:
         # Sin contexto común ni rutas de la skill: la carga es la del uso real.
         parts = []
-        if re.search(r"<HC>|traspas|handoff", body, flags=re.IGNORECASE):
+        if "<HC>" in body:
             parts.append(f"`<HC>` es `{hc_dir / 'SKILL.md'}`.")
         return "\n\n".join([*parts, body, INSTRUCCION_FINAL])
 

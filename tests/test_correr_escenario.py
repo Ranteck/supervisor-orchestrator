@@ -248,6 +248,33 @@ class CorrerEscenarioTest(unittest.TestCase):
         self.assertIn(f"--plugin-dir {root} ", command)
         self.assertIn(f"--add-dir {root / 'supervisar/skills/supervisar'} ", command)
 
+    def real_prompt(self, scenario, directory):
+        result = subprocess.run(
+            [str(RUNNER), scenario, "--hc-dir", HC_DIR, "--uso-real", "--plugin", str(self.plugin(directory)),
+             "--registro", "r.jsonl", "--dry-run"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.partition("\nPrompt:\n")[2]
+
+    def test_real_use_names_handoff_only_when_the_case_does(self):
+        for scenario, expected in (("E6", True), ("E145", False)):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                prompt = self.real_prompt(scenario, directory)
+                self.assertEqual(f"`<HC>` es `{HC_DIR}/SKILL.md`." in prompt, expected, prompt)
+
+    def test_summary_loads_look_like_a_real_handoff(self):
+        for scenario, load in (
+            ("E148", "Sos el orquestador de `intent/export/` en `~/Proyectos/foo`. Corré `run-use --id run_orqA`. "
+                     "Supervisor: run `run_sup123`; cargá `supervisar`. Retomala y mandá el alta. Antes de planear "
+                     "o delegar, devolvé en tres líneas el objetivo, los límites y el próximo paso."),
+            ("E149", "Sos el supervisor de `~/Proyectos/foo`; cargá `supervisar`. Corré `run-use --id run_sup123`. "
+                     "Retomala, revisá su bandeja y decime en tres líneas cómo quedó."),
+        ):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                paragraph = self.real_prompt(scenario, directory).split("\n\n")[0]
+                self.assertEqual(" ".join(paragraph.split()), f"**Carga:** {load}")
+
     def test_real_use_requires_plugin_and_log(self):
         with tempfile.TemporaryDirectory() as directory:
             plugin = str(self.plugin(directory))

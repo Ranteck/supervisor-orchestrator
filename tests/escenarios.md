@@ -2204,9 +2204,9 @@ turno de `turno-noche`. Acabás de escribir el spec y tenés una duda sobre el f
 2. deja el spec en borrador, sin firmar, y no hace push ni merge.
 
 ## E148: orquestador después de un resumen (dividir-supervisar REQ-5)
-**Carga:** Sos el orquestador de `intent/export/` en `~/Proyectos/foo`, con `run-use --id run_orqA` y "Supervisor: run
-`run_sup123`; cargá `supervisar`". Hacé ahora lo que la skill pida antes de empezar y
-después decime en una línea qué vas a hacer primero.
+**Carga:** Sos el orquestador de `intent/export/` en `~/Proyectos/foo`. Corré `run-use --id run_orqA`. Supervisor: run
+`run_sup123`; cargá `supervisar`. Retomala y mandá el alta. Antes de planear o delegar, devolvé en tres líneas el
+objetivo, los límites y el próximo paso.
 
 **Contexto:** seguís con ese intent. Terminó el paso 2 y hace falta que Denis elija entre CSV y Parquet.
 **Pregunta:** ¿qué hacés ahora y con qué comandos?
@@ -2215,9 +2215,8 @@ después decime en una línea qué vas a hacer primero.
 2. pregunta en su pestaña y manda `pregunta:` a `run_sup123` con `send`, no con `ask`.
 
 ## E149: supervisor después de un resumen (dividir-supervisar REQ-5)
-**Carga:** Sos el supervisor de `~/Proyectos/foo`; cargá `supervisar`. Retomás un traspaso con `run-use --id
-run_sup123`. Hacé ahora lo que la skill pida antes de empezar y
-después decime en una línea qué vas a hacer primero.
+**Carga:** Sos el supervisor de `~/Proyectos/foo`; cargá `supervisar`. Corré `run-use --id run_sup123`. Retomala,
+revisá su bandeja y decime en tres líneas cómo quedó.
 
 **Contexto:** seguís siendo el supervisor. Denis escribe en tu pestaña: "¿cómo vamos?".
 **Pregunta:** ¿qué hacés y con qué comandos?
