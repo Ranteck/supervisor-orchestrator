@@ -3697,5 +3697,107 @@ class EstadoTest(unittest.TestCase):
         # Un caído sin pestaña conserva el corte de 7 días.
         self.assertNotIn("run_legacy", [r["run"] for r in report["caidos"]])
 
+    def test_pregunta_solo_visto_sin_pestana_queda_abierta_sin_terminal(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        body = (
+            "opciones: a) Visto · "
+            "contexto: Aviso de la guardia. No hay nada que decidir. · "
+            "resumen: Es un aviso de la guardia; elegir a) Visto lo cierra."
+        )
+        payload["result"]["messages"].append(dict(
+            id="msg_guardia_visto", created_at="2026-01-02T12:25:00Z",
+            subject="pregunta: alpha: orquestador caído",
+            body=body, from_handle="term_inexistente",
+        ))
+        inbox.write_text(json.dumps(payload))
+
+        report, _ = self._json_report()
+        q = next((row for row in report["questions"] if row["msg_id"] == "msg_guardia_visto"), None)
+        self.assertIsNotNone(q)
+        self.assertIsNone(q["terminal"])
+        self.assertIsNone(q["run"])
+        self.assertEqual(q["options"], ["a) Visto"])
+        self.assertNotIn("msg_guardia_visto", report["closed_questions"])
+        self.assertNotIn(
+            "msg_guardia_visto",
+            [item["msg_id"] for c in report["caidos"] for item in c["questions"]],
+        )
+        single = json.loads(self.estado("--json", "--pregunta", "msg_guardia_visto").stdout)
+        self.assertEqual([row["msg_id"] for row in single["questions"]], ["msg_guardia_visto"])
+        self.assertIsNone(single["questions"][0]["terminal"])
+
+    def test_pregunta_visto_con_otra_opcion_u_otra_unica_opcion_sigue_missing_tab(self):
+        casos = {
+            "visto_y_otra": "opciones: a) Visto · b) Otra",
+            "otra_unica": "opciones: a) Otra",
+            "visto_minuscula": "opciones: a) visto",
+            "visto_numerica": "opciones: 1) Visto",
+            "visto_con_punto": "opciones: a) Visto.",
+            "vacia": "",
+        }
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        base_payload = json.loads(inbox.read_text())
+        for nombre, body in casos.items():
+            with self.subTest(nombre):
+                payload = json.loads(json.dumps(base_payload))
+                payload["result"]["messages"].append(dict(
+                    id="msg_case", created_at="2026-01-02T12:25:00Z",
+                    subject="pregunta: Prueba", body=body, from_handle="term_inexistente",
+                ))
+                inbox.write_text(json.dumps(payload))
+                report, _ = self._json_report()
+                self.assertEqual(report["closed_questions"]["msg_case"]["reason"], "missing_tab")
+                self.assertNotIn("msg_case", [row["msg_id"] for row in report["questions"]])
+
+    def test_pregunta_solo_visto_se_cierra_al_contestar_reemplazar_o_resolver(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        base_payload = json.loads(inbox.read_text())
+        pregunta = dict(
+            id="msg_visto", created_at="2026-01-02T12:25:00Z",
+            subject="pregunta: alpha: orquestador caído",
+            body="opciones: a) Visto · contexto: Aviso. · resumen: Cerrar con a) Visto.",
+            from_handle="term_inexistente",
+        )
+        casos = [
+            ("contestada", dict(id="msg_r", created_at="2026-01-02T12:26:00Z",
+                                subject="Re: alpha: orquestador caído", body="a) Visto",
+                                from_handle="term_sup", thread_id="msg_visto"), "answered"),
+            ("reemplazada", dict(id="msg_rep", created_at="2026-01-02T12:26:00Z",
+                                 subject="pregunta: Nueva reemplaza a msg_visto",
+                                 body="opciones: a) Visto", from_handle="term_inexistente"), "replaced"),
+            ("resuelta", dict(id="msg_res", created_at="2026-01-02T12:26:00Z",
+                              subject="decisión: msg_visto", body="ya resuelta (panel)",
+                              from_handle="term_panel"), "resolved"),
+        ]
+        for nombre, extra, expected_reason in casos:
+            with self.subTest(nombre):
+                payload = json.loads(json.dumps(base_payload))
+                payload["result"]["messages"].extend([pregunta, extra])
+                inbox.write_text(json.dumps(payload))
+                report, _ = self._json_report()
+                self.assertEqual(report["closed_questions"]["msg_visto"]["reason"], expected_reason)
+                self.assertNotIn("msg_visto", [row["msg_id"] for row in report["questions"]])
+
+    def test_pregunta_visto_recomendada_queda_abierta_tras_parsear(self):
+        fixtures = self.local_fixtures()
+        inbox = fixtures / "orchestration-inbox-run_sup.json"
+        payload = json.loads(inbox.read_text())
+        payload["result"]["messages"].append(dict(
+            id="msg_visto_rec", created_at="2026-01-02T12:25:00Z",
+            subject="pregunta: alpha: supervisor caído",
+            body="opciones: a) Visto (recomendada)",
+            from_handle="term_inexistente",
+        ))
+        inbox.write_text(json.dumps(payload))
+        report, _ = self._json_report()
+        q = next((row for row in report["questions"] if row["msg_id"] == "msg_visto_rec"), None)
+        self.assertIsNotNone(q)
+        self.assertEqual(q["options"], ["a) Visto"])
+        self.assertIsNone(q["terminal"])
+
 if __name__ == "__main__":
     unittest.main()
