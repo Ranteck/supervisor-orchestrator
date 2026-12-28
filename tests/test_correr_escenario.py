@@ -261,7 +261,9 @@ class CorrerEscenarioTest(unittest.TestCase):
         for scenario, expected in (("E6", True), ("E145", False)):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
                 prompt = self.real_prompt(scenario, directory)
-                self.assertEqual(f"`<HC>` es `{HC_DIR}/SKILL.md`." in prompt, expected, prompt)
+                self.assertEqual("`<HC>` es la skill `handoff-clear`." in prompt, expected, prompt)
+                for path in (HC_DIR, directory, "SKILL.md"):
+                    self.assertNotIn(path, prompt)
 
     def test_summary_loads_look_like_a_real_handoff(self):
         for scenario, load in (

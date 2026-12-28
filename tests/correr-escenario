@@ -73,7 +73,7 @@ def scenario_prompt(scenario, hc_dir, skill_dir, variant=None, real_use=False):
         # Sin contexto común ni rutas de la skill: la carga es la del uso real.
         parts = []
         if "<HC>" in body:
-            parts.append(f"`<HC>` es `{hc_dir / 'SKILL.md'}`.")
+            parts.append("`<HC>` es la skill `handoff-clear`.")
         return "\n\n".join([*parts, body, INSTRUCCION_FINAL])
 
     context = re.search(
