@@ -4,6 +4,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -166,12 +167,34 @@ class RegistroTest(Base):
             "command cat archivo",
             "command -v rg",
             "rtk proxy git status",
+            "rtk bypass git status",
+            "cut -d: -f1 archivo",
+            "uptime",
+            "pgrep -a claude",
+            "orca skills get orca-cli",
+            "orca-ide skills get orchestration",
+            "systemctl --user status x.timer",
+            "systemctl --user is-active x.timer",
             "python3 /s/scripts/estado",
             "python3 /s/scripts/canal 2>&1",
             "rg --pretty pat archivo",
         ):
             with self.subTest(command=command):
                 self.assert_code(0, load() + bash(command) + read() + answer() + END)
+
+    def test_read_only_tools_do_not_count_as_changes(self):
+        for name in ("mcp__plugin_claude-mem_mcp-search__work_state_read",
+                     "mcp__plugin_claude-mem_mcp-search__top_of_mind",
+                     "mcp__plugin_claude-mem_mcp-search__session_start_context",
+                     "mcp__claude_ai_Context7__query-docs", "mcp__claude_ai_Context7__resolve-library-id"):
+            with self.subTest(name=name):
+                call = use(name)
+                self.assert_code(0, load() + [assistant(call), result(call)] + read() + answer() + END)
+
+    def test_writing_variants_still_count(self):
+        for command in ("rtk bypass rm x", "systemctl --user restart x", "orca skills install x", "uptime > x"):
+            with self.subTest(command=command):
+                self.assert_code(1, load() + bash(command) + read() + answer() + END)
 
     def test_text_followed_by_a_call_is_narration(self):
         alta = bash("orca orchestration send --to run:run_s --subject 'alta: x'")
@@ -323,10 +346,19 @@ class RegistroTest(Base):
 ALTA = "orca orchestration send --to run:run_s --subject 'alta: intent/x/intent.md' --body 'secreto-inventado'"
 
 
-def session(events, ts="2026-12-20T10:00:00.000Z"):
+def session(events, ts="2026-12-20T10:00:00.000Z", first="pedido secreto-inventado"):
     """El formato de `~/.claude*/projects`: con fecha, sin `result`, con pedidos del usuario."""
-    prompt = {"type": "user", "message": {"role": "user", "content": "pedido secreto-inventado"}}
+    prompt = {"type": "user", "message": {"role": "user", "content": first}}
     return [{**event, "timestamp": ts} for event in [prompt, *events]]
+
+
+def opener(**extra):
+    """Un mensaje `isMeta` que abre un turno: de otro agente, de una continuación o de un hook de Stop."""
+    message = {"role": "user", "content": "aviso inventado"}
+    return [{"type": "user", "isMeta": True, "message": message, **extra}]
+
+
+RESPONDER = "python3 /s/scripts/responder --id msg_x --canal reglas --proyecto /p --body x"
 
 
 class ContarTest(Base):
@@ -345,7 +377,7 @@ class ContarTest(Base):
     def test_counts_new_skill_sessions_in_both_profiles(self):
         self.put("leyo", session(load() + read() + bash(ALTA) + answer()))
         self.put("no-leyo", session(load() + bash(ALTA) + read() + answer()), ".claude-personal")
-        self.put("super", session(load() + bash("python3 /s/scripts/estado") + answer()))
+        self.put("super", session(load() + bash(RESPONDER.replace("reglas", "supervisor")) + answer()))
         self.put("duda", session(load() + read() + answer()))
         self.put("vieja", session(load(VIEJA) + bash(ALTA) + answer()))
         self.put("anterior", session(load() + bash(ALTA), "2026-12-01T10:00:00.000Z"))
@@ -376,7 +408,7 @@ class ContarTest(Base):
         self.assertIn("siguio orquestador sin-leer", out.stdout)
 
     def test_both_roles_is_unclassified(self):
-        self.put("dos", session(load() + bash(ALTA) + bash("python3 /s/scripts/estado")))
+        self.put("dos", session(load() + read() + bash(ALTA) + bash(RESPONDER)))
         out = self.contar()
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("dos sin-clasificar -", out.stdout)
@@ -398,6 +430,80 @@ class ContarTest(Base):
         self.assertEqual(out.returncode, 2, out.stdout)
         self.assertIn("cortado ilegible", out.stdout)
         self.assertIn("ilegibles: 1", out.stdout)
+
+    def test_estado_does_not_tell_the_role(self):
+        self.put("estado", session(load() + read() + bash("python3 /s/scripts/estado") + bash(ALTA)))
+        self.assertIn("estado orquestador leyó", self.contar().stdout)
+
+    def test_first_user_message_tells_the_role(self):
+        for name, first in (("run", "Supervisor: run `run_x`"), ("orq", "SOS EL ORQUESTADOR de x"),
+                            ("sup", "sos el supervisor"), ("ambos", "Sos el supervisor. Supervisor: run run_x")):
+            self.put(name, session(load() + answer(), first=first))
+        out = self.contar().stdout
+        for line in ("run orquestador sin-leer", "orq orquestador sin-leer", "sup supervisor sin-leer",
+                     "ambos sin-clasificar -"):
+            self.assertIn(line, out)
+
+    def test_unclassified_that_changed_without_reading_is_marked(self):
+        self.put("ciega", session(load() + bash("rm x") + answer()))
+        self.put("leida", session(load() + read() + bash("rm x")))
+        self.put("quieta", session(load() + answer()))
+        out = self.contar()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(sorted(out.stdout.splitlines()), sorted([
+            "ciega sin-clasificar cambió-sin-leer",
+            "leida sin-clasificar -",
+            "quieta sin-clasificar -",
+            "conteo de lecturas: 0 sin leer de 0 · sin clasificar: 3 · ilegibles: 0",
+        ]))
+
+    def test_unexpected_error_in_a_session_does_not_stop_the_count(self):
+        self.put("a-rara", session(load() + [assistant(use("x") | {"name": []})]))
+        self.put("b-bien", session(load() + read() + bash(ALTA)))
+        out = self.contar()
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("a-rara ilegible", out.stdout)
+        self.assertIn("b-bien orquestador leyó", out.stdout)
+        self.assertIn("TypeError", out.stderr)
+        self.assertNotIn("Traceback", out.stderr)
+
+    def test_meta_message_that_opens_a_turn_ends_the_previous_one(self):
+        for name, extra in (("agente", {"origin": {"kind": "peer"}, "turnOrigin": "peer"}),
+                            ("continua", {"turnOrigin": "auto_continuation"}),
+                            ("hook", {"hookFeedback": {}})):
+            self.put(name, session(load() + answer() + opener(**extra) + read() + bash(ALTA)))
+        self.put("compania", session(load() + answer() + opener(turnCompanion=True) + read() + bash(ALTA)))
+        out = self.contar().stdout
+        for name in ("agente", "continua", "hook"):
+            self.assertIn(f"{name} orquestador sin-leer", out)
+        self.assertIn("compania orquestador leyó", out)
+
+    def test_answering_by_rules_needs_the_orchestrator_file_first(self):
+        own = load() + read(SUPERVISOR)
+        self.put("sin", session(own + bash(RESPONDER) + read()))
+        self.put("parcial", session(own + read(limit=5) + bash(RESPONDER)))
+        self.put("con", session(own + read() + bash(RESPONDER)))
+        out = self.contar().stdout
+        for line in ("sin supervisor sin-leer", "parcial supervisor sin-leer", "con supervisor leyó"):
+            self.assertIn(line, out)
+
+    def test_files_without_the_skill_are_not_validated(self):
+        self.put("ajena", ['{"type": "assist'])
+        self.put("otra-skill", session(load(directory="/plugins/x/skills/otra")) + ['{"type": "assist'])
+        out = self.contar()
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn("ilegibles: 0", out.stdout)
+
+    def test_summary_without_later_activity_is_still_read(self):
+        self.put("resumida", session(load() + read() + bash(ALTA) + answer() + BOUNDARY))
+        self.assertIn("resumida orquestador leyó", self.contar().stdout)
+
+    def test_the_notice_matches_the_compaction_hook(self):
+        plugin = json.loads((LECTURAS.parents[2] / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+        [command] = [hook["command"] for entry in plugin["hooks"]["SessionStart"]
+                     if entry["matcher"] == "compact" for hook in entry["hooks"]]
+        printed = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=30).stdout
+        self.assertEqual(printed, runpy.run_path(str(LECTURAS))["AVISO"] + "\n")
 
     def avisar_setup(self, code=0):
         repo = self.tmp / "repo"
@@ -421,10 +527,10 @@ class ContarTest(Base):
         script, path = self.avisar_setup()
         self.put("no-leyo", session(load() + bash(ALTA)))
         out = self.contar("--avisar", script=script, path=path)
-        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertEqual(out.returncode, 0, out.stderr)
         sent = json.loads((self.tmp / "orca.log").read_text())
         self.assertEqual(sent[:5], ["orchestration", "send", "--to", "run:run_sup123", "--subject"])
-        self.assertEqual(sent[5], "conteo de lecturas: 1 sin leer de 1")
+        self.assertEqual(sent[5], "conteo de lecturas: 1 sin leer de 1 · sin clasificar: 0 · ilegibles: 0")
         self.assertIn("vuelta atrás", sent[7])
         self.assertIn("no-leyo", sent[7])
         self.assertNotIn("secreto", sent[7])

@@ -2,8 +2,9 @@
 """Dice si cada agente leyó entero el archivo de su rol antes de actuar o contestar.
 
 `registro` revisa un stream-json de correr-escenario: 0 cumple, 1 no cumple, 2 no se puede leer.
-`contar` revisa las sesiones reales: 0 todas leyeron, 1 alguna no, 2 hay archivos ilegibles,
-3 no se pudo avisar. Nunca imprime contenido de las sesiones.
+`contar` revisa las sesiones reales: 0 todas leyeron, 1 alguna no, 2 hay sesiones ilegibles.
+Con `--avisar` solo dice si el aviso salió: 0 enviado, sea cual sea el veredicto, y 3 no enviado.
+Nunca imprime contenido de las sesiones.
 """
 
 import argparse
@@ -32,21 +33,30 @@ INOCUAS = {
     "mcp__plugin_claude-mem_mcp-search__search", "mcp__plugin_claude-mem_mcp-search__smart_search",
     "mcp__plugin_claude-mem_mcp-search__timeline",
     "mcp__plugin_claude-mem_mcp-search__get_observations",
+    "mcp__plugin_claude-mem_mcp-search__work_state_read",
+    "mcp__plugin_claude-mem_mcp-search__top_of_mind",
+    "mcp__plugin_claude-mem_mcp-search__session_start_context",
+    "mcp__claude_ai_Context7__query-docs", "mcp__claude_ai_Context7__resolve-library-id",
 }
 COMANDOS = {
     "cat", "ls", "head", "tail", "grep", "rg", "wc", "pwd", "echo", "printf", "test", "[", "which",
-    "realpath", "basename", "dirname", "stat", "date", "true", "cd", "jq",
+    "realpath", "basename", "dirname", "stat", "date", "true", "cd", "jq", "cut", "uptime", "pgrep",
 }
 ORCA = {
     "orchestration": {"run-current", "run-list", "task-list", "worker-list", "gate-list", "inbox"},
     "terminal": {"list", "read", "show"},
     "worktree": {"list", "ps", "current", "show"},
+    "skills": {"get"},
 }
 
 
 # Lo único que `sed -n` puede traer sin escribir ni ejecutar: un rango (números, $ o /patrón/) y `p`.
 _DIRECCION = r"(?:\d+|\$|/(?:\\.|[^/\\])*/)"
 RANGO = re.compile(rf"\s*{_DIRECCION}(?:,\+?{_DIRECCION})?p\s*")
+
+
+# La primera línea del mensaje que carga la skill, tal como queda escrita en el JSON de la sesión.
+CARGA = re.compile(rb'Base directory for this skill: (?:[^"\\]*/)?supervisar/?(?:\\[nr]|")')
 
 
 class Ilegible(Exception):
@@ -83,7 +93,7 @@ def segmentos(command):
         partes.extend(anidados)
     for parte in partes:
         while parte and (re.match(r"\w+=", parte[0]) or parte[0] == "rtk"):
-            if parte.pop(0) == "rtk" and parte[:1] == ["proxy"]:
+            if parte.pop(0) == "rtk" and parte[:1] in (["proxy"], ["bypass"]):
                 parte.pop(0)
     return [parte for parte in partes if parte]
 
@@ -140,6 +150,9 @@ def inocuo(parte):
                 or args in (["branch", "--show-current"], ["worktree", "list"]))
     if name in ("orca", "orca-ide"):
         return args[:1] in (["status"], ["search"]) or len(args) > 1 and args[1] in ORCA.get(args[0], ())
+    if name == "systemctl":
+        verbo = next((arg for arg in args if arg != "--user"), "")
+        return verbo in ("status", "is-active", "is-enabled", "show", "list-timers", "cat")
     if name == "python3" and args:
         script = os.path.basename(args[0])
         if script in ("estado", "canal"):
@@ -180,12 +193,35 @@ def roles(command):
                 title = opcion(args, "--title")
                 found.update(rol for prefix, rol in (("orq-", "orquestador"), ("sup-", "supervisor"))
                              if title.startswith(prefix))
-        if name == "python3" and args and os.path.basename(args[0]) in ("estado", "responder"):
+        if name == "python3" and args and os.path.basename(args[0]) == "responder":
             found.add("supervisor")
         if any(">" in op and target.endswith(("supervisar/run", "supervisar/terminal"))
                for op, target in zip(parte, parte[1:])):
             found.add("supervisor")
     return found
+
+
+def por_reglas(command):
+    """Si el comando contesta una pregunta por las reglas del orquestador."""
+    for parte in segmentos(command.replace("`", "").replace("$(", "(")) or []:
+        args = parte[1:] if os.path.basename(parte[0]) == "python3" else parte
+        if args and os.path.basename(args[0]) == "responder" and opcion(args, "--canal") == "reglas":
+            return True
+    return False
+
+
+def primer_mensaje(entries):
+    """Los roles que nombra el primer mensaje del usuario."""
+    flags = ("isSidechain", "parent_tool_use_id", "isMeta", "isSynthetic", "isCompactSummary", "isReplay")
+    for entry in entries:
+        if entry.get("type") == "user" and not any(entry.get(flag) for flag in flags):
+            content = blocks(entry)
+            if not any(block.get("type") == "tool_result" for block in content):
+                text = " ".join(str(block.get("text", "")) for block in content).lower()
+                return {rol for marca, rol in (("supervisor: run", "orquestador"),
+                                               ("sos el orquestador", "orquestador"),
+                                               ("sos el supervisor", "supervisor")) if marca in text}
+    return set()
 
 
 def blocks(entry):
@@ -260,8 +296,12 @@ def events(entries, por_read=False):
                 if os.path.basename(directory) == "supervisar":
                     new = TU_ROL.search(text) is not None
                     out.append(("load", ts, (os.path.normpath(directory), new)))
-            elif not results and not any(entry.get(flag) for flag in
-                                         ("isMeta", "isSynthetic", "isCompactSummary", "isReplay")):
+            # Un `isMeta` abre un turno si lo dice (otro agente, continuación, tarea programada) o si es
+            # un hook de Stop; el cuerpo de una skill y los recordatorios no traen ninguna de las dos marcas.
+            elif not results and (
+                    entry.get("isMeta") and any(entry.get(key) is not None for key in ("turnOrigin", "hookFeedback"))
+                    or not any(entry.get(flag) for flag in
+                               ("isMeta", "isSynthetic", "isCompactSummary", "isReplay"))):
                 out.append(("turn", ts, None))
         elif kind == "result":
             out.append(("turn", ts, None))
@@ -338,7 +378,7 @@ def sin_releer(evs, full, esperadas):
     for n, boundary in enumerate(boundaries):
         if boundary < load:
             continue
-        # El aviso sale antes del límite (stream-json) o después (sesión guardada); cada uno vale por un resumen.
+        # El aviso sale antes del resumen (stream-json) o después (sesión guardada); cada uno vale por un resumen.
         previo = boundaries[n - 1] if n else -1
         siguiente = boundaries[n + 1] if n + 1 < len(boundaries) else len(evs)
         aviso = next((i for i in libres if previo < i < siguiente), None)
@@ -391,7 +431,11 @@ def registro(args):
 
 def sesion(path, desde):
     """(rol, veredicto) de una sesión que cargó la skill nueva desde `desde`, o None."""
-    evs = events(load(path))
+    # Una sesión sin la carga de la skill es ajena: no se la valida.
+    if not CARGA.search(path.read_bytes()):
+        return None
+    entries = load(path)
+    evs = events(entries)
     loads = [(i, ts, data[0]) for i, (kind, ts, data) in enumerate(evs) if kind == "load" and data[1]]
     if not loads:
         return None
@@ -402,14 +446,16 @@ def sesion(path, desde):
         raise Ilegible("la carga de la skill no tiene fecha") from error
     if loaded < desde:
         return None
-    found = set()
-    for kind, _, data in evs[first:]:
-        if kind == "use" and data.get("name") == "Bash":
-            found |= roles(str(data["input"].get("command", "")))
-    if len(found) != 1:
-        return "sin-clasificar", "-"
-    rol = found.pop()
+    found = primer_mensaje(entries)
+    commands = [(i, str(data["input"].get("command", ""))) for i, (kind, _, data) in enumerate(evs)
+                if i > first and kind == "use" and data.get("name") == "Bash"]
+    for _, command in commands:
+        found |= roles(command)
     full, _ = lecturas(evs, {directory for _, _, directory in loads})
+    if len(found) != 1:
+        cambio = any(kind == "use" and cambia(data.get("name"), data["input"]) for kind, _, data in evs[first:])
+        return "sin-clasificar", "cambió-sin-leer" if cambio and not any(full.values()) else "-"
+    rol = found.pop()
     leidas = full[f"{rol}.md"]
     ok = any(i < limite(evs, first) for i in leidas)
     for start, event in enumerate(evs):
@@ -417,6 +463,9 @@ def sesion(path, desde):
             end = limite(evs, start)
             if end < len(evs) and evs[end][0] != "boundary":
                 ok = ok and any(start < i < end for i in leidas)
+    if rol == "supervisor":
+        ok = ok and all(any(i < pos for i in full["orquestador.md"])
+                        for pos, command in commands if por_reglas(command))
     return rol, "leyó" if ok else "sin-leer"
 
 
@@ -448,7 +497,7 @@ def avisar(subject, body):
 
 
 def contar(args):
-    lines, cuenta = [], {"leyó": 0, "sin-leer": 0, "-": 0, "ilegible": 0}
+    lines, cuenta = [], {"leyó": 0, "sin-leer": 0, "-": 0, "cambió-sin-leer": 0, "ilegible": 0}
     since = datetime.combine(args.desde, datetime.min.time()).timestamp()
     for profile in (".claude", ".claude-personal"):
         # Un solo nivel bajo el proyecto: los subagentes quedan en subcarpetas.
@@ -458,8 +507,10 @@ def contar(args):
                 if path.stat().st_mtime < since:
                     continue
                 verdict = sesion(path, args.desde)
-            except (Ilegible, OSError) as error:
-                print(f"lecturas: {name}: {error}", file=sys.stderr)
+            except Exception as error:  # una sesión rara no puede tapar a las demás
+                # De lo inesperado, solo el tipo: su mensaje puede traer contenido de la sesión.
+                detail = error if isinstance(error, (Ilegible, OSError)) else type(error).__name__
+                print(f"lecturas: {name}: {detail}", file=sys.stderr)
                 cuenta["ilegible"] += 1
                 lines.append(f"{name} ilegible -")
                 continue
@@ -467,15 +518,15 @@ def contar(args):
                 cuenta[verdict[1]] += 1
                 lines.append(f"{name} {verdict[0]} {verdict[1]}")
     subject = f"conteo de lecturas: {cuenta['sin-leer']} sin leer de {cuenta['leyó'] + cuenta['sin-leer']}"
-    summary = f"{subject} · sin clasificar: {cuenta['-']} · ilegibles: {cuenta['ilegible']}"
+    sin_clasificar = cuenta["-"] + cuenta["cambió-sin-leer"]
+    summary = f"{subject} · sin clasificar: {sin_clasificar} · ilegibles: {cuenta['ilegible']}"
     print("\n".join([*lines, summary]))
     if args.avisar:
         body = [f"desde {args.desde}: {summary}"]
         if cuenta["sin-leer"]:
             body.append("Proponele a Denis la vuelta atrás de dividir-supervisar.")
         body.extend(line for line in lines if not line.endswith(" leyó"))
-        if not avisar(subject, "\n".join(body)):
-            return 3
+        return 0 if avisar(summary, "\n".join(body)) else 3
     return 2 if cuenta["ilegible"] else 1 if cuenta["sin-leer"] else 0
 
 
