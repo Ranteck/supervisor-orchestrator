@@ -794,6 +794,13 @@ class CierreTests(unittest.TestCase):
                 'línea de revisión incomprensible: Preguntas abiertas · "Ninguna" → cumple',
                 "línea de revisión incomprensible: Flujo · traza → panel → cumple en datos reales",
             ]),
+            # Cerró en foco.
+            "aviso-frenada": ("aprueba", [
+                "línea de revisión incomprensible: - `git rev-parse HEAD` →",
+                "línea de revisión incomprensible: - `python3 .../supervisar/scripts/nivel` →",
+                "línea de revisión incomprensible: - `python3 .../supervisar/scripts/grafos` →",
+                "línea de revisión incomprensible: - `intent/aviso-frenada/plan.md:62-67` tiene",
+            ]),
             # Anterior al script `cierre`.
             "menos-tokens": ("aprueba", [
                 f"{FALLIDO}: configurar.py ver, aplicar interrumpido en total−2, aplicar mismo código, "

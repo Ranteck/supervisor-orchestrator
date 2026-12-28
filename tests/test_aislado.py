@@ -41,6 +41,8 @@ def _start_socket(case):
         'systemd-socket-activate', '-a', '--inetd', '-l', str(path),
         '-E', 'HOME', '-E', 'PATH', '-E', 'FAKE_INBOX', '-E', 'XDG_RUNTIME_DIR',
         '-E', 'GIT_CONFIG_NOSYSTEM', '-E', 'GIT_CONFIG_GLOBAL',
+        # Arranca sin el entorno de la corrida: sin esto deja __pycache__ en los scripts.
+        '-E', 'PYTHONDONTWRITEBYTECODE=1',
     ]
     for var in ('FIRMA_INBOX', 'FIRMA_WORKERS', 'FIRMA_TASKS', 'FIRMA_FAIL_ORCA'):
         if var in case.env:
