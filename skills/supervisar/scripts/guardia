@@ -32,7 +32,7 @@ Archivos de estado bajo `~/.local/state/supervisar-control/` (o `--estado-dir` /
 
 Contrato del CLI:
 - `guardia [vigilar] [--estado-dir DIR] [--ahora TS] [--boot-id-file PATH] [--estado-bin PATH] [--json]`:
-  ejecuta una pasada completa (< 60 s). Código 0 si completa (`outcome` `success` o `degraded`),
+  ejecuta una pasada completa (la unidad la corta a los 90 s). Código 0 si completa (`outcome` `success` o `degraded`),
   1 ante error (por ejemplo, `guardia.json` corrupto: nunca se pisa ni repite avisos).
 - `guardia enviar-push --id ID --salida PATH --mensaje TXT [--hook-sleep S]`:
   lanza sesión temporal de `claude` en una PTY con `--tools PushNotification` y hook `SessionStart`
@@ -107,6 +107,9 @@ _ANSI_CSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
 _ANSI_OSC_RE = re.compile(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _ORCA_CODE_RE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 _OPEN_STATUSES = frozenset({"vivo", "posible traspaso", "sin sesiones y sin cierre"})
+# Sin `--from`, Orca atribuye el mensaje a una pestaña cualquiera y, si es la de un run cerrado, `estado` lo oculta.
+_REMITENTE_SIN_PESTANIA = "term_00000000-0000-0000-0000-000000000000"
+# `estado` y `responder` dependen de que la única opción sea exactamente `a) Visto`.
 _CUERPO_AVISO_ORCA = (
     "opciones: a) Visto · "
     "contexto: Aviso de la guardia. No hay nada que decidir. · "
@@ -433,10 +436,8 @@ def _aviso_chequeos(entrada: dict, corrida: dict | None, code: str | None, name:
 def _enviar_al_supervisor(run: str, terminal: str, asunto: str, cuerpo: str) -> str | None:
     """None si Orca aceptó el mensaje, aunque lo retenga; si no, el código de la falla."""
     # Sin respuesta (tope o salida ilegible) no se anota y se repite: un duplicado se ve, un aviso perdido no.
-    cmd = ["orca", "orchestration", "send", "--to", f"run:{run}"]
-    if terminal:
-        cmd.extend(["--from", terminal])
-    cmd.extend(["--subject", asunto, "--body", cuerpo, "--json"])
+    cmd = ["orca", "orchestration", "send", "--to", f"run:{run}", "--from", terminal or _REMITENTE_SIN_PESTANIA,
+           "--subject", asunto, "--body", cuerpo, "--json"]
     try:
         proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=SEND_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError) as error:
@@ -458,6 +459,33 @@ def _nombre_limpio(raw_name: str, fallback_path: Path) -> str:
     base = (raw_name or fallback_path.name or "proyecto").strip()
     base = base.replace("/", "-").replace("\n", " ").replace("\r", " ")
     return base or "proyecto"
+
+
+def _leer_supervisor(sup_dir: Path) -> tuple[str, str, str | None]:
+    """`(run, terminal, None)` de `<common_dir>/supervisar/`, o `("", "", código)` si el run no se puede usar.
+
+    Solo "missing" significa que no hay supervisor: con otro error puede haberlo, y darlo por ausente
+    retiraría su aviso sin haberlo mandado.
+    """
+    run_bytes, run_err = control._leer_archivo_regular(sup_dir / "run", MAX_BYTES_RUN)
+    if run_err is not None:
+        return "", "", run_err
+    try:
+        run_val = run_bytes.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return "", "", "invalid_run"
+    if not _RUN_RE.fullmatch(run_val):
+        return "", "", "invalid_run"
+    term_bytes, term_err = control._leer_archivo_regular(sup_dir / "terminal", MAX_BYTES_TERMINAL)
+    terminal = ""
+    if term_err is None:
+        try:
+            cand = term_bytes.decode("utf-8").strip()
+            if _TERMINAL_RE.fullmatch(cand):
+                terminal = cand
+        except UnicodeDecodeError:
+            terminal = ""
+    return run_val, terminal, None
 
 
 def _proyectos_supervisados(
@@ -500,7 +528,7 @@ def _proyectos_supervisados(
             }
             continue
         common_dir = str(sup_dir.parent.resolve())
-        run_bytes, run_err = control._leer_archivo_regular(sup_dir / "run", MAX_BYTES_RUN)
+        run_val, sup_terminal, run_err = _leer_supervisor(sup_dir)
         if run_err == "missing":
             continue
         if run_err is not None:
@@ -509,29 +537,6 @@ def _proyectos_supervisados(
                 "key": err_key, "name": pname, "common_dir": common_dir, "code": run_err,
             })
             continue
-        try:
-            run_val = run_bytes.decode("utf-8").strip()
-        except UnicodeDecodeError:
-            err_key = inv_by_common.get(common_dir, resolved)
-            errores_por_clave.setdefault(common_dir, {
-                "key": err_key, "name": pname, "common_dir": common_dir, "code": "invalid_run",
-            })
-            continue
-        if not _RUN_RE.fullmatch(run_val):
-            err_key = inv_by_common.get(common_dir, resolved)
-            errores_por_clave.setdefault(common_dir, {
-                "key": err_key, "name": pname, "common_dir": common_dir, "code": "invalid_run",
-            })
-            continue
-        term_bytes, term_err = control._leer_archivo_regular(sup_dir / "terminal", MAX_BYTES_TERMINAL)
-        sup_terminal = ""
-        if term_err is None:
-            try:
-                cand = term_bytes.decode("utf-8").strip()
-                if _TERMINAL_RE.fullmatch(cand):
-                    sup_terminal = cand
-            except UnicodeDecodeError:
-                sup_terminal = ""
         es_principal = path.resolve() == sup_dir.parent.parent.resolve()
         candidate = {
             "key": resolved,
@@ -877,8 +882,6 @@ def _reinicio_listo_para_retirar(state: dict, ep: dict) -> bool:
 
 def _enviar_avisos_orca(
     state: dict,
-    proyectos_por_common: dict[str, dict],
-    errores_common: set[str],
     guardia_path: Path,
     orca_avisos: dict[str, dict[str, str]],
 ) -> None:
@@ -891,16 +894,16 @@ def _enviar_avisos_orca(
         for cdir, estado_aviso in list(orca_map.items()):
             if estado_aviso == "accepted":
                 continue
-            proyecto = proyectos_por_common.get(cdir)
-            if proyecto is None:
-                if cdir not in errores_common and estado_aviso != "sin_supervisor":
-                    orca_map[cdir] = "sin_supervisor"
-                    cambio_sin_send = True
-                elif cdir in errores_common and estado_aviso == "sin_supervisor":
-                    orca_map[cdir] = "pending"
-                    cambio_sin_send = True
+            # Del disco y no de la lista de Orca: recién abierta puede no listar todos los proyectos.
+            run, terminal, error = _leer_supervisor(Path(cdir) / "supervisar")
+            if error is None:
+                tareas.append((orca_map, cdir, run, terminal, f"pregunta: {ep['message']}", _CUERPO_AVISO_ORCA))
                 continue
-            tareas.append((orca_map, cdir, proyecto, f"pregunta: {ep['message']}", _CUERPO_AVISO_ORCA))
+            nuevo = "sin_supervisor" if error == "missing" else "pending"
+            # Ante un error de lectura se conserva el código de la última falla de envío.
+            if nuevo != estado_aviso and (error == "missing" or estado_aviso == "sin_supervisor"):
+                orca_map[cdir] = nuevo
+                cambio_sin_send = True
 
     if cambio_sin_send:
         _escribir_estado(guardia_path, state)
@@ -908,14 +911,8 @@ def _enviar_avisos_orca(
     if tareas:
         with ThreadPoolExecutor(max_workers=min(8, len(tareas))) as pool:
             futuros = {
-                pool.submit(
-                    _enviar_al_supervisor,
-                    proyecto["supervisor_run"],
-                    proyecto["supervisor_terminal"],
-                    asunto,
-                    cuerpo,
-                ): (orca_map, cdir)
-                for orca_map, cdir, proyecto, asunto, cuerpo in tareas
+                pool.submit(_enviar_al_supervisor, run, terminal, asunto, cuerpo): (orca_map, cdir)
+                for orca_map, cdir, run, terminal, asunto, cuerpo in tareas
             }
             for fut in as_completed(futuros):
                 orca_map, cdir = futuros[fut]
@@ -1232,6 +1229,10 @@ def _vigilar(args, unit_id: str) -> int:
                     continue
                 if ep_key not in detected:
                     state["episodios"].pop(ep_key, None)
+                    # Ya no se reintenta: su falla anterior no puede seguir degradando la pasada.
+                    for cdir, estado_aviso in orca_avisos.get(ep_key, {}).items():
+                        if estado_aviso not in ("accepted", "sin_supervisor"):
+                            orca_avisos[ep_key][cdir] = "recuperado"
 
             reintentos = _reintentar_pendientes(state, control_dir, guardia_path, now_ts, now_iso, notify_failures)
             for ep_key, spec in detected.items():
@@ -1241,14 +1242,7 @@ def _vigilar(args, unit_id: str) -> int:
             for ep_key, ep in state["episodios"].items():
                 _anotar_avisos(ep_key, ep, orca_avisos, push_avisos)
 
-            proyectos_por_common = {p["common_dir"]: p for p in proyectos}
-            errores_common = {
-                c for c in (
-                    [e.get("common_dir") for e in errores_lectura]
-                    + [state["inventario"]["proyectos"].get(k, {}).get("common_dir") for k in preserved_keys]
-                ) if c
-            }
-            _enviar_avisos_orca(state, proyectos_por_common, errores_common, guardia_path, orca_avisos)
+            _enviar_avisos_orca(state, guardia_path, orca_avisos)
 
             for ep_key in list(state["episodios"]):
                 if ep_key.startswith("reinicio:") and _reinicio_listo_para_retirar(state, state["episodios"][ep_key]):
@@ -1323,7 +1317,7 @@ def _vigilar(args, unit_id: str) -> int:
 
     resumen = _con_lock(control_dir, _pasada)
     orca_aviso_fallidos = any(
-        estado not in ("accepted", "sin_supervisor", "pending")
+        estado not in ("accepted", "sin_supervisor", "pending", "recuperado")
         for avisos in resumen.get("orca_avisos", {}).values()
         for estado in avisos.values()
     )

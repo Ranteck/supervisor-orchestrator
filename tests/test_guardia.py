@@ -10,6 +10,10 @@ import tempfile
 import time
 import unittest
 
+# Sin `__pycache__` junto a los scripts cargados, ni desde acá ni desde sus subprocesos.
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 TESTS = Path(__file__).resolve().parent
 SCRIPTS = TESTS.parent / "skills" / "supervisar" / "scripts"
 ASSETS = TESTS.parent / "skills" / "supervisar" / "assets"
@@ -2024,7 +2028,7 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(len(self._notify_calls()), 2)  # 1 orq + 1 sup en pasada 1, 0 en pasada 2
         self.assertEqual(len(self._systemd_calls()), 2)
 
-    def test_orca_aviso_sin_archivo_terminal_o_invalido_manda_sin_from(self):
+    def test_orca_aviso_sin_archivo_terminal_o_invalido_manda_from_inexistente(self):
         term_file = self.alpha / ".git" / "supervisar" / "terminal"
         for caso, contenido in (("ausente", None), ("invalido", "no-es-terminal\n")):
             with self.subTest(caso):
@@ -2039,7 +2043,8 @@ class GuardiaTest(unittest.TestCase):
                 envios = [c for c in self._envios() if c[c.index("--subject") + 1] == "pregunta: alpha: orquestador caído"]
                 self.assertEqual(len(envios), 1)
                 self.assertEqual(envios[0][envios[0].index("--to") + 1], "run:run_sup_alpha")
-                self.assertNotIn("--from", envios[0])
+                self.assertEqual(envios[0][envios[0].index("--from") + 1],
+                                 "term_00000000-0000-0000-0000-000000000000")
                 cdir = str((self.alpha / ".git").resolve())
                 ep_orq = f"orquestador:{self.alpha.resolve()}:run_a1"
                 self.assertEqual(ev["orca_avisos"][ep_orq], {cdir: "accepted"})
@@ -2073,6 +2078,15 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(len(self._notify_calls()), 1)
         self.assertEqual(len(self._systemd_calls()), 1)
         self.assertEqual(len(self._envios()), 2)
+
+    def test_orca_aviso_recuperado_antes_del_reintento_queda_en_el_evento(self):
+        ep_orq = f"orquestador:{self.alpha.resolve()}:run_a1"
+        self._write_estado_state(self._caida_alpha())
+        (self.base / "send_mode.txt").write_text("fail", encoding="utf-8")
+        self._pasada()
+        self._write_estado_state({str(self.alpha): {"ok": True, "report": self._estado_report("alpha")}})
+        ev = self._pasada()
+        self.assertEqual(ev["orca_avisos"][ep_orq], {str((self.alpha / ".git").resolve()): "recuperado"})
 
     def test_orca_aviso_reinicio_dos_proyectos_no_retira_antes_y_reporta_al_retirar(self):
         gamma = self._init_repo("gamma", with_run=True, terminal="term_sup_gamma")
@@ -2436,6 +2450,7 @@ class GuardiaTest(unittest.TestCase):
         ev2 = self._pasada()
         self.assertEqual(ev2["outcome"], "degraded")
         self.assertEqual(ev2["code"], "notify_failed")
+        self.assertIn(f"notify:orquestador:{self.alpha.resolve()}:run_a1", ev2["notify_failures"])
 
 if __name__ == "__main__":
     unittest.main()

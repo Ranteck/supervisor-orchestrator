@@ -12,6 +12,10 @@ import time
 import unittest
 
 
+# Sin `__pycache__` junto a los scripts cargados, ni desde acá ni desde sus subprocesos.
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 TESTS = Path(__file__).resolve().parent
 ESTADO = TESTS.parent / "skills/supervisar/scripts/estado"
 
