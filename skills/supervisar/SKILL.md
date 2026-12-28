@@ -16,7 +16,7 @@ pestañas), de mandar o contestar un mensaje y de lanzar o cerrar algo.
 - Sos el supervisor, aunque todavía no exista su archivo `run`: [supervisor.md](supervisor.md). El otro, solo antes
   de decidir si una pregunta la contestan las reglas del orquestador o va a Denis.
 - Sos orquestador y hay supervisor: [orquestador.md](orquestador.md). El otro, nunca.
-- Sos orquestador y no hay supervisor, o tenés otro papel: ninguno, alcanza con este archivo.
+- Sos orquestador y no hay supervisor, o tenés otro papel: ninguno, alcanza con este archivo. No abras ninguno de los dos, tampoco para un traspaso: va con `handoff-clear`.
 
 Tras un resumen automático ya no tenés ese archivo, aunque el resumen lo cuente: volvé a cargar esta skill y a
 leerlo antes de seguir.
@@ -122,7 +122,7 @@ prepará `<rama>` (`orca worktree ps` y `git branch --list <rama>`; si ya hay wo
 Con el plugin `project-supervisor`, un hook mide y ordena: no corras `contexto`. Desde que ordena traspasar (30 %) no empieces pasos; el margen es para cerrar.
 Si avisa que la sesión nació sobre el umbral o que no pudo medir, seguí trabajando y lanzando; traspasá solo si responden a) a ese aviso.
 Sin ese plugin (instalación suelta) no hay hook: al terminar cada turno y antes de lanzar, corré `skills/handoff-clear/scripts/contexto` en `installPath` de `handoff-clear@supervisar` (`claude plugin list --json` del perfil) o, con symlinks, en la carpeta de la skill `handoff-clear` instalada, y desde el 30 % seguí las mismas reglas.
-- Orquestador: no lances ni arreglos. Cerrá revisiones recibidas y registrá desenlaces; traspasá (paso 5 de `orquestador.md` o `handoff-clear` sin supervisor) pendientes/arreglos, jamás revisiones a medias; no esperes workers activos. Si solo falta cerrar tu pestaña, cerrala sin traspasar.
+- Orquestador: no lances ni arreglos. Cerrá revisiones recibidas y registrá desenlaces; traspasá (sin supervisor, con `handoff-clear`; con supervisor, paso 5 de `orquestador.md`) pendientes/arreglos, jamás revisiones a medias; no esperes workers activos. Si solo falta cerrar tu pestaña, cerrala sin traspasar.
 - Plan recién aceptado: con supervisor, primero creá todos los pasos del plan, con cualquier porcentaje de contexto, incluso desde 30 % (crear pasos no es lanzar workers). Sin supervisor, no crees pasos. Después traspasá enseguida con `--effort medium --autocompact 500k`, sea cual sea el contexto, antes de lanzar workers. Si además llegaste al 30 %, hacé un solo traspaso, también en medium.
 - Orquestador, abrir/traspasar, `--command`: `--autocompact 500k`, `--effort medium` con pasos o sin supervisor con `plan.md` aceptado; si no, `--effort high`.
 - Lectura (ambos): el brief manda al worker `python3 <ruta absoluta de scripts/grafos>` en la carpeta del worker; esperar fin. Docs: `graphify query "<pregunta>"`; código: `codegraph explore "<pregunta o símbolos>"`. Consultá los índices con cualquier `code` exitoso (`creado`, `al_dia`, `versionado`, `es_principal`). `versionado` omite crear o actualizar Graphify: si existe, consultalo. Con `es_principal`, `grafos` no prepara nada ni devuelve códigos por índice: comprobá si existen `graphify-out/graph.json` y `.codegraph/` y consultá cada índice presente, aunque no diga `creado` ni `al_dia`. El código global también puede ocultar un `sin_indice` individual: comprobá cada índice por separado. Leé directo solo si falta su índice (`sin_indice`), con `fallo` o `falta_comando`, o si falla la consulta. Orquestador: `grafos` al arrancar y siempre tras integrar (aun sin cambios).
