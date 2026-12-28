@@ -801,6 +801,10 @@ class CierreTests(unittest.TestCase):
                 "línea de revisión incomprensible: - `python3 .../supervisar/scripts/grafos` →",
                 "línea de revisión incomprensible: - `intent/aviso-frenada/plan.md:62-67` tiene",
             ]),
+            # Cerró en foco.
+            "dividir-supervisar": ("aprueba", [
+                "línea de revisión incomprensible: claude plugin validate → no verificable",
+            ]),
             # Anterior al script `cierre`.
             "menos-tokens": ("aprueba", [
                 f"{FALLIDO}: configurar.py ver, aplicar interrumpido en total−2, aplicar mismo código, "
