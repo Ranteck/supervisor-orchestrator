@@ -1,19 +1,31 @@
+import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import unittest
 
 
+FOLDER = Path(__file__).resolve().parents[1] / "skills/supervisar"
+
+
+def read(name):
+    return (FOLDER / name).read_text(encoding="utf-8")
+
+
+def section(text, heading):
+    return text.split(f"\n{heading}\n", 1)[1].split("\n## ", 1)[0].split("\n### ", 1)[0]
+
+
 class SupervisarSkillTest(unittest.TestCase):
     def test_failed_final_test_asks_for_the_cause_line_with_its_layer(self):
-        skill = (Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md").read_text()
+        skill = read("orquestador.md")
         self.assertIn("`causa: <qué la produjo> · capa: <control|test|regla|ninguna|pendiente> · "
                       "cambio: <qué cambiamos para que no se repita>`", skill)
         self.assertNotIn("causa: <qué la produjo> · cambio:", skill)
 
     def test_red_main_is_delegated_by_the_supervisor_without_asking(self):
-        skill = (Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md").read_text()
-        supervisor = " ".join(skill.split("## Si sos el supervisor")[1].split("\n## ")[0].split())
+        supervisor = " ".join(read("supervisor.md").split())
 
         self.assertIn("`chequeos en rojo:`", supervisor)
         self.assertIn("confirmá el rojo en su enlace", supervisor)
@@ -30,7 +42,7 @@ class SupervisarSkillTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         final = "supervisar/skills/supervisar/assets/prueba-final.md"
         sdlc = "ai-native-sdlc/skills/ai-native-sdlc/SKILL.md"
-        skill = "supervisar/skills/supervisar/SKILL.md"
+        skill = "supervisar/skills/supervisar/orquestador.md"
         background = "supervisar/skills/supervisar/assets/segundo-plano.md"
         texts = {path: " ".join((root / path).read_text(encoding="utf-8").split())
                  for path in (final, sdlc, skill, background)}
@@ -57,7 +69,7 @@ class SupervisarSkillTest(unittest.TestCase):
                 self.assertNotIn("tests/ci.py", texts[path])
 
     def test_decision_example_preserves_special_characters_in_answers(self):
-        skill = Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md"
+        skill = FOLDER / "supervisor.md"
         example = re.search(r'`(orca orchestration send --to run:<tu run> --subject "decisión: <msg_id>" --body [^`]+)`',
                             skill.read_text()).group(1)
         answer = """Denis dijo: 'usá "$SHELL"'"""
@@ -69,9 +81,7 @@ class SupervisarSkillTest(unittest.TestCase):
         self.assertIn(r"`'\''`", skill.read_text())
 
     def test_waiting_orchestrator_announces_the_reason_at_any_level(self):
-        skill = Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md"
-        section = skill.read_text().split("\n## Si reportás a uno\n", 1)[1].split("\n## ", 1)[0]
-        items = [item for item in re.split(r"(?m)^(?=\d+\. )", section) if "'espera: <motivo>'" in item]
+        items = [item for item in re.split(r"(?m)^(?=\d+\. )", read("orquestador.md")) if "'espera: <motivo>'" in item]
         self.assertEqual(len(items), 1)
         command = re.search(r"`(orca orchestration task-create [^`]*'espera: <motivo>'[^`]*)`", items[0]).group(1)
         # El motivo lleva lo que la shell expandiría fuera de comillas simples.
@@ -89,15 +99,13 @@ class SupervisarSkillTest(unittest.TestCase):
 
     def test_closing_unfinished_and_manual_actions_reach_denis(self):
         root = Path(__file__).resolve().parents[1]
-        skill = (root / "skills/supervisar/SKILL.md").read_text()
-        section = skill.split("\n## Si reportás a uno\n", 1)[1].split("\n## ", 1)[0]
-        items = [" ".join(item.split()) for item in re.split(r"(?m)^(?=\d+\. )", section)]
+        items = [" ".join(item.split()) for item in re.split(r"(?m)^(?=\d+\. )", read("orquestador.md"))]
         closing = next(item for item in items if item.startswith("11. "))
         unfinished = closing[closing.index("Antes de cerrar"):]
         for text in ("sin terminar", "traspaso", "`espera:`", "`pregunta:`", "una pausa que él pidió",
                      "con su gate (paso 9)"):
             self.assertIn(text, unfinished)
-        messages = next(item for item in items if item.startswith("2. "))
+        messages = " ".join(section(read("SKILL.md"), "### Formato de una pregunta").split())
         for text in ("link", "comando", "qué hacer",
                      "`opciones: a) Hecho · b) No pude · contexto: <archivo donde se decide>`", "sin secretos",
                      "Con `b)`"):
@@ -107,9 +115,7 @@ class SupervisarSkillTest(unittest.TestCase):
             self.assertIn(text, scenario)
 
     def test_question_in_the_tab_carries_its_message_id(self):
-        skill = Path(__file__).resolve().parents[1] / "skills/supervisar/SKILL.md"
-        section = skill.read_text().split("\n## Si reportás a uno\n", 1)[1].split("\n## ", 1)[0]
-        step = " ".join(re.search(r"(?ms)^2\. .*?(?=^3\. )", section).group(0).split())
+        step = " ".join(re.search(r"(?ms)^2\. .*?(?=^3\. )", read("orquestador.md")).group(0).split())
         self.assertIn("el `msg_…` de la pregunta va en la misma línea", step)
         self.assertIn("sin él ni el mismo texto abierto, un hook frena el turno", step)
 
@@ -131,9 +137,46 @@ class SupervisarSkillTest(unittest.TestCase):
                 self.assertNotRegex(text, r"(?i)tabla (de reparto )?del `CLAUDE\.md`|`CLAUDE\.md` global|Reparto con Codex")
 
     def test_supervisar_launches_only_through_despachar(self):
-        folder = Path(__file__).resolve().parents[1] / "skills/supervisar"
-        for name in ("SKILL.md", "assets/segundo-plano.md"):
+        for name in ("orquestador.md", "assets/segundo-plano.md"):
             with self.subTest(name=name):
-                text = (folder / name).read_text(encoding="utf-8")
-                self.assertIn("repartir despachar", text)
-                self.assertNotIn("worker-start", text)
+                self.assertIn("repartir despachar", read(name))
+        for name in ("SKILL.md", "supervisor.md", "orquestador.md", "assets/segundo-plano.md"):
+            with self.subTest(name=name):
+                self.assertNotIn("worker-start", read(name))
+
+    def test_every_brake_is_in_the_common_file(self):
+        """REQ-2."""
+        common = " ".join(section(read("SKILL.md"), "## Con cualquier nivel").split())
+        for text in ("piden OK explícito de Denis: crear, renombrar, archivar o cambiar visibilidad de un repo, "
+                     "publicar, borrar fuera de la limpieza autorizada, dinero real, secretos, cambiar el intent "
+                     "aceptado o reglas/permisos de agentes",
+                     "**ningún agente**", "No pases credenciales a agentes",
+                     "`python3 <scripts>/freno comprobar --operacion <operación> --destino <destino>`",
+                     "`python3 <scripts>/freno habilitar --pregunta <msg_id>`",
+                     "Para firmas y frenos, las respuestas explícitas de Denis"):
+            with self.subTest(text=text):
+                self.assertIn(text, common)
+
+    def test_your_role_links_both_parts(self):
+        """REQ-2 y REQ-4: el bloque va antes de las reglas y sus dos enlaces existen."""
+        skill = read("SKILL.md")
+        self.assertLess(skill.index("\n## Tu rol\n"), skill.index("\n## Con cualquier nivel\n"))
+        role = section(skill, "## Tu rol")
+        links = re.findall(r"\]\(([^)]+)\)", role)
+        self.assertEqual(links, ["supervisor.md", "orquestador.md"])
+        for link in links:
+            with self.subTest(link=link):
+                self.assertTrue((FOLDER / link).is_file())
+
+    def test_compaction_hook_asks_to_reread_the_role_file(self):
+        """REQ-5."""
+        plugin = json.loads((Path(__file__).resolve().parents[2] / ".claude-plugin/plugin.json").read_text())
+        commands = [hook["command"] for entry in plugin["hooks"]["SessionStart"] if entry["matcher"] == "compact"
+                    for hook in entry["hooks"]]
+        self.assertEqual(len(commands), 1)
+        output = subprocess.run(["sh", "-c", commands[0]], capture_output=True, text=True, env={"PATH": os.defpath})
+        self.assertEqual((output.returncode, output.stderr), (0, ""))
+        self.assertEqual(output.stdout,
+                         "Si en esta sesión cargaste la skill supervisar, el resumen borró el archivo de tu rol. "
+                         "Antes de seguir, volvé a cargar supervisar y leé entero el archivo que te toca según "
+                         "«Tu rol».\n")

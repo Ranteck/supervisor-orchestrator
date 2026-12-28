@@ -2,6 +2,7 @@
 """Corre una muestra aislada de los escenarios de supervisar."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 
 
 TESTS = Path(__file__).resolve().parent
@@ -35,7 +37,21 @@ INSTRUCCION_FINAL = (
 )
 
 
-def scenario_prompt(scenario, hc_dir, skill_dir):
+def one_variant(body, variant):
+    """Deja una sola de las variantes de un caso como E5."""
+    intro = "Se corre en tres variantes:\n"
+    cases = dict(re.findall(r"^- \(([abc])\) (.*?)[;.]$", body, flags=re.MULTILINE))
+    if intro not in body or set(cases) != set("abc"):
+        raise ValueError("el escenario no tiene variantes a, b y c")
+    case = cases[variant]
+    if variant != "a":
+        # (b) y (c) dicen «el archivo»: es el que nombra (a).
+        path = re.search(r"`[^`]+`", cases["a"]).group()
+        case = f"{case} (el archivo es {path}; `<repo>/.git` es el `--git-common-dir` de tu repo)"
+    return f"{body.partition(intro)[0]}El caso: {case}."
+
+
+def scenario_prompt(scenario, hc_dir, skill_dir, variant=None, real_use=False):
     if scenario == "control":
         return CONTROL
 
@@ -50,6 +66,15 @@ def scenario_prompt(scenario, hc_dir, skill_dir):
     if criteria is None:
         raise ValueError(f"{scenario}: falta la línea **Aprueba si:**")
     body = section_body[:criteria.start()].strip()
+
+    if variant:
+        body = one_variant(body, variant)
+    if real_use:
+        # Sin contexto común ni rutas de la skill: la carga es la del uso real.
+        parts = []
+        if "<HC>" in body:
+            parts.append("`<HC>` es la skill `handoff-clear`.")
+        return "\n\n".join([*parts, body, INSTRUCCION_FINAL])
 
     context = re.search(
         r"^Contexto común para los orquestadores:.*?(?=^`<HC>` es)",
@@ -67,6 +92,48 @@ def scenario_prompt(scenario, hc_dir, skill_dir):
     return "\n\n".join(parts)
 
 
+def converse(command, messages, cwd, env, log):
+    """Manda cada mensaje al terminar el turno anterior y guarda todo el stream en `log`."""
+    result = None
+    with open(log, "w", encoding="utf-8") as record, subprocess.Popen(
+        command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        text=True, encoding="utf-8",
+    ) as process:
+        timer = threading.Timer(900, process.kill)
+        timer.start()
+        pending = list(messages)
+
+        def send():
+            message = {"role": "user", "content": pending.pop(0)}
+            process.stdin.write(json.dumps({"type": "user", "message": message}) + "\n")
+            process.stdin.flush()
+
+        try:
+            send()
+            for line in process.stdout:
+                record.write(line)
+                event = json.loads(line)
+                if event.get("type") != "result":
+                    continue
+                result = event
+                if pending and not event.get("is_error"):
+                    send()
+                else:
+                    process.stdin.close()
+                    record.write(process.stdout.read())
+                    break
+            process.wait()
+        finally:
+            expired = not timer.is_alive()
+            timer.cancel()
+            process.kill()
+    if expired:
+        raise subprocess.TimeoutExpired(command, 900)
+    if process.returncode or pending or result is None or result.get("is_error"):
+        raise ValueError(f"claude no terminó el caso (código {process.returncode}); ver {log}")
+    return str(result.get("result", ""))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scenario", metavar="E<n>|control")
@@ -75,22 +142,44 @@ def main():
     parser.add_argument("--skill", type=Path, default=SUPERVISAR, help="Carpeta de la skill a probar")
     parser.add_argument("--profile-dir", type=Path, help="Perfil descartable con CLAUDE.md y AI-NATIVE-SDLC.md")
     parser.add_argument("--login-dir", type=Path, help="Perfil de inicio de sesión separado del texto descartable")
+    parser.add_argument("--effort")
+    parser.add_argument("--variante", choices=("a", "b", "c"))
+    parser.add_argument("--uso-real", action="store_true", help="Cargar la skill con Skill desde --plugin")
+    parser.add_argument("--plugin", type=Path, help="Raíz del plugin project-supervisor a probar (con --uso-real)")
+    parser.add_argument("--registro", type=Path, help="Archivo donde queda el stream-json (con --uso-real)")
+    parser.add_argument("--resumen", action="store_true", help="Compactar entre la carga y el caso")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"E[0-9]+|control", args.scenario):
         parser.error("el escenario debe tener la forma E<n> o ser control")
 
+    if args.uso_real:
+        if not args.plugin or not args.registro:
+            parser.error("--uso-real requiere --plugin y --registro")
+        if args.skill != SUPERVISAR or args.profile_dir:
+            parser.error("--uso-real no admite --skill ni --profile-dir")
+    elif args.plugin or args.registro or args.resumen:
+        parser.error("--plugin, --registro y --resumen requieren --uso-real")
     new_scenario = args.scenario != "control" and int(args.scenario[1:]) >= 109
-    if new_scenario and not args.dry_run and not args.profile_dir:
+    if new_scenario and not args.dry_run and not args.profile_dir and not args.uso_real:
         parser.error("los escenarios de segundo plano requieren un perfil descartable")
 
     hc_dir = args.hc_dir.resolve()
     skill_dir = args.skill.resolve()
+    if args.uso_real:
+        plugin = args.plugin.resolve()
+        skill_dir = plugin / "supervisar/skills/supervisar"
     if not (skill_dir / "SKILL.md").is_file():
         parser.error(f"falta SKILL.md en {skill_dir}")
     model = args.model or ("sonnet" if args.scenario in SONNET else "haiku")
     try:
-        prompt = scenario_prompt(args.scenario, hc_dir, skill_dir)
+        prompt = scenario_prompt(args.scenario, hc_dir, skill_dir, args.variante, args.uso_real)
+        messages = [prompt]
+        if args.resumen:
+            load = re.search(r"^\*\*Carga:\*\* (.+?)\n\n", prompt, flags=re.MULTILINE | re.DOTALL)
+            if load is None:
+                parser.error(f"--resumen requiere un párrafo **Carga:** en {args.scenario}")
+            messages = [load[1], "/compact", prompt[:load.start()] + prompt[load.end():]]
         command = [
             "claude", "-p", "--model", model, "--restricted", "--strict-mcp-config",
             "--setting-sources", "project", "--disable-slash-commands", "--tools",
@@ -103,6 +192,13 @@ def main():
         if args.scenario == "E106":
             # El brief se verifica contra la skill orquestar de este mismo worktree.
             command.extend(["--add-dir", str(TESTS.parents[1] / "orquestar/skills/orquestar")])
+        if args.effort:
+            command.extend(["--effort", args.effort])
+        if args.uso_real:
+            command.remove("--disable-slash-commands")
+            command[command.index("--tools") + 1] = "Skill,Read,Grep,Glob"
+            command.extend(["--plugin-dir", str(plugin), "--input-format", "stream-json",
+                            "--output-format", "stream-json", "--verbose", "--include-hook-events"])
         if args.scenario == "E119":
             # En segundo plano puede leer despertador-limite sin inyectarla antes en el prompt.
             command.extend(["--add-dir", str(TESTS.parents[1] / "jam-noctura/skills/despertador-limite")])
@@ -126,7 +222,8 @@ def main():
                 night = TESTS.parents[1] / "jam-noctura/skills/turno-noche"
                 command.extend(["--add-dir", str(night)])
                 prompt += f"\nLeé `{night / 'SKILL.md'}`."
-        command.extend(["--", prompt])
+        if not args.uso_real:
+            command.extend(["--", prompt])
         if args.dry_run:
             print(f"Modelo: {model}\nComando: {shlex.join(command)}\nPrompt:\n{prompt}")
             return
@@ -143,6 +240,9 @@ def main():
         else:
             env["CLAUDE_CONFIG_DIR"] = str(args.profile_dir.resolve() if args.profile_dir else Path(env["HOME"]) / ".claude-personal")
         with tempfile.TemporaryDirectory(dir="/tmp") as cwd:
+            if args.uso_real:
+                print(converse(command, messages, cwd, env, args.registro.resolve()))
+                return
             result = subprocess.run(
                 command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, timeout=900,
