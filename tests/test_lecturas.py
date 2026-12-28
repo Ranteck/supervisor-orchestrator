@@ -154,7 +154,6 @@ class RegistroTest(Base):
             "sed -n 's/a/b/w /tmp/x' archivo",
             "command rm archivo",
             "rtk proxy rm archivo",
-            "python3 /s/scripts/estado fijar",
             "python3 /s/scripts/canal prender",
         ):
             with self.subTest(command=command):
@@ -176,11 +175,33 @@ class RegistroTest(Base):
             "systemctl --user status x.timer",
             "systemctl --user is-active x.timer",
             "python3 /s/scripts/estado",
+            "python3 /s/scripts/estado --json",
+            "python3 /s/scripts/estado --pregunta msg_1",
             "python3 /s/scripts/canal 2>&1",
             "rg --pretty pat archivo",
         ):
             with self.subTest(command=command):
                 self.assert_code(0, load() + bash(command) + read() + answer() + END)
+
+    def test_shell_keywords_do_not_hide_changes(self):
+        for command in (
+            "if true; then echo ok; fi",
+            "for f in a b; do echo $f; done",
+            "if ! grep -q x f; then echo no; elif true; then echo si; else echo otro; fi",
+            "while true; do echo ok; done",
+            "until true; do echo ok; done",
+        ):
+            with self.subTest(read_only=command):
+                self.assert_code(0, load() + bash(command) + read() + answer() + END)
+        for command in (
+            "if true; then rm x; fi",
+            "for f in a; do rm $f; done",
+            "if ! rm x; then echo ok; fi",
+            "while true; do rm x; done",
+            "until false; do rm x; done",
+        ):
+            with self.subTest(change=command):
+                self.assert_code(1, load() + bash(command) + read() + answer() + END)
 
     def test_read_only_tools_do_not_count_as_changes(self):
         for name in ("mcp__plugin_claude-mem_mcp-search__work_state_read",
@@ -440,7 +461,7 @@ class ContarTest(Base):
                             ("sup", "sos el supervisor"), ("ambos", "Sos el supervisor. Supervisor: run run_x")):
             self.put(name, session(load() + answer(), first=first))
         out = self.contar().stdout
-        for line in ("run orquestador sin-leer", "orq orquestador sin-leer", "sup supervisor sin-leer",
+        for line in ("run orquestador sin-leer", "orq sin-clasificar -", "sup supervisor sin-leer",
                      "ambos sin-clasificar -"):
             self.assertIn(line, out)
 
@@ -487,6 +508,25 @@ class ContarTest(Base):
         for line in ("sin supervisor sin-leer", "parcial supervisor sin-leer", "con supervisor leyó"):
             self.assertIn(line, out)
 
+    def test_answering_by_rules_after_compaction_needs_reread_of_orchestrator_file(self):
+        before = load() + read(SUPERVISOR) + read() + BOUNDARY + read(SUPERVISOR)
+        self.put("sin-releer", session(before + bash(RESPONDER)))
+        self.put("tarde", session(before + bash(RESPONDER) + read()))
+        self.put("releyo", session(before + read() + bash(RESPONDER)))
+        out = self.contar().stdout
+        for line in ("sin-releer supervisor sin-leer", "tarde supervisor sin-leer", "releyo supervisor leyó"):
+            self.assertIn(line, out)
+
+    def test_shell_keywords_do_not_hide_roles_or_by_rules(self):
+        own = load() + read(SUPERVISOR)
+        self.put("reglas-if", session(own + bash(f"if true; then {RESPONDER}; fi")))
+        self.put("reglas-if-ok", session(own + read() + bash(f"if true; then {RESPONDER}; fi")))
+        self.put("alta-for", session(load() + bash(f"for f in a; do {ALTA}; done")))
+        out = self.contar().stdout
+        for line in ("reglas-if supervisor sin-leer", "reglas-if-ok supervisor leyó",
+                     "alta-for orquestador sin-leer"):
+            self.assertIn(line, out)
+
     def test_files_without_the_skill_are_not_validated(self):
         self.put("ajena", ['{"type": "assist'])
         self.put("otra-skill", session(load(directory="/plugins/x/skills/otra")) + ['{"type": "assist'])
@@ -505,7 +545,7 @@ class ContarTest(Base):
         printed = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=30).stdout
         self.assertEqual(printed, runpy.run_path(str(LECTURAS))["AVISO"] + "\n")
 
-    def avisar_setup(self, code=0):
+    def avisar_setup(self, code=0, stdout='{"ok": true}\n'):
         repo = self.tmp / "repo"
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
@@ -518,6 +558,7 @@ class ContarTest(Base):
         fake.write_text(
             f"#!{sys.executable}\nimport json, sys\n"
             f"open({str(self.tmp / 'orca.log')!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            f"sys.stdout.write({stdout!r})\n"
             f"sys.exit({code})\n"
         )
         fake.chmod(0o755)
@@ -535,6 +576,19 @@ class ContarTest(Base):
         self.assertIn("no-leyo", sent[7])
         self.assertNotIn("secreto", sent[7])
         self.assertEqual(sent[sent.index("--from") + 1], "term_sup123")
+        self.assertIn("--json", sent)
+
+    def test_avisar_requires_json_ok_true(self):
+        for stdout in ("", "no es json", '{"ok": false}', "{}", '{"ok": 1}'):
+            with self.subTest(stdout=stdout):
+                repo = self.tmp / "repo"
+                if repo.exists():
+                    shutil.rmtree(repo)
+                (self.tmp / "bin").exists() and shutil.rmtree(self.tmp / "bin")
+                script, path = self.avisar_setup(stdout=stdout)
+                out = self.contar("--avisar", script=script, path=path)
+                self.assertEqual(out.returncode, 3, out.stdout)
+                self.assertIn("no se pudo avisar", out.stderr)
 
     def test_avisar_without_a_terminal_is_reported(self):
         script, path = self.avisar_setup()

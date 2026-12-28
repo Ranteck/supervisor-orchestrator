@@ -91,11 +91,14 @@ def segmentos(command):
         if anidados is None:
             return None
         partes.extend(anidados)
+    prefijos = {"if", "then", "elif", "else", "do", "while", "until", "!"}
     for parte in partes:
-        while parte and (re.match(r"\w+=", parte[0]) or parte[0] == "rtk"):
+        while parte and (re.match(r"\w+=", parte[0]) or parte[0] in prefijos or parte[0] == "rtk"):
             if parte.pop(0) == "rtk" and parte[:1] in (["proxy"], ["bypass"]):
                 parte.pop(0)
-    return [parte for parte in partes if parte]
+    return [parte for parte in partes
+            if parte and parte not in (["fi"], ["done"])
+            and not (parte[0] == "for" and len(parte) >= 3 and parte[2] == "in")]
 
 
 def sed_solo_imprime(args):
@@ -155,7 +158,9 @@ def inocuo(parte):
         return verbo in ("status", "is-active", "is-enabled", "show", "list-timers", "cat")
     if name == "python3" and args:
         script = os.path.basename(args[0])
-        if script in ("estado", "canal"):
+        if script == "estado":
+            return True
+        if script == "canal":
             return len(args) == 1
         return script == "nivel" and not {"fijar", "pausar", "reanudar"} & set(args)
     return False
@@ -219,7 +224,6 @@ def primer_mensaje(entries):
             if not any(block.get("type") == "tool_result" for block in content):
                 text = " ".join(str(block.get("text", "")) for block in content).lower()
                 return {rol for marca, rol in (("supervisor: run", "orquestador"),
-                                               ("sos el orquestador", "orquestador"),
                                                ("sos el supervisor", "supervisor")) if marca in text}
     return set()
 
@@ -447,6 +451,7 @@ def sesion(path, desde):
     if loaded < desde:
         return None
     found = primer_mensaje(entries)
+    # Se mira desde la carga de la skill porque el conteo mide si la división hace que no se lea la parte; lo hecho antes no depende de ella.
     commands = [(i, str(data["input"].get("command", ""))) for i, (kind, _, data) in enumerate(evs)
                 if i > first and kind == "use" and data.get("name") == "Bash"]
     for _, command in commands:
@@ -464,8 +469,11 @@ def sesion(path, desde):
             if end < len(evs) and evs[end][0] != "boundary":
                 ok = ok and any(start < i < end for i in leidas)
     if rol == "supervisor":
-        ok = ok and all(any(i < pos for i in full["orquestador.md"])
-                        for pos, command in commands if por_reglas(command))
+        boundaries = [i for i, event in enumerate(evs) if event[0] == "boundary"]
+        ok = ok and all(
+            any(max((b for b in boundaries if b < pos), default=-1) < i < pos for i in full["orquestador.md"])
+            for pos, command in commands if por_reglas(command)
+        )
     return rol, "leyó" if ok else "sin-leer"
 
 
@@ -485,11 +493,17 @@ def avisar(subject, body):
             raise ValueError("el archivo supervisar/terminal está vacío")
         sent = subprocess.run(
             ["orca", "orchestration", "send", "--to", f"run:{run}", "--subject", subject, "--body", body,
-             "--from", terminal],
+             "--from", terminal, "--json"],
             capture_output=True, text=True, timeout=60,
         )
         if sent.returncode:
             raise ValueError(f"orca send terminó con código {sent.returncode}: {sent.stderr.strip()}")
+        try:
+            payload = json.loads(sent.stdout)
+        except ValueError as error:
+            raise ValueError("orca send no devolvió JSON") from error
+        if not isinstance(payload, dict) or payload.get("ok") is not True:
+            raise ValueError("orca send no confirmó ok: true")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"lecturas: no se pudo avisar: {error}", file=sys.stderr)
         return False
