@@ -8,6 +8,10 @@ import tempfile
 import time
 import unittest
 
+# Sin `__pycache__` junto a los scripts cargados, ni desde acá ni desde sus subprocesos.
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 TESTS = Path(__file__).resolve().parent
 SCRIPTS_DIR = TESTS.parent / "skills" / "supervisar" / "scripts"
 RESPONDER = SCRIPTS_DIR / "responder"
@@ -670,6 +674,39 @@ class ResponderTests(unittest.TestCase):
         self.assertEqual((event["code"], event["orca_code"], event["orca_request_id"]),
                          ("tab_gone_without_run", "terminal_not_found", "req_dead"))
         self.assertEqual(self._sends(), [])
+
+    def _aviso_de_la_guardia(self):
+        return dict(self._pregunta_de_la_cerrada(), from_handle="term_desconocida",
+                    body="opciones: a) Visto · contexto: Aviso de la guardia.")
+
+    def test_pestania_cerrada_aviso_sin_run_va_al_run_del_supervisor(self):
+        env = self._preparar_pestania_cerrada(self._aviso_de_la_guardia())
+        res = self._run("--id", "msg_q", "--canal", "panel", "--proyecto", str(self.worktree),
+                        "--body", "a) Visto", env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        [send] = self._sends()
+        self.assertEqual(send[send.index("--to") + 1], "run:run_sup")
+        self.assertEqual(send[send.index("--thread-id") + 1], "msg_q")
+        state = subprocess.run([sys.executable, str(SCRIPTS_DIR / "estado"), "--json", "--pregunta", "msg_q"],
+                               cwd=self.repo, env=env, capture_output=True, text=True, timeout=10)
+        closed = json.loads(state.stdout)["closed_questions"]["msg_q"]
+        self.assertEqual((closed["reason"], closed["answers"]), ("answered", ["a) Visto"]))
+
+    def test_pestania_cerrada_aviso_sin_run_de_supervisor_valido_da_error_claro(self):
+        run_file = self.repo / ".git/supervisar/run"
+        for contenido in (None, "invalido\n"):
+            with self.subTest(run=contenido):
+                env = self._preparar_pestania_cerrada(self._aviso_de_la_guardia())
+                if contenido is None:
+                    run_file.unlink()
+                else:
+                    run_file.write_text(contenido, encoding="utf-8")
+                res = self._run("--id", "msg_q", "--canal", "panel", "--proyecto", str(self.repo),
+                                "--body", "a) Visto", env=env)
+                self.assertEqual(res.returncode, 1, res.stderr)
+                # Sin un run válido `estado` ya falla antes del desvío.
+                self.assertEqual(self._stderr_events(res)[-1]["code"], "estado_failed")
+                self.assertEqual(self._sends(), [])
 
     def test_pestania_cerrada_entrega_pregunta_en_conflicto_o_de_un_caido(self):
         conflict = (
