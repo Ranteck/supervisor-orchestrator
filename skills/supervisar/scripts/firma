@@ -1041,55 +1041,9 @@ def _paso_por_foco(sup_dir: Path, respuesta_created_at: str) -> bool:
     return False
 
 
-def _cmd_spec_o_plan(
-    root: Path, sup_dir: Path, artefacto: str, raw_slug: str, ctx_id: str, unit_id: str,
-    *, commit_ref: str | None = None, autor_extra: str | None = None,
-) -> int:
-    slug = _validar_slug(raw_slug)
-    if not _CTX_RE.fullmatch(ctx_id):
-        raise FirmaError("validar revisor", "invalid_revisor_id", "id de dispatch inválido (se espera ctx_…)",
-                         exit_code=4, level=logging.WARNING, outcome="rejected")
-    if _leer_nivel_actual(sup_dir) != "segundo-plano":
-        raise FirmaError(f"firmar {artefacto}", "not_segundo_plano",
-                         "el proyecto está en foco; las firmas las hace Denis",
-                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, artefacto=artefacto)
-
-    en_servicio = commit_ref is not None
-    aislado = _en_aislamiento() and not en_servicio
-    ref = _resolver_commit_servicio(root, commit_ref) if en_servicio else "HEAD"
-    rutas = _rutas_slug(root, sup_dir, slug, ref=ref, leer_disco=not en_servicio)
-    relpath = rutas[artefacto]
-    antecedentes = ("intent",) if artefacto == "spec" else ("intent", "spec")
-
-    # 1. Antecedentes válidos y firmados; archivo objetivo commiteado e igual en HEAD y disco (o en commit_ref).
-    huellas_ant, _ = _verificar_cadena_firmas(root, sup_dir, slug, rutas, antecedentes, ref=ref, leer_disco=not en_servicio)
-    head_bytes, huella = _exigir_head_igual_disco(root, relpath, artefacto, ref=ref, leer_disco=not en_servicio)
-    if _cabecera_campos(head_bytes, relpath) is None:
-        raise FirmaError(f"firmar {artefacto}", "missing_estado_header", f"{relpath} no tiene cabecera Estado:",
-                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, ruta=relpath)
-    huella12 = huella[:12]
-
-    # 2. Datos del run y del dispatch revisor desde Orca.
-    sup_run = _leer_supervisor_run(sup_dir)
-    mail = _orca_inbox()
-    sup_messages = [m for m in mail if m["to_handle"] == f"run:{sup_run}"]
-    criticas = [msg for msg in sup_messages if medidas.clase_de_regresion(msg["subject"]) == "critica"]
-    reemplazadas = estado._replaced_ids(criticas)
-    for msg in criticas:
-        msg_id = msg["id"]
-        if msg_id.casefold() in reemplazadas:
-            continue
-        detalle = control.respuesta_de_denis_con_fecha(root, msg_id, mail=mail, estricta=True)
-        respuesta, respuesta_ts = detalle if detalle is not None else (None, "")
-        if respuesta == "b" or (respuesta == "a" and _paso_por_foco(sup_dir, respuesta_ts)):
-            continue
-        motivo = "falta fijar foco" if respuesta == "a" else "pendiente de Denis"
-        raise FirmaError(f"firmar {artefacto}", "critical_regression_open",
-                         f"regresión crítica {motivo}: {msg_id}",
-                         exit_code=4, level=logging.WARNING, outcome="rejected",
-                         slug=slug, artefacto=artefacto, msg_id=msg_id)
-    run_id, orq_handles = _resolver_alta_run(root, sup_dir, sup_messages, rutas["intent"], slug)
-
+def verificar_revisor(run_id: str, ctx_id: str, titulos, objetivos_autor: set[str], terminales, mail: list[dict],
+                       *, ruta_principal: str, slug: str, artefacto: str):
+    """Devuelve worker, tarea y worker_done, y el historial que firma usa para contar revisiones."""
     workers = _orca_rows("orca orchestration worker-list", "orchestration", "worker-list",
                          "--run", run_id, "--full", "--limit", "100", key="workers", paginate=True)
     tasks = _orca_rows("orca orchestration task-list", "orchestration", "task-list",
@@ -1117,25 +1071,20 @@ def _cmd_spec_o_plan(
                          slug=slug, artefacto=artefacto, revisor=ctx_id, run=run_id)
 
     titulo_tarea = re.sub(r"\s+", " ", str(task.get("task_title", "")).strip())
-    if titulo_tarea != f"revisión {relpath}":
+    if titulo_tarea not in titulos:
+        esperado = " o ".join(titulos)
         raise FirmaError("validar revisor", "wrong_task_title",
-                         f"la tarea del revisor es {titulo_tarea!r}, se esperaba 'revisión {relpath}'",
+                         f"la tarea del revisor es {titulo_tarea!r}, se esperaba {esperado!r}",
                          exit_code=4, level=logging.WARNING, outcome="rejected",
                          slug=slug, artefacto=artefacto, revisor=ctx_id, tarea=titulo_tarea)
 
-    # 3. Verificar que el revisor no sea el autor (orquestador ni worker que modificó el archivo).
+    # También cuentan las terminales y los dueños anteriores del recurso.
     wd_por_dispatch: dict[str, dict] = {}
-    autor_handles: set[str] = set(orq_handles)
+    autor_handles: set[str] = {h.strip() for h in terminales if h and h.strip()}
     autor_dispatches: set[str] = set()
     posibles_handles: set[str] = set()
     posibles_dispatches: set[str] = set()
-    actual_handle = os.environ.get("ORCA_TERMINAL_HANDLE", "").strip()
-    if actual_handle:
-        autor_handles.add(actual_handle)
-    if autor_extra and autor_extra.strip():
-        autor_handles.add(autor_extra.strip())
 
-    objetivos_autor = {relpath, *(rutas[a] for a in antecedentes)}
     for msg in mail:
         if msg.get("type") != "worker_done":
             continue
@@ -1187,7 +1136,7 @@ def _cmd_spec_o_plan(
             or (wd_rev_handle and wd_rev_handle in autor_handles)
             or bool(prior_owners & autor_dispatches)):
         raise FirmaError("validar revisor", "reviewer_is_author",
-                         f"el dispatch {ctx_id} comparte autoría con {relpath}",
+                         f"el dispatch {ctx_id} comparte autoría con {ruta_principal}",
                          exit_code=4, level=logging.WARNING, outcome="rejected",
                          slug=slug, artefacto=artefacto, revisor=ctx_id)
     if (rev_handle in posibles_handles
@@ -1198,7 +1147,7 @@ def _cmd_spec_o_plan(
                          exit_code=4, level=logging.WARNING, outcome="rejected",
                          slug=slug, artefacto=artefacto, revisor=ctx_id)
 
-    # 4. Leer worker_done y veredicto.
+    # Sin worker_done exitoso no hay veredicto.
     wd_msg = wd_por_dispatch.get(ctx_id)
     if wd_msg is None:
         raise FirmaError("leer veredicto", "missing_verdict",
@@ -1213,6 +1162,64 @@ def _cmd_spec_o_plan(
                          exit_code=4, level=logging.WARNING, outcome="rejected",
                          slug=slug, artefacto=artefacto, revisor=ctx_id)
 
+    return worker, task, wd_msg, tasks, wd_por_dispatch
+
+
+def _cmd_spec_o_plan(
+    root: Path, sup_dir: Path, artefacto: str, raw_slug: str, ctx_id: str, unit_id: str,
+    *, commit_ref: str | None = None, autor_extra: str | None = None,
+) -> int:
+    slug = _validar_slug(raw_slug)
+    if not _CTX_RE.fullmatch(ctx_id):
+        raise FirmaError("validar revisor", "invalid_revisor_id", "id de dispatch inválido (se espera ctx_…)",
+                         exit_code=4, level=logging.WARNING, outcome="rejected")
+    if _leer_nivel_actual(sup_dir) != "segundo-plano":
+        raise FirmaError(f"firmar {artefacto}", "not_segundo_plano",
+                         "el proyecto está en foco; las firmas las hace Denis",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, artefacto=artefacto)
+
+    en_servicio = commit_ref is not None
+    aislado = _en_aislamiento() and not en_servicio
+    ref = _resolver_commit_servicio(root, commit_ref) if en_servicio else "HEAD"
+    rutas = _rutas_slug(root, sup_dir, slug, ref=ref, leer_disco=not en_servicio)
+    relpath = rutas[artefacto]
+    antecedentes = ("intent",) if artefacto == "spec" else ("intent", "spec")
+
+    # 1. Antecedentes válidos y firmados; archivo objetivo commiteado e igual en HEAD y disco (o en commit_ref).
+    huellas_ant, _ = _verificar_cadena_firmas(root, sup_dir, slug, rutas, antecedentes, ref=ref, leer_disco=not en_servicio)
+    head_bytes, huella = _exigir_head_igual_disco(root, relpath, artefacto, ref=ref, leer_disco=not en_servicio)
+    if _cabecera_campos(head_bytes, relpath) is None:
+        raise FirmaError(f"firmar {artefacto}", "missing_estado_header", f"{relpath} no tiene cabecera Estado:",
+                         exit_code=4, level=logging.WARNING, outcome="rejected", slug=slug, ruta=relpath)
+    huella12 = huella[:12]
+
+    # 2. Datos del run y del dispatch revisor desde Orca.
+    sup_run = _leer_supervisor_run(sup_dir)
+    mail = _orca_inbox()
+    sup_messages = [m for m in mail if m["to_handle"] == f"run:{sup_run}"]
+    criticas = [msg for msg in sup_messages if medidas.clase_de_regresion(msg["subject"]) == "critica"]
+    reemplazadas = estado._replaced_ids(criticas)
+    for msg in criticas:
+        msg_id = msg["id"]
+        if msg_id.casefold() in reemplazadas:
+            continue
+        detalle = control.respuesta_de_denis_con_fecha(root, msg_id, mail=mail, estricta=True)
+        respuesta, respuesta_ts = detalle if detalle is not None else (None, "")
+        if respuesta == "b" or (respuesta == "a" and _paso_por_foco(sup_dir, respuesta_ts)):
+            continue
+        motivo = "falta fijar foco" if respuesta == "a" else "pendiente de Denis"
+        raise FirmaError(f"firmar {artefacto}", "critical_regression_open",
+                         f"regresión crítica {motivo}: {msg_id}",
+                         exit_code=4, level=logging.WARNING, outcome="rejected",
+                         slug=slug, artefacto=artefacto, msg_id=msg_id)
+    run_id, orq_handles = _resolver_alta_run(root, sup_dir, sup_messages, rutas["intent"], slug)
+
+    actual_handle = os.environ.get("ORCA_TERMINAL_HANDLE", "").strip()
+    worker, task, wd_msg, tasks, wd_por_dispatch = verificar_revisor(
+        run_id, ctx_id, [f"revisión {relpath}"], {relpath, *(rutas[a] for a in antecedentes)},
+        [*orq_handles, actual_handle, autor_extra], mail, ruta_principal=relpath, slug=slug, artefacto=artefacto)
+
+    # 4. Leer veredicto.
     if en_servicio:
         head_sha = ref
     else:
