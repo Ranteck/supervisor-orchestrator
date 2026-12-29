@@ -11,11 +11,12 @@ Formato del campo `tanda:` en el cuerpo de una `pregunta:`:
 Contratos públicos:
 - `carpeta(proyecto) -> Path`: devuelve `<git-common-dir>/supervisar/` resolviendo el repositorio git
   de `proyecto` (compartido entre worktrees y perfiles). Lanza `ControlError` si no es un repo git.
-- `agregar(carpeta, archivo, evento) -> None`: agrega una línea JSON compacta al archivo relativo
+- `agregar(carpeta, archivo, evento, *, escapar=False) -> None`: agrega una línea JSON compacta al archivo relativo
   `archivo` dentro de `carpeta`, creando el directorio si falta y serializando escrituras bajo
   `fcntl.flock(LOCK_EX)` con escritura completa y `os.fsync`. Si falla, trunca al tamaño previo; si
   el archivo no termina en salto de línea, agrega uno antes. Lanza `ControlError` si el evento,
-  el nombre o el destino no son válidos.
+  el nombre o el destino no son válidos. Con `escapar=True` escribe solo ASCII, así entra una ruta que
+  no es UTF-8.
 - `control_base() -> Path` y `carpeta_control(common) -> Path`: carpeta de control fuera del repo y
   la de un `<git-common-dir>`, según `estado`.
 - `respuesta_de_denis(proyecto, msg_id, *, mail=None, estricta=False) -> str | None`: lee el buzón del
@@ -106,7 +107,8 @@ def carpeta_control(common: Path) -> Path:
     return _cargar_estado().control_dir(common)
 
 
-def agregar(carpeta_dir: str | os.PathLike, archivo: str | os.PathLike, evento: dict) -> None:
+def agregar(carpeta_dir: str | os.PathLike, archivo: str | os.PathLike, evento: dict, *,
+            escapar: bool = False) -> None:
     """Agrega `evento` como línea JSON en `<carpeta_dir>/<archivo>` bajo `fcntl.flock`."""
     if not isinstance(evento, dict):
         raise ControlError("validar evento", "invalid_event", "el evento debe ser un diccionario")
@@ -119,7 +121,7 @@ def agregar(carpeta_dir: str | os.PathLike, archivo: str | os.PathLike, evento: 
     if not str(base).strip():
         raise ControlError("validar carpeta", "invalid_dir", "carpeta inválida")
 
-    datos = (json.dumps(evento, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    datos = (json.dumps(evento, ensure_ascii=escapar, separators=(",", ":")) + "\n").encode("utf-8")
     base.mkdir(parents=True, exist_ok=True)
     objetivo = base / rel
     objetivo.parent.mkdir(parents=True, exist_ok=True)
