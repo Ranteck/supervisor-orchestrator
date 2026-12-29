@@ -70,6 +70,8 @@ SALTEO = re.compile(
     rb"|#\[\s*(cfg_attr\([^\]]*,\s*)?ignore\b"
     rb"|^\s*//\s*(go:build|\+build)\s+ignore\b")
 SECCION = "## Pruebas existentes que cambian"
+# Código en línea (se saltea entero) o una marca de comentario HTML, lo que empiece antes.
+CODIGO_O_COMENTARIO = re.compile(r"(?<![`\\])(`+)(?!`).*?(?<!`)\1(?!`)|<!--|-->")
 DECLARADA = re.compile(r"- `([^`]+)`:\s*\S")
 REGISTRO = "pruebas-tocadas.jsonl"
 MAX_REGISTRO = 16 * 1024 * 1024
@@ -255,6 +257,18 @@ def _entrada(commit: str, ruta: str):
     return [modo, oid] if tipo == "blob" else None
 
 
+def _sin_comentarios(linea: str, comentario: bool) -> tuple[str, bool]:
+    """La línea sin lo comentado y si el comentario sigue abierto; el código en línea no abre ni cierra."""
+    visible, desde = "", 0
+    for marca in CODIGO_O_COMENTARIO.finditer(linea):
+        if not comentario and marca[0] == "<!--":
+            visible += linea[desde:marca.start()]
+            comentario = True
+        elif comentario and marca[0] == "-->":
+            desde, comentario = marca.end(), False
+    return visible if comentario else visible + linea[desde:], comentario
+
+
 def _leer_plan(entrada, ruta: str, firma) -> tuple[dict, set] | None:
     """Cabecera y rutas declaradas de un plan; None si es ilegible o no está aceptado."""
     if entrada is None or entrada[0] not in {"100644", "100755"}:
@@ -268,21 +282,13 @@ def _leer_plan(entrada, ruta: str, firma) -> tuple[dict, set] | None:
         return None
     rutas, dentro, cerca, comentario = set(), False, "", False
     for linea in crudo.decode("utf-8").split("\n"):
-        # Mismas reglas de bloques que firma._sin_preguntas_abiertas.
+        # Cercas como en firma._sin_preguntas_abiertas; acá los comentarios se recortan antes de abrirlas.
         if cerca:
             cierre = re.match(r"^ {0,3}(`+|~+)\s*$", linea)
             if cierre and cierre[1].startswith(cerca):
                 cerca = ""
             continue
-        if comentario:
-            fin = linea.find("-->")
-            if fin == -1:
-                continue
-            linea, comentario = linea[fin + 3:], False
-        linea = firma._HTML_COMMENT_INLINE_RE.sub("", linea)
-        inicio = linea.find("<!--")
-        if inicio != -1:
-            linea, comentario = linea[:inicio], True
+        linea, comentario = _sin_comentarios(linea, comentario)
         apertura = firma._FENCE_OPEN_RE.match(linea)
         if apertura and not (apertura[1][0] == "`" and "`" in apertura[2]):
             cerca = apertura[1]

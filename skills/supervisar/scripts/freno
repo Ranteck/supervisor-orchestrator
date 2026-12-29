@@ -2095,15 +2095,15 @@ def service_request(request):
                 or re.search(r"[\x00-\x1f\x7f\s]", rama)):
             raise Denied("Rama de mirada inválida")
         pruebas = load_pruebas()
-        if not pruebas.existe_rama(rama):
-            raise Denied(f"No existe la rama refs/heads/{rama}: indicá el nombre de la rama", "rama_invalida")
         salida = io.StringIO()
         with redirect_stdout(salida):
             frenadas = pruebas._mirar(rama, motivo)
         if frenadas:
             if motivo is None:
                 lineas = salida.getvalue().splitlines()
-                for cuantas in range(len(lineas), -1, -1):
+                # Cada línea lleva dos identificadores de 40 caracteres (más de 80 bytes): más
+                # líneas que este tope no entran en la respuesta.
+                for cuantas in range(min(len(lineas), pruebas.MAX_RESPUESTA // 80), -1, -1):
                     antes = lineas[:cuantas]
                     if cuantas < len(lineas):
                         antes.append(f"… faltan {len(lineas) - cuantas} líneas de pruebas tocadas: "

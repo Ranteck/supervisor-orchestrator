@@ -644,6 +644,11 @@ class PlanMarcas(Base):
             ("cerca más corta adentro", f"````\n```\n{SECCION}{fila}````\n", False),
             ("después de la cerca", f"{SECCION}```\n~~~\n```\n{fila}", True),
             ("cerca dentro de comentario", f"<!--\n```\n-->\n{SECCION}{fila}", True),
+            ("código en línea no abre", f"Se quita el marcador `<!--` del parser.\n{SECCION}{fila}", True),
+            ("código con comillas dobles no abre", f"``<!-- ` `` suelto\n{SECCION}{fila}", True),
+            ("código en línea no cierra", f"<!--\nse escribe `-->`\n{SECCION}{fila}-->\n", False),
+            ("acento escapado no es código", f"\\`<!--`\n{SECCION}{fila}-->\n", False),
+            ("comentario real tras código", f"`<!--` <!--\n{SECCION}{fila}-->\n", False),
         ):
             with self.subTest(nombre):
                 self.git("checkout", "-qfB", "caso", "main")

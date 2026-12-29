@@ -2667,6 +2667,35 @@ class PruebasTocadasTests(unittest.TestCase):
         self.assertIn("dentro de aislado", response["message"])
         self.assertIn("destrabar (--worker <ctx>", response["message"])
 
+    def test_mirar_por_servicio_no_prueba_lineas_que_no_entran(self):
+        loader = importlib.machinery.SourceFileLoader("freno_under_test", str(SCRIPTS / "freno"))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("freno_under_test", loader))
+        with mock.patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+            loader.exec_module(mod)
+        linea = f"prueba tocada: r · {'1' * 40}..{'2' * 40} · x"  # la más corta posible
+        pruebas = mock.Mock(SCRIPTS_DIR=SCRIPTS, MAX_RESPUESTA=16384)
+        pruebas._mirar.side_effect = lambda rama, motivo: print("\n".join([linea] * 2000)) or [{}]
+        pruebas.mensaje.side_effect = lambda filas, antes="": antes
+        pruebas.entra.side_effect = lambda texto: len(texto.encode()) <= 16384
+        mod.load_pruebas = lambda: pruebas
+        self.addCleanup(os.chdir, os.getcwd())
+        valor = json.dumps({"rama": "feature", "motivo": None})
+        with mock.patch.dict(os.environ, self.env), self.assertRaises(mod.Denied) as caso:
+            mod.service_request({"repo": str(self.repo), "verbo": "mirar", "valor": valor})
+        mensaje = str(caso.exception)
+        self.assertLess(pruebas.mensaje.call_count, 250)
+        self.assertIn(f"faltan {2000 - mensaje.count(linea)} líneas", mensaje)
+
+    def test_mirar_rama_inexistente_sale_1_por_servicio_y_fuera(self):
+        res, response = self.servir("mirar", json.dumps({"rama": "no-existe", "motivo": None}))
+        self.assertEqual((res.returncode, response["status"]), (1, 1), res.stderr)
+        self.assertIn("refs/heads/no-existe", response["message"])
+        self.assertIn("rama_invalida", res.stderr)
+        fuera = self.run_command(self.wt, sys.executable, str(SCRIPTS / "pruebas.py"), "mirar",
+                                 "--rama", "no-existe")
+        self.assertEqual(fuera.returncode, 1, fuera.stdout + fuera.stderr)
+        self.assertIn("refs/heads/no-existe", fuera.stdout + fuera.stderr)
+
     def test_destrabar_por_socket_devuelve_el_aviso(self):
         ruta = self.root / "freno.sock"
         with socket.socket(socket.AF_UNIX) as servidor:
@@ -2730,9 +2759,11 @@ class PruebasTocadasTests(unittest.TestCase):
         ):
             with self.subTest(verbo=verbo, bad=bad):
                 _, response = self.servir(verbo, bad)
-                self.assertEqual(response["status"], 4, response)
-                if verbo == "mirar" and "HEAD" in bad:
-                    self.assertIn("nombre de la rama", response["message"])
+                if verbo == "mirar" and "HEAD" in bad:  # rama inexistente: fallo, no freno
+                    self.assertEqual(response["status"], 1, response)
+                    self.assertIn("refs/heads/HEAD", response["message"])
+                else:
+                    self.assertEqual(response["status"], 4, response)
 
         _, response = self.servir("mirar", json.dumps({"rama": "feature", "motivo": None}))
         self.assertEqual(response["status"], 4, response)
