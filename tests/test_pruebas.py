@@ -482,6 +482,23 @@ class Registro(Base):
                 self.assertIn("registro ilegible", result.stdout)
                 self.assertEqual(self.cli("cuenta").returncode, 1)
 
+    def test_registro_que_no_se_puede_leer_frena_y_cuenta_falla(self):
+        self.commit({"tests/test_a.py": "nuevo\n"})
+        self.sembrar()
+        for caso in ("permisos", "tamaño"):
+            with self.subTest(caso=caso):
+                self.registro.unlink(missing_ok=True)
+                self.registro.touch()
+                if caso == "permisos":
+                    self.registro.chmod(0)
+                else:
+                    os.truncate(self.registro, 16 * 1024 * 1024 + 1)
+                for args in (("mirar",), ("cuenta",)):
+                    result = self.cli(*args)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("registro ilegible", result.stdout)
+                    self.assertNotIn("frenados: 0", result.stdout)
+
     def test_sin_pruebas_tocadas_no_lee_registro_ni_reflog(self):
         self.commit({"src/a.py": "a = 2\n"})
         self.sembrar("{roto\n")
@@ -566,6 +583,7 @@ class Registro(Base):
         self.assertIn("tests/test_19.py", texto)
         self.assertNotIn("tests/test_20.py", texto)
         self.assertIn("23", texto)
+        self.assertIn("pruebas.py mirar --rama <rama> --pregunta '<motivo>'", texto)
         self.assertIn("destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)", texto)
         self.assertIn("mirar --rama <rama>", texto)
         self.assertIn("revisión de pruebas <rama>", texto)
@@ -586,6 +604,82 @@ class Registro(Base):
         self.assertIn("agregado al plan tras aprobarlo", texto)
         self.assertIn("plan sin firma", texto)
         self.assertIn("si quedó un merge pendiente, git reset --merge", texto)
+
+
+class Mirar(Base):
+    def test_rama_tiene_que_existir_en_refs_heads(self):
+        self.commit({"tests/test_a.py": "nuevo\n"})
+        self.git("checkout", "-q", "main")
+        for rama in ("@", "HEAD", "HEAD~0", "main~0", "refs/heads/rama"):
+            with self.subTest(rama=rama):
+                result = self.cli("mirar", "--rama", rama)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(rama, result.stdout)
+        self.assertEqual(self.cli("mirar", "--rama", "rama").returncode, 4)
+
+    def test_conflicto_con_la_principal_lo_dice(self):
+        self.commit({"src/a.py": "a = 2\n"})
+        self.git("checkout", "-q", "main")
+        self.commit({"src/a.py": "a = 3\n"})
+        self.git("checkout", "-q", "rama")
+        result = self.cli("mirar", "--rama", "rama")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("rama tiene conflictos con main", result.stdout)
+        self.assertIn("traé main a la rama", result.stdout)
+
+
+class PlanMarcas(Base):
+    def declara(self, cuerpo):
+        self.commit({"intent/x/plan.md": "# Plan\nEstado: aceptado\n\n" + cuerpo,
+                     "tests/test_a.py": "nuevo\n"})
+        return not self.rutas()
+
+    def test_comentarios_html_y_delimitadores(self):
+        fila = "- `tests/test_a.py`: cambia\n"
+        for nombre, cuerpo, esperado in (
+            ("comentada", f"{SECCION}<!--\n{fila}-->\n", False),
+            ("sección comentada", f"<!-- {SECCION}-->\n<!--\n{SECCION}{fila}-->\n", False),
+            ("comentario en línea", f"{SECCION}<!-- ej -->\n{fila}", True),
+            ("otro delimitador adentro", f"~~~\n```\n{SECCION}{fila}~~~\n", False),
+            ("cerca más corta adentro", f"````\n```\n{SECCION}{fila}````\n", False),
+            ("después de la cerca", f"{SECCION}```\n~~~\n```\n{fila}", True),
+            ("cerca dentro de comentario", f"<!--\n```\n-->\n{SECCION}{fila}", True),
+        ):
+            with self.subTest(nombre):
+                self.git("checkout", "-qfB", "caso", "main")
+                self.assertEqual(self.declara(cuerpo), esperado)
+
+
+class Comprobaciones(Base):
+    def test_firma_que_no_se_puede_comprobar_es_failed(self):
+        self.commit({"tests/test_a.py": "nuevo\n", "intent/x/plan.md": plan(
+            "tests/test_a.py", estado="Estado: aceptado · Firmó: orquestador")})
+        (self.repo / ".git/supervisar/firmas.jsonl").mkdir(parents=True)
+        result = self.cli("mirar")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("firmas.jsonl", result.stdout)
+        modulo = cargar("pruebas_firma_git", "pruebas.py")
+        original = modulo._cargar_script
+
+        def sin_git(nombre, archivo):
+            cargado = original(nombre, archivo)
+            cargado._verificar_cadena_firmas = mock.Mock(side_effect=cargado.FirmaError(
+                "git show", "TimeoutExpired", "no se pudo ejecutar git"))
+            return cargado
+
+        with mock.patch.object(modulo, "_cargar_script", sin_git), contextlib.chdir(self.repo), \
+                self.assertRaises(modulo.freno.Failed) as error:
+            modulo.revisar("main", "HEAD")
+        self.assertEqual(error.exception.code, "TimeoutExpired")
+        self.assertIn("no se pudo ejecutar git", str(error.exception))
+
+    def test_control_error_conserva_operacion_codigo_y_texto(self):
+        modulo = cargar("pruebas_causa", "pruebas.py")
+        with self.assertRaises(modulo.freno.Failed) as error, modulo._comprobando("No se pudo"):
+            raise modulo.control.ControlError("validar proyecto", "invalid_project", "no existe la carpeta")
+        self.assertEqual(error.exception.code, "invalid_project")
+        for parte in ("validar proyecto", "invalid_project", "no existe la carpeta"):
+            self.assertIn(parte, str(error.exception))
 
 
 class Orca(Base):
@@ -803,6 +897,59 @@ class Revisor(Orca):
         self.assertEqual(self.rutas(), ["tests/test_b.py"])
 
 
+    def test_recibo_sin_freno_anotado_avisa_y_se_guarda(self):
+        self.assertIn("no corresponde a ningún freno anotado", self.validar(salida=0))
+        self.assertEqual(len(self.recibos()), 1)
+        self.registro.unlink()
+        self.frenadas()
+        self.assertNotIn("freno anotado", self.validar(salida=0))
+
+    def test_linea_que_nombra_prueba_tocada_sin_empezar_asi_es_invalida(self):
+        linea = "- " + self.lineas[1] + "legítima · msg_pedido"
+        self.assertIn(linea, self.validar(self.cuerpo + "\n" + linea))
+        self.assertEqual(self.recibos(), [])
+
+    def test_contenido_nuevo_distinto_sugiere_traer_la_principal(self):
+        texto = self.validar(self.cuerpo.replace(self.oid("HEAD", "tests/test_a.py"), "f" * 40))
+        self.assertIn("puede faltar traer la principal", texto)
+
+    def test_listas_largas_entran_en_16kb_con_el_total(self):
+        lineas = [f"prueba tocada: incompleta {n:03} {'ñ' * 100}" for n in range(200)]
+        texto = self.validar(self.cuerpo + "\n" + "\n".join(lineas))
+        self.assertIn("Líneas inválidas: 200", texto)
+        self.assertIn("más", texto)
+        self.assertLess(len(json.dumps(texto)), 16384)
+        rutas = {f"tests/test_{n:03}_{'x' * 80}.py": CASOS for n in range(150)}
+        self.commit(rutas)
+        self.integrar()
+        sha = self.commit(dict.fromkeys(rutas, "nuevo\n"))
+        sin = [l.removesuffix("frenada") + "sin motivo · afloja" for l in self.cli("mirar").stdout.splitlines()]
+        texto = self.validar(f"revisión de pruebas: commit {sha}\n" + "\n".join(sin))
+        self.assertIn("Pruebas sin motivo: 150", texto)
+        self.assertLess(len(json.dumps(texto)), 16384)
+
+    def test_recibo_que_no_se_puede_guardar_lo_dice(self):
+        self.sembrar()
+        self.registro.chmod(0o400)
+        texto = self.validar(salida=1)
+        self.assertIn("No se pudo guardar el recibo", texto)
+        self.assertNotIn("comprobar el revisor", texto)
+
+    def test_ruta_que_no_es_utf8_se_anota_y_se_destraba(self):
+        rara = os.fsdecode(b"tests/test_\xff.py")
+        self.commit({"tests/test_a.py": CASOS, "tests/test_b.py": CASOS + "# b\n"})
+        self.commit({rara: CASOS, "tests/test_z.py": CASOS})
+        self.integrar()
+        sha = self.commit({rara: "nuevo\n", "tests/test_z.py": "nuevo\n"})
+        self.assertEqual(len(self.frenadas()), 2)
+        self.assertEqual(len(self.registro.read_text().splitlines()), 2)
+        lineas = [l.removesuffix("frenada") + "legítima · msg_pedido"
+                  for l in self.cli("mirar").stdout.splitlines()]
+        self.assertNotIn("freno anotado", self.validar(f"revisión de pruebas: commit {sha}\n" + "\n".join(lineas), 0))
+        self.assertEqual(self.rutas(), [])
+        self.assertIn("legítimas: 2", self.cli("cuenta").stdout)
+
+
 class Pregunta(Orca):
     def preguntar(self):
         result = self.cli("mirar", "--rama", "rama", "--pregunta", "Cambia el caso · por el pedido")
@@ -848,7 +995,8 @@ class Pregunta(Orca):
         self.assertIn("restaur", self.ejecutar("--pregunta", "msg_p", salida=4).lower())
         self.mail[1]["body"] = "a"
         self.registro.unlink()
-        self.assertIn("mirar", self.ejecutar("--pregunta", "msg_p", salida=4))
+        self.assertIn("pruebas.py mirar --rama <rama> --pregunta '<motivo>'",
+                      self.ejecutar("--pregunta", "msg_p", salida=4))
         self.assertEqual(self.recibos(), [])
 
     def test_pregunta_reemplazada_no_destraba_y_la_nueva_si(self):
@@ -862,6 +1010,24 @@ class Pregunta(Orca):
         self.assertEqual(self.recibos(), [])
         self.ejecutar("--pregunta", "msg_p2", salida=0)
         self.assertEqual(len(self.recibos()), 1)
+
+    def test_ruta_que_no_es_utf8_se_destraba_por_pregunta(self):
+        rara = os.fsdecode(b"tests/test_\xff.py")
+        self.commit({rara: CASOS})
+        self.integrar()
+        self.commit({rara: "nuevo\n"})
+        self.preguntar()
+        self.ejecutar("--pregunta", "msg_p")
+        self.assertEqual(self.rutas(), [])
+
+    def test_respuesta_con_condicion_no_destraba(self):
+        self.commit({"tests/test_a.py": "cambio\n"})
+        self.preguntar()
+        for respuesta in ("a, pero solo test_a", "a) Aceptar el cambio en esas pruebas, salvo test_b"):
+            with self.subTest(respuesta=respuesta):
+                self.mail[1]["body"] = respuesta
+                self.ejecutar("--pregunta", "msg_p", salida=4)
+                self.assertEqual(self.recibos(), [])
 
 
 if __name__ == "__main__":

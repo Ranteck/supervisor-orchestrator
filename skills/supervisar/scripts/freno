@@ -2094,18 +2094,24 @@ def service_request(request):
         if (not rama or len(rama) > 1024 or rama.startswith("-")
                 or re.search(r"[\x00-\x1f\x7f\s]", rama)):
             raise Denied("Rama de mirada inválida")
-        if rama == "HEAD":
-            raise Denied("Indicá el nombre de la rama, no HEAD", "rama_invalida")
         pruebas = load_pruebas()
+        if not pruebas.existe_rama(rama):
+            raise Denied(f"No existe la rama refs/heads/{rama}: indicá el nombre de la rama", "rama_invalida")
         salida = io.StringIO()
         with redirect_stdout(salida):
             frenadas = pruebas._mirar(rama, motivo)
         if frenadas:
             if motivo is None:
-                texto = pruebas.mensaje(frenadas)
-                completo = salida.getvalue() + texto
-                if len(canonical({"status": 4, "message": completo}).encode("utf-8")) + 1 <= 16384:
-                    texto = completo
+                lineas = salida.getvalue().splitlines()
+                for cuantas in range(len(lineas), -1, -1):
+                    antes = lineas[:cuantas]
+                    if cuantas < len(lineas):
+                        antes.append(f"… faltan {len(lineas) - cuantas} líneas de pruebas tocadas: "
+                                     f"{pruebas.SCRIPTS_DIR / 'pruebas.py'} mirar sin --rama, desde el worktree "
+                                     "de la rama y dentro de aislado, las lista todas.")
+                    texto = pruebas.mensaje(frenadas, "".join(linea + "\n" for linea in antes))
+                    if pruebas.entra(texto):
+                        break
             else:
                 texto = "\n".join(pruebas.pregunta(rama, motivo, frenadas))
             raise Denied(texto, "pruebas_tocadas")
@@ -2133,7 +2139,7 @@ def service_request(request):
         if (not terminal or len(terminal) > 128 or terminal.startswith("-")
                 or not re.fullmatch(r"[A-Za-z0-9_.-]+", terminal)):
             raise Denied("Terminal de destrabe inválida")
-        load_pruebas().destrabar_worker(run, worker, terminal)
+        return load_pruebas().destrabar_worker(run, worker, terminal)
         return
     wait = PUBLISH_LOCK_WAIT if verbo == "publicar" else SERVICE_BUDGET
     with host_lock(common, "servir", time.monotonic() + wait):
@@ -2177,8 +2183,7 @@ def serve():
         verbo = request.get("verbo") if isinstance(request, dict) else None
         if verbo in ("habilitar", "integrar", "publicar", "limpiar", "firmar", "incorporar", "mirar", "destrabar"):
             fields["verbo"] = verbo
-        service_request(request)
-        response = {"status": 0, "message": ""}
+        response = {"status": 0, "message": service_request(request) or ""}
     except Denied as error:
         response = {"status": error.status, "message": str(error)}
         code = error.code
@@ -2215,6 +2220,7 @@ def socket_client(verbo, valor):
     if response["status"]:
         error = Denied if response["status"] == 4 else Failed
         raise error(response["message"] or "No se pudo comprobar el freno")
+    return response["message"]
 
 
 class Parser(argparse.ArgumentParser):

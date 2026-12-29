@@ -9,7 +9,8 @@ CLI desde un worktree del repositorio:
 - destrabar (--worker CTX [--run RUN] | --pregunta MSG): registra el contenido revisado o autorizado.
 - cuenta: frenados agrupados por (ruta, contenido anterior) y su desenlace.
 
-El hook de freno usa revisar, frenar y mensaje. Estado: pruebas-tocadas.jsonl, en la carpeta
+El hook de freno usa revisar, frenar y mensaje; el camino de PR, revisar con `historia`; el servicio
+de freno, además, _mirar, pregunta, destrabar_worker y destrabar_pregunta. Estado: pruebas-tocadas.jsonl, en la carpeta
 de control del repositorio (eventos frenado y destrabe). Las reglas están en
 intent/tests-tocados/decisiones/1-contrato.md.
 
@@ -87,9 +88,21 @@ def _evento(nivel: str, operacion: str, codigo: str, **campos) -> None:
           file=sys.stderr)
 
 
+def _causa(error: Exception) -> str:
+    # De un OSError o de git no va el mensaje entero: puede traer rutas o credenciales.
+    if isinstance(error, control.ControlError):
+        return f"{error.operation}: {error.code}: {error}"
+    if isinstance(error, OSError) and error.strerror:
+        return f"{type(error).__name__}: {error.strerror}"
+    return type(error).__name__
+
+
 @contextmanager
 def _comprobando(que: str, *, rechazar=False):
-    """Todo lo que no se pudo comprobar sale como freno.Failed: frena y dice por qué."""
+    """Todo lo que no se pudo comprobar sale como freno.Failed: frena y dice por qué.
+
+    Un freno.Denied también, salvo con `rechazar=True`, que lo deja pasar como rechazo (salida 4).
+    """
     # Con `git replace` se vería otro contenido que el que entra. Va por entorno para alcanzar
     # también las lecturas de freno y firma.
     previo = os.environ.get("GIT_NO_REPLACE_OBJECTS")
@@ -102,9 +115,10 @@ def _comprobando(que: str, *, rechazar=False):
         if rechazar:
             raise
         raise freno.Failed(f"{que}: {error}", error.code, **error.fields) from error
-    except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError,
-            control.ControlError) as error:
-        raise freno.Failed(f"{que}: {type(error).__name__}", type(error).__name__) from error
+    except control.ControlError as error:
+        raise freno.Failed(f"{que}: {_causa(error)}", error.code) from error
+    except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
+        raise freno.Failed(f"{que}: {_causa(error)}", type(error).__name__) from error
     finally:
         if previo is None:
             del os.environ["GIT_NO_REPLACE_OBJECTS"]
@@ -252,12 +266,26 @@ def _leer_plan(entrada, ruta: str, firma) -> tuple[dict, set] | None:
         return None
     if not campos or not campos.get("Estado", "").casefold().startswith("aceptad"):
         return None
-    rutas, dentro, cerca = set(), False, False
+    rutas, dentro, cerca, comentario = set(), False, "", False
     for linea in crudo.decode("utf-8").split("\n"):
-        if linea.lstrip().startswith(("```", "~~~")):
-            cerca = not cerca
-        elif cerca:
+        # Mismas reglas de bloques que firma._sin_preguntas_abiertas.
+        if cerca:
+            cierre = re.match(r"^ {0,3}(`+|~+)\s*$", linea)
+            if cierre and cierre[1].startswith(cerca):
+                cerca = ""
             continue
+        if comentario:
+            fin = linea.find("-->")
+            if fin == -1:
+                continue
+            linea, comentario = linea[fin + 3:], False
+        linea = firma._HTML_COMMENT_INLINE_RE.sub("", linea)
+        inicio = linea.find("<!--")
+        if inicio != -1:
+            linea, comentario = linea[:inicio], True
+        apertura = firma._FENCE_OPEN_RE.match(linea)
+        if apertura and not (apertura[1][0] == "`" and "`" in apertura[2]):
+            cerca = apertura[1]
         elif linea.startswith(("# ", "## ")):
             dentro = linea.rstrip() == SECCION
         elif dentro and (match := DECLARADA.match(linea)):
@@ -314,6 +342,9 @@ def _declaradas(nuevo: str, historia: list[str], viejo: dict, actual: dict) -> s
                 firma._verificar_cadena_firmas(root, sup_dir, slug, cadena, firma.ARTEFACTOS,
                                                ref=nuevo, leer_disco=False)
             except firma.FirmaError as error:
+                # Ausente o vencida no declara; no haber podido mirarla frena.
+                if error.exit_code != 4 or error.code == "invalid_firmas_file":
+                    raise freno.Failed(f"No se pudo comprobar la firma de {ruta}: {error}", error.code) from error
                 _evento("WARNING", "verificar firma", error.code, ruta=ruta, detalle=str(error))
                 continue
             declaradas |= rutas
@@ -412,7 +443,7 @@ def _sin_recibo(filas: list[dict]) -> list[dict]:
 def revisar(anterior: str, nuevo: str, historia: list[str] | None = None) -> list[dict]:
     """Pruebas tocadas sin declarar y sin recibo; lista vacía deja pasar. Solo lectura.
 
-    `historia` hace falta cuando `nuevo` es un árbol y no un commit (mirar).
+    `historia` hace falta cuando `nuevo` es un árbol y no un commit (mirar y el merge de un PR).
     """
     return _sin_recibo(_examinar(anterior, nuevo, historia))
 
@@ -429,10 +460,11 @@ def _anotar(filas: list[dict], punta: str) -> None:
     try:
         directorio = _carpeta_control()
         for fila in filas:
-            control.agregar(directorio, REGISTRO, {"evento": "frenado", "fecha": fecha, **fila, "punta": punta})
+            control.agregar(directorio, REGISTRO, {"evento": "frenado", "fecha": fecha, **fila, "punta": punta},
+                            escapar=True)
     except (OSError, ValueError, control.ControlError) as error:
         print(f"Aviso: no se pudo anotar el freno en {REGISTRO}", file=sys.stderr)
-        _evento("WARNING", "anotar", "registro_sin_escribir", causa=type(error).__name__)
+        _evento("WARNING", "anotar", "registro_sin_escribir", causa=_causa(error))
 
 
 def frenar(anterior: str, nuevo: str) -> list[dict]:
@@ -453,33 +485,72 @@ def _en_aislamiento() -> bool:
     return Path("/run/supervisar/scripts").is_dir()
 
 
-def mensaje(lista: list[dict]) -> str:
+def _comando(*args) -> str:
+    return " ".join([str(SCRIPTS_DIR / "pruebas.py"), *args])
+
+
+PREGUNTAR = ("mirar", "--rama", "<rama>", "--pregunta", "'<motivo>'")
+
+
+def entra(texto: str) -> bool:
+    # serve y socket_client cortan la respuesta JSON (ensure_ascii=True) a 16 KB.
+    return len(freno.canonical({"status": 4, "message": texto}).encode("utf-8")) + 1 <= MAX_RESPUESTA
+
+
+def _lista(titulo: str, lineas: list[str]) -> str:
+    """El total y las líneas que entren en una respuesta del servicio."""
+    for cuantas in range(len(lineas), -1, -1):
+        resto = [f"… y {len(lineas) - cuantas} más"] if cuantas < len(lineas) else []
+        texto = "\n".join([f"{titulo}: {len(lineas)}", *lineas[:cuantas], *resto])
+        if entra(texto):
+            break
+    return texto
+
+
+def mensaje(lista: list[dict], antes: str = "") -> str:
     cabecera = f"Pruebas existentes tocadas sin declarar ni destrabar: {len(lista)}"
     pie = [
         "No cuenta lo agregado al plan tras aprobarlo ni, en segundo plano, un plan sin firma.",
         "Restaurá las que ningún pedido justifique; si quedó un merge pendiente, git reset --merge.",
-        f"Para el resto, corré primero {SCRIPTS_DIR / 'pruebas.py'} mirar --rama <rama>; "
+        f"Para el resto, corré primero {_comando('mirar', '--rama', '<rama>')}; "
         "otro agente las lee (sin plan, tarea revisión de pruebas <rama>) y después:",
-        f"{SCRIPTS_DIR / 'pruebas.py'} destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)",
+        f"{_comando('destrabar')} (--worker <ctx> [--run <run>] | --pregunta <msg>)",
+        f"Si solo Denis puede autorizarlo, {_comando(*PREGUNTAR)} arma la pregunta.",
     ]
     for cuantas in range(min(len(lista), MAX_NOMBRADAS), -1, -1):
         lineas = [cabecera] + [f"- {_visible(fila['ruta'])}" for fila in lista[:cuantas]]
         if cuantas < len(lista):
             lineas.append(f"… y {len(lista) - cuantas} más (todas con pruebas.py mirar)")
         lineas += pie
-        texto = "\n".join(lineas)
-        # serve y socket_client cortan la respuesta JSON (ensure_ascii=True) a 16 KB.
-        if len(freno.canonical({"status": 4, "message": texto}).encode("utf-8")) + 1 <= MAX_RESPUESTA:
+        texto = antes + "\n".join(lineas)
+        if entra(texto):
             return texto
-    return "\n".join([cabecera, *pie])
+    return antes + "\n".join([cabecera, *pie])
+
+
+def existe_rama(rama: str) -> bool:
+    # show-ref pide la referencia exacta: rev-parse aceptaría `@`, `HEAD~0` o `main~0`.
+    return freno.git_result("show-ref", "--verify", "--quiet", "refs/heads/" + rama).returncode == 0
 
 
 def _mirar(rama: str | None, motivo: str | None = None) -> list[dict]:
     with _comprobando("No se pudo comparar con la principal"):
-        base = _git("rev-parse", "--verify", f"refs/heads/{freno.principal()}^{{commit}}").decode().strip()
-        head = _git("rev-parse", "--verify", "--end-of-options", f"{rama or 'HEAD'}^{{commit}}").decode().strip()
-        # La misma cuenta que freno.merge_changes, que no devuelve el árbol.
-        arbol = _git("merge-tree", "--write-tree", base, head).decode().split("\n")[0]
+        principal = freno.principal()
+        base = _git("rev-parse", "--verify", f"refs/heads/{principal}^{{commit}}").decode().strip()
+        if rama and not existe_rama(rama):
+            raise freno.Failed(f"No existe la rama refs/heads/{rama}: indicá el nombre de una rama", "rama_invalida")
+        ref = f"refs/heads/{rama}" if rama else "HEAD"
+        head = _git("rev-parse", "--verify", ref + "^{commit}").decode().strip()
+        try:
+            arbol = freno.merge_tree(base, head)
+        except freno.Failed:
+            raise
+        except freno.Denied as error:
+            # git merge-tree sale 1 solo con conflictos.
+            if error.code != "git_merge-tree":
+                raise
+            raise freno.Failed(f"La rama {rama or 'HEAD'} tiene conflictos con {principal}: traé {principal} a la "
+                               "rama, resolvelos y volvé a correr mirar", "conflicto") from error
     filas = _examinar(base, arbol, [base, head])
     if motivo is None:
         for fila in filas:
@@ -501,8 +572,12 @@ def _guardar(filas: list[dict], por: str, desenlace: str) -> None:
     for fila in filas:
         clave = _clave(fila)
         if clave not in recibos:
-            control.agregar(directorio, REGISTRO, {"evento": "destrabe", "fecha": fecha, **fila,
-                                                   "por": por, "desenlace": desenlace})
+            try:
+                control.agregar(directorio, REGISTRO, {"evento": "destrabe", "fecha": fecha, **fila,
+                                                       "por": por, "desenlace": desenlace}, escapar=True)
+            except (OSError, ValueError, control.ControlError) as error:
+                raise freno.Failed(f"No se pudo guardar el recibo en {REGISTRO}: {_causa(error)}",
+                                   "recibo_sin_escribir") from error
             recibos.add(clave)
 
 
@@ -563,17 +638,21 @@ def _leer_reporte(cuerpo: str, final: bool, fecha, mail: list[dict], parsear_fec
         creado, _ = parsear_fecha(m.get("created_at"))
         if creado is not None and creado <= fecha and isinstance(m.get("id"), str):
             mensajes.add(m["id"])
-    legitimas, restaurar, rutas = [], [], set()
+    legitimas, restaurar, rutas, invalidas = [], [], set(), []
     for linea in resto.splitlines():
-        if not linea.lstrip().startswith("prueba tocada:"):
+        if "prueba tocada:" not in linea:
             continue
         try:
             fila, veredicto, referencia = _leer_linea(linea, len(sha))
             ruta, _, nuevo, destino = _clave(fila)
             entrada = arbol.get(destino or ruta)
+            if (entrada and entrada[1]) != nuevo:
+                invalidas.append(f"{linea} (el contenido nuevo no es el del commit revisado; "
+                                 "puede faltar traer la principal a la rama)")
+                continue
             if (ruta in rutas or (destino and (destino in rutas or ruta in arbol or not entrada))
-                    or (entrada and entrada[1]) != nuevo or not (es_prueba(ruta) or ruta == EXCLUSIONES)):
-                raise ValueError("ruta o contenido distinto")
+                    or not (es_prueba(ruta) or ruta == EXCLUSIONES)):
+                raise ValueError("ruta distinta")
             rutas.add(ruta)
             if destino:
                 rutas.add(destino)
@@ -583,8 +662,10 @@ def _leer_reporte(cuerpo: str, final: bool, fecha, mail: list[dict], parsear_fec
                 legitimas.append(dict(fila, referencia=referencia))
             else:
                 raise ValueError("referencia inválida")
-        except (TypeError, ValueError) as error:
-            raise freno.Denied(f"Línea inválida: {linea}", "linea_invalida") from error
+        except (TypeError, ValueError):
+            invalidas.append(linea)
+    if invalidas:
+        raise freno.Denied(_lista("Líneas inválidas", invalidas), "linea_invalida")
     if not rutas:
         raise freno.Denied("Faltan líneas de prueba tocada:", "sin_lineas")
     return legitimas, restaurar, rutas
@@ -604,7 +685,13 @@ def run_actual() -> str:
     return _orca(estado, "run-current").get("runId")
 
 
-def destrabar_worker(run: str, worker: str, terminal: str) -> None:
+def _recibos_sueltos(legitimas: list[dict]) -> list[str]:
+    anotados = {(f["ruta"], f["anterior"]) for f in _leer_registro() if f["evento"] == "frenado"}
+    return [_visible(f["ruta"]) for f in legitimas if (f["ruta"], f["anterior"]) not in anotados]
+
+
+def destrabar_worker(run: str, worker: str, terminal: str) -> str:
+    """Anota los recibos del revisor; devuelve el aviso de los que no tienen un freno anotado, o ""."""
     firma = _cargar_script("supervisar_firma", "firma")
     if not (_texto(run) and firma._RUN_RE.fullmatch(run) and _texto(worker) and firma._CTX_RE.fullmatch(worker)
             and _texto(terminal) and terminal.strip()):
@@ -634,9 +721,17 @@ def destrabar_worker(run: str, worker: str, terminal: str) -> None:
         except firma.FirmaError as error:
             rechazo = freno.Denied if error.exit_code == 4 else freno.Failed
             raise rechazo(str(error), error.code) from error
+        sueltos = _recibos_sueltos(legitimas)
         _guardar(legitimas, worker, "legitima")
+        aviso = ""
+        if sueltos:
+            # No se rechaza: el freno pudo no anotarse, y sería un freno sin salida.
+            _evento("WARNING", "destrabar", "recibo_sin_freno", pruebas=len(sueltos))
+            aviso = _lista("Aviso: el recibo se guardó, pero no corresponde a ningún freno anotado", sueltos)
         if restaurar:
-            raise freno.Denied("\n".join(linea + " · restaurala" for linea in restaurar), "sin_motivo")
+            raise freno.Denied(_lista("Pruebas sin motivo", [linea + " · restaurala" for linea in restaurar]
+                                      + ([aviso] if aviso else [])), "sin_motivo")
+    return aviso
 
 
 OPCIONES = "opciones: a) Aceptar el cambio en esas pruebas · b) Restaurarlas"
@@ -672,7 +767,8 @@ def _grupo(version: str) -> list[dict]:
     for filas in grupos.values():
         if _huella(filas) == version:
             return [{k: f[k] for k in ("ruta", "anterior", "nuevo", "destino")} for f in filas]
-    raise freno.Denied("No está el grupo frenado. Corré mirar de nuevo y volvé a preguntar", "sin_grupo")
+    raise freno.Denied(f"No está el grupo frenado. Corré {_comando(*PREGUNTAR)} y mandá la pregunta nueva",
+                       "sin_grupo")
 
 
 def destrabar_pregunta(msg: str) -> None:
@@ -751,6 +847,7 @@ def main(argv=None) -> int:
             print(cuenta())
             return freno.report("pruebas", args.accion, "ok", "", 0)
         if args.accion == "destrabar":
+            aviso = ""
             if args.worker is not None:
                 run = run_actual() if args.run is None else args.run
                 terminal = os.environ.get("ORCA_TERMINAL_HANDLE", "").strip()
@@ -758,15 +855,15 @@ def main(argv=None) -> int:
                     payload = {"run": run if isinstance(run, str) else "", "worker": args.worker,
                                "terminal": terminal}
                     with _comprobando("No se pudo comunicar con el servicio de freno", rechazar=True):
-                        freno.socket_client("destrabar", freno.canonical(payload))
+                        aviso = freno.socket_client("destrabar", freno.canonical(payload))
                 else:
-                    destrabar_worker(run, args.worker, terminal)
+                    aviso = destrabar_worker(run, args.worker, terminal)
             elif _en_aislamiento():
                 with _comprobando("No se pudo comunicar con el servicio de freno", rechazar=True):
                     freno.socket_client("destrabar", freno.canonical({"pregunta": args.pregunta}))
             else:
                 destrabar_pregunta(args.pregunta)
-            return freno.report("pruebas", args.accion, "ok", "", 0)
+            return freno.report("pruebas", args.accion, "ok", aviso, 0)
         if args.rama and _en_aislamiento():
             with _comprobando("No se pudo comunicar con el servicio de freno", rechazar=True):
                 freno.socket_client("mirar", freno.canonical({"rama": args.rama, "motivo": args.pregunta}))

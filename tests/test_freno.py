@@ -8,9 +8,11 @@ import re
 from pathlib import Path
 import runpy
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -2643,6 +2645,71 @@ class PruebasTocadasTests(unittest.TestCase):
         self.assertLessEqual(len(res.stdout.splitlines()[-1].encode("utf-8")) + 1, 16384)
         self.assertIn("150", response["message"])
         self.assertIn("destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)", response["message"])
+
+    def test_mirar_por_servicio_dice_cuantas_lineas_faltan(self):
+        archivos = {f"tests/test_{n:03}_{'x' * 80}.py": self.CASOS for n in range(150)}
+        for ruta, texto in archivos.items():
+            (self.repo / ruta).write_text(texto)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-qm", "seed 150")
+        self.git(self.wt, "merge", "-q", "--ff-only", "main")
+        for ruta in archivos:
+            (self.wt / ruta).write_text("cambio\n")
+        self.git(self.wt, "add", "-A")
+        self.git(self.wt, "commit", "-qm", "touch 150")
+        res, response = self.servir("mirar", json.dumps({"rama": "feature", "motivo": None}))
+        self.assertEqual(response["status"], 4, res.stderr)
+        self.assertLessEqual(len(res.stdout.splitlines()[-1].encode("utf-8")) + 1, 16384)
+        llegan = sum(linea.startswith("prueba tocada: ") for linea in response["message"].splitlines())
+        self.assertGreater(llegan, 0)
+        self.assertIn(f"faltan {150 - llegan} líneas", response["message"])
+        self.assertIn("mirar sin --rama", response["message"])
+        self.assertIn("dentro de aislado", response["message"])
+        self.assertIn("destrabar (--worker <ctx>", response["message"])
+
+    def test_destrabar_por_socket_devuelve_el_aviso(self):
+        ruta = self.root / "freno.sock"
+        with socket.socket(socket.AF_UNIX) as servidor:
+            servidor.bind(str(ruta))
+            servidor.listen()
+            servidor.settimeout(10)
+
+            def contestar():
+                conexion, _ = servidor.accept()
+                with conexion, conexion.makefile("rb") as pedido:
+                    pedido.readline()
+                    conexion.sendall(b'{"message":"Aviso: recibo suelto","status":0}\n')
+
+            hilo = threading.Thread(target=contestar)
+            hilo.start()
+            codigo = ("import os, sys, runpy\n"
+                      "sys.path.insert(0, os.path.dirname(sys.argv[1]))\n"
+                      "f = runpy.run_path(sys.argv[1])\n"
+                      "f['socket_client'].__globals__['SOCKET'] = __import__('pathlib').Path(sys.argv[2])\n"
+                      "print(f['socket_client']('destrabar', '{}'))\n")
+            result = self.run_command(self.wt, sys.executable, "-c", codigo, str(SCRIPTS / "freno"), str(ruta))
+            hilo.join(10)
+        self.assertIn("Aviso: recibo suelto", result.stdout, result.stderr)
+
+    def test_prueba_declarada_entra_por_pr_push_y_merge(self):
+        (self.wt / "intent/x").mkdir(parents=True)
+        (self.wt / "intent/x/plan.md").write_text(
+            "# Plan\nEstado: aceptado\n\n## Pruebas existentes que cambian\n- `tests/test_a.py`: pedido\n")
+        (self.wt / "tests/test_a.py").write_text("def test_uno():\n    return\n")
+        self.git(self.wt, "add", "-A")
+        self.git(self.wt, "commit", "-qm", "plan")
+        head = self.git(self.wt, "rev-parse", "HEAD").stdout.strip()
+        base = self.git(self.repo, "rev-parse", "main").stdout.strip()
+        scripts = self.fake_gh()
+        self.env["FAKE_PR"] = json.dumps({
+            "number": 42, "baseRefOid": base, "headRefOid": head, "baseRefName": "main",
+        })
+        res = self.run_command(self.repo, str(scripts / "gh"), "pr", "merge", "42", "--merge")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.git(self.wt, "push", "origin", "feature:main")
+        self.git(self.repo, "merge", "--ff-only", "feature")
+        self.assertEqual(self.git(self.repo, "rev-parse", "main").stdout.strip(), head)
+        self.assertEqual(self.registro_filas(), [])
 
     def test_mirar_y_destrabar_por_servicio_validan_campos(self):
         self.commit(self.wt, "tests/test_a.py", "cambio\n")

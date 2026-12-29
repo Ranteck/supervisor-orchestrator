@@ -2745,7 +2745,7 @@ sys.exit(module.main())
 
         res_mirar = launch(case, f'python3 {pruebas} mirar --rama {rama}')
         self.assertEqual(res_mirar.returncode, 4, res_mirar.stdout + res_mirar.stderr)
-        self.assertIn('tests/test_a.py', res_mirar.stdout)
+        self.assertIn(f'prueba tocada: tests/test_a.py · {old_oid}..{new_oid} · frenada', res_mirar.stdout)
         registro = case.control / 'pruebas-tocadas.jsonl'
         self.assertTrue(registro.exists())
         self.assertEqual(json.loads(registro.read_text().splitlines()[0])['evento'], 'frenado')
