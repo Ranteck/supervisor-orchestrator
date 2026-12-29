@@ -90,7 +90,7 @@ that keep it light:
   Before `cierre`, the orchestrator archives the feature in `intent/archivo/` once the review
   passes or you accept the outstanding findings.
   The summary shows accepted and blocked steps, and marks a closure "sin verificar" (unverified)
-  when the run lacks that test.
+  when the run lacks that test, or the test has no check line or a failed check that was not rerun.
 - **No private notes.** The supervisor rebuilds everything from Orca and `intent/`, except for `.git/supervisar/respuestas.jsonl`, where `responder` records each reply's channel.
 - **Own branch per intent.** With a supervisor, each orchestrator works on `feat/<slug>`. The
   supervisor opens approved orchestrators there, and an orchestrator started on the main worktree

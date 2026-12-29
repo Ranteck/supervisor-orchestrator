@@ -25,7 +25,7 @@
         "task_title": "prueba final",
         "status": "completed",
         "parent_id": null,
-        "result": "{\"body\":\"prueba final: aprueba · commit abc123def\\n- unittest: OK\"}"
+        "result": "{\"body\":\"prueba final: aprueba · commit abc123def\\n- unittest → exit 0\"}"
       }
     ]
   }

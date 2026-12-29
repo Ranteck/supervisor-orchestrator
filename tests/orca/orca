@@ -153,7 +153,7 @@ if scenario in {"caidos_verified_closure", "caidos_mismatched_closure"} and name
     data = json.loads(payload)
     data["result"]["tasks"].append(dict(id="task_final", created_at="2026-01-02T12:17:00Z",
                                         task_title="prueba final", status="completed", parent_id=None,
-                                        result={"body": f"prueba final: aprueba · commit {'a' * 40}\n- tests: OK"}))
+                                        result={"body": f"prueba final: aprueba · commit {'a' * 40}\n- tests → exit 0"}))
     payload = json.dumps(data)
 if scenario.startswith("caidos") and name in {"terminal-list", "worktree-ps"}:
     data = json.loads(payload)

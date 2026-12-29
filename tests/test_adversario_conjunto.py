@@ -189,7 +189,7 @@ def generate(seed, repo, scen_dir):
                              status=rng.choice(["completed", "pending", "blocked"]), parent_id=None, result=None))
         if shape == "final":
             rows.append(dict(id="t2", created_at=stamp(now), task_title="prueba final", status="completed",
-                             parent_id=None, result=json.dumps({"body": f"prueba final: aprueba · commit {SHA}\nok"})))
+                             parent_id=None, result=json.dumps({"body": f"prueba final: aprueba · commit {SHA}\ntests → exit 0"})))
         tasks[run] = rows
     ids = [q["id"] for q in questions if q["to_handle"] == "run:run_sup"]
     other = [q["id"] for q in questions if q["to_handle"] != "run:run_sup"]

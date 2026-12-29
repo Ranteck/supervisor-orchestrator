@@ -141,7 +141,7 @@ class HuecosDeFiltroTest(Fixtures):
             body="resultado: terminado · " + "a" * 40, from_handle="term_handoff")))
         self.edit("orchestration-task-list-run_export.json", lambda result: result["tasks"].append(dict(
             id="task_final", created_at="2026-01-02 12:29:00", task_title="prueba final", status="completed",
-            parent_id=None, result={"body": f"prueba final: aprueba · commit {'a' * 40}\n- tests: OK"})))
+            parent_id=None, result={"body": f"prueba final: aprueba · commit {'a' * 40}\n- tests → exit 0"})))
         self.assertEqual(self.waiting_by_run(), {})
 
 
