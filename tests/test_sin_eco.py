@@ -45,13 +45,21 @@ elif "--wait" in args:
     if not os.environ.get("INMEDIATO"):
         while not Path("enviado").exists() or os.environ["COLGAR"]:
             time.sleep(.01)
-    print(os.environ["RECEPTOR"], flush=True)
+    print(os.environ["RECEPTOR"], end=os.environ.get("FIN", "\\n"), flush=True)
+    if os.environ.get("CERRAR_SALIDA"):
+        os.close(1)
+        Path("cortar").touch()
+        time.sleep(2)
     Path("entregado").touch()
     sys.exit(int(os.environ["FALLA"]))
 else:
     assert args[4:] == ["--full", "--json"]
     time.sleep(float(os.environ.get("DEMORA_SEGUNDO", "0")))
-    print(json.dumps({"result": {"messages": json.loads(os.environ["SEGUNDO"])}}))
+    respuesta = {"result": {"messages": json.loads(os.environ["SEGUNDO"])}}
+    print(os.environ.get("SEGUNDO_CRUDO") or json.dumps(respuesta), flush=True)
+    if os.environ.get("CORTE_SEGUNDO"):
+        Path("cortar").touch()
+        time.sleep(2)
 """
 
 
@@ -72,7 +80,7 @@ class SinEcoTest(unittest.TestCase):
         return subprocess.Popen([sys.executable, SCRIPT, *separador, "orca", *ARGS], cwd=self.root, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
-    def correr(self, pasos, *, codigo=0, salida=ENVIO, **opciones):
+    def correr(self, pasos, *, codigo=0, salida=ENVIO, avisos=0, **opciones):
         with self.lanzar(codigo=codigo, salida=salida, **opciones) as proc:
             out, err = proc.communicate(timeout=6)
         self.assertEqual(proc.returncode, codigo, err)
@@ -80,7 +88,11 @@ class SinEcoTest(unittest.TestCase):
         self.assertEqual([c if c[0] == "send" else c[1] if c[1] == "run-current" else c[4] for c in calls],
                          ["run-current", *pasos])
         self.assertTrue(out.startswith(salida))
-        log = json.loads(err)
+        *lineas, evento = err.splitlines()
+        self.assertEqual(len(lineas), avisos, err)
+        for linea in lineas:
+            self.assertIn("lectura del correo falló", linea)
+        log = json.loads(evento)
         self.assertEqual(log["event"], "sin-eco")
         for campo in ("unit_id", "outcome", "code", "run", "ajenos", "propio"):
             self.assertIn(campo, log)
@@ -101,10 +113,11 @@ class SinEcoTest(unittest.TestCase):
         self.assertIn("ahora", resto)
         self.assertNotIn("msg_mio", resto)
         self.assertEqual((log["ajenos"], log["propio"]), (1, True))
+        self.assertEqual(log["code"], "segundo_check")
 
     def test_juntos_y_ajeno_sin_id(self):
         resto, log = self.correr(["--peek", "--wait", ARGS], espera=[PROPIO, AJENO, {"body": "dudoso"}],
-                                 salida="Enviado messageId=msg_mio\n")
+                                 salida="messageId=msg_mio\n")
         self.assertIn(AJENO["body"], resto)
         self.assertIn("dudoso", resto)
         self.assertEqual(log["ajenos"], 2)
@@ -115,11 +128,13 @@ class SinEcoTest(unittest.TestCase):
         self.assertFalse(log["propio"])
 
     def test_correo_previo(self):
-        resto, _ = self.correr(["--peek", ARGS], previo=[AJENO], separador=())
+        resto, log = self.correr(["--peek", ARGS], previo=[AJENO], separador=())
         self.assertEqual(resto, "")
+        self.assertEqual(log["code"], "correo_previo")
 
     def test_sin_run(self):
-        self.correr([ARGS], RUN="", codigo=7)
+        _, log = self.correr([ARGS], RUN="")
+        self.assertEqual(log["code"], "sin_run")
 
     def test_orca_caido(self):
         _, log = self.correr([ARGS], ERROR="1", codigo=9)
@@ -167,7 +182,7 @@ class SinEcoTest(unittest.TestCase):
         self.assertIn(AJENO["body"], resto)
         self.assertEqual((log["ajenos"], log["propio"]), (1, True))
 
-        salida_kv = "Enviado messageId=msg_mio\n"
+        salida_kv = "messageId=msg_mio\n"
         (self.root / "calls").unlink()
         (self.root / "enviado").unlink()
         resto, log = self.correr(["--peek", "--wait", ARGS], espera=[PROPIO, AJENO], salida=salida_kv)
@@ -250,3 +265,61 @@ class SinEcoTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, err)
         self.assertIn(AJENO["body"], out)
         self.assertNotEqual(json.loads(err)["code"], "check_error")
+
+    def cortar(self, **opciones):
+        with self.lanzar(**opciones) as proc:
+            limite = time.monotonic() + 4
+            while not (self.root / "cortar").exists() and proc.poll() is None and time.monotonic() < limite:
+                time.sleep(.01)
+            time.sleep(.2)
+            proc.send_signal(signal.SIGTERM)
+            out, err = proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, 128 + signal.SIGTERM, err)
+        self.assertIn(AJENO["body"], out)
+
+    def test_sigterm_en_segunda_lectura_muestra_lo_leido(self):
+        self.cortar(espera=[], segundo=[AJENO], CORTE_SEGUNDO="1")
+
+    def test_sigterm_con_salida_del_receptor_cerrada(self):
+        self.cortar(espera=[AJENO], CERRAR_SALIDA="1")
+
+    def test_id_citado_en_un_cuerpo_no_es_propio(self):
+        salida = json.dumps({"result": {"messageId": "msg_mio",
+                                        "message": {"body": "rastro messageId=msg_otro"}}})
+        resto, _ = self.correr(["--peek", "--wait", ARGS], espera=[PROPIO, AJENO], salida=salida)
+        self.assertIn(AJENO["body"], resto)
+
+    def test_error_de_orca_no_es_correo(self):
+        error = json.dumps({"ok": False, "error": {"code": "runtime_error"}})
+        casos = (("receptor_error", ["--peek", "--wait", ARGS, "--full"],
+                  dict(RECEPTOR=error, FALLA="1", segundo=[PROPIO])),
+                 ("lectura_error", ["--peek", "--wait", ARGS, "--full"],
+                  dict(RECEPTOR=error, segundo=[PROPIO])),
+                 ("lectura_error", ["--peek", "--wait", ARGS, "--full"],
+                  dict(espera=[], SEGUNDO_CRUDO=error)))
+        for code, pasos, opciones in casos:
+            with self.subTest(code=code, opciones=opciones):
+                for nombre in ("calls", "enviado"):
+                    (self.root / nombre).unlink(missing_ok=True)
+                resto, log = self.correr(pasos, avisos=1, **opciones)
+                self.assertEqual(resto, "")
+                self.assertEqual((log["code"], log["ajenos"], log["outcome"]), (code, 0, "degraded"))
+
+    def test_crudo_termina_en_salto_de_linea(self):
+        resto, _ = self.correr(["--peek", "--wait", ARGS, "--full"], RECEPTOR='{"Primera":', FIN="",
+                               segundo=[PROPIO])
+        self.assertTrue(resto.endswith('{"Primera":\n'), resto)
+
+    def test_varios_envios_propios(self):
+        resto, log = self.correr(["--peek", "--wait", ARGS, "--full"], segundo=[{"id": "msg_dos"}],
+                                 salida="messageId=msg_mio\nmessageId=msg_dos\n")
+        self.assertEqual(resto, "")
+        self.assertEqual(log["ajenos"], 0)
+
+    def test_evento_lleva_returncode(self):
+        _, log = self.correr(["--peek", "--wait", ARGS], codigo=23)
+        self.assertEqual(log.get("returncode"), 23)
+
+    def test_envio_fallido_muestra_lo_propio(self):
+        resto, _ = self.correr(["--peek", "--wait", ARGS], codigo=23, espera=[PROPIO])
+        self.assertIn("msg_mio", resto)

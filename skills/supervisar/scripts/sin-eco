@@ -10,8 +10,9 @@ import uuid
 
 ORCA = ["orca", "orchestration"]
 PATRON_PROPIO = re.compile(
-    r'(?<![\w"])(?:messageId|reply_id)=(msg_[\w-]+)(?![\w-])'
-    r'|"(?:messageId|reply_id)"\s*:\s*"(msg_[\w-]+)"'
+    r'^(?:messageId|reply_id)=(msg_[\w-]+)(?![\w-])'
+    r'|"(?:messageId|reply_id)"\s*:\s*"(msg_[\w-]+)"',
+    re.MULTILINE,
 )
 SENALES = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
@@ -33,9 +34,31 @@ def _mensajes(datos):
     return mensajes
 
 
-def _consultar(*args, timeout=5):
+def _consultar(*args):
     return subprocess.run([*ORCA, *args, "--json"], stdin=subprocess.DEVNULL,
-                          capture_output=True, timeout=timeout, check=True).stdout
+                          capture_output=True, timeout=5, check=True).stdout
+
+
+# Popen y no run(): al interrumpirse, run() descarta lo que el check ya marcó como leído.
+def _abrir(*args):
+    return subprocess.Popen([*ORCA, *args, "--json"], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+
+def _leer(lectura):
+    try:
+        return lectura.communicate(timeout=15)[0]
+    except subprocess.TimeoutExpired:
+        lectura.kill()
+        return lectura.communicate()[0]
+
+
+def _fallo(datos):
+    try:
+        respuesta = json.loads(datos)
+    except (ValueError, RecursionError):
+        return None
+    return respuesta if isinstance(respuesta, dict) and respuesta.get("ok") is False else None
 
 
 def _escuchar(evento):
@@ -53,9 +76,7 @@ def _escuchar(evento):
             evento["code"] = "correo_previo"
             return None
         paso = "receptor"
-        return subprocess.Popen([*ORCA, "check", "--run", run, "--wait", "--timeout-ms", "10000",
-                                 "--full", "--json"], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return _abrir("check", "--run", run, "--wait", "--timeout-ms", "10000", "--full")
     except (OSError, subprocess.SubprocessError):
         evento.update(outcome="degraded", code=paso + "_error")
     except (ValueError, RecursionError):
@@ -64,20 +85,29 @@ def _escuchar(evento):
 
 
 def _mostrar(datos, ids, evento):
+    vistos = set()
     try:
         mensajes = _mensajes(datos)
     except (ValueError, RecursionError):
+        fallo = _fallo(datos)
+        if fallo:
+            print(f"La lectura del correo falló: {json.dumps(fallo.get('error'))}", file=sys.stderr)
+            # Sin pisar un código más preciso: receptor_error, check_error o la señal.
+            if evento["code"] == "ok":
+                evento.update(outcome="degraded", code="lectura_error")
+            return vistos
         evento.update(outcome="degraded", code="correo_json")
         mensajes = [datos] if datos else []
     for mensaje in mensajes:
         if isinstance(mensaje, dict) and isinstance(mensaje.get("id"), str) and mensaje["id"] in ids:
             evento["propio"] = True
+            vistos.add(mensaje["id"])
             continue
         if not evento["ajenos"]:
             print("\nCorreo de otros: ya quedó leído, atendelo ahora.", flush=True)
         evento["ajenos"] += 1
         if isinstance(mensaje, bytes):
-            sys.stdout.buffer.write(mensaje)
+            sys.stdout.buffer.write(mensaje if mensaje.endswith(b"\n") else mensaje + b"\n")
         elif isinstance(mensaje, dict):
             for campo, valor in mensaje.items():
                 if valor is None or valor == "":
@@ -86,6 +116,7 @@ def _mostrar(datos, ids, evento):
                 print(f"{campo}: {texto}")
         else:
             print(json.dumps(mensaje, ensure_ascii=False))
+    return vistos
 
 
 def _drenar(receptor, evento):
@@ -100,29 +131,31 @@ def _drenar(receptor, evento):
         _mostrar(datos, set(), evento)
 
 
-def _recibir(receptor, envio, evento):
+def _recibir(lecturas, envio, evento):
+    receptor = lecturas[0]
     if envio.returncode == 0:
         salida = envio.stdout.decode(errors="replace")
         propios = {a or b for a, b in PATRON_PROPIO.findall(salida)}
     else:
         propios = set()
-    try:
-        datos, _ = receptor.communicate(timeout=15)
-    except subprocess.TimeoutExpired:
-        receptor.kill()
-        datos, _ = receptor.communicate()
+    datos = _leer(receptor)
+    vistos = set()
     if receptor.returncode:
         evento.update(outcome="degraded", code="receptor_error")
     if datos:
-        _mostrar(datos, propios, evento)
+        vistos = _mostrar(datos, propios, evento)
     elif not receptor.returncode:
         evento.update(outcome="degraded", code="receptor_vacio")
-    if envio.returncode == 0 and not evento["propio"]:
+    if envio.returncode == 0 and (not evento["propio"] or propios - vistos):
+        datos = None
         try:
-            datos = _consultar("check", "--run", evento["run"], "--full", timeout=15)
-        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            lecturas.append(_abrir("check", "--run", evento["run"], "--full"))
+        except OSError:
             evento.update(outcome="degraded", code="check_error")
-            datos = getattr(exc, "stdout", None)
+        else:
+            datos = _leer(lecturas[-1])
+            if lecturas[-1].returncode:
+                evento.update(outcome="degraded", code="check_error")
         if datos:
             _mostrar(datos, propios, evento)
         if evento["code"] == "ok":
@@ -135,7 +168,7 @@ def main(comando):
     if not comando:
         sys.exit("Uso: sin-eco [--] <comando> [args…]")
     evento = dict(event="sin-eco", level="INFO", unit_id=uuid.uuid4().hex, operation="sin-eco",
-                  outcome="success", code="ok", run=None, ajenos=0, propio=False)
+                  outcome="success", code="ok", run=None, ajenos=0, propio=False, returncode=None)
 
     def interrumpir(sig, frame):
         evento.update(outcome="interrupted", code=signal.Signals(sig).name)
@@ -143,10 +176,11 @@ def main(comando):
 
     for sig in SENALES:
         signal.signal(sig, interrumpir)
-    receptor = None
+    lecturas = []
     try:
         receptor = _escuchar(evento)
         if receptor:
+            lecturas.append(receptor)
             # Orca no confirma cuándo empieza a escuchar.
             time.sleep(0.5)
         try:
@@ -155,18 +189,20 @@ def main(comando):
             evento.update(outcome="failure", code="comando_error")
             print(f"No pude ejecutar el comando: {exc.strerror}", file=sys.stderr)
             return 127 if isinstance(exc, FileNotFoundError) else 126
+        evento["returncode"] = envio.returncode
         sys.stdout.buffer.write(envio.stdout)
         sys.stdout.buffer.flush()
-        if receptor:
-            _recibir(receptor, envio, evento)
+        if lecturas:
+            _recibir(lecturas, envio, evento)
         if envio.returncode:
             evento.update(outcome="failure", code="envio_error")
         return envio.returncode if envio.returncode >= 0 else 128 - envio.returncode
     finally:
         for sig in SENALES:
             signal.signal(sig, signal.SIG_IGN)
-        if receptor and not receptor.stdout.closed:
-            _drenar(receptor, evento)
+        for lectura in lecturas:
+            if lectura.returncode is None:
+                _drenar(lectura, evento)
         if evento["outcome"] != "success":
             evento["level"] = "WARNING" if evento["outcome"] == "degraded" else "ERROR"
         print(json.dumps(evento), file=sys.stderr)
