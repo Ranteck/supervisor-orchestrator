@@ -162,6 +162,41 @@ class Tocadas(Base):
         self.commit({ruta: f"base\n{marca}\n" for ruta, marca in marcas.items()})
         self.assertEqual(self.rutas(), sorted(marcas))
 
+    def test_marcas_de_salteo_adicionales_frenan_y_model_fit_no(self):
+        self.commit({
+            "tests/test_j.js": "it('a', () => {})\n",
+            "tests/test_py.py": "def test_a():\n    assert True\n",
+        })
+        self.integrar()
+        frenan = [
+            ("tests/test_py.py", "@ unittest.skip('x')"),
+            ("tests/test_py.py", "test_a = unittest.skip('x')(test_a)"),
+            ("tests/test_py.py", "test_a = unittest.skipIf(True, 'x')(test_a)"),
+            ("tests/test_py.py", "test_a = unittest.expectedFailure(test_a)"),
+            ("tests/test_j.js", "fit('b', () => {})"),
+            ("tests/test_j.js", '  fit("b", () => {})'),
+            ("tests/test_j.js", "fit(`b`, () => {})"),
+            ("tests/test_j.js", "fdescribe('s', () => {})"),
+        ]
+        for ruta, linea in frenan:
+            with self.subTest(frena=linea):
+                self.git("checkout", "-qB", "rama", "main")
+                base = (self.repo / ruta).read_text()
+                self.commit({ruta: base + linea + "\n"})
+                self.assertEqual(self.rutas(), [ruta])
+        pasan = [
+            ("tests/test_py.py", "model.fit(x)"),
+            ("tests/test_py.py", "model.fit('a')"),
+            ("tests/test_j.js", "fit(x)"),
+            ("tests/test_j.js", "fdescribe(x)"),
+        ]
+        for ruta, linea in pasan:
+            with self.subTest(pasa=linea):
+                self.git("checkout", "-qB", "rama", "main")
+                base = (self.repo / ruta).read_text()
+                self.commit({ruta: base + linea + "\n"})
+                self.assertEqual(self.rutas(), [])
+
     def test_marca_en_prueba_nueva_o_en_codigo_no_frena(self):
         self.commit({"tests/test_n.py": "@unittest.skip('x')\n", "src/a.py": "a = 1\n@unittest.skip('x')\n"})
         self.assertEqual(self.rutas(), [])
@@ -532,6 +567,11 @@ class Registro(Base):
         self.assertNotIn("tests/test_20.py", texto)
         self.assertIn("23", texto)
         self.assertIn("destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)", texto)
+        self.assertIn("mirar --rama <rama>", texto)
+        self.assertIn("revisión de pruebas <rama>", texto)
+        self.assertIn("agregado al plan tras aprobarlo", texto)
+        self.assertIn("plan sin firma", texto)
+        self.assertIn("si quedó un merge pendiente, git reset --merge", texto)
 
     def test_mensaje_con_150_pruebas_largas_entra_en_16kb(self):
         modulo = cargar("pruebas_mensaje_largo", "pruebas.py")
@@ -541,6 +581,11 @@ class Registro(Base):
         self.assertLessEqual(len(codificado), 16384)
         self.assertIn("150", texto)
         self.assertIn("destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)", texto)
+        self.assertIn("mirar --rama <rama>", texto)
+        self.assertIn("revisión de pruebas <rama>", texto)
+        self.assertIn("agregado al plan tras aprobarlo", texto)
+        self.assertIn("plan sin firma", texto)
+        self.assertIn("si quedó un merge pendiente, git reset --merge", texto)
 
 
 class Orca(Base):
@@ -631,6 +676,48 @@ class Revisor(Orca):
         for campo, valor in (("runId", "run_otro"), ("id", "ctx_otro")):
             with self.subTest(campo=campo), mock.patch.dict(self.dispatch, {campo: valor}):
                 self.validar()
+                self.assertEqual(self.recibos(), [])
+
+    def test_no_acepta_worker_show_sin_id_ni_runId(self):
+        for omitidos in (("id",), ("runId",), ("id", "runId")):
+            with self.subTest(omitidos=omitidos):
+                original = dict(self.dispatch)
+                for campo in omitidos:
+                    self.dispatch.pop(campo, None)
+                try:
+                    self.validar()
+                    self.assertEqual(self.recibos(), [])
+                finally:
+                    self.dispatch.clear()
+                    self.dispatch.update(original)
+
+    def test_no_acepta_worker_done_ni_mensaje_posterior_ni_sin_fecha_como_referencia(self):
+        self.correo("msg_otro_wd", "otro", type="worker_done", run_id="run_demo",
+                    payload={"dispatchId": "ctx_otro", "outcome": "succeeded", "filesModified": []})
+        self.correo("msg_post", "posterior")
+        self.mail[-1]["created_at"] = "2099-01-01 00:00:01"
+        self.correo("msg_sin_fecha", "sin fecha")
+        self.mail[-1]["created_at"] = ""
+        self.correo("msg_fecha_mala", "fecha mala")
+        self.mail[-1]["created_at"] = "no-es-fecha"
+        for ref in ("msg_fin", "msg_otro_wd", "msg_post", "msg_sin_fecha", "msg_fecha_mala"):
+            with self.subTest(ref=ref):
+                self.validar(f"revisión de pruebas: commit {self.sha}\n{self.lineas[0]}legítima · {ref}")
+                self.assertEqual(self.recibos(), [])
+        # Sin clave created_at, _leer_reporte también la rechaza (si no la filtró estado.inbox).
+        modulo = cargar("pruebas_ref_sin_clave", "pruebas.py")
+        medidas = cargar("medidas_ref", "medidas.py")
+        fecha, _ = medidas.parsear_fecha(self.dispatch["dispatchedAt"])
+        cuerpo = f"revisión de pruebas: commit {self.sha}\n{self.lineas[0]}legítima · msg_ausente_clave"
+        with contextlib.chdir(self.repo), self.assertRaises(modulo.freno.Denied):
+            modulo._leer_reporte(cuerpo, False, fecha, [{"id": "msg_ausente_clave"}], medidas.parsear_fecha)
+
+    def test_no_acepta_req_fuera_de_intent_md_como_referencia(self):
+        sha = self.commit({"src/a.py": "# REQ-99\n", "intent/x/nota.txt": "REQ-99\n"})
+        lineas = [l.removesuffix("frenada") for l in self.cli("mirar").stdout.splitlines()]
+        for ref in ("src/a.py REQ-99", "intent/x/nota.txt REQ-99"):
+            with self.subTest(ref=ref):
+                self.validar(f"revisión de pruebas: commit {sha}\n{lineas[0]}legítima · {ref}")
                 self.assertEqual(self.recibos(), [])
 
     def test_titulo_rol_resultado_y_fecha(self):

@@ -58,11 +58,13 @@ PRUEBA = re.compile(r"(test_.+|.+([._-]test|\.spec))\.(py|sh|bash|[cm]?[jt]s|[jt
 CARPETAS = {"test", "tests", "__tests__"}
 EXCLUSIONES = "tests/ci-exclusiones.txt"
 SALTEO = re.compile(
-    rb"@(unittest\.)?(skip|skipIf|skipUnless|expectedFailure)\b"
+    rb"@\s*(unittest\.)?(skip|skipIf|skipUnless|expectedFailure)\b"
     rb"|\b(skipTest|SkipTest|importorskip)\b"
+    rb"|=\s*unittest\.(skip|skipIf|skipUnless|expectedFailure)\s*\("
     rb"|\bpytest\.(mark\.)?(skip|skipif|xfail)\b"
     rb"|\b(it|test|describe|suite|context)(\.\w+)*\.(skip|only|todo|fixme|skipIf|runIf)\b"
     rb"|\b(xit|xtest|xdescribe)\s*\("
+    rb"|^\s*(fit|fdescribe)\s*\(\s*['\"`]"
     rb"|\b[tbf]\.(Skip|Skipf|SkipNow)\s*\("
     rb"|#\[\s*(cfg_attr\([^\]]*,\s*)?ignore\b"
     rb"|^\s*//\s*(go:build|\+build)\s+ignore\b")
@@ -454,7 +456,10 @@ def _en_aislamiento() -> bool:
 def mensaje(lista: list[dict]) -> str:
     cabecera = f"Pruebas existentes tocadas sin declarar ni destrabar: {len(lista)}"
     pie = [
-        "Restaurá las que ningún pedido justifique. Para el resto, otro agente las lee y después:",
+        "No cuenta lo agregado al plan tras aprobarlo ni, en segundo plano, un plan sin firma.",
+        "Restaurá las que ningún pedido justifique; si quedó un merge pendiente, git reset --merge.",
+        f"Para el resto, corré primero {SCRIPTS_DIR / 'pruebas.py'} mirar --rama <rama>; "
+        "otro agente las lee (sin plan, tarea revisión de pruebas <rama>) y después:",
         f"{SCRIPTS_DIR / 'pruebas.py'} destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)",
     ]
     for cuantas in range(min(len(lista), MAX_NOMBRADAS), -1, -1):
@@ -530,12 +535,15 @@ def _referencia(texto: str, arbol: dict, mensajes: set) -> bool:
     ruta, _, req = texto.rpartition(" ")
     if not ruta or not re.fullmatch(r"REQ-[0-9]+", req):
         return False
-    entrada = arbol.get(_ruta(ruta))
+    normal = _ruta(ruta)
+    if not (normal.startswith("intent/") and normal.endswith(".md")):
+        return False
+    entrada = arbol.get(normal)
     return bool(entrada and entrada[0] in {"100644", "100755"}
                 and re.search(rb"\b" + req.encode() + rb"\b", _blob(entrada)))
 
 
-def _leer_reporte(cuerpo: str, final: bool, fecha, mail: list[dict]) -> tuple[list, list, set]:
+def _leer_reporte(cuerpo: str, final: bool, fecha, mail: list[dict], parsear_fecha) -> tuple[list, list, set]:
     cabecera, _, resto = cuerpo.partition("\n")
     prefijo = "prueba final: aprueba · commit " if final else "revisión de pruebas: commit "
     sha = cabecera.removeprefix(prefijo)
@@ -548,7 +556,13 @@ def _leer_reporte(cuerpo: str, final: bool, fecha, mail: list[dict]) -> tuple[li
     if int(_git("show", "-s", "--format=%ct", sha, "--")) > fecha.timestamp():
         raise freno.Denied("El commit es posterior al despacho del revisor", "commit_posterior")
     arbol = freno.tree(sha)
-    mensajes = {m["id"] for m in mail}
+    mensajes = set()
+    for m in mail:
+        if m.get("type") == "worker_done":
+            continue
+        creado, _ = parsear_fecha(m.get("created_at"))
+        if creado is not None and creado <= fecha and isinstance(m.get("id"), str):
+            mensajes.add(m["id"])
     legitimas, restaurar, rutas = [], [], set()
     for linea in resto.splitlines():
         if not linea.lstrip().startswith("prueba tocada:"):
@@ -606,11 +620,11 @@ def destrabar_worker(run: str, worker: str, terminal: str) -> None:
             final = cuerpo.startswith("prueba final:")
             detalle = _orca(firma.estado, "worker-show", "--dispatch", worker, "--full")
             dispatch = detalle.get("dispatch") or {}
-            if (not isinstance(dispatch, dict) or dispatch.get("id", worker) != worker
-                    or dispatch.get("runId", run) != run):
+            if (not isinstance(dispatch, dict) or dispatch.get("id") != worker
+                    or dispatch.get("runId") != run):
                 raise freno.Denied("El despacho no coincide con el revisor y run", "otro_despacho")
             fecha, _ = firma.medidas.parsear_fecha(dispatch.get("dispatchedAt"))
-            legitimas, restaurar, rutas = _leer_reporte(cuerpo, final, fecha, mail)
+            legitimas, restaurar, rutas = _leer_reporte(cuerpo, final, fecha, mail, firma.medidas.parsear_fecha)
             titulos = ["prueba final"]
             if not final:
                 ramas = _git("for-each-ref", "--format=%(refname:short)", "refs/heads/").decode().splitlines()
