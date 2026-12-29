@@ -329,7 +329,7 @@ class Revert(Base):
 
 
     def test_revert_no_cubre_una_prueba_de_intent_que_no_deshace(self):
-        self.avance({"intent/x/tests/test_i.py": CASOS})
+        self.avance({"intent/x/tests/test_i.py": CASOS, "src/b.py": "queda\n"})
         self.avance({"src/a.py": "a = 2\n"})
         self.commit({"src/a.py": "a = 1\n", "intent/x/tests/test_i.py": None})
         self.assertEqual(self.rutas(), ["intent/x/tests/test_i.py"])
