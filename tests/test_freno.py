@@ -2651,6 +2651,7 @@ class PruebasTocadasTests(unittest.TestCase):
             ("mirar", json.dumps({"rama": "feature"})),
             ("mirar", json.dumps({"rama": "feature", "motivo": None, "extra": "x"})),
             ("mirar", json.dumps({"rama": "-bad", "motivo": None})),
+            ("mirar", json.dumps({"rama": "HEAD", "motivo": None})),
             ("mirar", json.dumps({"rama": "feature", "motivo": 1})),
             ("destrabar", "{roto"),
             ("destrabar", json.dumps({"pregunta": "msg_1", "extra": "x"})),
@@ -2663,6 +2664,8 @@ class PruebasTocadasTests(unittest.TestCase):
             with self.subTest(verbo=verbo, bad=bad):
                 _, response = self.servir(verbo, bad)
                 self.assertEqual(response["status"], 4, response)
+                if verbo == "mirar" and "HEAD" in bad:
+                    self.assertIn("nombre de la rama", response["message"])
 
         _, response = self.servir("mirar", json.dumps({"rama": "feature", "motivo": None}))
         self.assertEqual(response["status"], 4, response)

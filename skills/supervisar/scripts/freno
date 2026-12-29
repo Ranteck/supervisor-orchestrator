@@ -2094,6 +2094,8 @@ def service_request(request):
         if (not rama or len(rama) > 1024 or rama.startswith("-")
                 or re.search(r"[\x00-\x1f\x7f\s]", rama)):
             raise Denied("Rama de mirada inválida")
+        if rama == "HEAD":
+            raise Denied("Indicá el nombre de la rama, no HEAD", "rama_invalida")
         pruebas = load_pruebas()
         salida = io.StringIO()
         with redirect_stdout(salida):
