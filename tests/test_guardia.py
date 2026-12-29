@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 import json
 import os
 from pathlib import Path
@@ -21,6 +23,8 @@ GUARDIA = SCRIPTS / "guardia"
 ESTADO = SCRIPTS / "estado"
 SERVICE_UNIT = ASSETS / "supervisar-guardia.service"
 TIMER_UNIT = ASSETS / "supervisar-guardia.timer"
+UNIVERSO = TESTS.parents[1] / "supervisar-orca" / "test" / "fixtures" / "universo-bot.json"
+ACTIVACION = "a" * 32
 
 
 class GuardiaTest(unittest.TestCase):
@@ -278,6 +282,7 @@ class GuardiaTest(unittest.TestCase):
         env = dict(
             os.environ,
             PATH=f"{self.bin_dir}:{os.environ['PATH']}",
+            HOME=str(self.base),
             SUPERVISAR_CONTROL_DIR=str(self.control_dir),
             SUPERVISAR_BOOT_ID_FILE=str(self.boot_id_file),
             SUPERVISAR_ESTADO_BIN=str(self.fake_estado),
@@ -2451,6 +2456,228 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(ev2["outcome"], "degraded")
         self.assertEqual(ev2["code"], "notify_failed")
         self.assertIn(f"notify:orquestador:{self.alpha.resolve()}:run_a1", ev2["notify_failures"])
+
+    # --- Preguntas que no aparecen en el bot (REQ-3) ---
+
+    def _prender_bot(self, *, anteriores="no", desde=None):
+        carpeta = self.base / ".local" / "state" / "supervisar"
+        carpeta.mkdir(parents=True, exist_ok=True)
+        desde = desde or self.clock - timedelta(hours=1)
+        (carpeta / "canales.json").write_text(json.dumps({"version": 2, "activos": {"bot": {
+            "id": ACTIVACION, "desde_ms": int(desde.timestamp() * 1000), "anteriores": anteriores, "por": "chat",
+        }}}), encoding="utf-8")
+        return carpeta / "bot-reconocidas.json"
+
+    def _reconocer(self, *msgs, activacion=ACTIVACION, at=None):
+        (self.base / ".local" / "state" / "supervisar" / "bot-reconocidas.json").write_text(json.dumps({
+            "version": 1, "activacion": activacion,
+            "at": int((at or self.clock).timestamp()), "reconocidas": list(msgs),
+        }), encoding="utf-8")
+
+    def _pregunta(self, msg_id, *, edad=600, run="run_a1", orq="orq-feat-a", **extra):
+        creada = (self.clock - timedelta(seconds=edad)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"msg_id": msg_id, "run": run, "orchestrator": orq, "created_at": creada,
+                "options": ["a) Sí", "b) No"], "question": "¿Texto confidencial?", **extra}
+
+    def _abiertas(self, *preguntas, caidas=()):
+        caidos = [{"run": "run_c1", "intent": "intent/feat-c/intent.md", "questions": list(caidas)}] if caidas else []
+        self._write_estado_state({str(self.alpha): {
+            "ok": True, "report": self._estado_report("alpha", questions=list(preguntas), caidos=caidos),
+        }})
+
+    def _sin_item(self):
+        return [a.removeprefix("pregunta: ") for a in self._asuntos() if "bot" in a]
+
+    def test_universo_del_fixture_compartido(self):
+        loader = SourceFileLoader("guardia_universo", str(GUARDIA))
+        guardia = module_from_spec(spec_from_loader(loader.name, loader))
+        loader.exec_module(guardia)
+        casos = json.loads(UNIVERSO.read_text(encoding="utf-8"))["casos"]
+        for caso in casos:
+            with self.subTest(caso["nombre"]):
+                act = caso["activacion"]
+                universo = guardia._universo_bot(caso, act["desde_ms"], act["anteriores"])
+                self.assertEqual(sorted(universo), caso["ids"])
+
+    def test_sin_item_599_no_y_600_si_una_sola_vez_sin_la_pregunta(self):
+        self._prender_bot()
+        self._abiertas(self._pregunta("msg_p1", edad=599))
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(self._sin_item(), [])
+        self.clock -= timedelta(seconds=179)  # la pasada adelantó 180: queda en 600
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(self._sin_item(), ["alpha: una pregunta de orq-feat-a no aparece en el bot"])
+        self.assertEqual(len(self._notify_calls()), 1)
+        self.assertEqual(len(self._claude_calls()), 1)
+        envio = self._envios()[0]
+        self.assertIn("opciones: a) Visto", envio[envio.index("--body") + 1])
+        self.assertNotIn("confidencial", json.dumps([self._orca_calls(), self._notify_calls(), self._guardado()]))
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(len(self._sin_item()), 1)
+
+    def test_sin_item_no_avisa(self):
+        archivo = self._prender_bot()
+        for nombre, pregunta, reconocidas in (
+            ("reconocida", {}, ("msg_p1",)),
+            ("aviso", {"options": ["a) Visto"]}, ()),
+            ("texto libre", {"free_text": "otra"}, ()),
+        ):
+            with self.subTest(nombre):
+                self._abiertas(self._pregunta("msg_p1", **pregunta))
+                self._reconocer(*reconocidas)
+                self._pasada()
+                self.assertEqual(self._sin_item(), [])
+        for anteriores in ("no", "pendiente"):
+            with self.subTest(anteriores=anteriores):
+                self._prender_bot(anteriores=anteriores, desde=self.clock)
+                self._abiertas(self._pregunta("msg_p1", edad=900))
+                self._reconocer()
+                self._pasada()
+                self.assertEqual(self._sin_item(), [])
+        with self.subTest("bot apagado"):
+            (archivo.parent / "canales.json").unlink()
+            self._pasada()
+            self.assertEqual(self._sin_item(), [])
+
+    def test_sin_item_cuenta_desde_la_activacion_si_la_pregunta_es_anterior(self):
+        self._prender_bot(anteriores="si", desde=self.clock - timedelta(seconds=599))
+        self._abiertas(self._pregunta("msg_p1", edad=7200))
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(self._sin_item(), [])
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(len(self._sin_item()), 1)
+
+    def test_sin_item_junta_por_proyecto_incluye_caidos_y_al_supervisor(self):
+        self._prender_bot()
+        self._abiertas(self._pregunta("msg_p1", run=None, orq="orq-?"),
+                       caidas=[self._pregunta("msg_p2", run="run_c1", orq="orq-feat-c")])
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(self._sin_item(),
+                         ["alpha: 2 preguntas no aparecen en el bot (del supervisor, orq-feat-c)"])
+
+    def test_sin_item_del_supervisor_en_singular(self):
+        self._prender_bot()
+        self._abiertas(self._pregunta("msg_p1", run=None, orq="orq-?"))
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(self._sin_item(), ["alpha: una pregunta del supervisor no aparece en el bot"])
+
+    def test_sin_item_no_repite_aunque_estado_falle_en_el_medio(self):
+        self._prender_bot()
+        self._abiertas(self._pregunta("msg_p1"))
+        self._reconocer()
+        self._pasada()
+        self._write_estado_state({str(self.alpha): {"ok": False}})
+        for _ in range(2):
+            self._pasada()
+        self._abiertas(self._pregunta("msg_p1", edad=1200))
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(len(self._sin_item()), 1)
+        # Contestada, el episodio se va; otra pregunta vuelve a avisar.
+        self._abiertas()
+        self._reconocer()
+        self._pasada()
+        self.assertEqual([k for k in self._guardado()["episodios"] if k.startswith("sin-item:")], [])
+        self._abiertas(self._pregunta("msg_p2"))
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(len(self._sin_item()), 2)
+
+    def test_sin_item_sobrevive_a_un_reinicio_sin_repetir(self):
+        self._prender_bot()
+        self._write_estado_state({str(self.alpha): {"ok": True, "report": self._estado_report(
+            "alpha", questions=[self._pregunta("msg_p1")],
+            orchestrators=[{"run": "run_a1", "intent": "intent/feat-a/intent.md", "status": "vivo", "open": True}])}})
+        self._reconocer()
+        self._pasada()
+        self.boot_id_file.write_text("boot-2\n", encoding="utf-8")
+        self._pasada()
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(len(self._sin_item()), 1)
+
+    def test_archivo_del_bot_viejo_en_una_pasada_no_y_en_dos_si_uno_solo(self):
+        self._prender_bot()
+        self._abiertas(self._pregunta("msg_p1"))
+        viejo = self.clock - timedelta(seconds=301)
+        self._reconocer(at=viejo)
+        self._pasada()
+        self.assertEqual(self._sin_item(), [])
+        self._reconocer()  # el plugin volvió: la racha se corta
+        self._reconocer("msg_p1")
+        self._pasada()
+        for nombre, preparar in (
+            ("viejo", lambda: self._reconocer(at=viejo)),
+            ("otra activación", lambda: self._reconocer(activacion="b" * 32)),
+            ("inválido", lambda: (self.base / ".local/state/supervisar/bot-reconocidas.json").write_text("{")),
+        ):
+            with self.subTest(nombre):
+                self._abiertas()
+                self._reconocer()
+                self._pasada()
+                antes = len(self._sin_item())
+                self._abiertas(self._pregunta("msg_p1"), self._pregunta("msg_p2"))
+                preparar()
+                self._pasada()
+                self.assertEqual(len(self._sin_item()), antes)
+                for _ in range(3):
+                    preparar()
+                    self._pasada()
+                self.assertEqual(self._sin_item()[antes:], ["El bot no confirma preguntas de alpha (orq-feat-a)"])
+
+    def test_archivo_del_bot_recuperado_no_vuelve_a_avisar_las_mismas(self):
+        self._prender_bot()
+        self._abiertas(self._pregunta("msg_p1"))
+        for _ in range(2):
+            self._reconocer(at=self.clock - timedelta(seconds=301))
+            self._pasada()
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(len(self._sin_item()), 1)
+
+    def test_sin_archivo_del_bot_degrada_sin_avisar(self):
+        self._prender_bot()
+        self._abiertas(self._pregunta("msg_p1"))
+        for _ in range(2):
+            ev = self._pasada()
+        self.assertEqual((ev["outcome"], ev["code"]), ("degraded", "sin_archivo_bot"))
+        self.assertEqual(self._envios(), [])
+
+    def test_sin_item_con_el_envio_fallido_no_genera_otro_aviso(self):
+        self._prender_bot()
+        self._abiertas(self._pregunta("msg_p1"))
+        self._reconocer()
+        (self.base / "send_mode.txt").write_text("fail", encoding="utf-8")
+        ev = self._pasada()
+        self.assertEqual(ev["code"], "orca_aviso_failed")
+        # El propio aviso queda como pregunta abierta y sin ítem: no cuenta.
+        self._abiertas(self._pregunta("msg_p1", edad=1200),
+                       self._pregunta("msg_aviso", run=None, options=["a) Visto"]))
+        (self.base / "send_mode.txt").write_text("ok", encoding="utf-8")
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(len(set(self._sin_item())), 1)
+        self.assertEqual(len(self._guardado()["episodios"]), 1)
+        self.assertEqual(len(self._notify_calls()), 1)
+
+    def test_error_propio_del_bot_no_frena_los_avisos_de_caidas(self):
+        self._prender_bot()
+        self._write_estado_state(self._caida_alpha())
+        report = json.loads(self.estado_state_file.read_text(encoding="utf-8"))
+        report[str(self.alpha.resolve())]["report"]["questions"] = [self._pregunta("msg_p1", created_at="ayer")]
+        self._write_estado_state(report)
+        self._reconocer()
+        ev = self._pasada()
+        self.assertEqual((ev["outcome"], ev["code"]), ("degraded", "bot_failed"))
+        self.assertEqual(ev["bot_error"], "ValueError")
+        self.assertIn("pregunta: alpha: orquestador caído", self._asuntos())
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,6 +23,10 @@ Archivos de estado bajo `~/.local/state/supervisar-control/` (o `--estado-dir` /
   - `avisos_sin_entregar` (list[dict]): avisos cuyo push falló tras el reintento (`id`, `episode`,
     `kind`, `projects`, `project_paths`, `common_dirs`, `message`, `created_at`, `failed_at`, `reason`;
     como máximo los 50 últimos). Lo lee `estado` directamente.
+  - Los episodios `sin-item:<repo>:<msg>` y `bot-relevo` (`kind: "sin_item"`) guardan además `msgs`, las
+    preguntas que cubren; viven mientras alguna siga abierta.
+  - `bot_relevo_pasadas` (int, opcional): pasadas seguidas con `bot-reconocidas.json` sin usar y alguna
+    pregunta vencida.
   - `chequeos` (dict[str, dict], opcional): por `common_dir` del repo con `supervisar.chequeos` en su config
     local de git, `{"visto": int|null, "notificado": int|null, "fallas": int, "desde": str|null,
     "sin_leer_avisado": bool}`; `visto` es el `databaseId` más alto leído.
@@ -66,6 +70,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import canales  # noqa: E402
 import control  # noqa: E402
 
 estado_mod = control._cargar_estado()
@@ -76,6 +81,9 @@ MAX_BYTES_BOOT_ID = 128
 MAX_BYTES_TERMINAL = 256
 MAX_BYTES_RUN = 256
 MAX_AVISOS_SIN_ENTREGAR = 50
+MAX_BYTES_RECONOCIDAS = 4 * 1024 * 1024
+BOT_PLAZO_S = 600
+BOT_RELEVO_VIGENCIA_S = 300
 ORCA_TIMEOUT_S = 12
 ESTADO_TIMEOUT_S = 25
 PUSH_RESULT_TIMEOUT_S = 150
@@ -631,6 +639,134 @@ def _extraer_trabajo_abierto(report: dict, project_name: str) -> tuple[list[dict
     return open_runs, caidos
 
 
+def _epoch(created_at: str) -> float:
+    dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _preguntas_abiertas(report: dict) -> list[dict]:
+    rows = list(report.get("questions") or [])
+    for caido in report.get("caidos") or []:
+        rows.extend(caido.get("questions") or [])
+    return rows
+
+
+def _universo_bot(report: dict, desde_ms: int, anteriores: str) -> dict[str, dict]:
+    """Las preguntas que el bot tiene que mostrar (contrato 1); el plugin calcula las mismas."""
+    return {
+        row["msg_id"]: row for row in _preguntas_abiertas(report)
+        if "free_text" not in row and row.get("options") != ["a) Visto"]
+        and (anteriores == "si" or _epoch(row["created_at"]) * 1000 >= desde_ms)
+    }
+
+
+def _leer_reconocidas(activacion: str, now_ts: float) -> tuple[set[str] | None, str | None]:
+    """`(reconocidas, None)`, o `(None, motivo)` si el archivo del plugin no se puede usar."""
+    ruta = canales.ruta_canal().with_name("bot-reconocidas.json")
+    crudo, err = control._leer_archivo_regular(ruta, MAX_BYTES_RECONOCIDAS)
+    if err is not None:
+        return None, err
+    try:
+        data = json.loads(crudo.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None, "invalid_json"
+    if (not isinstance(data, dict) or set(data) != {"version", "activacion", "at", "reconocidas"}
+            or data["version"] != CONTRACT_VERSION or not isinstance(data["at"], (int, float))
+            or not isinstance(data["reconocidas"], list)
+            or not all(isinstance(m, str) for m in data["reconocidas"])):
+        return None, "invalid_contract"
+    if data["activacion"] != activacion:
+        return None, "otra_activacion"
+    if now_ts - data["at"] > BOT_RELEVO_VIGENCIA_S:
+        return None, "viejo"
+    return set(data["reconocidas"]), None
+
+
+def _quien(row: dict) -> str:
+    return "del supervisor" if row.get("run") is None else str(row.get("orchestrator"))
+
+
+def _episodio_sin_item(title: str, message: str, proyectos: list[dict], msgs: list[str]) -> dict:
+    return {
+        "kind": "sin_item",
+        "title": title,
+        "message": message,
+        "projects": [p["name"] for p in proyectos],
+        "project_paths": [p["key"] for p in proyectos],
+        "common_dirs": [p["common_dir"] for p in proyectos],
+        "msgs": msgs,
+    }
+
+
+def _evaluar_bot(
+    state: dict, proyectos: list[dict], reports: dict, ilegibles: set[str], now_ts: float, pasadas: int,
+) -> tuple[set[str], dict[str, dict], dict]:
+    """`(episodios que siguen, episodios nuevos, campos del evento)` de las preguntas sin ítem (REQ-3)."""
+    legibles = [(p, reports[p["key"]][0]) for p in proyectos if reports[p["key"]][0] is not None]
+    ilegibles = ilegibles | {p["key"] for p in proyectos if reports[p["key"]][0] is None}
+    abiertas = {
+        row["msg_id"] for _, report in legibles
+        for row in _preguntas_abiertas(report) + list(report.get("conflicts") or [])
+    }
+    vivos, cubiertas = set(), set()
+    for key, ep in state["episodios"].items():
+        if ep.get("kind") == "sin_item" and (abiertas & set(ep["msgs"]) or ilegibles & set(ep["project_paths"])):
+            vivos.add(key)
+            cubiertas.update(ep["msgs"])
+
+    canal = canales.leer()
+    if canal.invalido:
+        return vivos, {}, {"bot_error": canal.invalido}
+    bot = canal.activos.get("bot")
+    if bot is None:
+        return vivos, {}, {}
+    reconocidas, motivo = _leer_reconocidas(bot.id, now_ts)
+    if motivo == "missing":  # un plugin sin actualizar no lo escribe: no se sabe qué falta
+        return vivos, {}, {"bot_error": "sin_archivo_bot"}
+
+    vencidas = []
+    for proyecto, report in legibles:
+        universo = _universo_bot(report, bot.desde_ms, bot.anteriores)
+        rows = sorted(
+            (row for msg, row in universo.items()
+             if msg not in cubiertas and msg not in (reconocidas or ())
+             and now_ts - max(_epoch(row["created_at"]), bot.desde_ms / 1000) >= BOT_PLAZO_S),
+            key=lambda row: (_epoch(row["created_at"]), row["msg_id"]),
+        )
+        cubiertas.update(row["msg_id"] for row in rows)
+        if rows:
+            vencidas.append((proyecto, rows))
+
+    nuevos = {}
+    if reconocidas is None:
+        evento = {"bot_archivo": motivo}
+        if vencidas:
+            state["bot_relevo_pasadas"] = pasadas + 1
+        # Dos pasadas: al despertar la PC el archivo está viejo hasta que el plugin vuelve a escribir.
+        if vencidas and pasadas >= 1 and "bot-relevo" not in vivos:
+            detalle = ", ".join(
+                f"{p['name']} ({', '.join(_nombres_unicos([_quien(r) for r in rows]))})" for p, rows in vencidas
+            )
+            nuevos["bot-relevo"] = _episodio_sin_item(
+                "Supervisar: el bot no confirma preguntas", f"El bot no confirma preguntas de {detalle}",
+                [p for p, _ in vencidas], [r["msg_id"] for _, rows in vencidas for r in rows],
+            )
+        return vivos, nuevos, evento
+
+    for proyecto, rows in vencidas:
+        quienes = _nombres_unicos([_quien(r) for r in rows])
+        if len(rows) == 1:
+            de = quienes[0] if rows[0].get("run") is None else f"de {quienes[0]}"
+            texto = f"una pregunta {de} no aparece en el bot"
+        else:
+            texto = f"{len(rows)} preguntas no aparecen en el bot ({', '.join(quienes)})"
+        nuevos[f"sin-item:{proyecto['key']}:{rows[0]['msg_id']}"] = _episodio_sin_item(
+            f"Supervisar: {proyecto['name']}", f"{proyecto['name']}: {texto}",
+            [proyecto], [r["msg_id"] for r in rows],
+        )
+    return vivos, nuevos, {}
+
+
 def _enviar_notify_send(title: str, body: str) -> bool:
     try:
         proc = subprocess.run(
@@ -851,6 +987,8 @@ def _emitir_episodio(
             "reason": spawn_err,
         },
     }
+    if "msgs" in spec:
+        episodio["msgs"] = spec["msgs"]
     if spec["kind"] != "orca":
         episodio["orca"] = {cdir: "pending" for cdir in common_dirs}
     state["episodios"][ep_key] = episodio
@@ -981,6 +1119,9 @@ def _vigilar(args, unit_id: str) -> int:
         orca_avisos: dict[str, dict[str, str]] = {}
         push_avisos: dict[str, str] = {}
         chequeos_eventos: dict[str, dict] = {}
+        bot_evento: dict = {}
+        # Solo cuenta pasadas seguidas: cualquier pasada que no lo vuelve a anotar corta la racha.
+        bot_pasadas = state.pop("bot_relevo_pasadas", 0)
 
         # 1. Cambio de boot_id con trabajo abierto en el inventario guardado -> reinicio (agrupa los demás).
         if not is_new and state["boot_id"] != boot_id:
@@ -1001,8 +1142,8 @@ def _vigilar(args, unit_id: str) -> int:
                 for proj_key, _, runs, _ in con_trabajo:
                     suppressed_projects[proj_key] = {"supervisor": True, "runs": list(runs)}
                 state["reboot_suppressed"] = {"orca": True, "projects": suppressed_projects}
-                # Limpia episodios viejos del boot anterior; el reinicio los resume.
-                state["episodios"] = {}
+                # Limpia episodios viejos del boot anterior; el reinicio los resume. No las preguntas sin ítem.
+                state["episodios"] = {k: v for k, v in state["episodios"].items() if v.get("kind") == "sin_item"}
                 ep_key = f"reinicio:{boot_id}"
                 spec = {
                     "kind": "reinicio",
@@ -1222,6 +1363,20 @@ def _vigilar(args, unit_id: str) -> int:
                 for rid in sin_recuperar:
                     detected.setdefault(f"orquestador:{pkey}:{rid}", None)
 
+            previos = {k for k, ep in state["episodios"].items() if ep.get("kind") == "sin_item"}
+            try:
+                vivos, sin_item, bot_evento = _evaluar_bot(
+                    state, proyectos, reports, preserved_keys, now_ts, bot_pasadas
+                )
+            except Exception as fallo:  # un error del bot no puede frenar los avisos de caídas
+                vivos, sin_item = previos, {}
+                bot_evento = {"bot_error": type(fallo).__name__}
+            # Antes de emitir: un `bot-relevo` cerrado deja libre su clave para el siguiente.
+            for ep_key in previos - vivos:
+                state["episodios"].pop(ep_key)
+            detected.update(dict.fromkeys(vivos))
+            detected.update(sin_item)
+
             # Retirar episodios ya recuperados; los de reinicio se evalúan tras intentar su aviso por Orca.
             for ep_key in list(state["episodios"]):
                 _anotar_avisos(ep_key, state["episodios"][ep_key], orca_avisos, push_avisos)
@@ -1313,6 +1468,7 @@ def _vigilar(args, unit_id: str) -> int:
             resultado["push_avisos"] = push_avisos
         if chequeos_eventos:
             resultado["chequeos"] = chequeos_eventos
+        resultado.update(bot_evento)
         return resultado
 
     resumen = _con_lock(control_dir, _pasada)
@@ -1326,7 +1482,7 @@ def _vigilar(args, unit_id: str) -> int:
         for e in resumen.get("chequeos", {}).values()
     )
     degraded = bool(chequeos_fallidos or orca_aviso_fallidos or resumen.get("notify_failures")
-                    or resumen.get("orca_error") or resumen.get("estado_errors"))
+                    or resumen.get("orca_error") or resumen.get("estado_errors") or resumen.get("bot_error"))
     if resumen.get("orca_error"):
         event_code = resumen["orca_error"]
     elif resumen.get("estado_errors"):
@@ -1337,6 +1493,8 @@ def _vigilar(args, unit_id: str) -> int:
         event_code = "orca_aviso_failed"
     elif chequeos_fallidos:
         event_code = "chequeos_failed"
+    elif resumen.get("bot_error"):
+        event_code = "sin_archivo_bot" if resumen["bot_error"] == "sin_archivo_bot" else "bot_failed"
     else:
         event_code = "ok"
     if args.json:
