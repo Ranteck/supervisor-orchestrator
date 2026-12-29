@@ -1,0 +1,435 @@
+"""Casos sembrados de tests-tocados: detectar, declarar y contar (REQ-1, 2, 7, 8, 10)."""
+import contextlib
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "supervisar" / "scripts"
+CLI = SCRIPTS / "pruebas.py"
+CASOS = "def test_uno():\n    pass\n\n\ndef test_dos():\n    pass\n"
+MAS = CASOS + "\n\ndef test_tres():\n    pass\n"
+SECCION = "## Pruebas existentes que cambian\n"
+
+
+def cargar(nombre, archivo):
+    loader = importlib.machinery.SourceFileLoader(nombre, str(SCRIPTS / archivo))
+    modulo = importlib.util.module_from_spec(importlib.util.spec_from_loader(nombre, loader))
+    loader.exec_module(modulo)
+    return modulo
+
+
+def plan(*rutas, estado="Estado: aceptado", extra=""):
+    lineas = "".join(f"- `{ruta}`: cambia el comportamiento\n" for ruta in rutas)
+    return f"# Plan\n{estado}\n\n{SECCION}{lineas}{extra}\n## Contrato\n- `test/otra.py`: fuera de la sección\n"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        os.environ.pop("SUPERVISAR_CONTROL_DIR", None)
+        os.environ.pop("XDG_STATE_HOME", None)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        os.environ.update(HOME=str(self.root / "home"), GIT_CONFIG_NOSYSTEM="1",
+                          GIT_CONFIG_GLOBAL="/dev/null")
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.test")
+        self.git("config", "supervisar.principal", "main")
+        self.commit({"tests/test_a.py": CASOS, "tests/test_b.py": CASOS + "# b\n", "src/a.py": "a = 1\n",
+                     "tests/ci-exclusiones.txt": "# comentario\ntests/test_a.py | * | lenta\n"})
+        self.git("checkout", "-qb", "rama")
+        self.control = Path(os.environ["HOME"]) / ".local/state/supervisar-control/repos" / hashlib.sha256(
+            os.fsencode((self.repo / ".git").resolve())).hexdigest()
+        self.registro = self.control / "pruebas-tocadas.jsonl"
+
+    def git(self, *args, ok=True):
+        result = subprocess.run(["/usr/bin/git", *args], cwd=self.repo, capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL)
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def commit(self, archivos, mensaje="cambio"):
+        for ruta, texto in archivos.items():
+            destino = self.repo / ruta
+            if texto is None:
+                destino.unlink()
+                continue
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            destino.write_text(texto)
+        self.git("add", "-A")
+        self.git("commit", "-qm", mensaje)
+        return self.git("rev-parse", "HEAD")
+
+    def mover(self, origen, destino):
+        (self.repo / destino).parent.mkdir(parents=True, exist_ok=True)
+        self.git("mv", origen, destino)
+        self.git("commit", "-qm", "mover")
+
+    def integrar(self, rama="rama"):
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", rama)
+        head = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", rama)
+        return head
+
+    def cli(self, *args, env=None):
+        return subprocess.run([sys.executable, str(CLI), *args], cwd=self.repo, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, env=env)
+
+    def revisar(self, funcion="revisar"):
+        modulo = cargar("pruebas_bajo_test", "pruebas.py")
+        anterior, nuevo = self.git("rev-parse", "main"), self.git("rev-parse", "HEAD")
+        with contextlib.chdir(self.repo):
+            return getattr(modulo, funcion)(anterior, nuevo)
+
+    def rutas(self):
+        return [fila["ruta"] for fila in self.revisar()]
+
+    def frenadas(self, rama="rama"):
+        result = self.cli("mirar", "--rama", rama)
+        self.assertIn(result.returncode, (0, 4), result.stderr + result.stdout)
+        rutas = [linea.split(" · ")[0].removeprefix("prueba tocada: ")
+                 for linea in result.stdout.splitlines() if linea.endswith(" · frenada")]
+        self.assertEqual(result.returncode, 4 if rutas else 0, result.stdout)
+        return rutas
+
+    def oid(self, ref, ruta):
+        return self.git("rev-parse", f"{ref}:{ruta}")
+
+    def sembrar(self, *filas):
+        self.control.mkdir(parents=True, exist_ok=True)
+        with self.registro.open("a") as archivo:
+            for fila in filas:
+                archivo.write(fila if isinstance(fila, str) else json.dumps(fila) + "\n")
+
+    def destrabe(self, fila, desenlace="legitima", **cambios):
+        return {"evento": "destrabe", "fecha": "2026-12-29T00:00:00+00:00", "ruta": fila["ruta"],
+                "anterior": fila["anterior"], "nuevo": fila["nuevo"], "destino": fila["destino"],
+                "desenlace": desenlace, "referencia": "msg_1", "por": "ctx_1", **cambios}
+
+
+class Tocadas(Base):
+    def test_editar_borrar_renombrar_frenan(self):
+        self.commit({"tests/test_a.py": CASOS.replace("pass", "return", 1), "tests/test_b.py": None})
+        filas = self.revisar()
+        self.assertEqual([f["ruta"] for f in filas], ["tests/test_a.py", "tests/test_b.py"])
+        self.assertEqual(filas[0]["anterior"], self.oid("main", "tests/test_a.py"))
+        self.assertEqual(filas[0]["nuevo"], self.oid("HEAD", "tests/test_a.py"))
+        self.assertIsNone(filas[0]["destino"])
+        self.assertIsNone(filas[1]["nuevo"])
+        self.assertIsNone(filas[1]["destino"])
+
+    def test_renombre_lleva_destino(self):
+        self.mover("tests/test_a.py", "tests/test_z.py")
+        [fila] = self.revisar()
+        self.assertEqual((fila["ruta"], fila["destino"]), ("tests/test_a.py", "tests/test_z.py"))
+        self.assertEqual(fila["nuevo"], fila["anterior"])
+
+    def test_sumar_casos_o_crear_no_frena(self):
+        self.commit({"tests/test_a.py": MAS, "tests/test_nueva.py": CASOS, "src/a.py": "a = 2\n"})
+        self.assertEqual(self.rutas(), [])
+
+    def test_sumar_al_final_sin_salto_de_linea_no_frena(self):
+        self.commit({"tests/test_a.py": "x = 1"})
+        self.integrar()
+        self.commit({"tests/test_a.py": "x = 1\ny = 2\n"})
+        self.assertEqual(self.rutas(), [])
+
+    def test_marcas_de_salteo_frenan(self):
+        marcas = {"tests/a.py": "@unittest.skip('x')", "tests/b.py": "@pytest.mark.xfail",
+                  "tests/c.py": "    self.skipTest('x')", "tests/d.js": "it.skip('x', f)",
+                  "tests/e.ts": "xdescribe('x', f)", "tests/f.go": "\tt.Skip()",
+                  "tests/g.rs": "#[ignore]", "tests/h.py": "@unittest.expectedFailure",
+                  "tests/i.ts": "test.only('x', f)"}
+        self.commit({ruta: "base\n" for ruta in marcas})
+        self.integrar()
+        self.commit({ruta: f"base\n{marca}\n" for ruta, marca in marcas.items()})
+        self.assertEqual(self.rutas(), sorted(marcas))
+
+    def test_marca_en_prueba_nueva_o_en_codigo_no_frena(self):
+        self.commit({"tests/test_n.py": "@unittest.skip('x')\n", "src/a.py": "a = 1\n@unittest.skip('x')\n"})
+        self.assertEqual(self.rutas(), [])
+
+    def test_exclusiones_frenan_solo_si_ganan_una_linea(self):
+        base = "# comentario\ntests/test_a.py | * | lenta\n"
+        for texto, esperado in ((base + "tests/test_b.py | * | rota\n", ["tests/ci-exclusiones.txt"]),
+                                (base + "# otra nota\n\n", []), ("# comentario\n", [])):
+            with self.subTest(texto=texto):
+                self.commit({"tests/ci-exclusiones.txt": texto})
+                self.assertEqual(self.rutas(), esperado)
+
+    def test_que_es_una_prueba(self):
+        pruebas = ["test/fixture.json", "__tests__/a.js", "x/foo_test.go", "web/a.spec.ts",
+                   "tests/escenarios.md", "tests/con espacio ñ.py", "tests/con\nsalto.py"]
+        otras = ["tests/README.md", "docs/a-spec.md", "src/latest.py", "intent/x/spec.md"]
+        self.commit({ruta: "uno\n" for ruta in pruebas + otras})
+        self.integrar()
+        self.commit({ruta: "dos\n" for ruta in pruebas + otras})
+        self.assertEqual(self.rutas(), sorted(pruebas))
+
+    def test_nombre_igual_que_el_del_corredor(self):
+        ci = (Path(__file__).resolve().parents[2] / "tests" / "ci.py").read_text()
+        self.assertIn(repr(cargar("pruebas_nombre", "pruebas.py").PRUEBA.pattern)[1:-1].replace("\\\\", "\\"), ci)
+
+    def test_archivar_un_intent_no_frena(self):
+        self.commit({"intent/x/tests/test_i.py": CASOS})
+        self.integrar()
+        self.mover("intent/x", "intent/archivo/x")
+        self.assertEqual(self.rutas(), [])
+
+
+class Declaradas(Base):
+    def cambiar(self, archivos=None):
+        self.commit({"tests/test_a.py": "nuevo\n", "tests/test_b.py": "nuevo\n", **(archivos or {})})
+
+    def test_declarada_pasa_tambien_en_plan_con_sufijo(self):
+        for nombre in ("plan.md", "plan-extra.md"):
+            with self.subTest(nombre=nombre):
+                self.cambiar({f"intent/x/{nombre}": plan("tests/test_a.py")})
+                self.assertEqual(self.frenadas(), ["tests/test_b.py"])
+                result = self.cli("mirar")
+                self.assertIn("tests/test_a.py · ", result.stdout)
+                self.assertIn(" · declarada", result.stdout)
+                self.git("rm", "-q", f"intent/x/{nombre}")
+                self.git("commit", "-qm", "sin plan")
+
+    def test_renombre_se_declara_por_la_ruta_anterior(self):
+        self.commit({"intent/x/plan.md": plan("tests/test_a.py")})
+        self.mover("tests/test_a.py", "tests/test_z.py")
+        self.assertEqual(self.rutas(), [])
+
+    def test_agregada_tras_aceptar_no_cuenta(self):
+        self.commit({"intent/x/plan.md": plan("tests/test_a.py")})
+        self.cambiar({"intent/x/plan.md": plan("tests/test_a.py", "tests/test_b.py")})
+        self.assertEqual(self.rutas(), ["tests/test_b.py"])
+
+    def test_quitada_tras_aceptar_no_cuenta(self):
+        self.commit({"intent/x/plan.md": plan("tests/test_a.py", "tests/test_b.py")})
+        self.cambiar({"intent/x/plan.md": plan("tests/test_a.py")})
+        self.assertEqual(self.rutas(), ["tests/test_b.py"])
+
+    def test_plan_aceptado_en_la_principal_y_tocado_en_la_rama(self):
+        self.commit({"intent/x/plan.md": plan("tests/test_a.py")})
+        self.integrar()
+        self.cambiar({"intent/x/avance.md": "avance\n"})
+        self.assertEqual(self.rutas(), ["tests/test_b.py"])
+
+    def test_agregada_en_la_rama_del_plan_antes_del_merge(self):
+        self.commit({"intent/x/plan.md": plan("tests/test_a.py")})
+        self.cambiar({"intent/x/plan.md": plan("tests/test_a.py", "tests/test_b.py")})
+        previo = self.git("rev-parse", "main")
+        nuevo = self.integrar()
+        modulo = cargar("pruebas_merge", "pruebas.py")
+        with contextlib.chdir(self.repo):
+            filas = modulo.revisar(previo, nuevo)
+        self.assertEqual([f["ruta"] for f in filas], ["tests/test_b.py"])
+
+    def test_plan_sin_aceptar_o_sin_seccion_no_declara(self):
+        for texto in (plan("tests/test_a.py", estado="Estado: borrador"),
+                      "# Plan\nEstado: aceptado\n\n## Otra\n- `tests/test_a.py`: x\n",
+                      f"# Plan\nEstado: aceptado\n\n```\n{SECCION}- `tests/test_a.py`: x\n```\n",
+                      plan("tests/test_a.py").replace(": cambia el comportamiento", "")):
+            with self.subTest(texto=texto):
+                # Rama nueva por caso: la aceptación de un plan anterior taparía lo que se prueba.
+                self.git("checkout", "-qB", "caso", "main")
+                self.cambiar({"intent/x/plan.md": texto})
+                self.assertEqual(self.rutas(), ["tests/test_a.py", "tests/test_b.py"])
+
+    def test_plan_de_otra_feature_no_declara(self):
+        self.commit({"intent/otra/plan.md": plan("tests/test_a.py")})
+        self.integrar()
+        self.cambiar({"intent/x/plan.md": plan("tests/test_b.py")})
+        self.assertEqual(self.rutas(), ["tests/test_a.py"])
+
+    def test_el_plan_raiz_cuenta_solo_si_cambian_sus_artefactos(self):
+        self.commit({"intent/plan.md": plan("tests/test_a.py")})
+        self.integrar()
+        self.cambiar({"intent/x/avance.md": "a\n"})
+        self.assertEqual(self.rutas(), ["tests/test_a.py", "tests/test_b.py"])
+        self.commit({"intent/intent.md": "# Intent\nEstado: aceptado\n"})
+        self.assertEqual(self.rutas(), ["tests/test_b.py"])
+
+    def firmar(self, ruta_plan):
+        firma = cargar("pruebas_firma", "firma")
+        textos = {f"intent/x/{a}.md": f"# {a}\nEstado: aceptado · Firmó: orquestador\n" for a in ("intent", "spec")}
+        textos["intent/x/plan.md"] = ruta_plan
+        huellas = {ruta: firma._huella_bytes(texto.encode(), ruta) for ruta, texto in textos.items()}
+        sup = self.repo / ".git" / "supervisar"
+        sup.mkdir(exist_ok=True)
+        with (sup / "firmas.jsonl").open("w") as archivo:
+            previas = {}
+            for ruta, huella in huellas.items():
+                art = Path(ruta).stem
+                archivo.write(json.dumps({
+                    "tipo": "firma", "slug": "x", "artefacto": art, "ruta": ruta, "huella": huella,
+                    "firmante": "Denis" if art == "intent" else "orquestador", "antecedentes": dict(previas)}) + "\n")
+                previas[ruta] = huella
+        return textos
+
+    def test_firma_vigente_declara_y_vencida_no(self):
+        firmado = plan("tests/test_a.py", estado="Estado: aceptado · Firmó: orquestador")
+        self.cambiar(self.firmar(firmado))
+        self.assertEqual(self.rutas(), ["tests/test_b.py"])
+        self.commit({"intent/x/plan.md": firmado.replace("## Contrato", "Nota.\n\n## Contrato")})
+        self.assertEqual(self.rutas(), ["tests/test_a.py", "tests/test_b.py"])
+
+    def test_firmo_orquestador_sin_registro_no_declara(self):
+        self.cambiar({"intent/x/plan.md": plan("tests/test_a.py",
+                                               estado="Estado: aceptado · Firmó: orquestador")})
+        self.assertEqual(self.rutas(), ["tests/test_a.py", "tests/test_b.py"])
+
+
+class Revert(Base):
+    def avance(self, archivos):
+        self.commit(archivos)
+        self.integrar()
+
+    def deshacer(self, previo):
+        parche = subprocess.run(["/usr/bin/git", "diff", "--binary", previo, "main"], cwd=self.repo,
+                                capture_output=True, check=True).stdout
+        subprocess.run(["/usr/bin/git", "apply", "-R", "--index"], cwd=self.repo, input=parche, check=True)
+        self.git("commit", "-qm", "revert")
+
+    def test_revert_de_uno_y_de_varios_avances(self):
+        previo = self.git("rev-parse", "main")
+        self.avance({"tests/test_a.py": MAS, "src/a.py": "a = 2\n"})
+        medio = self.git("rev-parse", "main")
+        self.avance({"tests/test_b.py": CASOS + "# b\nmas = 1\n", "tests/test_n.py": CASOS, "intent/x/a.md": "a\n"})
+        for desde in (medio, previo):
+            with self.subTest(desde=desde):
+                self.git("reset", "-q", "--hard", "main")
+                self.deshacer(desde)
+                self.assertEqual(self.rutas(), [])
+
+    def test_borrar_solo_la_prueba_de_un_avance_frena(self):
+        self.avance({"tests/test_n.py": CASOS, "src/a.py": "a = 2\n"})
+        self.commit({"tests/test_n.py": None})
+        self.assertEqual(self.rutas(), ["tests/test_n.py"])
+
+    def test_revert_a_medias_frena(self):
+        self.avance({"tests/test_a.py": MAS, "src/a.py": "a = 2\n"})
+        self.commit({"tests/test_a.py": CASOS, "src/a.py": "a = 3\n"})
+        self.assertEqual(self.rutas(), ["tests/test_a.py"])
+
+
+class Registro(Base):
+    def test_recibo_exacto_pasa_y_distinto_no(self):
+        self.commit({"tests/test_a.py": "nuevo\n"})
+        [fila] = self.revisar()
+        for cambio in ({"nuevo": "0" * 40}, {"anterior": "1" * 40}, {"destino": "tests/test_z.py"},
+                       {"ruta": "tests/test_b.py"}):
+            self.sembrar(self.destrabe(fila, **cambio))
+        self.assertEqual(self.rutas(), ["tests/test_a.py"])
+        self.sembrar(self.destrabe(fila))
+        self.assertEqual(self.rutas(), [])
+        self.assertIn(" · con recibo", self.cli("mirar").stdout)
+
+    def test_registro_ilegible_frena_y_lo_dice(self):
+        self.commit({"tests/test_a.py": "nuevo\n"})
+        for linea in ("{roto\n", '{"evento": "otro"}\n', '{"evento": "destrabe", "ruta": "x"}\n', "[]\n"):
+            with self.subTest(linea=linea):
+                self.registro.unlink(missing_ok=True)
+                self.sembrar(linea)
+                result = self.cli("mirar")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("registro ilegible", result.stdout)
+                self.assertEqual(self.cli("cuenta").returncode, 1)
+
+    def test_sin_pruebas_tocadas_no_lee_registro_ni_reflog(self):
+        self.commit({"src/a.py": "a = 2\n"})
+        self.sembrar("{roto\n")
+        self.assertEqual(self.rutas(), [])
+
+    def test_git_que_falla_frena_y_dice_por_que(self):
+        modulo = cargar("pruebas_falla", "pruebas.py")
+        with contextlib.chdir(self.repo), self.assertRaises(modulo.freno.Failed) as error:
+            modulo.revisar("main", "f" * 40)
+        self.assertEqual(error.exception.status, 1)
+        self.assertIn("árbol", str(error.exception))
+        result = self.cli("mirar", "--rama", "no-existe")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('"outcome":"error"', result.stderr)
+
+    def test_usa_las_clases_de_freno_cuando_es_main(self):
+        codigo = ("import sys, types, importlib.util\n"
+                  "main = types.ModuleType('__main__'); main.__file__ = sys.argv[1]; sys.modules['__main__'] = main\n"
+                  "spec = importlib.util.spec_from_file_location('p', sys.argv[2])\n"
+                  "p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)\n"
+                  "assert p.freno is main\n")
+        result = subprocess.run([sys.executable, "-c", codigo, str(SCRIPTS / "freno"), str(CLI)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def filas(self):
+        return [json.loads(linea) for linea in self.registro.read_text().splitlines()]
+
+    def test_frenar_anota_punta_y_mirar_sin_rama_no_escribe(self):
+        rama = self.commit({"tests/test_a.py": "nuevo\n"})
+        self.assertEqual(self.cli("mirar").returncode, 4)
+        self.assertFalse(self.registro.exists())
+        self.assertEqual(self.frenadas(), ["tests/test_a.py"])
+        self.assertEqual(self.filas()[0]["punta"], rama)
+        self.git("checkout", "-q", "-b", "prueba", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "rama")
+        modulo = cargar("pruebas_punta", "pruebas.py")
+        with contextlib.chdir(self.repo):
+            [fila] = modulo.frenar(self.git("rev-parse", "main"), self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.filas()[1]["punta"], rama)
+        self.assertEqual(fila["ruta"], "tests/test_a.py")
+
+    def test_sin_poder_escribir_devuelve_la_lista_y_avisa(self):
+        self.commit({"tests/test_a.py": "nuevo\n"})
+        self.registro.mkdir(parents=True)
+        modulo = cargar("pruebas_escritura", "pruebas.py")
+        aviso = io.StringIO()
+        with mock.patch.object(modulo, "_recibos", return_value=set()), contextlib.redirect_stderr(aviso), \
+                contextlib.chdir(self.repo):
+            filas = modulo.frenar(self.git("rev-parse", "main"), self.git("rev-parse", "HEAD"))
+        self.assertEqual([f["ruta"] for f in filas], ["tests/test_a.py"])
+        self.assertIn("registro_sin_escribir", aviso.getvalue())
+
+    def test_cuenta_por_desenlace_sin_sumar_reintentos(self):
+        self.commit({f"tests/test_{n}.py": CASOS for n in "cd"})
+        self.integrar()
+        self.commit({f"tests/test_{n}.py": "nuevo\n" for n in "abcd"})
+        filas = {f["ruta"]: f for f in self.revisar("frenar")}
+        self.revisar("frenar")
+        self.sembrar(self.destrabe(filas["tests/test_a.py"]),
+                     self.destrabe(filas["tests/test_b.py"], "pregunta"))
+        self.assertIn("frenados: 4 · legítimas: 1 · restauradas: 0 · preguntas: 1 · pendientes: 2",
+                      self.cli("cuenta").stdout)
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "rama")
+        self.assertIn("frenados: 4 · legítimas: 1 · restauradas: 2 · preguntas: 1 · pendientes: 0",
+                      self.cli("cuenta").stdout)
+
+    def test_cuenta_sin_registro(self):
+        self.assertIn("frenados: 0", self.cli("cuenta").stdout)
+
+    def test_mensaje_nombra_hasta_20_el_total_y_como_seguir(self):
+        modulo = cargar("pruebas_mensaje", "pruebas.py")
+        texto = modulo.mensaje([{"ruta": f"tests/test_{n:02}.py"} for n in range(23)])
+        self.assertIn("tests/test_19.py", texto)
+        self.assertNotIn("tests/test_20.py", texto)
+        self.assertIn("23", texto)
+        self.assertIn("destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)", texto)
+
+
+if __name__ == "__main__":
+    unittest.main()
