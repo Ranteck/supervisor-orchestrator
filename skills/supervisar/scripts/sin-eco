@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Recibe el eco del envío propio y muestra el correo que llegó con él."""
 import json
+import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -9,6 +11,11 @@ import time
 import uuid
 
 ORCA = ["orca", "orchestration"]
+PATRON_PROPIO = re.compile(
+    r'(?<![\w"])(?:messageId|reply_id)=(msg_[\w-]+)(?![\w-])'
+    r'|"(?:messageId|reply_id)"\s*:\s*"(msg_[\w-]+)"'
+)
+SENALES = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 def _resultado(datos):
@@ -28,9 +35,9 @@ def _mensajes(datos):
     return mensajes
 
 
-def _consultar(*args):
+def _consultar(*args, timeout=5):
     return subprocess.run([*ORCA, *args, "--json"], stdin=subprocess.DEVNULL,
-                          capture_output=True, timeout=5, check=True).stdout
+                          capture_output=True, timeout=timeout, check=True).stdout
 
 
 def _escuchar(evento):
@@ -74,21 +81,52 @@ def _mostrar(datos, ids, evento):
         if isinstance(mensaje, bytes):
             sys.stdout.buffer.write(mensaje)
         elif isinstance(mensaje, dict):
-            for campo in ("id", "type", "from_handle", "thread_id", "subject", "body"):
-                print(f"{campo}: {mensaje.get(campo)}")
-            if "body" not in mensaje:
-                print(json.dumps(mensaje, ensure_ascii=False))
+            for campo, valor in mensaje.items():
+                if valor is None or valor == "":
+                    continue
+                texto = valor if isinstance(valor, str) else json.dumps(valor, ensure_ascii=False)
+                print(f"{campo}: {texto}")
         else:
             print(json.dumps(mensaje, ensure_ascii=False))
 
 
-def _recibir(receptor, envio, evento):
-    propios = set(re.findall(r"(?<![\w-])msg_[\w-]+", envio.stdout.decode(errors="replace")))
+def _drenar(receptor, evento):
+    partes = []
+    if receptor.poll() is None:
+        # Si el pipe está lleno, SIGTERM corta el write antes de leer todo.
+        limite = time.monotonic() + 0.5
+        while time.monotonic() < limite and receptor.poll() is None:
+            listo, _, _ = select.select([receptor.stdout], [], [], 0.05)
+            if not listo:
+                break
+            bloque = os.read(receptor.stdout.fileno(), 65536)
+            if not bloque:
+                break
+            partes.append(bloque)
+        if receptor.poll() is None:
+            receptor.terminate()
+    try:
+        resto, _ = receptor.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        receptor.kill()
+        resto, _ = receptor.communicate()
+    datos = b"".join(partes) + resto
+    if datos:
+        _mostrar(datos, set(), evento)
+
+
+def _recibir(receptor, envio, evento, estado):
+    if envio.returncode == 0:
+        salida = envio.stdout.decode(errors="replace")
+        propios = {a or b for a, b in PATRON_PROPIO.findall(salida)}
+    else:
+        propios = set()
     try:
         datos, _ = receptor.communicate(timeout=15)
     except subprocess.TimeoutExpired:
         receptor.kill()
         datos, _ = receptor.communicate()
+    estado["consumido"] = True
     if receptor.returncode:
         evento.update(outcome="degraded", code="receptor_error")
     if datos:
@@ -97,7 +135,7 @@ def _recibir(receptor, envio, evento):
         evento.update(outcome="degraded", code="receptor_vacio")
     if envio.returncode == 0 and not evento["propio"]:
         try:
-            datos = _consultar("check", "--run", evento["run"], "--full")
+            datos = _consultar("check", "--run", evento["run"], "--full", timeout=15)
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             evento.update(outcome="degraded", code="check_error")
             datos = getattr(exc, "stdout", None)
@@ -119,9 +157,10 @@ def main(comando):
         evento.update(outcome="interrupted", code=signal.Signals(sig).name)
         raise SystemExit(128 + sig)
 
-    signal.signal(signal.SIGINT, interrumpir)
-    signal.signal(signal.SIGTERM, interrumpir)
+    for sig in SENALES:
+        signal.signal(sig, interrumpir)
     receptor = None
+    estado = {"consumido": False}
     try:
         receptor = _escuchar(evento)
         if receptor:
@@ -136,14 +175,15 @@ def main(comando):
         sys.stdout.buffer.write(envio.stdout)
         sys.stdout.buffer.flush()
         if receptor:
-            _recibir(receptor, envio, evento)
+            _recibir(receptor, envio, evento, estado)
         if envio.returncode:
             evento.update(outcome="failure", code="envio_error")
         return envio.returncode if envio.returncode >= 0 else 128 - envio.returncode
     finally:
-        if receptor and receptor.poll() is None:
-            receptor.terminate()
-            receptor.wait()
+        for sig in SENALES:
+            signal.signal(sig, signal.SIG_IGN)
+        if receptor and not estado["consumido"]:
+            _drenar(receptor, evento)
         if evento["outcome"] != "success":
             evento["level"] = "WARNING" if evento["outcome"] == "degraded" else "ERROR"
         print(json.dumps(evento), file=sys.stderr)

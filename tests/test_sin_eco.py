@@ -17,7 +17,7 @@ ENVIO = '{"reply_id":"msg_mio"}'
 ARGS = ["send", "a 'b' $HOME\n`id`", "--", "--body"]
 
 ORCA = """
-import json, os, sys, time
+import json, os, signal, sys, time
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -38,14 +38,19 @@ if "--peek" in args:
 elif "--wait" in args:
     assert args[4:] == ["--wait", "--timeout-ms", "10000", "--full", "--json"]
     Path("pid").write_text(str(os.getpid()))
+    if os.environ.get("IGNORAR_TERM"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if os.environ.get("NO_ARRANCA"):
         sys.exit(1)
-    while not Path("enviado").exists() or os.environ["COLGAR"]:
-        time.sleep(.01)
-    print(os.environ["RECEPTOR"])
+    if not os.environ.get("INMEDIATO"):
+        while not Path("enviado").exists() or os.environ["COLGAR"]:
+            time.sleep(.01)
+    print(os.environ["RECEPTOR"], flush=True)
+    Path("entregado").touch()
     sys.exit(int(os.environ["FALLA"]))
 else:
     assert args[4:] == ["--full", "--json"]
+    time.sleep(float(os.environ.get("DEMORA_SEGUNDO", "0")))
     print(json.dumps({"result": {"messages": json.loads(os.environ["SEGUNDO"])}}))
 """
 
@@ -99,7 +104,7 @@ class SinEcoTest(unittest.TestCase):
 
     def test_juntos_y_ajeno_sin_id(self):
         resto, log = self.correr(["--peek", "--wait", ARGS], espera=[PROPIO, AJENO, {"body": "dudoso"}],
-                                 salida="Enviado msg_mio\n")
+                                 salida="Enviado messageId=msg_mio\n")
         self.assertIn(AJENO["body"], resto)
         self.assertIn("dudoso", resto)
         self.assertEqual(log["ajenos"], 2)
@@ -151,3 +156,97 @@ class SinEcoTest(unittest.TestCase):
             self.assertEqual(json.loads(err)["code"], "SIGTERM")
             with self.assertRaises(ProcessLookupError):
                 os.kill(int(pid.read_text()), 0)
+
+    def test_propio_solo_por_campo_id(self):
+        salida = json.dumps({"ok": True, "result": {
+            "messageId": "msg_mio",
+            "message": {"id": "msg_mio", "subject": "re: msg_otro"},
+        }})
+        resto, log = self.correr(["--peek", "--wait", ARGS, "--full"], espera=[AJENO],
+                                 segundo=[PROPIO], salida=salida)
+        self.assertIn(AJENO["body"], resto)
+        self.assertEqual((log["ajenos"], log["propio"]), (1, True))
+
+        salida_kv = "Enviado messageId=msg_mio\n"
+        (self.root / "calls").unlink()
+        (self.root / "enviado").unlink()
+        resto, log = self.correr(["--peek", "--wait", ARGS], espera=[PROPIO, AJENO], salida=salida_kv)
+        self.assertIn(AJENO["body"], resto)
+        self.assertNotIn("msg_mio", resto)
+        self.assertEqual((log["ajenos"], log["propio"]), (1, True))
+
+        salida_nospace = '{"results":[{"msg_id":"msg_otro","reply_id":"msg_mio"}]}'
+        (self.root / "calls").unlink()
+        (self.root / "enviado").unlink()
+        resto, log = self.correr(["--peek", "--wait", ARGS], espera=[PROPIO, AJENO], salida=salida_nospace)
+        self.assertIn(AJENO["body"], resto)
+        self.assertEqual((log["ajenos"], log["propio"]), (1, True))
+
+    def test_mensaje_entero_con_campos_extra(self):
+        msg = {
+            "id": "msg_wd", "type": "worker_done", "from_handle": "term_w1", "thread_id": None,
+            "subject": "Listo", "body": "Primera\nÚltima", "priority": "urgent",
+            "payload": '{"taskId":"task_1","outcome":"failed"}',
+        }
+        resto, log = self.correr(["--peek", "--wait", ARGS, "--full"], espera=[msg], segundo=[PROPIO])
+        for esperado in ("Primera\nÚltima", "urgent", "task_1", "failed"):
+            self.assertIn(esperado, resto)
+        self.assertNotIn("thread_id", resto)
+        self.assertEqual(log["ajenos"], 1)
+
+    def test_drenar_si_comando_no_existe_y_en_sigterm(self):
+        env = dict(os.environ, PATH=str(self.root), RUN="run_sup", ERROR="0", FALLA="0", COLGAR="",
+                   INMEDIATO="1", RECEPTOR=json.dumps({"result": {"messages": [AJENO]}}),
+                   SEGUNDO="[]", PREVIO="[]", CODIGO="0", SALIDA="")
+        res = subprocess.run([sys.executable, SCRIPT, "comando_que_no_existe_xyz"], cwd=self.root,
+                             env=env, capture_output=True, text=True, timeout=6)
+        self.assertEqual(res.returncode, 127)
+        self.assertIn(AJENO["body"], res.stdout)
+
+        (self.root / "pid").unlink()
+        with subprocess.Popen([sys.executable, SCRIPT, sys.executable, "-c", "import time; time.sleep(5)"],
+                              cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True) as proc:
+            limite = time.monotonic() + 4
+            while not (self.root / "pid").exists() and time.monotonic() < limite:
+                time.sleep(.01)
+            time.sleep(.2)
+            proc.send_signal(signal.SIGTERM)
+            out, err = proc.communicate(timeout=4)
+            self.assertEqual(proc.returncode, 128 + signal.SIGTERM, err)
+            self.assertIn(AJENO["body"], out)
+
+    def test_sighup_y_receptor_terco(self):
+        with self.lanzar(COLGAR="1") as proc:
+            pid = self.root / "pid"
+            limite = time.monotonic() + 4
+            while not (self.root / "enviado").exists() and proc.poll() is None and time.monotonic() < limite:
+                time.sleep(.01)
+            proc.send_signal(signal.SIGHUP)
+            _, err = proc.communicate(timeout=4)
+            self.assertEqual(proc.returncode, 128 + signal.SIGHUP, err)
+            self.assertEqual(json.loads(err)["code"], "SIGHUP")
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid.read_text()), 0)
+
+        (self.root / "enviado").unlink()
+        (self.root / "pid").unlink()
+        with self.lanzar(COLGAR="1", IGNORAR_TERM="1") as proc:
+            pid = self.root / "pid"
+            limite = time.monotonic() + 4
+            while not (self.root / "enviado").exists() and proc.poll() is None and time.monotonic() < limite:
+                time.sleep(.01)
+            proc.send_signal(signal.SIGTERM)
+            time.sleep(.3)
+            proc.send_signal(signal.SIGTERM)
+            _, err = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 128 + signal.SIGTERM, err)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid.read_text()), 0)
+
+    def test_segunda_lectura_espera_mas_de_5s(self):
+        with self.lanzar(espera=[], segundo=[AJENO], DEMORA_SEGUNDO="6") as proc:
+            out, err = proc.communicate(timeout=12)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertIn(AJENO["body"], out)
+        self.assertNotEqual(json.loads(err)["code"], "check_error")
