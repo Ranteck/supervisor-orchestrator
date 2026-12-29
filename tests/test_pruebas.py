@@ -328,6 +328,13 @@ class Revert(Base):
         self.assertEqual(self.rutas(), ["tests/test_a.py"])
 
 
+    def test_revert_no_cubre_una_prueba_de_intent_que_no_deshace(self):
+        self.avance({"intent/x/tests/test_i.py": CASOS})
+        self.avance({"src/a.py": "a = 2\n"})
+        self.commit({"src/a.py": "a = 1\n", "intent/x/tests/test_i.py": None})
+        self.assertEqual(self.rutas(), ["intent/x/tests/test_i.py"])
+
+
 class Registro(Base):
     def test_recibo_exacto_pasa_y_distinto_no(self):
         self.commit({"tests/test_a.py": "nuevo\n"})
@@ -365,6 +372,13 @@ class Registro(Base):
         result = self.cli("mirar", "--rama", "no-existe")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('"outcome":"error"', result.stderr)
+
+    def test_un_reemplazo_de_git_no_esconde_el_cambio(self):
+        self.commit({"tests/test_a.py": "nuevo\n"})
+        self.git("replace", self.oid("main", "tests/test_a.py"), self.oid("HEAD", "src/a.py"))
+        self.assertEqual(self.rutas(), ["tests/test_a.py"])
+        self.git("replace", "-f", self.git("rev-parse", "HEAD"), self.git("rev-parse", "main"))
+        self.assertEqual(self.rutas(), ["tests/test_a.py"])
 
     def test_usa_las_clases_de_freno_cuando_es_main(self):
         codigo = ("import sys, types, importlib.util\n"

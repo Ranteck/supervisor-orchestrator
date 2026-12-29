@@ -85,6 +85,10 @@ def _evento(nivel: str, operacion: str, codigo: str, **campos) -> None:
 @contextmanager
 def _comprobando(que: str):
     """Todo lo que no se pudo comprobar sale como freno.Failed: frena y dice por qué."""
+    # Con `git replace` se vería otro contenido que el que entra. Va por entorno para alcanzar
+    # también las lecturas de freno y firma.
+    previo = os.environ.get("GIT_NO_REPLACE_OBJECTS")
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         yield
     except freno.Failed:
@@ -94,6 +98,11 @@ def _comprobando(que: str):
     except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError,
             control.ControlError) as error:
         raise freno.Failed(f"{que}: {type(error).__name__}", type(error).__name__) from error
+    finally:
+        if previo is None:
+            del os.environ["GIT_NO_REPLACE_OBJECTS"]
+        else:
+            os.environ["GIT_NO_REPLACE_OBJECTS"] = previo
 
 
 def _git(*args, entrada: bytes | None = None) -> bytes:
@@ -178,8 +187,12 @@ def _tocadas(anterior: str, nuevo: str, viejo: dict, actual: dict) -> list[dict]
 
 def _es_revert(principal: str, anterior: str, viejo: dict, actual: dict) -> bool:
     """El cambio neto, sin intent/, es el inverso exacto del que hay entre dos estados del reflog."""
+    def afuera(ruta):
+        # Las pruebas bajo intent/ se comparan igual: si no, un revert taparía que se borró una.
+        return ruta.startswith("intent/") and not es_prueba(ruta)
+
     claves = {ruta for ruta in viejo.keys() | actual.keys()
-              if viejo.get(ruta) != actual.get(ruta) and not ruta.startswith("intent/")}
+              if viejo.get(ruta) != actual.get(ruta) and not afuera(ruta)}
     if not claves:
         return False
     estados = _git("log", "-g", "--format=%T", f"refs/heads/{principal}", "--").decode().split()
@@ -204,7 +217,7 @@ def _es_revert(principal: str, anterior: str, viejo: dict, actual: dict) -> bool
     # Del más nuevo al más viejo: cuando aparece el estado de antes, el de después ya se vio.
     for delta in deltas:
         resto = frozenset((ruta, entrada and tuple(entrada)) for ruta, entrada in delta.items()
-                          if ruta not in claves and not ruta.startswith("intent/"))
+                          if ruta not in claves and not afuera(ruta))
         if all(ruta in delta and delta[ruta] == actual.get(ruta) for ruta in claves):
             if resto in posteriores:
                 return True
