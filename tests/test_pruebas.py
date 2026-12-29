@@ -193,6 +193,50 @@ class Tocadas(Base):
         self.mover("intent/x", "intent/archivo/x")
         self.assertEqual(self.rutas(), [])
 
+    def test_enlace_binario_y_crlf_en_pruebas_frenan(self):
+        (self.repo / "tests/bin.dat").write_bytes(b"\x00\x01\x02\xff")
+        (self.repo / "tests/crlf.py").write_bytes(b"def test_c():\r\n    pass\r\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "seed tipos")
+        self.integrar()
+        (self.repo / "tests/test_a.py").unlink()
+        os.symlink("test_b.py", self.repo / "tests/test_a.py")
+        (self.repo / "tests/bin.dat").write_bytes(b"\x00\x01\x02\xfe")
+        (self.repo / "tests/crlf.py").write_bytes(b"def test_c():\n    pass\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "cambios tipos")
+        self.assertEqual(self.rutas(), ["tests/bin.dat", "tests/crlf.py", "tests/test_a.py"])
+
+    def test_submodulo_en_tests_frena(self):
+        sub = self.root / "sub"
+        sub.mkdir()
+        subprocess.run(["/usr/bin/git", "init", "-q", "-b", "main"], cwd=sub, check=True)
+        subprocess.run(["/usr/bin/git", "config", "user.name", "Fixture"], cwd=sub, check=True)
+        subprocess.run(["/usr/bin/git", "config", "user.email", "fixture@example.test"], cwd=sub, check=True)
+        (sub / "f.txt").write_text("1\n")
+        subprocess.run(["/usr/bin/git", "add", "-A"], cwd=sub, check=True)
+        subprocess.run(["/usr/bin/git", "commit", "-qm", "s1"], cwd=sub, check=True)
+        s1 = subprocess.check_output(["/usr/bin/git", "rev-parse", "HEAD"], cwd=sub, text=True).strip()
+        (sub / "f.txt").write_text("2\n")
+        subprocess.run(["/usr/bin/git", "add", "-A"], cwd=sub, check=True)
+        subprocess.run(["/usr/bin/git", "commit", "-qm", "s2"], cwd=sub, check=True)
+        s2 = subprocess.check_output(["/usr/bin/git", "rev-parse", "HEAD"], cwd=sub, text=True).strip()
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{s1},tests/submod")
+        self.git("commit", "-qm", "add submod")
+        self.integrar()
+        self.git("update-index", "--cacheinfo", f"160000,{s2},tests/submod")
+        self.git("commit", "-qm", "bump submod")
+        self.assertEqual(self.rutas(), ["tests/submod"])
+
+    def test_exclusiones_nueva_frena(self):
+        self.git("rm", "-q", "tests/ci-exclusiones.txt")
+        self.git("commit", "-qm", "sin exclusiones")
+        self.integrar()
+        self.commit({"tests/ci-exclusiones.txt": "tests/test_a.py | * | lenta\n"})
+        [fila] = self.revisar()
+        self.assertEqual(fila["ruta"], "tests/ci-exclusiones.txt")
+        self.assertIsNone(fila["anterior"])
+
 
 class Declaradas(Base):
     def cambiar(self, archivos=None):
@@ -262,7 +306,27 @@ class Declaradas(Base):
         self.integrar()
         self.cambiar({"intent/x/avance.md": "a\n"})
         self.assertEqual(self.rutas(), ["tests/test_a.py", "tests/test_b.py"])
+        self.commit({"intent/nota.md": "nota\n"})
+        self.assertEqual(self.rutas(), ["tests/test_a.py", "tests/test_b.py"])
         self.commit({"intent/intent.md": "# Intent\nEstado: aceptado\n"})
+        self.assertEqual(self.rutas(), ["tests/test_b.py"])
+
+    def test_plan_enlace_simbolico_no_declara(self):
+        (self.repo / "intent/x").mkdir(parents=True, exist_ok=True)
+        (self.repo / "intent/x/real.md").write_text(plan("tests/test_a.py"))
+        os.symlink("real.md", self.repo / "intent/x/plan.md")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "plan enlace")
+        self.cambiar()
+        self.assertEqual(self.rutas(), ["tests/test_a.py", "tests/test_b.py"])
+
+    def test_plan_con_crlf_y_sin_salto_final_declara(self):
+        texto = "# Plan\r\nEstado: aceptado\r\n\r\n" + SECCION.replace("\n", "\r\n") + "- `tests/test_a.py`: ok"
+        (self.repo / "intent/x").mkdir(parents=True, exist_ok=True)
+        (self.repo / "intent/x/plan.md").write_bytes(texto.encode("utf-8"))
+        self.git("add", "-A")
+        self.git("commit", "-qm", "plan crlf")
+        self.cambiar()
         self.assertEqual(self.rutas(), ["tests/test_b.py"])
 
     def firmar(self, ruta_plan):
@@ -583,10 +647,21 @@ class Revisor(Orca):
                       self.lineas[1] + "legítima · falta.md REQ-12",
                       self.lineas[1] + "legítima · msg_pedido → cumple",
                       self.lineas[1] + "sin motivo · no cumple",
-                      self.lineas[1] + "sin motivo · no verificable"):
+                      self.lineas[1] + "sin motivo · no verificable",
+                      self.lineas[0] + "legítima · msg_pedido",
+                      f"prueba tocada: src/a.py · {'a' * 40}..{'b' * 40} · legítima · msg_pedido",
+                      f"prueba tocada: tests/../tests/test_a.py · {'a' * 40}..{'b' * 40} · legítima · msg_pedido"):
             with self.subTest(linea=linea):
                 self.assertIn(linea, self.validar(self.cuerpo + "\n" + linea))
                 self.assertEqual(self.recibos(), [])
+        self.validar(f"revisión de pruebas: commit {self.sha}\nsin líneas de prueba")
+        self.assertEqual(self.recibos(), [])
+
+    def test_ruta_rechaza_segmentos_invalidos_y_texto_sin_escapar(self):
+        modulo = cargar("pruebas_ruta", "pruebas.py")
+        for mala in ("", "tests/../a.py", "tests/./a.py", "tests//a.py", "tests/con\nsalto.py"):
+            with self.subTest(mala=mala), self.assertRaises(ValueError):
+                modulo._ruta(mala)
 
     def test_sin_motivo_solo_destraba_la_legitima(self):
         texto = self.validar(self.cuerpo + "\n" + self.lineas[1] + "sin motivo · quita un caso")
@@ -688,6 +763,18 @@ class Pregunta(Orca):
         self.registro.unlink()
         self.assertIn("mirar", self.ejecutar("--pregunta", "msg_p", salida=4))
         self.assertEqual(self.recibos(), [])
+
+    def test_pregunta_reemplazada_no_destraba_y_la_nueva_si(self):
+        self.commit({"tests/test_a.py": "cambio\n"})
+        asunto, cuerpo = self.preguntar()
+        self.correo("msg_p2", cuerpo, subject=asunto + " · reemplaza a msg_p", to_handle="run:run_sup")
+        self.correo("msg_r2", "a", subject="Re: " + asunto, thread_id="msg_p2")
+        with (self.repo / ".git/supervisar/respuestas.jsonl").open("a") as fh:
+            fh.write(json.dumps({"reply_id": "msg_r2", "canal": "panel"}) + "\n")
+        self.ejecutar("--pregunta", "msg_p", salida=4)
+        self.assertEqual(self.recibos(), [])
+        self.ejecutar("--pregunta", "msg_p2", salida=0)
+        self.assertEqual(len(self.recibos()), 1)
 
 
 if __name__ == "__main__":
