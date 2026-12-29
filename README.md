@@ -322,6 +322,15 @@ The approval is valid once, for that destination and that exact content: if eith
 
 `scripts/freno desinstalar` removes the hooks and restores those three settings. Run it before you revert or uninstall the plugin: without the script, the hooks refuse any commit on the main branch, the revert included.
 
+### Touched tests
+
+With the `freno` hooks installed, integrating into the main branch (by merge, push, PR targeting it, or the `freno` service) also stops when a change deletes, renames, removes or edits lines in, or adds skip markers to an existing test file, or adds an entry to `tests/ci-exclusiones.txt`. New test files, purely added lines, exact reverts of the main branch's reflog, and unchanged files moved to `intent/archivo/` do not stop it.
+
+- **Declare:** in the approved `plan.md` of an intent changed by the advance, add `## Pruebas existentes que cambian` with one `` - `<path>`: <reason> `` line per exact path (no braces or wildcards), or `Ninguna.`. Additions after approval do not count. In `segundo-plano`, only a plan with a valid orchestrator signature declares tests; unsigned plans and non-delegated features declare nothing and are unblocked by their final test.
+- **Unblock:** run `scripts/pruebas.py mirar --rama <branch>` before the final test (or before integrating a fix without a plan). Restore tests no request justifies. For the rest, another agent who did not edit them reads each diff and reports `prueba tocada:` lines (the final test worker, or a read-only `revisión de pruebas <branch>` reviewer for fixes without a plan); then run `scripts/pruebas.py destrabar --worker <ctx>`. Only when approved work cannot be met without changing a test, run `scripts/pruebas.py mirar --rama <branch> --pregunta '<reason>'`, send its exact subject and body as `pregunta:`, and after Denis answers `a`, run `scripts/pruebas.py destrabar --pregunta <msg_id>`. Each receipt covers that exact content: if the test changes again, repeat. Inside `aislado`, `mirar --rama` and `destrabar` go through the `freno` service.
+- **Count:** `scripts/pruebas.py cuenta` prints blocked files grouped by path and previous content, split into `legítimas`, `restauradas`, `preguntas`, and `pendientes`.
+- **When to revisit removing it:** at 30 blocked files or on 2027-02-28 (if fewer than 10, wait one more month), another agent rereads 10 unblocks: if none were restored or wrongly unblocked, propose removing the check; if more than 1 in 10 needed a question, adjust it.
+
 ## Unsent questions
 
 A `Stop` hook (`scripts/sin-mandar`) keeps a question for you from ending a turn without reaching the panel. It ships with the `project-supervisor` plugin; the standalone plugins have no hook.
