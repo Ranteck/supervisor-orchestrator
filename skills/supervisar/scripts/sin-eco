@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Recibe el eco del envío propio y muestra el correo que llegó con él."""
 import json
-import os
 import re
-import select
 import signal
 import subprocess
 import sys
@@ -91,31 +89,18 @@ def _mostrar(datos, ids, evento):
 
 
 def _drenar(receptor, evento):
-    partes = []
-    if receptor.poll() is None:
-        # Si el pipe está lleno, SIGTERM corta el write antes de leer todo.
-        limite = time.monotonic() + 0.5
-        while time.monotonic() < limite and receptor.poll() is None:
-            listo, _, _ = select.select([receptor.stdout], [], [], 0.05)
-            if not listo:
-                break
-            bloque = os.read(receptor.stdout.fileno(), 65536)
-            if not bloque:
-                break
-            partes.append(bloque)
-        if receptor.poll() is None:
-            receptor.terminate()
-    try:
-        resto, _ = receptor.communicate(timeout=2)
-    except subprocess.TimeoutExpired:
-        receptor.kill()
-        resto, _ = receptor.communicate()
-    datos = b"".join(partes) + resto
+    # Primero sin cortar: SIGTERM truncaría un mensaje más grande que el pipe.
+    for espera, cortar in ((0.5, receptor.terminate), (2, receptor.kill), (None, None)):
+        try:
+            datos, _ = receptor.communicate(timeout=espera)
+            break
+        except subprocess.TimeoutExpired:
+            cortar()
     if datos:
         _mostrar(datos, set(), evento)
 
 
-def _recibir(receptor, envio, evento, estado):
+def _recibir(receptor, envio, evento):
     if envio.returncode == 0:
         salida = envio.stdout.decode(errors="replace")
         propios = {a or b for a, b in PATRON_PROPIO.findall(salida)}
@@ -126,7 +111,6 @@ def _recibir(receptor, envio, evento, estado):
     except subprocess.TimeoutExpired:
         receptor.kill()
         datos, _ = receptor.communicate()
-    estado["consumido"] = True
     if receptor.returncode:
         evento.update(outcome="degraded", code="receptor_error")
     if datos:
@@ -160,7 +144,6 @@ def main(comando):
     for sig in SENALES:
         signal.signal(sig, interrumpir)
     receptor = None
-    estado = {"consumido": False}
     try:
         receptor = _escuchar(evento)
         if receptor:
@@ -175,14 +158,14 @@ def main(comando):
         sys.stdout.buffer.write(envio.stdout)
         sys.stdout.buffer.flush()
         if receptor:
-            _recibir(receptor, envio, evento, estado)
+            _recibir(receptor, envio, evento)
         if envio.returncode:
             evento.update(outcome="failure", code="envio_error")
         return envio.returncode if envio.returncode >= 0 else 128 - envio.returncode
     finally:
         for sig in SENALES:
             signal.signal(sig, signal.SIG_IGN)
-        if receptor and not estado["consumido"]:
+        if receptor and not receptor.stdout.closed:
             _drenar(receptor, evento)
         if evento["outcome"] != "success":
             evento["level"] = "WARNING" if evento["outcome"] == "degraded" else "ERROR"
