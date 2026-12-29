@@ -199,7 +199,7 @@ class FrenoTests(unittest.TestCase):
 
     def pr(self, head):
         base = self.git(self.repo, "rev-parse", "main").stdout.strip()
-        self.env["FAKE_PR"] = json.dumps({"number": 42, "baseRefOid": base, "headRefOid": head})
+        self.env["FAKE_PR"] = json.dumps({"number": 42, "baseRefOid": base, "headRefOid": head, "baseRefName": "main"})
 
     def test_gh_pr_merge_protegido_liga_el_permiso_al_comando_archivos_y_blobs(self):
         scripts = self.fake_gh()
@@ -735,7 +735,7 @@ class FrenoTests(unittest.TestCase):
         scripts = self.fake_gh()
         head = self.commit(self.wt, "skills/demo", "protected")
         base = self.git(self.repo, "rev-parse", "main").stdout.strip()
-        self.env["FAKE_PR"] = json.dumps({"number": 42, "baseRefOid": base, "headRefOid": head})
+        self.env["FAKE_PR"] = json.dumps({"number": 42, "baseRefOid": base, "headRefOid": head, "baseRefName": "main"})
         command = ("pr", "merge", "42", "--merge")
         self.assertEqual(self.run_command(self.repo, str(scripts / "gh"), *command).returncode, 4)
         self.approve(self.repo, "publicar", "github.com/owner/repo#42", ("--", "gh", *command))
@@ -792,7 +792,7 @@ class FrenoTests(unittest.TestCase):
         base = self.commit(self.repo, path, content.replace("borrador", "aceptado"))
         self.assertEqual(self.freno(self.wt, "comprobar", ok=False).returncode, 4)
         scripts = self.fake_gh()
-        self.env["FAKE_PR"] = json.dumps({"number": 42, "baseRefOid": base, "headRefOid": head})
+        self.env["FAKE_PR"] = json.dumps({"number": 42, "baseRefOid": base, "headRefOid": head, "baseRefName": "main"})
         self.assertEqual(self.run_command(self.repo, str(scripts / "gh"), "pr", "merge", "42").returncode, 4)
 
     def test_git_separator_is_not_an_abbreviated_option(self):
@@ -918,7 +918,7 @@ class FrenoTests(unittest.TestCase):
         self.assertNotEqual(self.git(self.wt, "push", "origin", "feature:main", ok=False).returncode, 0)
         scripts = self.fake_gh()
         base = self.git(self.repo, "rev-parse", "main").stdout.strip()
-        self.env["FAKE_PR"] = json.dumps({"number": 42, "baseRefOid": base, "headRefOid": head})
+        self.env["FAKE_PR"] = json.dumps({"number": 42, "baseRefOid": base, "headRefOid": head, "baseRefName": "main"})
         self.assertEqual(self.run_command(self.wt, str(scripts / "gh"), "pr", "merge", "42").returncode, 4)
         self.freno(self.wt, "comprobar", "--operacion", "activar")
         config.write_text("invalid line\n")
@@ -2433,3 +2433,261 @@ class FrenoIncorporarTests(FrenoTests):
         self.assertFalse(trunc_file.exists())
         self.assertFalse(trail_file.exists())
         self.assertTrue(big_file.exists())
+
+
+class PruebasTocadasTests(unittest.TestCase):
+    CASOS = "def test_uno():\n    pass\n\n\ndef test_dos():\n    pass\n"
+
+    def setUp(self):
+        self.fixture = FrenoTests(methodName="run")
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        for attr in ("root", "repo", "wt", "remote", "state", "control", "inbox", "env", "scripts"):
+            setattr(self, attr, getattr(self.fixture, attr))
+        self.commit(self.repo, "tests/test_a.py", self.CASOS)
+        self.git(self.repo, "push", "-q", "origin", "main")
+        self.git(self.wt, "merge", "-q", "--ff-only", "main")
+        self.freno(self.repo, "instalar")
+        self.registro = self.control / "pruebas-tocadas.jsonl"
+
+    def run_command(self, *args, **kwargs):
+        return self.fixture.run_command(*args, **kwargs)
+
+    def git(self, *args, **kwargs):
+        return self.fixture.git(*args, **kwargs)
+
+    def freno(self, *args, **kwargs):
+        return self.fixture.freno(*args, **kwargs)
+
+    def commit(self, *args, **kwargs):
+        return self.fixture.commit(*args, **kwargs)
+
+    def approve(self, *args, **kwargs):
+        return self.fixture.approve(*args, **kwargs)
+
+    def fake_gh(self):
+        scripts = self.fixture.fake_gh()
+        self.scripts = scripts
+        return scripts
+
+    def patched_scripts(self, old, new):
+        self.fixture.patched_scripts(old, new)
+        self.scripts = self.fixture.scripts
+
+    def servir(self, verbo, valor, ok=False):
+        request = json.dumps({"repo": str(self.repo), "verbo": verbo, "valor": valor}) + "\n"
+        result = self.freno(self.repo, "servir", input=request, ok=ok)
+        return result, json.loads(result.stdout.splitlines()[-1])
+
+    def registro_filas(self):
+        if not self.registro.exists():
+            return []
+        return [json.loads(line) for line in self.registro.read_text().splitlines() if line]
+
+    def frenos_eventos(self):
+        journal = self.control / "frenos.jsonl"
+        if not journal.exists():
+            return []
+        return [json.loads(line)["accion"] for line in journal.read_text().splitlines() if line]
+
+    def destrabar_recibo(self, ruta, anterior, nuevo, destino=None):
+        self.control.mkdir(parents=True, exist_ok=True)
+        with self.registro.open("a") as out:
+            out.write(json.dumps({
+                "evento": "destrabe", "fecha": "2026-12-29T00:00:00+00:00",
+                "ruta": ruta, "anterior": anterior, "nuevo": nuevo, "destino": destino,
+                "desenlace": "legitima", "referencia": "msg_1", "por": "ctx_1",
+            }) + "\n")
+
+    def oid(self, ref, ruta):
+        return self.git(self.repo, "rev-parse", f"{ref}:{ruta}").stdout.strip()
+
+    def test_cuatro_caminos_frenan_y_nombran_el_archivo_sin_duplicar(self):
+        head = self.commit(self.wt, "tests/test_a.py", "def test_uno():\n    return\n")
+        base = self.git(self.repo, "rev-parse", "main").stdout.strip()
+
+        res, response = self.servir("integrar", "feature")
+        self.assertEqual((res.returncode, response["status"]), (4, 4), res.stderr)
+        self.assertIn("tests/test_a.py", response["message"])
+        self.assertIn("destrabar", response["message"])
+        self.assertEqual(self.git(self.repo, "rev-parse", "main").stdout.strip(), base)
+        # El servicio frena antes de git_apply: una sola línea de frenado, sin repetir el hook.
+        self.assertEqual(len(self.registro_filas()), 1)
+
+        scripts = self.fake_gh()
+        self.env["FAKE_PR"] = json.dumps({
+            "number": 42, "baseRefOid": base, "headRefOid": head, "baseRefName": "main",
+        })
+
+        for name, fn in (
+            ("merge", lambda: self.git(self.repo, "merge", "--ff-only", "feature", ok=False)),
+            ("update-ref", lambda: self.git(self.wt, "update-ref", "refs/heads/main", head, ok=False)),
+            ("push", lambda: self.git(self.wt, "push", "origin", "feature:main", ok=False)),
+            ("gh-pr", lambda: self.run_command(self.repo, str(scripts / "gh"), "pr", "merge", "42", "--merge")),
+            ("freno-pedir-pr", lambda: self.freno(self.repo, "pedir", "--operacion", "publicar",
+                                                  "--destino", "github.com/owner/repo#42",
+                                                  "--", "gh", "pr", "merge", "42", "--merge", ok=False)),
+            ("freno-comprobar-pr", lambda: self.freno(self.repo, "comprobar", "--operacion", "publicar",
+                                                      "--destino", "github.com/owner/repo#42",
+                                                      "--", "gh", "pr", "merge", "42", "--merge", ok=False)),
+        ):
+            with self.subTest(camino=name):
+                res = fn()
+                self.assertNotEqual(res.returncode, 0)
+                if name not in ("merge", "update-ref", "push"):
+                    self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+                salida = res.stdout + res.stderr
+                self.assertIn("tests/test_a.py", salida)
+                self.assertIn("destrabar", salida)
+                self.assertEqual(self.git(self.repo, "rev-parse", "main").stdout.strip(), base)
+
+    def test_pr_a_otra_rama_no_frena_y_sin_baseRefName_falla_cerrado(self):
+        head = self.commit(self.wt, "tests/test_a.py", "def test_uno():\n    return\n")
+        base = self.git(self.repo, "rev-parse", "main").stdout.strip()
+        scripts = self.fake_gh()
+        self.env["FAKE_PR"] = json.dumps({
+            "number": 42, "baseRefOid": base, "headRefOid": head, "baseRefName": "develop",
+        })
+        res = self.run_command(self.repo, str(scripts / "gh"), "pr", "merge", "42", "--merge")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.env["FAKE_PR"] = json.dumps({"number": 42, "baseRefOid": base, "headRefOid": head})
+        res = self.run_command(self.repo, str(scripts / "gh"), "pr", "merge", "42", "--merge")
+        self.assertNotEqual(res.returncode, 0)
+
+    def test_freno_por_pruebas_no_reserva_ni_gasta_permiso_de_denis(self):
+        self.commit(self.wt, "skills/demo", "protected")
+        self.commit(self.wt, "tests/test_a.py", "def test_uno():\n    return\n")
+        self.approve(self.wt, "integrar", "main", id="msg_int")
+        self.approve(self.wt, "publicar", "origin/main", id="msg_pub")
+        self.assertEqual(self.frenos_eventos(), ["habilitar", "habilitar"])
+
+        self.assertNotEqual(self.git(self.repo, "merge", "--ff-only", "feature", ok=False).returncode, 0)
+        self.assertEqual(self.servir("integrar", "feature")[1]["status"], 4)
+        self.assertNotEqual(self.git(self.wt, "push", "origin", "feature:main", ok=False).returncode, 0)
+        self.assertEqual(self.frenos_eventos(), ["habilitar", "habilitar"])
+
+    def test_recibo_distinto_sigue_frenando_y_exacto_pasa(self):
+        self.commit(self.wt, "tests/test_a.py", "uno\n")
+        viejo = self.oid("main", "tests/test_a.py")
+        primero = self.oid("feature", "tests/test_a.py")
+        self.destrabar_recibo("tests/test_a.py", viejo, primero)
+        self.commit(self.wt, "tests/test_a.py", "dos\n")
+        res, response = self.servir("integrar", "feature")
+        self.assertEqual(response["status"], 4, res.stderr)
+        self.destrabar_recibo("tests/test_a.py", viejo, self.oid("feature", "tests/test_a.py"))
+        _, response = self.servir("integrar", "feature", ok=True)
+        self.assertEqual(response["status"], 0, response)
+
+    def test_revert_de_uno_y_varios_avances_y_archivo_de_intent_pasan(self):
+        def deshacer(desde):
+            parche = subprocess.run(["/usr/bin/git", "diff", "--binary", desde, "main"],
+                                    cwd=self.wt, capture_output=True, check=True).stdout
+            subprocess.run(["/usr/bin/git", "apply", "-R", "--index"], cwd=self.wt, input=parche, check=True)
+            self.git(self.wt, "commit", "-qm", "revert")
+
+        previo = self.git(self.repo, "rev-parse", "main").stdout.strip()
+        self.commit(self.wt, "tests/test_a.py", self.CASOS + "\ndef test_tres():\n    pass\n")
+        self.git(self.repo, "merge", "-q", "--ff-only", "feature")
+        medio = self.git(self.repo, "rev-parse", "main").stdout.strip()
+        self.commit(self.wt, "tests/test_b.py", self.CASOS)
+        self.git(self.repo, "merge", "-q", "--ff-only", "feature")
+
+        for desde in (medio, previo):
+            with self.subTest(desde=desde):
+                self.git(self.wt, "reset", "-q", "--hard", "main")
+                deshacer(desde)
+                self.git(self.repo, "merge", "-q", "--ff-only", "feature")
+                self.git(self.repo, "reset", "-q", "--hard", self.git(self.repo, "rev-parse", "HEAD~1").stdout.strip())
+                self.git(self.wt, "reset", "-q", "--hard", "main")
+
+        self.commit(self.wt, "intent/x/tests/test_i.py", self.CASOS)
+        self.git(self.repo, "merge", "-q", "--ff-only", "feature")
+        self.git(self.wt, "merge", "-q", "--ff-only", "main")
+        (self.wt / "intent/archivo").mkdir(exist_ok=True)
+        self.git(self.wt, "mv", "intent/x", "intent/archivo/x")
+        self.git(self.wt, "commit", "-qm", "archivar")
+        self.git(self.repo, "merge", "-q", "--ff-only", "feature")
+
+    def test_registro_ilegible_e_import_roto_salen_1(self):
+        self.commit(self.wt, "tests/test_a.py", "roto\n")
+        self.control.mkdir(parents=True, exist_ok=True)
+        self.registro.write_text("{roto\n")
+        res, response = self.servir("integrar", "feature")
+        self.assertEqual((res.returncode, response["status"]), (1, 1), res.stderr)
+        self.assertIn("registro ilegible", response["message"])
+
+        self.freno(self.repo, "desinstalar")
+        self.patched_scripts("PUSH_TIMEOUT = 120", "PUSH_TIMEOUT = 120")
+        (self.scripts / "pruebas.py").write_text("raise RuntimeError('boom')\n")
+        self.freno(self.repo, "instalar")
+        self.registro.unlink()
+        res, response = self.servir("integrar", "feature")
+        self.assertEqual((res.returncode, response["status"]), (1, 1), res.stderr)
+        self.assertIn("pruebas", response["message"].lower())
+
+    def test_150_pruebas_largas_llegan_enteras_por_servicio(self):
+        archivos = {f"tests/{'d' * 120}/{'e' * 120}/test_{n:03}_{'ñ' * 100}.py": self.CASOS for n in range(150)}
+        for ruta, texto in archivos.items():
+            target = self.repo / ruta
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(texto)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-qm", "seed 150")
+        self.git(self.wt, "merge", "-q", "--ff-only", "main")
+        for ruta in archivos:
+            (self.wt / ruta).write_text("cambio\n")
+        self.git(self.wt, "add", "-A")
+        self.git(self.wt, "commit", "-qm", "touch 150")
+        res, response = self.servir("integrar", "feature")
+        self.assertEqual((res.returncode, response["status"]), (4, 4), res.stderr)
+        self.assertLessEqual(len(res.stdout.splitlines()[-1].encode("utf-8")) + 1, 16384)
+        self.assertIn("150", response["message"])
+        self.assertIn("destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)", response["message"])
+
+    def test_mirar_y_destrabar_por_servicio_validan_campos(self):
+        self.commit(self.wt, "tests/test_a.py", "cambio\n")
+        for verbo, bad in (
+            ("mirar", "{roto"),
+            ("mirar", json.dumps({"rama": "feature"})),
+            ("mirar", json.dumps({"rama": "feature", "motivo": None, "extra": "x"})),
+            ("mirar", json.dumps({"rama": "-bad", "motivo": None})),
+            ("mirar", json.dumps({"rama": "feature", "motivo": 1})),
+            ("destrabar", "{roto"),
+            ("destrabar", json.dumps({"pregunta": "msg_1", "extra": "x"})),
+            ("destrabar", json.dumps({"pregunta": "no_es_msg"})),
+            ("destrabar", json.dumps({"run": "run_1", "worker": "ctx_1", "terminal": ""})),
+            ("destrabar", json.dumps({"run": "malo", "worker": "ctx_1", "terminal": "term_1"})),
+            ("destrabar", json.dumps({"run": "run_1", "worker": "malo", "terminal": "term_1"})),
+            ("destrabar", json.dumps({"run": "run_1", "worker": "ctx_1", "terminal": "term mala"})),
+        ):
+            with self.subTest(verbo=verbo, bad=bad):
+                _, response = self.servir(verbo, bad)
+                self.assertEqual(response["status"], 4, response)
+
+        _, response = self.servir("mirar", json.dumps({"rama": "feature", "motivo": None}))
+        self.assertEqual(response["status"], 4, response)
+        self.assertIn("tests/test_a.py", response["message"])
+        self.assertEqual(len(self.registro_filas()), 1)
+
+        _, response = self.servir("mirar", json.dumps({"rama": "feature", "motivo": "pedido"}))
+        self.assertEqual(response["status"], 4, response)
+        self.assertIn("opciones: a) Aceptar el cambio en esas pruebas", response["message"])
+        self.assertIn("pruebas: 1 · versión:", response["message"])
+
+    def test_otras_ramas_y_principal_nueva_no_cargan_pruebas(self):
+        self.patched_scripts("PUSH_TIMEOUT = 120", "PUSH_TIMEOUT = 120")
+        (self.scripts / "pruebas.py").write_text("raise RuntimeError('no debe importarse')\n")
+        self.freno(self.repo, "desinstalar")
+        self.freno(self.repo, "instalar")
+        self.commit(self.wt, "ordinary", "work")
+        self.git(self.wt, "push", "-q", "origin", "feature")
+        # Principal recién creada (old nulo) en un repo aparte.
+        nuevo = self.root / "nuevo"
+        nuevo.mkdir()
+        self.git(nuevo, "init", "-q", "-b", "main")
+        self.git(nuevo, "config", "user.name", "Fixture")
+        self.git(nuevo, "config", "user.email", "fixture@example.test")
+        self.git(nuevo, "config", "supervisar.principal", "main")
+        self.freno(nuevo, "instalar")
+        self.commit(nuevo, "tests/test_n.py", self.CASOS)
+

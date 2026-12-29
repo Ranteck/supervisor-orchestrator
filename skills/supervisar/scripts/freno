@@ -18,7 +18,8 @@ CLI desde el worktree de la feature:
   puede borrar, falla hasta sacarlo a mano). Todo lo demás se conserva y también lo hace
   fallar: lo que git rechaza (salvo árboles con los defectos tolerados), lo mayor al tope y lo
   que no se pudo leer o escribir. Un lock por almacén y el de servir viven en XDG_RUNTIME_DIR.
-- servir: atiende un pedido del socket (habilitar, integrar, publicar, limpiar, firmar o incorporar).
+- servir: atiende un pedido del socket (habilitar, integrar, publicar, limpiar, firmar, incorporar,
+  mirar o destrabar).
 - reference-transaction FASE / pre-push REMOTO URL: entradas internas de Git.
 
 Estado en la carpeta de control por repositorio:
@@ -60,9 +61,10 @@ binarios reales con I/O heredado cuando la operación no requiere permiso.
 import argparse
 import errno
 from datetime import datetime, timezone
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -343,11 +345,33 @@ def worktree_tree(path):
     return result
 
 
-def merge_changes(base, head):
+def load_pruebas():
+    try:
+        import pruebas
+        return pruebas
+    except Exception as error:
+        raise Failed(f"No se pudo cargar el control de pruebas tocadas: {type(error).__name__}",
+                     "pruebas_import_error") from error
+
+
+def check_touched_tests(old, new, *, record=True, historia=None):
+    if null_oid(old):
+        return
+    pruebas = load_pruebas()
+    touched = pruebas.frenar(old, new) if record else pruebas.revisar(old, new, historia)
+    if touched:
+        raise Denied(pruebas.mensaje(touched), "pruebas_tocadas")
+
+
+def merge_tree(base, head):
     result = git("merge-tree", "--write-tree", base, head).splitlines()[0]
     if not OCTET.fullmatch(result):
         raise Denied("No se pudo comprobar el resultado del merge")
-    return changes(tree(base), tree(result))
+    return result
+
+
+def merge_changes(base, head):
+    return changes(tree(base), tree(merge_tree(base, head)))
 
 
 def permit(operation, dest, version):
@@ -609,6 +633,7 @@ def ref_transaction(phase):
         old = git("rev-parse", "refs/heads/" + branch)
         if old == new:
             return False
+    check_touched_tests(old, new)
     protected, version = changes(tree(old), tree(new))
     if protected:
         authorize(permit("integrar", branch, version), "reservar", transaction)
@@ -630,6 +655,7 @@ def pre_push(remote):
             raise Denied("Referencia remota inválida")
         if exists("refs/heads/" + branch) and ancestor(new, "refs/heads/" + branch):
             continue
+        check_touched_tests(old, new)
         protected, version = changes(tree(old), tree(new))
         if protected:
             permissions.append(permit("publicar", remote + "/" + branch, version))
@@ -1342,16 +1368,20 @@ def resolve_gh(original, temp):
             if len(positions) > 1 or "--auto" in options or "--disable-auto" in options:
                 raise Denied("Merge PR no comprobable; ejecutalo a mano")
             query = ["pr", "view", *(value for _, value in positions), "--repo", destination,
-                     "--json", "number,baseRefOid,headRefOid"]
+                     "--json", "number,baseRefOid,headRefOid,baseRefName"]
             info = json.loads(gh_read(*query))
-            base, head = info["baseRefOid"], info["headRefOid"]
-            if not OCTET.fullmatch(base) or not OCTET.fullmatch(head) or type(info["number"]) is not int:
+            base, head, base_name = info["baseRefOid"], info["headRefOid"], info["baseRefName"]
+            if (not OCTET.fullmatch(base) or not OCTET.fullmatch(head) or type(info["number"]) is not int
+                    or not isinstance(base_name, str) or not base_name):
                 raise Denied("Versión del PR no comprobable")
-            protected, version = merge_changes(base, head)
+            result = merge_tree(base, head)
+            protected, version = changes(tree(base), tree(result))
             no_credentials(original)
             expected = last(options, "--match-head-commit")
             if expected is not None and expected != head:
                 raise Denied("El HEAD del PR cambió")
+            if base_name == principal():
+                check_touched_tests(base, result, record=False, historia=[base, head])
             destination += "#" + str(info["number"])
             if not protected:
                 executed, hashes, stdin = list(args), [], None
@@ -2050,6 +2080,59 @@ def service_request(request):
             detail = detail or "Firma rechazada"
             raise Denied(f"{code}: {detail}" if code else detail, code or "firma_rechazada", salida, journal)
         raise Failed("La firma falló", code or "firma_fallo", salida, journal)
+    if verbo == "mirar":
+        try:
+            payload = json.loads(valor)
+        except ValueError as error:
+            raise Denied("Pedido de mirada inválido") from error
+        if (not isinstance(payload, dict) or set(payload) != {"rama", "motivo"}
+                or not isinstance(payload["rama"], str)
+                or (payload["motivo"] is not None and not isinstance(payload["motivo"], str))
+                or any("\x00" in v for v in payload.values() if isinstance(v, str))):
+            raise Denied("Pedido de mirada inválido")
+        rama, motivo = payload["rama"], payload["motivo"]
+        if (not rama or len(rama) > 1024 or rama.startswith("-")
+                or re.search(r"[\x00-\x1f\x7f\s]", rama)):
+            raise Denied("Rama de mirada inválida")
+        pruebas = load_pruebas()
+        salida = io.StringIO()
+        with redirect_stdout(salida):
+            frenadas = pruebas._mirar(rama, motivo)
+        if frenadas:
+            if motivo is None:
+                texto = pruebas.mensaje(frenadas)
+                completo = salida.getvalue() + texto
+                if len(canonical({"status": 4, "message": completo}).encode("utf-8")) + 1 <= 16384:
+                    texto = completo
+            else:
+                texto = "\n".join(pruebas.pregunta(rama, motivo, frenadas))
+            raise Denied(texto, "pruebas_tocadas")
+        return
+    if verbo == "destrabar":
+        try:
+            payload = json.loads(valor)
+        except ValueError as error:
+            raise Denied("Pedido de destrabe inválido") from error
+        if not isinstance(payload, dict) or any(not isinstance(v, str) or "\x00" in v for v in payload.values()):
+            raise Denied("Pedido de destrabe inválido")
+        if set(payload) == {"pregunta"}:
+            msg = payload["pregunta"]
+            if not re.fullmatch(r"msg_[\w-]+", msg):
+                raise Denied("Pregunta de destrabe inválida")
+            load_pruebas().destrabar_pregunta(msg)
+            return
+        if set(payload) != {"run", "worker", "terminal"}:
+            raise Denied("Pedido de destrabe inválido")
+        run, worker, terminal = payload["run"], payload["worker"], payload["terminal"]
+        if not re.fullmatch(r"run_[\w-]+", run):
+            raise Denied("Run de destrabe inválido")
+        if not re.fullmatch(r"ctx_[\w-]+", worker):
+            raise Denied("Worker de destrabe inválido")
+        if (not terminal or len(terminal) > 128 or terminal.startswith("-")
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+", terminal)):
+            raise Denied("Terminal de destrabe inválida")
+        load_pruebas().destrabar_worker(run, worker, terminal)
+        return
     wait = PUBLISH_LOCK_WAIT if verbo == "publicar" else SERVICE_BUDGET
     with host_lock(common, "servir", time.monotonic() + wait):
         if verbo == "habilitar":
@@ -2067,6 +2150,8 @@ def service_request(request):
                     or not ancestor("refs/heads/" + branch, ref)
                     or git("status", "--porcelain", "--untracked-files=no")):
                 raise Denied("La principal debe estar limpia y contenida en la rama", "principal_no_lista")
+            # Antes de git_apply: si frena el hook adentro, el mensaje se pierde en «El merge fue denegado».
+            check_touched_tests("HEAD", ref)
             protected, version = changes(tree("HEAD"), tree(ref))
             if protected:
                 authorize(permit("integrar", branch, version))
@@ -2088,7 +2173,7 @@ def serve():
             raise Denied("Pedido inválido")
         request = json.loads(line)
         verbo = request.get("verbo") if isinstance(request, dict) else None
-        if verbo in ("habilitar", "integrar", "publicar", "limpiar", "firmar", "incorporar"):
+        if verbo in ("habilitar", "integrar", "publicar", "limpiar", "firmar", "incorporar", "mirar", "destrabar"):
             fields["verbo"] = verbo
         service_request(request)
         response = {"status": 0, "message": ""}

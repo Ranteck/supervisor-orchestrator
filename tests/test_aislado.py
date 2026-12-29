@@ -2718,3 +2718,79 @@ sys.exit(module.main())
         result = launch(case, 'echo ok > ok.txt && git add ok.txt && git commit -qm blocked')
         self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertEqual(case.git(case.wt, 'rev-parse', 'HEAD').stdout.strip(), before_head)
+
+    def test_pruebas_mirar_y_destrabar_por_socket_desde_aislado(self):
+        self._require_bwrap()
+        case = self.case
+        self.start_socket(case)
+        data = case.root / 'orca-pruebas.json'
+        orca = case.root / 'bin/orca'
+        orca.write_text(
+            "#!/usr/bin/env python3\nimport json, sys\nfrom pathlib import Path\n"
+            f"datos = json.loads(Path({str(data)!r}).read_text())\n"
+            "print(json.dumps({'ok': True, 'result': datos[sys.argv[2]]}))\n",
+            encoding='utf-8',
+        )
+        orca.chmod(0o755)
+        case.env['ORCA_TERMINAL_HANDLE'] = 'term_pide'
+        certify(case)
+
+        case.commit(case.repo, 'tests/test_a.py', 'def test_uno():\n    pass\n')
+        case.git(case.wt, 'merge', '-q', '--ff-only', 'main')
+        sha = case.commit(case.wt, 'tests/test_a.py', 'def test_uno():\n    return\n')
+        old_oid = case.git(case.repo, 'rev-parse', 'main:tests/test_a.py').stdout.strip()
+        new_oid = case.git(case.wt, 'rev-parse', 'HEAD:tests/test_a.py').stdout.strip()
+        rama = case.git(case.wt, 'symbolic-ref', '--short', 'HEAD').stdout.strip()
+        pruebas = SCRIPTS / 'pruebas.py'
+
+        res_mirar = launch(case, f'python3 {pruebas} mirar --rama {rama}')
+        self.assertEqual(res_mirar.returncode, 4, res_mirar.stdout + res_mirar.stderr)
+        self.assertIn('tests/test_a.py', res_mirar.stdout)
+        registro = case.control / 'pruebas-tocadas.jsonl'
+        self.assertTrue(registro.exists())
+        self.assertEqual(json.loads(registro.read_text().splitlines()[0])['evento'], 'frenado')
+
+        res_preg = launch(case, f'python3 {pruebas} mirar --rama {rama} --pregunta "cambia el caso"')
+        self.assertEqual(res_preg.returncode, 4, res_preg.stdout + res_preg.stderr)
+        asunto, cuerpo = res_preg.stdout.strip().splitlines()
+
+        mail = [
+            {'id': 'msg_p', 'created_at': '2026-12-29T12:00:00Z', 'subject': asunto, 'body': cuerpo,
+             'from_handle': 'term_pide', 'to_handle': 'run:run_sup'},
+            {'id': 'msg_r', 'created_at': '2026-12-29T12:01:00Z', 'subject': 'Re: ' + asunto, 'body': 'a',
+             'from_handle': 'term_sup', 'to_handle': 'run:run_p', 'thread_id': 'msg_p'},
+            {'id': 'msg_wd', 'type': 'worker_done', 'run_id': 'run_p', 'created_at': '2026-12-29T12:02:00Z',
+             'subject': 'revisión', 'from_handle': 'term_rev', 'to_handle': 'run:run_p',
+             'body': (f'revisión de pruebas: commit {sha}\n'
+                      f'prueba tocada: tests/test_a.py · {old_oid}..{new_oid} · legítima · msg_p'),
+             'payload': {'dispatchId': 'ctx_rev', 'outcome': 'succeeded', 'filesModified': []}},
+        ]
+        (case.state / 'respuestas.jsonl').write_text(
+            json.dumps({'reply_id': 'msg_r', 'canal': 'panel'}) + '\n', encoding='utf-8')
+        data.write_text(json.dumps({
+            'inbox': {'messages': mail},
+            'run-current': {'runId': 'run_p'},
+            'worker-list': {'workers': [{'dispatchId': 'ctx_rev', 'runId': 'run_p', 'taskId': 't_rev',
+                                         'agentTerminalHandle': 'term_rev', 'projection': {'role': 'worker'}}],
+                            'page': {'total': 1, 'hasMore': False}},
+            'task-list': {'tasks': [{'id': 't_rev', 'task_title': f'revisión de pruebas {rama}',
+                                     'created_at': '2000-01-01 00:00:00'}]},
+            'worker-show': {'dispatch': {'id': 'ctx_rev', 'runId': 'run_p', 'dispatchedAt': '2099-01-01 00:00:00'}},
+        }), encoding='utf-8')
+
+        res_worker = launch(case, f'python3 {pruebas} destrabar --worker ctx_rev')
+        self.assertEqual(res_worker.returncode, 0, res_worker.stdout + res_worker.stderr)
+        res_ok = launch(case, f'python3 {pruebas} mirar --rama {rama}')
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+
+        registro.unlink()
+        res_preg = launch(case, f'python3 {pruebas} mirar --rama {rama} --pregunta "cambia el caso"')
+        asunto, cuerpo = res_preg.stdout.strip().splitlines()
+        mail[0].update(subject=asunto, body=cuerpo)
+        mail[1].update(subject='Re: ' + asunto)
+        parsed = json.loads(data.read_text())
+        parsed['inbox']['messages'] = mail
+        data.write_text(json.dumps(parsed), encoding='utf-8')
+        res_dp = launch(case, f'python3 {pruebas} destrabar --pregunta msg_p')
+        self.assertEqual(res_dp.returncode, 0, res_dp.stdout + res_dp.stderr)
+        self.assertEqual(json.loads(registro.read_text().splitlines()[-1])['evento'], 'destrabe')
