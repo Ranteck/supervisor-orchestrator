@@ -2467,6 +2467,31 @@ class GuardiaTest(unittest.TestCase):
         self._pasada()
         self.assertEqual(len(self._sin_item()), 1)
 
+    def test_bot_relevo_abierto_avisa_la_pregunta_nueva_sola_y_tambien_en_otra_caida(self):
+        self._prender_bot()
+        viejo = lambda: self._reconocer(at=self.clock - timedelta(seconds=301))
+        relevos = lambda: sorted(
+            (k, ep["msgs"]) for k, ep in self._guardado()["episodios"].items() if k.startswith("bot-relevo"))
+
+        def caida(*preguntas):
+            self._abiertas(*preguntas)
+            for _ in range(3):
+                viejo()
+                self._pasada()
+
+        p1 = lambda: self._pregunta("msg_p1", edad=3000)
+        p2 = lambda: self._pregunta("msg_p2", edad=2000)
+        p3 = lambda: self._pregunta("msg_p3", edad=700)
+        caida(p1())
+        self.assertEqual(len(self._sin_item()), 1)
+        caida(p1(), p2())
+        self.assertEqual(relevos(), [("bot-relevo:msg_p1", ["msg_p1"]), ("bot-relevo:msg_p2", ["msg_p2"])])
+        self._reconocer("msg_p1", "msg_p2")  # el plugin se recupera
+        self._pasada()
+        caida(p1(), p2(), p3())
+        self.assertEqual(relevos()[-1], ("bot-relevo:msg_p3", ["msg_p3"]))
+        self.assertEqual(len(self._sin_item()), 3)
+
     def test_sin_archivo_del_bot_degrada_sin_avisar(self):
         self._prender_bot()
         self._abiertas(self._pregunta("msg_p1"))

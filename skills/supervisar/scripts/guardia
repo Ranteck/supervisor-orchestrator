@@ -22,7 +22,7 @@ Archivos de estado bajo `~/.local/state/supervisar-control/` (o `--estado-dir` /
     con supervisor, o de Orca caído si falló la notificación de la PC. Se conservan los anteriores (`id`, `episode`,
     `kind`, `projects`, `project_paths`, `common_dirs`, `message`, `created_at`, `failed_at`, `reason`;
     como máximo los 50 últimos). Lo lee `estado` directamente.
-  - Los episodios `sin-item:<repo>:<msg>` y `bot-relevo` (`kind: "sin_item"`) guardan además `msgs`, las
+  - Los episodios `sin-item:<repo>:<msg>` y `bot-relevo:<msg>` (`kind: "sin_item"`) guardan además `msgs`, las
     preguntas que cubren; viven mientras alguna siga abierta.
   - `bot_relevo_pasadas` (int, opcional): pasadas seguidas con `bot-reconocidas.json` sin usar y alguna
     pregunta vencida.
@@ -636,7 +636,8 @@ def _preguntas_abiertas(report: dict) -> list[dict]:
 
 
 def _universo_bot(report: dict, desde_ms: int, anteriores: str) -> dict[str, dict]:
-    """Las preguntas que el bot tiene que mostrar (contrato 1); el plugin calcula las mismas."""
+    """Las preguntas que el bot tiene que mostrar (contrato 1). No son las del plugin: incluye las de los
+    caídos, que él no publica, y excluye los «a) Visto», que sí publica."""
     return {
         row["msg_id"]: row for row in _preguntas_abiertas(report)
         if "free_text" not in row and row.get("options") != ["a) Visto"]
@@ -727,11 +728,13 @@ def _evaluar_bot(
         if vencidas:
             state["bot_relevo_pasadas"] = pasadas + 1
         # Dos pasadas: al despertar la PC el archivo está viejo hasta que el plugin vuelve a escribir.
-        if vencidas and pasadas >= 1 and "bot-relevo" not in vivos:
+        if vencidas and pasadas >= 1:
             detalle = ", ".join(
                 f"{p['name']} ({', '.join(_nombres_unicos([_quien(r) for r in rows]))})" for p, rows in vencidas
             )
-            nuevos["bot-relevo"] = _episodio_sin_item(
+            vieja = min((r for _, rows in vencidas for r in rows),
+                        key=lambda row: (_epoch(row["created_at"]), row["msg_id"]))
+            nuevos[f"bot-relevo:{vieja['msg_id']}"] = _episodio_sin_item(
                 "Supervisar: el bot no confirma preguntas", f"El bot no confirma preguntas de {detalle}",
                 [p for p, _ in vencidas], [r["msg_id"] for _, rows in vencidas for r in rows],
             )
@@ -1168,7 +1171,6 @@ def _vigilar(args, unit_id: str) -> int:
             except Exception as fallo:  # un error del bot no puede frenar los avisos de caídas
                 vivos, sin_item = previos, {}
                 bot_evento = {"bot_error": type(fallo).__name__}
-            # Antes de emitir: un `bot-relevo` cerrado deja libre su clave para el siguiente.
             cerrados = previos - vivos
             for ep_key in cerrados:
                 _retirar_episodio(state, ep_key, now_iso)

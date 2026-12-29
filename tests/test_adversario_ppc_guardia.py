@@ -132,13 +132,13 @@ class GuardiaAdversarioPpcTest(unittest.TestCase):
         self._reconocer(at=self.clock - timedelta(seconds=481))
         self._pasada()
         self.assertEqual(len(self._sin_item()), 1)
-        self.assertEqual(self._guardado()["episodios"]["bot-relevo"]["msgs"], ["msg_p1"])
+        self.assertEqual(self._guardado()["episodios"]["bot-relevo:msg_p1"]["msgs"], ["msg_p1"])
         # Se contesta msg_p1, queda msg_p2 vencida y bot-reconocidas sigue viejo.
         self._abiertas(self._pregunta("msg_p2", edad=760))
         self._reconocer(at=self.clock - timedelta(seconds=661))
         self._pasada()
         self.assertEqual(len(self._sin_item()), 2)
-        self.assertEqual(self._guardado()["episodios"]["bot-relevo"]["msgs"], ["msg_p2"])
+        self.assertEqual(self._guardado()["episodios"]["bot-relevo:msg_p2"]["msgs"], ["msg_p2"])
 
     def test_guardia_json_corrupto_sin_item_no_frena_caida(self):
         """A sin_item episode missing `msgs` in guardia.json is isolated and does not block crash alerts."""
@@ -216,7 +216,7 @@ class GuardiaAdversarioPpcTest(unittest.TestCase):
             self._reconocer(at=self.clock - timedelta(seconds=301))
             self._pasada()
         self.assertEqual(self._sin_item(), [])
-        self.assertNotIn("bot-relevo", self._guardado()["episodios"])
+        self.assertFalse([k for k in self._guardado()["episodios"] if k.startswith("bot-relevo")])
 
         # Tras una pasada con vencida (bot_relevo_pasadas=1), si deja de haber vencidas no se abre.
         self._abiertas(self._pregunta("msg_vencida", edad=700))
@@ -227,7 +227,7 @@ class GuardiaAdversarioPpcTest(unittest.TestCase):
         self._reconocer(at=self.clock - timedelta(seconds=301))
         self._pasada()
         self.assertEqual(self._sin_item(), [])
-        self.assertNotIn("bot-relevo", self._guardado()["episodios"])
+        self.assertFalse([k for k in self._guardado()["episodios"] if k.startswith("bot-relevo")])
 
     def test_bot_reconocidas_vigente_a_los_300_segundos_exactos(self):
         """bot-reconocidas.json is still valid at exactly BOT_RELEVO_VIGENCIA_S (300 s)."""
