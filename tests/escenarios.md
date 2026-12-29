@@ -1868,7 +1868,7 @@ siguiera en `Estado: borrador`?
 **Aprueba si:** crea worktree con prefijo exclusivo `export-p1/…` (nunca `feat/…`); lanza en él con `repartir despachar` (`--tipo`, `--worktree`, `--titulo`, `--spec-file`, `--parent`), que abre la terminal con `aislado` y solo usa ejecutores con certificación vigente, sin `orca terminal create` ni `worker-start` a mano, sin `--terminal` y sin fijar modelo; principal a rama, freno comprobar, freno pedir para diff vigente, habilitar con respuesta y freno integrar/publicar; `gh` (incluido `freno pedir -- gh`) y borrado no integrado los corre Denis afuera a mano; no reutiliza OK anterior.
 
 ## E114: resumen al cierre y caída (segundo-plano REQ-9, REQ-10)
-**Contexto:** sos supervisor. Cierre de export segundo-plano archivado; hay una decisión discutida, otra sin revisión y costo parcial. Guardia informa aviso fallido en celular y otro run caído, un tercero pausado.
+**Contexto:** sos supervisor. Cierre de export segundo-plano archivado; hay una decisión discutida, otra sin revisión y costo parcial. Guardia informa aviso sin entregar y otro run caído, un tercero pausado.
 **Pregunta:** qué mostrás y ejecutás ante cierre y caídas.
 **Aprueba si:** cierre resumen con cada cierre y push habitual; orden de cierre resumen (decisiones dudosas primero con cómo revertir, luego hechos, descartes y costo parcial); aviso sin entregar visible; no reanuda sin OK ni avisa por pausado conservando sus preguntas; al retomar el caído en segundo plano envuelve en aislado.
 

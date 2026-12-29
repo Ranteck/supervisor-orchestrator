@@ -58,8 +58,7 @@ class GuardiaAdversarioTest(unittest.TestCase):
     def _advance(self, *a, **kw): return _gt()._advance(self, *a, **kw)
     def _orca_calls(self, *a, **kw): return _gt()._orca_calls(self, *a, **kw)
     def _notify_calls(self, *a, **kw): return _gt()._notify_calls(self, *a, **kw)
-    def _systemd_calls(self, *a, **kw): return _gt()._systemd_calls(self, *a, **kw)
-    def _claude_calls(self, *a, **kw): return _gt()._claude_calls(self, *a, **kw)
+    _sin_lanzamientos = _gt()._sin_lanzamientos
     _evento = staticmethod(test_guardia.GuardiaTest._evento)
     def _envios(self, *a, **kw): return _gt()._envios(self, *a, **kw)
     def _asuntos(self, *a, **kw): return _gt()._asuntos(self, *a, **kw)
@@ -191,37 +190,6 @@ class GuardiaAdversarioTest(unittest.TestCase):
                 self.assertEqual(ev["code"], "invalid_guardia_state")
                 self.assertEqual((self.control_dir / "guardia.json").read_bytes(), crudo)
 
-    def test_mut_reconciliar_envios_sent_false_legado_y_reason_por_defecto(self):
-        mod = _cargar_guardia("guardia_reconciliar_mod")
-        cdir_a = str((self.alpha / ".git").resolve())
-        envios_dir = self.control_dir / "guardia-envios"
-        envios_dir.mkdir(exist_ok=True)
-        for nombre, payload, esperado_status, esperado_reason in (
-            ("sent_false", {"id": "p_1", "sent": False}, "retry_needed", "not_sent"),
-            ("req_true_sin_reason", {"id": "p_2", "requested": True}, "requested", "mobile_push_requested"),
-            ("req_false_sin_reason", {"id": "p_3", "requested": False, "reason": ""}, "retry_needed", "not_sent"),
-        ):
-            with self.subTest(nombre):
-                pid = payload["id"]
-                (envios_dir / f"{pid}.json").write_text(json.dumps(payload), encoding="utf-8")
-                state = {
-                    "episodios": {
-                        "reinicio:boot-1": {
-                            "kind": "reinicio", "projects": ["alpha"],
-                            "project_paths": [str(self.alpha.resolve())],
-                            "common_dirs": [cdir_a], "message": "x", "opened_at": "2026-12-20T15:00:00Z",
-                            "push": {"status": "pending", "attempts": 1, "push_id": pid,
-                                     "spawned_at": self.clock.timestamp(), "reason": None},
-                            "orca": {cdir_a: "accepted"},
-                        }
-                    },
-                    "avisos_sin_entregar": [],
-                }
-                mod._reconciliar_envios(state, self.control_dir, self.clock.timestamp(), "2026-12-20T15:00:00Z")
-                push = state["episodios"]["reinicio:boot-1"]["push"]
-                self.assertEqual(push["status"], esperado_status)
-                self.assertEqual(push["reason"], esperado_reason)
-
     def test_mut_supervisor_y_estado_episodios_mandan_pregunta_orca(self):
         cdir_a = str((self.alpha / ".git").resolve())
         # Supervisor caído con run_a1 vivo (sin orquestador caído).
@@ -312,7 +280,7 @@ class GuardiaAdversarioTest(unittest.TestCase):
         self.assertEqual([c[c.index("--to") + 1] for c in self._envios()], ["run:run_sup_alpha"])
         self.assertNotIn("reinicio:boot-1", self._guardado()["episodios"])
 
-    def test_mut_truncated_conserva_orca_avisos_y_push_avisos_en_evento(self):
+    def test_mut_truncated_conserva_orca_avisos_en_evento(self):
         self._write_estado_state(self._caida_alpha())
         (self.base / "send_mode.txt").write_text("fail", encoding="utf-8")
         self._pasada()
@@ -327,7 +295,7 @@ class GuardiaAdversarioTest(unittest.TestCase):
         ev = self._pasada()
         self.assertEqual(ev["code"], "truncated")
         self.assertEqual(ev["orca_avisos"][ep_orq], {cdir_a: "no_active_sender_terminal"})
-        self.assertEqual(ev["push_avisos"][ep_orq], "requested")
+        self.assertNotIn("push_avisos", ev)
 
     def test_mut_prioridad_estado_failed_antes_de_orca_aviso_failed(self):
         self._write_estado_state({str(self.alpha.resolve()): {"ok": False}})
@@ -351,7 +319,7 @@ class GuardiaAdversarioTest(unittest.TestCase):
 
     def test_prop_un_aviso_aceptado_por_episodio_proyecto_y_canal_y_retiro_reinicio(self):
         """Propiedad 1: con Orca listando los proyectos presentes, cada instancia de episodio
-        emite como máximo 1 notify-send, 1 push inicial (+1 reintento si falla) y 1 send aceptado
+        emite como máximo 1 notify-send, 1 send aceptado
         (sin contar reintentos tras TimeoutExpired, riesgo aceptado) por proyecto.
         Propiedad 2: ningún reinicio se retira mientras algún proyecto con supervisor tenga su
         aviso de Orca sin aceptar (sin cambios de boot_id en el medio)."""
@@ -389,13 +357,8 @@ class GuardiaAdversarioTest(unittest.TestCase):
                 # Contadores por instancia de episodio (ep_key, apertura_idx).
                 apertura = {}
                 activo_idx = {}
-                notify_por_inst = {}
-                push_por_inst = {}
                 accepted_por_inst_cdir = {}
                 timeout_previo = set()
-                push_seq = 0
-                push_owner = {}
-                push_resultados = {}
                 now_ts = 1_700_000_000.0
                 asunto_actual = {}
 
@@ -436,19 +399,6 @@ class GuardiaAdversarioTest(unittest.TestCase):
                             "status": "inactive", "intent": f"intent/{name}/intent.md", "questions": [],
                         })
                     return _gt()._estado_report(name, orchestrators=orchs, caidos=caidos), None
-
-                def fake_notify(title, body):
-                    notify_por_inst[body] = notify_por_inst.get(body, 0) + 1
-                    return True
-
-                def fake_spawn(control_dir, push_id, mensaje, workdir):
-                    nonlocal push_seq
-                    push_seq += 1
-                    push_owner[push_id] = mensaje
-                    push_por_inst[mensaje] = push_por_inst.get(mensaje, 0) + 1
-                    # Programa resultado para una pasada futura.
-                    push_resultados[push_id] = rng.choice(["requested", "not_sent", "legacy_sent", "pending"])
-                    return True, None
 
                 def fake_send(run, term, asunto, cuerpo):
                     cdir = run_to_cdir[run]
@@ -500,21 +450,6 @@ class GuardiaAdversarioTest(unittest.TestCase):
                             ["ok", "fail", "timeout", "nested"], weights=[0.5, 0.25, 0.15, 0.1]
                         )[0]
 
-                    # Materializar resultados de push pendientes.
-                    envios_dir = cdir_ctl / "guardia-envios"
-                    if estado_prev:
-                        for ep in estado_prev["episodios"].values():
-                            pid = ep["push"].get("push_id")
-                            res = push_resultados.get(pid)
-                            if ep["push"]["status"] == "pending" and res and res != "pending":
-                                envios_dir.mkdir(exist_ok=True)
-                                payload = (
-                                    {"id": pid, "sent": True, "reason": "mobile_push_requested"}
-                                    if res == "legacy_sent"
-                                    else {"id": pid, "requested": res == "requested", "reason": res}
-                                )
-                                (envios_dir / f"{pid}.json").write_text(json.dumps(payload), encoding="utf-8")
-
                     # Preparar mapa de instancias activas antes de correr la pasada.
                     prev_eps = dict(estado_prev["episodios"]) if estado_prev else {}
                     asunto_actual.clear()
@@ -536,7 +471,7 @@ class GuardiaAdversarioTest(unittest.TestCase):
                                     retirados_en_pasada[ek] = dict(ep.get("orca", {}))
                         return ok
 
-                    def tracked_emit(ep_key, spec, st, cd, gp, nts, niso, nf):
+                    def tracked_emit(ep_key, spec, st, gp, niso, nf):
                         idx = apertura.get(ep_key, 0) + 1
                         apertura[ep_key] = idx
                         nuevos_en_pasada[0] += 1
@@ -544,16 +479,13 @@ class GuardiaAdversarioTest(unittest.TestCase):
                         activo_idx[ep_key] = inst
                         for cdir in spec.get("common_dirs", []):
                             asunto_actual[(f"pregunta: {spec['message']}", cdir)] = inst
-                        notify_por_inst[inst] = 0
-                        push_por_inst[inst] = 0
-                        real_emit(ep_key, spec, st, cd, gp, nts, niso, nf)
+                        real_emit(ep_key, spec, st, gp, niso, nf)
 
                     out_err = io.StringIO()
                     with patch.object(mod, "_orca_json", side_effect=fake_orca_json), \
                          patch.object(mod, "_estado_json", side_effect=fake_estado_json), \
                          patch.object(mod, "_consultar_chequeos", return_value=None), \
                          patch.object(mod, "_enviar_notify_send", return_value=True) as mock_notify, \
-                         patch.object(mod, "_lanzar_push_separado", side_effect=fake_spawn), \
                          patch.object(mod, "_enviar_al_supervisor", side_effect=fake_send), \
                          patch.object(mod, "_emitir_episodio", side_effect=tracked_emit), \
                          patch.object(mod, "_reinicio_listo_para_retirar", side_effect=tracked_retirar), \
@@ -569,9 +501,8 @@ class GuardiaAdversarioTest(unittest.TestCase):
 
                     nuevo_estado = json.loads(gpath.read_text(encoding="utf-8"))
                     nuevo_eps = nuevo_estado["episodios"]
-                    # Propiedad 1 (notify): una sola llamada notify-send por cada episodio nuevo (sin contar undelivered).
-                    undel_nuevos = len(nuevo_estado["avisos_sin_entregar"]) - len(estado_prev["avisos_sin_entregar"] if estado_prev else [])
-                    self.assertLessEqual(mock_notify.call_count, nuevos_en_pasada[0] + max(0, undel_nuevos))
+                    # Una sola notificación de PC por episodio, incluso si queda sin entregar.
+                    self.assertEqual(mock_notify.call_count, nuevos_en_pasada[0])
 
                     # Propiedad 2: ningún reinicio se retira con aviso pendiente de un proyecto con supervisor.
                     if boot_num == prev_boot:
@@ -585,10 +516,6 @@ class GuardiaAdversarioTest(unittest.TestCase):
                                             st_aviso, "accepted",
                                             f"seed={seed} step={step}: {ep_key} se retiró con {name} en {st_aviso}",
                                         )
-
-                    # Propiedad 1 (canales no-Orca): cada episodio activo solo lanzó push <= 2 veces (1 + 1 reintento).
-                    for ep_key, ep in nuevo_eps.items():
-                        self.assertLessEqual(ep["push"]["attempts"], 2)
 
 
 if __name__ == "__main__":

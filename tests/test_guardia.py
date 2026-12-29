@@ -51,8 +51,6 @@ class GuardiaTest(unittest.TestCase):
 
         self.orca_state_file = self.base / "orca_state.json"
         self.estado_state_file = self.base / "estado_state.json"
-        self.claude_mode_file = self.base / "claude_mode.txt"
-        self.claude_mode_file.write_text("requested\n", encoding="utf-8")
 
         self._write_orca_state(
             ok=True,
@@ -75,6 +73,7 @@ class GuardiaTest(unittest.TestCase):
         })
 
         self._install_fake_commands()
+        self.addCleanup(self._sin_lanzamientos)
 
     def _init_repo(self, name, *, with_run, terminal=None):
         repo = self.base / "repos" / name
@@ -234,51 +233,17 @@ class GuardiaTest(unittest.TestCase):
         )
         notify.chmod(0o755)
 
-        # Fake claude (writes expected output inside PTY and exits)
-        claude = self.bin_dir / "claude"
-        claude.write_text(
-            "#!/usr/bin/env python3\n"
-            "import json, os, sys\n"
-            "from pathlib import Path\n"
-            "with open(os.environ['FAKE_CLAUDE_LOG'], 'a', encoding='utf-8') as f:\n"
-            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-            "mode = Path(os.environ['FAKE_CLAUDE_MODE']).read_text(encoding='utf-8').strip()\n"
-            "if mode == 'requested':\n"
-            "    print('Terminal notification sent. Mobile push requested.', flush=True)\n"
-            "elif mode == 'not_sent':\n"
-            "    print(\"Not sent because you're active in this terminal.\", flush=True)\n"
-            "elif mode == 'empty':\n"
-            "    pass\n"
-            "else:\n"
-            "    print(mode, flush=True)\n",
-            encoding="utf-8",
-        )
-        claude.chmod(0o755)
+        # Trampas: ningún aviso debe abrir una sesión de Claude ni lanzar systemd-run.
+        for nombre in ("claude", "systemd-run"):
+            cmd = self.bin_dir / nombre
+            cmd.write_text(
+                '#!/bin/sh\n'
+                'echo llamado >> "$FAKE_LAUNCH_LOG"\n'
+                'exit 1\n', encoding="utf-8",
+            )
+            cmd.chmod(0o755)
 
-        # Fake systemd-run: logs call and optionally runs the detached command synchronously or skips
-        systemd_run = self.bin_dir / "systemd-run"
-        systemd_run.write_text(
-            "#!/usr/bin/env python3\n"
-            "import json, os, subprocess, sys\n"
-            "with open(os.environ['FAKE_SYSTEMD_LOG'], 'a', encoding='utf-8') as f:\n"
-            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-            "if os.environ.get('FAKE_SYSTEMD_FAIL') == '1':\n"
-            "    sys.exit(1)\n"
-            "if os.environ.get('FAKE_SYSTEMD_EXEC') == '1' and '--' in sys.argv[1:]:\n"
-            "    idx = sys.argv.index('--')\n"
-            "    cmd = sys.argv[idx + 1:]\n"
-            "    wd = None\n"
-            "    for a in sys.argv[1:idx]:\n"
-            "        if a.startswith('--working-directory='):\n"
-            "            wd = a.split('=', 1)[1]\n"
-            "    res = subprocess.run(cmd, cwd=wd, env=os.environ, capture_output=True, text=True)\n"
-            "    sys.stdout.write(res.stdout)\n"
-            "    sys.stderr.write(res.stderr)\n",
-            encoding="utf-8",
-        )
-        systemd_run.chmod(0o755)
-
-    def _env(self, *, systemd_exec=True, systemd_fail=False):
+    def _env(self):
         env = dict(
             os.environ,
             PATH=f"{self.bin_dir}:{os.environ['PATH']}",
@@ -294,18 +259,14 @@ class GuardiaTest(unittest.TestCase):
             FAKE_ORCA_LOG=str(self.logs_dir / "orca.jsonl"),
             FAKE_ESTADO_STATE=str(self.estado_state_file),
             FAKE_NOTIFY_LOG=str(self.logs_dir / "notify.jsonl"),
-            FAKE_CLAUDE_LOG=str(self.logs_dir / "claude.jsonl"),
-            FAKE_CLAUDE_MODE=str(self.claude_mode_file),
-            FAKE_SYSTEMD_LOG=str(self.logs_dir / "systemd.jsonl"),
-            FAKE_SYSTEMD_EXEC="1" if systemd_exec else "0",
-            FAKE_SYSTEMD_FAIL="1" if systemd_fail else "0",
+            FAKE_LAUNCH_LOG=str(self.logs_dir / "lanzamientos"),
         )
         return env
 
-    def _run(self, *args, systemd_exec=True, systemd_fail=False):
+    def _run(self, *args):
         return subprocess.run(
             [sys.executable, str(GUARDIA), *args],
-            env=self._env(systemd_exec=systemd_exec, systemd_fail=systemd_fail),
+            env=self._env(),
             capture_output=True,
             text=True,
             timeout=30,
@@ -326,17 +287,8 @@ class GuardiaTest(unittest.TestCase):
             return []
         return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
 
-    def _systemd_calls(self):
-        p = self.logs_dir / "systemd.jsonl"
-        if not p.exists():
-            return []
-        return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
-
-    def _claude_calls(self):
-        p = self.logs_dir / "claude.jsonl"
-        if not p.exists():
-            return []
-        return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+    def _sin_lanzamientos(self):
+        self.assertFalse((self.logs_dir / "lanzamientos").exists())
 
     @staticmethod
     def _evento(stderr):
@@ -363,7 +315,6 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(ev["event"], "guardia")
         self.assertEqual(ev["outcome"], "success")
         self.assertEqual(self._notify_calls(), [])
-        self.assertEqual(self._systemd_calls(), [])
 
         guardia_json = self.control_dir / "guardia.json"
         self.assertTrue(guardia_json.is_file())
@@ -400,8 +351,6 @@ class GuardiaTest(unittest.TestCase):
         r1 = self._run()
         self.assertEqual(r1.returncode, 0, r1.stderr)
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
-        self.assertEqual(len(self._claude_calls()), 1)
 
         # Texto del aviso: solo proyecto y qué cayó; nada de rutas ni preguntas.
         aviso_txt = " ".join(self._notify_calls()[0])
@@ -411,24 +360,11 @@ class GuardiaTest(unittest.TestCase):
         self.assertNotIn("wt-secreto", aviso_txt)
         self.assertNotIn("confidencial", aviso_txt)
 
-        # Contrato de sesión temporal de push: PTY, --tools/--allowedTools PushNotification, hook sleep 65.
-        systemd_args = self._systemd_calls()[0]
-        self.assertIn("--user", systemd_args)
-        claude_args = self._claude_calls()[0]
-        self.assertIn("--tools", claude_args)
-        self.assertEqual(claude_args[claude_args.index("--tools") + 1], "PushNotification")
-        self.assertIn("--allowedTools", claude_args)
-        self.assertEqual(claude_args[claude_args.index("--allowedTools") + 1], "PushNotification")
-        settings = json.loads(claude_args[claude_args.index("--settings") + 1])
-        hook_cmd = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-        self.assertIn("sleep 65", hook_cmd)
-
         # Pasadas siguientes mientras sigue caído: NO vuelve a avisar.
         for _ in range(3):
             self._advance(3)
             self.assertEqual(self._run().returncode, 0)
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
 
         # Se recupera y luego vuelve a caer: nuevo episodio sí avisa una vez.
         self._write_estado_state({
@@ -465,7 +401,6 @@ class GuardiaTest(unittest.TestCase):
         self._advance(3)
         self.assertEqual(self._run().returncode, 0)
         self.assertEqual(len(self._notify_calls()), 2)
-        self.assertEqual(len(self._systemd_calls()), 2)
 
     def test_pausado_no_avisa(self):
         self._write_estado_state({
@@ -492,7 +427,6 @@ class GuardiaTest(unittest.TestCase):
             self._advance(3)
             self.assertEqual(self._run().returncode, 0)
         self.assertEqual(self._notify_calls(), [])
-        self.assertEqual(self._systemd_calls(), [])
 
     def test_episodio_supervisor_ausente_con_trabajo_abierto(self):
         self.assertEqual(self._run().returncode, 0)
@@ -507,7 +441,6 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(len(self._notify_calls()), 1)
         self.assertIn("alpha", " ".join(self._notify_calls()[0]))
         self.assertIn("supervisor", " ".join(self._notify_calls()[0]).casefold())
-        self.assertEqual(len(self._systemd_calls()), 1)
 
         # Sigue ausente: no repite.
         self._advance(3)
@@ -628,39 +561,19 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(self._run().returncode, 0)
         self.assertEqual(len(self._notify_calls()), 1)
 
-    def test_push_suprimido_reintenta_una_vez_y_queda_visible_en_estado(self):
-        self.assertEqual(self._run().returncode, 0)
-        self.claude_mode_file.write_text("not_sent\n", encoding="utf-8")
-        self._write_orca_state(
-            ok=True,
-            repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"}],
-            terminals=[],
-        )
-
-        # Pasada 1: detecta caída, notify-send #1 + push intento #1 (falla: Not sent).
-        self._advance(3)
-        self.assertEqual(self._run().returncode, 0)
+    def test_orca_falla_hasta_el_cierre_y_queda_visible_en_estado(self):
+        self._write_estado_state(self._caida_alpha())
+        (self.base / "send_mode.txt").write_text("fail", encoding="utf-8")
+        for _ in range(3):
+            self.assertEqual(self._pasada()["avisos_sin_entregar"], 0)
+        self.assertEqual(len(self._envios()), 3)
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
-
-        # Pasada 2 (+3 min): lee resultado fallido y reintenta push una vez (intento #2, también Not sent).
-        self._advance(3)
-        self.assertEqual(self._run().returncode, 0)
+        self._write_estado_state({str(self.alpha): {"ok": True, "report": self._estado_report("alpha")}})
+        self.assertEqual(self._pasada()["avisos_sin_entregar"], 1)
+        self.assertEqual(self._pasada()["avisos_sin_entregar"], 1)
+        self.assertEqual(len(self._envios()), 3)
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 2)
-
-        # Pasada 3 (+6 min): intento #2 también falló -> otro notify-send y visible en estado («Avisos sin entregar»).
-        self._advance(3)
-        self.assertEqual(self._run().returncode, 0)
-        self.assertEqual(len(self._notify_calls()), 2)
-        self.assertEqual(len(self._systemd_calls()), 2)
-        self.assertIn("sin entregar", " ".join(self._notify_calls()[1]).casefold())
-
-        # Pasada 4 (+9 min): no reintenta más ni repite el segundo notify-send.
-        self._advance(3)
-        self.assertEqual(self._run().returncode, 0)
-        self.assertEqual(len(self._notify_calls()), 2)
-        self.assertEqual(len(self._systemd_calls()), 2)
+        self.assertEqual(self._guardado()["avisos_sin_entregar"][0]["reason"], "no_active_sender_terminal")
 
         # Verificar con el script real `estado` (apuntando al fake orca/control_dir).
         est_env = self._env()
@@ -714,7 +627,6 @@ class GuardiaTest(unittest.TestCase):
         for res in results:
             self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
 
     def test_estado_propio_ilegible_no_se_pisa_ni_repite_avisos(self):
         guardia_json = self.control_dir / "guardia.json"
@@ -732,25 +644,9 @@ class GuardiaTest(unittest.TestCase):
             self.assertEqual(ev["outcome"], "error")
             self.assertEqual(guardia_json.read_bytes(), basura)
         self.assertEqual(self._notify_calls(), [])
-        self.assertEqual(self._systemd_calls(), [])
 
-    def test_enviar_push_solo_cuenta_mobile_push_requested(self):
-        salida = self.base / "push_res.json"
-        for mode, expected_rc, expected_sent in (
-            ("requested", 0, True),
-            ("not_sent", 4, False),
-            ("empty", 4, False),
-        ):
-            self.claude_mode_file.write_text(f"{mode}\n", encoding="utf-8")
-            salida.unlink(missing_ok=True)
-            res = self._run("enviar-push", "--id", "p_test", "--salida", str(salida), "--mensaje", "alpha: caída")
-            self.assertEqual(res.returncode, expected_rc, res.stderr)
-            data = json.loads(salida.read_text(encoding="utf-8"))
-            self.assertEqual(data["requested"], expected_sent)
-            self.assertNotIn("sent", data)
-            ev = self._evento(res.stderr)
-            self.assertEqual(ev["requested"], expected_sent)
-            self.assertNotIn("sent", ev)
+    def test_enviar_push_ya_no_es_un_comando(self):
+        self.assertNotIn("enviar-push", self._run("--help").stdout)
 
     def test_reinicio_recupera_y_vuelve_a_avisar_en_caida_posterior(self):
         self.assertEqual(self._run().returncode, 0)
@@ -780,27 +676,14 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(self._run().returncode, 0)
         self.assertEqual(len(self._notify_calls()), 2)
 
-    def test_limpiar_y_timeout_de_push_y_boot_id_ilegible(self):
-        self.assertEqual(self._run().returncode, 0)
-        # Simular systemd-run que no escribe resultado (systemd_exec=False) -> timeout tras >150s -> reintenta.
-        self._write_orca_state(
-            ok=True,
-            repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"}],
-            terminals=[],
-        )
-        self._advance(3)
-        self.assertEqual(self._run(systemd_exec=False).returncode, 0)
-        self.assertEqual(len(self._systemd_calls()), 1)
-
-        # Pasada +3m (180s > 150s): sin archivo de envío -> reintenta una vez.
-        self._advance(3)
-        self.assertEqual(self._run(systemd_exec=False).returncode, 0)
-        self.assertEqual(len(self._systemd_calls()), 2)
-
-        # Pasada +3m: segundo intento también sin archivo -> sin entregar + segundo notify-send.
-        self._advance(3)
-        self.assertEqual(self._run(systemd_exec=False).returncode, 0)
-        self.assertEqual(len(self._notify_calls()), 2)
+    def test_limpiar_aviso_anterior_y_boot_id_ilegible(self):
+        self._pasada()
+        viejo = {"id": "p_viejo", "episode": "orca", "message": "Orca sin responder", "reason": "not_sent"}
+        data = self._guardado()
+        data["avisos_sin_entregar"].append(viejo)
+        (self.control_dir / "guardia.json").write_text(json.dumps(data), encoding="utf-8")
+        self._pasada()
+        self.assertEqual(self._guardado()["avisos_sin_entregar"], [viejo])
 
         data = json.loads((self.control_dir / "guardia.json").read_text(encoding="utf-8"))
         notice_id = data["avisos_sin_entregar"][0]["id"]
@@ -859,7 +742,6 @@ class GuardiaTest(unittest.TestCase):
             self._advance(3)
             self.assertEqual(self._run().returncode, 0)
         self.assertEqual(self._notify_calls(), [])
-        self.assertEqual(self._systemd_calls(), [])
 
     def test_supervisor_exited_connected_false_avisa_y_sin_verdict_sigue_vivo(self):
         self._write_orca_state(
@@ -883,7 +765,6 @@ class GuardiaTest(unittest.TestCase):
         self._advance(3)
         self.assertEqual(self._run().returncode, 0)
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
         self._advance(3)
         self.assertEqual(self._run().returncode, 0)
         self.assertEqual(len(self._notify_calls()), 1)
@@ -951,7 +832,6 @@ class GuardiaTest(unittest.TestCase):
         self._advance(3)
         self.assertEqual(self._run().returncode, 0)
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
 
     def test_reinicio_orquestador_posible_traspaso_a_caido_no_duplica(self):
         self.assertEqual(self._run().returncode, 0)
@@ -1004,7 +884,6 @@ class GuardiaTest(unittest.TestCase):
         self._advance(3)
         self.assertEqual(self._run().returncode, 0)
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
 
     def test_orquestador_caido_a_vivo_a_caido_da_dos_avisos(self):
         caido_report = self._estado_report(
@@ -1041,14 +920,6 @@ class GuardiaTest(unittest.TestCase):
         self._advance(3)
         self.assertEqual(self._run().returncode, 0)
         self.assertEqual(len(self._notify_calls()), 2)
-        self.assertEqual(len(self._systemd_calls()), 2)
-
-    def test_enviar_push_pasa_strict_mcp_config(self):
-        salida = self.base / "push_strict.json"
-        res = self._run("enviar-push", "--id", "p_strict", "--salida", str(salida), "--mensaje", "alpha: caída")
-        self.assertEqual(res.returncode, 0, res.stderr)
-        claude_args = self._claude_calls()[0]
-        self.assertIn("--strict-mcp-config", claude_args)
 
     # --- Tests de revisión de rama (E1, E2, R6, E3, T8, A5, P9) ---
 
@@ -1232,18 +1103,11 @@ class GuardiaTest(unittest.TestCase):
         ev = self._evento(res.stderr)
         self.assertEqual(ev["outcome"], "error")
 
-    def test_e3_no_entregado_al_reconciliar_no_se_repite_si_la_pasada_muere(self):
-        self.assertEqual(self._run().returncode, 0)
-        self.claude_mode_file.write_text("not_sent\n", encoding="utf-8")
-        self._write_orca_state(
-            ok=True,
-            repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"}],
-            terminals=[],
-        )
-        for _ in range(2):
-            self._advance(3)
-            self.assertEqual(self._run().returncode, 0)
-        self.assertEqual(len(self._notify_calls()), 1)
+    def test_e3_no_entregado_no_se_repite_si_la_pasada_muere(self):
+        self._write_estado_state(self._caida_alpha())
+        (self.base / "send_mode.txt").write_text("fail", encoding="utf-8")
+        self._pasada()
+        self._write_estado_state({str(self.alpha): {"ok": True, "report": self._estado_report("alpha")}})
         wrapper = (
             "import importlib.machinery, importlib.util, sys\n"
             "loader = importlib.machinery.SourceFileLoader('guardia_mod', sys.argv[1])\n"
@@ -1252,7 +1116,7 @@ class GuardiaTest(unittest.TestCase):
             "loader.exec_module(mod)\n"
             "def die(*a, **kw):\n"
             "    raise SystemExit(9)\n"
-            "mod._orca_json = die\n"
+            "mod._enviar_avisos_orca = die\n"
             "sys.exit(mod.main(sys.argv[2:]))\n"
         )
         self._advance(3)
@@ -1261,11 +1125,11 @@ class GuardiaTest(unittest.TestCase):
             env=self._env(), capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(muerta.returncode, 9, muerta.stderr)
-        self.assertEqual(len(self._notify_calls()), 2)
+        self.assertEqual(len(self._guardado()["avisos_sin_entregar"]), 1)
 
         self._advance(3)
         self.assertEqual(self._run().returncode, 0)
-        self.assertEqual(len(self._notify_calls()), 2)
+        self.assertEqual(len(self._guardado()["avisos_sin_entregar"]), 1)
 
     def test_a5_clave_vieja_de_worktree_no_deja_supresion_huerfana(self):
         self.assertEqual(self._run().returncode, 0)
@@ -1332,7 +1196,7 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(self._evento(res.stderr)["outcome"], "error")
 
     def test_t8_aviso_guarda_project_paths_y_common_dirs(self):
-        self.claude_mode_file.write_text("not_sent\n", encoding="utf-8")
+        (self.base / "send_mode.txt").write_text("fail", encoding="utf-8")
         self._write_orca_state(
             ok=True,
             repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "Alpha Visible", "kind": "git"}],
@@ -1346,10 +1210,12 @@ class GuardiaTest(unittest.TestCase):
         )
         self._advance(3)
         self.assertEqual(self._run().returncode, 0)
-        self._advance(3)
-        self.assertEqual(self._run().returncode, 0)
-        self._advance(3)
-        self.assertEqual(self._run().returncode, 0)
+        self._write_orca_state(
+            ok=True,
+            repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "Alpha Visible", "kind": "git"}],
+            terminals=[{"handle": "term_sup_alpha", "worktreePath": str(self.alpha), "verdict": "live"}],
+        )
+        self._pasada()
 
         data = json.loads((self.control_dir / "guardia.json").read_text(encoding="utf-8"))
         aviso = data["avisos_sin_entregar"][0]
@@ -1402,72 +1268,25 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(len(data["inventario"]["proyectos"]), 1)
         self.assertEqual(len(self._notify_calls()), 1)
 
-    def test_p9_reinicio_con_push_suprimido_reintenta_y_queda_sin_entregar(self):
-        for label, orca_up_on_retry in (("orca_caido", False), ("orca_arriba", True)):
-            with self.subTest(case=label):
-                self.setUp()
-                self.assertEqual(self._run().returncode, 0)
-                self.claude_mode_file.write_text("not_sent\n", encoding="utf-8")
-                self.boot_id_file.write_text("boot-2\n", encoding="utf-8")
-                self._write_orca_state(ok=False)
+    def test_orca_caido_solo_queda_sin_entregar_si_falla_la_pc(self):
+        self._pasada()
+        self._write_orca_state(ok=False)
+        self._pasada()
+        (self.bin_dir / "notify-send").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        ev = self._pasada()
+        self.assertEqual(ev["notify_failures"], ["notify:orca"])
+        self.assertEqual(ev["avisos_sin_entregar"], 1)
+        self.assertEqual(self._guardado()["avisos_sin_entregar"][0]["reason"], "notify_failed")
+        self.assertEqual(self._pasada()["avisos_sin_entregar"], 1)
+        self.assertEqual(self._envios(), [])
 
-                # Pasada 1: reinicio -> notify #1 + push intento #1 (not_sent).
-                self._advance(3)
-                self.assertEqual(self._run().returncode, 0)
-                self.assertEqual(len(self._notify_calls()), 1)
-                self.assertEqual(len(self._systemd_calls()), 1)
-
-                if orca_up_on_retry:
-                    self._write_orca_state(
-                        ok=True,
-                        repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"}],
-                        terminals=[{"handle": "term_sup_alpha", "worktreePath": str(self.alpha), "verdict": "live"}],
-                    )
-
-                # Pasada 2 (+3m): reintenta push una vez (intento #2, not_sent).
-                self._advance(3)
-                self.assertEqual(self._run().returncode, 0)
-                self.assertEqual(len(self._notify_calls()), 1)
-                self.assertEqual(len(self._systemd_calls()), 2)
-
-                # Pasada 3 (+6m): queda en avisos_sin_entregar + notify #2.
-                self._advance(3)
-                self.assertEqual(self._run().returncode, 0)
-                self.assertEqual(len(self._notify_calls()), 2)
-                self.assertEqual(len(self._systemd_calls()), 2)
-                data = json.loads((self.control_dir / "guardia.json").read_text(encoding="utf-8"))
-                self.assertEqual(len(data["avisos_sin_entregar"]), 1)
-
-    def test_p9_systemd_run_falla_reintenta_y_marca_sin_entregar(self):
-        self.assertEqual(self._run().returncode, 0)
-        self._write_orca_state(
-            ok=True,
-            repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"}],
-            terminals=[],
-        )
-        # Pasada 1: notify #1 + systemd-run falla (attempts=1, status=failed).
-        self._advance(3)
-        self.assertEqual(self._run(systemd_fail=True).returncode, 0)
-        self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
-        data1 = json.loads((self.control_dir / "guardia.json").read_text(encoding="utf-8"))
-        ep1 = next(iter(data1["episodios"].values()))
-        self.assertEqual(ep1["push"]["status"], "failed")
-        self.assertEqual(ep1["push"]["reason"], "systemd_run_failed")
-
-        # Pasada 2 (+1m < push timeout): reintenta systemd-run (attempts=2), vuelve a fallar -> undelivered + notify #2.
-        self._advance(1)
-        self.assertEqual(self._run(systemd_fail=True).returncode, 0)
-        self.assertEqual(len(self._notify_calls()), 2)
-        self.assertEqual(len(self._systemd_calls()), 2)
-        data = json.loads((self.control_dir / "guardia.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(data["avisos_sin_entregar"]), 1)
-        self.assertEqual(data["avisos_sin_entregar"][0]["reason"], "systemd_run_failed")
-
-        # Pasada 3 (+6m): no reintenta más.
-        self._advance(3)
-        self.assertEqual(self._run(systemd_fail=True).returncode, 0)
-        self.assertEqual(len(self._systemd_calls()), 2)
+    def test_falla_pc_pero_orca_acepta(self):
+        (self.bin_dir / "notify-send").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        self._write_estado_state(self._caida_alpha())
+        self.assertEqual(self._pasada()["code"], "notify_failed")
+        self._write_estado_state({str(self.alpha): {"ok": True, "report": self._estado_report("alpha")}})
+        self.assertEqual(self._pasada()["avisos_sin_entregar"], 0)
+        self.assertEqual(len(self._envios()), 1)
 
     def test_p9_falla_solo_terminal_list(self):
         self.assertEqual(self._run().returncode, 0)
@@ -1954,7 +1773,7 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(ev["chequeos"][str(self.alpha)]["send"], "TimeoutExpired")
         self.assertIsNone(self._guardado()["chequeos"][str(self.alpha / ".git")]["notificado"])
 
-    # --- Aviso de caída por Orca (guardia-celular) ---
+    # --- Aviso de caída por Orca ---
 
     @staticmethod
     def _cargar_estado():
@@ -1998,7 +1817,6 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(ev1["outcome"], "success")
         self.assertEqual(ev1["code"], "ok")
         self.assertEqual(len(self._notify_calls()), 2)
-        self.assertEqual(len(self._systemd_calls()), 2)
         # supervisor caído + orquestador caído: ambos mandan una pregunta: al run aunque la pestaña esté exited.
         ep_orq = f"orquestador:{self.alpha.resolve()}:run_a1"
         envios = [c for c in self._envios() if c[c.index("--subject") + 1] == "pregunta: alpha: orquestador caído"]
@@ -2016,22 +1834,18 @@ class GuardiaTest(unittest.TestCase):
         self.assertIn("guardia", (context + " " + summary).casefold())
         self.assertIn("a) Visto", summary)
 
-        # Evento con resultado de Orca y push, sin el texto del aviso.
+        # Evento con resultado de Orca, sin el texto del aviso.
         self.assertEqual(ev1["orca_avisos"][ep_orq], {cdir: "accepted"})
-        self.assertEqual(ev1["push_avisos"][ep_orq], "pending")
         self.assertNotIn("orquestador caído", json.dumps(ev1, ensure_ascii=False))
         data1 = self._guardado()
         self.assertEqual(data1["episodios"][ep_orq]["orca"], {cdir: "accepted"})
-        self.assertEqual(data1["episodios"][ep_orq]["push"]["status"], "pending")
+        self.assertNotIn("push", data1["episodios"][ep_orq])
 
-        # Pasada 2: no repite send ni notify ni push; push pasa a requested (no sent).
+        # Pasada 2: no repite send ni notify.
         ev2 = self._pasada()
         self.assertEqual(ev2["orca_avisos"][ep_orq], {cdir: "accepted"})
-        self.assertEqual(ev2["push_avisos"][ep_orq], "requested")
-        self.assertEqual(self._guardado()["episodios"][ep_orq]["push"]["status"], "requested")
         self.assertEqual(len([c for c in self._envios() if c[c.index("--subject") + 1] == "pregunta: alpha: orquestador caído"]), 1)
         self.assertEqual(len(self._notify_calls()), 2)  # 1 orq + 1 sup en pasada 1, 0 en pasada 2
-        self.assertEqual(len(self._systemd_calls()), 2)
 
     def test_orca_aviso_sin_archivo_terminal_o_invalido_manda_from_inexistente(self):
         term_file = self.alpha / ".git" / "supervisar" / "terminal"
@@ -2065,7 +1879,6 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(ev1["code"], "orca_aviso_failed")
         self.assertEqual(ev1["orca_avisos"][ep_orq], {cdir: "no_active_sender_terminal"})
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
         self.assertEqual(len(self._envios()), 1)
 
         (self.base / "send_mode.txt").write_text("ok", encoding="utf-8")
@@ -2073,16 +1886,14 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(ev2["outcome"], "success")
         self.assertEqual(ev2["code"], "ok")
         self.assertEqual(ev2["orca_avisos"][ep_orq], {cdir: "accepted"})
-        self.assertEqual(ev2["push_avisos"][ep_orq], "requested")
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
         self.assertEqual(len(self._envios()), 2)
 
         ev3 = self._pasada()
         self.assertEqual(ev3["outcome"], "success")
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
         self.assertEqual(len(self._envios()), 2)
+        self.assertEqual(ev3["avisos_sin_entregar"], 0)
 
     def test_orca_aviso_recuperado_antes_del_reintento_queda_en_el_evento(self):
         ep_orq = f"orquestador:{self.alpha.resolve()}:run_a1"
@@ -2092,6 +1903,7 @@ class GuardiaTest(unittest.TestCase):
         self._write_estado_state({str(self.alpha): {"ok": True, "report": self._estado_report("alpha")}})
         ev = self._pasada()
         self.assertEqual(ev["orca_avisos"][ep_orq], {str((self.alpha / ".git").resolve()): "recuperado"})
+        self.assertEqual(len(self._guardado()["avisos_sin_entregar"]), 1)
 
     def test_orca_aviso_reinicio_dos_proyectos_no_retira_antes_y_reporta_al_retirar(self):
         gamma = self._init_repo("gamma", with_run=True, terminal="term_sup_gamma")
@@ -2128,10 +1940,8 @@ class GuardiaTest(unittest.TestCase):
         ep_reb = "reinicio:boot-2"
         self.assertEqual(self._envios(), [])
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
         self.assertEqual(ev_reb["episodios_activos"], 1)
         self.assertEqual(ev_reb["orca_avisos"][ep_reb], {cdir_a: "pending", cdir_g: "pending"})
-        self.assertEqual(ev_reb["push_avisos"][ep_reb], "pending")
         self.assertNotIn("Reinicio", json.dumps(ev_reb, ensure_ascii=False))
 
         # Orca vuelve, todo recuperado, pero el send falla: no retira el episodio.
@@ -2141,7 +1951,6 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(ev_fail["outcome"], "degraded")
         self.assertEqual(ev_fail["code"], "orca_aviso_failed")
         self.assertEqual(ev_fail["episodios_activos"], 1)
-        self.assertEqual(ev_fail["push_avisos"][ep_reb], "requested")
         self.assertIn(ep_reb, self._guardado()["episodios"])
 
         # Siguiente pasada: send ok -> ambos supervisores reciben 1 pregunta:, episodio retira y evento igual informa.
@@ -2149,7 +1958,6 @@ class GuardiaTest(unittest.TestCase):
         ev_ok = self._pasada()
         self.assertEqual(ev_ok["outcome"], "success")
         self.assertEqual(ev_ok["orca_avisos"][ep_reb], {cdir_a: "accepted", cdir_g: "accepted"})
-        self.assertEqual(ev_ok["push_avisos"][ep_reb], "requested")
         self.assertEqual(ev_ok["episodios_activos"], 0)
         self.assertNotIn(ep_reb, self._guardado()["episodios"])
 
@@ -2159,7 +1967,6 @@ class GuardiaTest(unittest.TestCase):
         destinos_ultimos = sorted(c[c.index("--to") + 1] for c in envios_ok[-2:])
         self.assertEqual(destinos_ultimos, ["run:run_sup_alpha", "run:run_sup_gamma"])
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._systemd_calls()), 1)
 
         # Otra pasada no vuelve a enviar.
         self._pasada()
@@ -2183,9 +1990,9 @@ class GuardiaTest(unittest.TestCase):
         ev = self._pasada()
         self.assertEqual(ev["outcome"], "success")
         self.assertEqual(ev["orca_avisos"]["reinicio:boot-2"], {cdir_a: "sin_supervisor"})
-        self.assertEqual(ev["push_avisos"]["reinicio:boot-2"], "requested")
         self.assertEqual(ev["episodios_activos"], 0)
         self.assertEqual(self._envios(), [])
+        self.assertEqual(ev["avisos_sin_entregar"], 0)
 
         # B) Error al leer run: sigue pendiente y retiene reinicio.
         run_file.write_text("run_sup_alpha\n", encoding="utf-8")
@@ -2209,13 +2016,25 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(ev_err["episodios_activos"], 1)
         self.assertEqual(self._envios(), [])
 
-        # C) Estaba sin_supervisor con push todavía pendiente; después aparece supervisor y sale el aviso.
+        # C) Sin supervisor pero el reinicio sigue abierto por otro proyecto: si aparece supervisor, sale el aviso.
+        gamma = self._init_repo("gamma", with_run=True, terminal="term_sup_gamma")
         run_file.unlink()
         data = self._guardado()
-        data["episodios"]["reinicio:boot-3"]["push"]["status"] = "pending"
-        data["episodios"]["reinicio:boot-3"]["push"]["spawned_at"] = self.clock.timestamp()
-        data["reboot_suppressed"] = {"orca": False, "projects": {}}
+        data["reboot_suppressed"]["projects"][str(gamma.resolve())] = {"supervisor": True, "runs": []}
         (self.control_dir / "guardia.json").write_text(json.dumps(data), encoding="utf-8")
+        gamma_report = self._estado_report("gamma", orchestrators=[
+            {"run": "run_g1", "intent": "intent/g/intent.md", "branch": "feat/g",
+             "progress": "1/2", "status": "vivo", "paused": False, "open": True},
+        ])
+        self._write_orca_state(
+            ok=True,
+            repos=[
+                {"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"},
+                {"id": "repo_gamma", "path": str(gamma), "displayName": "gamma", "kind": "git"},
+            ],
+            terminals=[],
+        )
+        self._write_estado_state({str(gamma.resolve()): {"ok": True, "report": gamma_report}})
         ev_sin = self._pasada()
         self.assertEqual(ev_sin["orca_avisos"]["reinicio:boot-3"], {cdir_a: "sin_supervisor"})
         self.assertEqual(ev_sin["episodios_activos"], 1)
@@ -2224,9 +2043,16 @@ class GuardiaTest(unittest.TestCase):
         run_file.write_text("run_sup_alpha\n", encoding="utf-8")
         self._write_orca_state(
             ok=True,
-            repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"}],
+            repos=[
+                {"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"},
+                {"id": "repo_gamma", "path": str(gamma), "displayName": "gamma", "kind": "git"},
+            ],
             terminals=[{"handle": "term_sup_alpha", "worktreePath": str(self.alpha), "verdict": "live"}],
         )
+        self._write_estado_state({
+            str(self.alpha.resolve()): {"ok": True, "report": self._estado_report("alpha")},
+            str(gamma.resolve()): {"ok": True, "report": gamma_report},
+        })
         ev_up = self._pasada()
         self.assertEqual(ev_up["orca_avisos"]["reinicio:boot-3"], {cdir_a: "accepted"})
         self.assertEqual(len(self._envios()), 1)
@@ -2237,10 +2063,11 @@ class GuardiaTest(unittest.TestCase):
         self._write_orca_state(ok=False)
         self._pasada()
         ev = self._pasada()
-        self.assertIn("orca", ev["push_avisos"])
+        self.assertEqual(ev["avisos_sin_entregar"], 0)
         self.assertNotIn("orca", ev.get("orca_avisos", {}))
         self.assertNotIn("orca", self._guardado()["episodios"]["orca"])
         self.assertEqual(self._envios(), [])
+        self.assertEqual(self._guardado()["avisos_sin_entregar"], [])
 
     def test_orca_aviso_episodio_legado_sin_campo_orca_y_push_sent(self):
         self._pasada()
@@ -2264,39 +2091,38 @@ class GuardiaTest(unittest.TestCase):
         (self.control_dir / "guardia.json").write_text(json.dumps(data), encoding="utf-8")
         ev = self._pasada()
         self.assertEqual(ev["outcome"], "success")
-        self.assertEqual(ev["push_avisos"]["reinicio:boot-1"], "sent")
         self.assertNotIn("reinicio:boot-1", ev.get("orca_avisos", {}))
         self.assertEqual(ev["episodios_activos"], 0)
         self.assertEqual(self._envios(), [])
 
-        # Resultado viejo de guardia-envios con "sent": true también se lee y pasa el episodio a requested.
-        envios_dir = self.control_dir / "guardia-envios"
-        envios_dir.mkdir(exist_ok=True)
-        (envios_dir / "p_envio_viejo.json").write_text(
-            json.dumps({"id": "p_envio_viejo", "sent": True, "reason": "mobile_push_requested",
-                        "finished_at": "2026-12-20T15:00:00Z"}),
-            encoding="utf-8",
-        )
+    def test_reinicio_legado_ignora_cada_estado_push_y_conserva_avisos(self):
+        self._pasada()
+        cdir = str((self.alpha / ".git").resolve())
         data = self._guardado()
-        data["episodios"]["reinicio:boot-1"] = {
-            "kind": "reinicio",
-            "projects": ["alpha"],
-            "project_paths": [str(self.alpha.resolve())],
-            "common_dirs": [cdir_a],
-            "message": "Reinicio de la PC con trabajo abierto en: alpha",
-            "opened_at": "2026-12-20T15:00:00Z",
-            "push": {
-                "status": "pending",
-                "attempts": 1,
-                "push_id": "p_envio_viejo",
-                "spawned_at": self.clock.timestamp(),
-                "reason": None,
-            },
-        }
-        (self.control_dir / "guardia.json").write_text(json.dumps(data), encoding="utf-8")
-        ev2 = self._pasada()
-        self.assertEqual(ev2["push_avisos"]["reinicio:boot-1"], "requested")
-        self.assertEqual(self._envios(), [])
+        fila = {"id": "p_1", "episode": "reinicio:boot-1", "message": "Reinicio de la PC", "reason": "not_sent"}
+        data["avisos_sin_entregar"] = [fila]
+        envios = self.control_dir / "guardia-envios"
+        envios.mkdir()
+        archivo = envios / "p_1.json"
+        archivo.write_text('{"id":"p_1","sent":false}', encoding="utf-8")
+        for status in ("pending", "retry_needed", "failed", "requested", "sent", "undelivered"):
+            with self.subTest(status=status):
+                data["episodios"]["reinicio:boot-1"] = {
+                    "kind": "reinicio", "projects": ["alpha"], "project_paths": [str(self.alpha)],
+                    "common_dirs": [cdir], "message": "Reinicio de la PC con trabajo abierto en: alpha",
+                    "opened_at": "2026-12-20T15:00:00Z",
+                    "push": {"status": status, "attempts": 1, "push_id": "p_1",
+                             "spawned_at": self.clock.timestamp(), "reason": None},
+                    "orca": {cdir: "accepted"},
+                }
+                (self.control_dir / "guardia.json").write_text(json.dumps(data), encoding="utf-8")
+                ev = self._pasada()
+                self.assertEqual(ev["outcome"], "success")
+                self.assertEqual(ev["episodios_activos"], 0)
+                self.assertEqual(self._guardado()["avisos_sin_entregar"], [fila])
+                self.assertTrue(archivo.exists())
+                self.assertEqual(self._notify_calls(), [])
+                self.assertEqual(self._envios(), [])
 
     def test_orca_aviso_validar_campo_orca_en_guardia_json(self):
         self._pasada()
@@ -2510,7 +2336,6 @@ class GuardiaTest(unittest.TestCase):
         self._pasada()
         self.assertEqual(self._sin_item(), ["alpha: una pregunta de orq-feat-a no aparece en el bot"])
         self.assertEqual(len(self._notify_calls()), 1)
-        self.assertEqual(len(self._claude_calls()), 1)
         envio = self._envios()[0]
         self.assertIn("opciones: a) Visto", envio[envio.index("--body") + 1])
         self.assertNotIn("confidencial", json.dumps([self._orca_calls(), self._notify_calls(), self._guardado()]))
@@ -2666,6 +2491,18 @@ class GuardiaTest(unittest.TestCase):
         self.assertEqual(len(set(self._sin_item())), 1)
         self.assertEqual(len(self._guardado()["episodios"]), 1)
         self.assertEqual(len(self._notify_calls()), 1)
+
+    def test_sin_item_se_cierra_sin_aceptacion_de_orca(self):
+        self._prender_bot()
+        self._abiertas(self._pregunta("msg_p1"))
+        self._reconocer()
+        (self.base / "send_mode.txt").write_text("fail", encoding="utf-8")
+        self.assertEqual(self._pasada()["avisos_sin_entregar"], 0)
+        self._abiertas()
+        self._reconocer()
+        self.assertEqual(self._pasada()["avisos_sin_entregar"], 1)
+        self.assertEqual(len(self._notify_calls()), 1)
+        self.assertNotIn("confidencial", json.dumps(self._guardado()["avisos_sin_entregar"]))
 
     def test_error_propio_del_bot_no_frena_los_avisos_de_caidas(self):
         self._prender_bot()
