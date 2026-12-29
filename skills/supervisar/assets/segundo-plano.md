@@ -258,6 +258,9 @@ del plan o del intent, aunque solo cambie `intent/`.
 Con la principal contenida en la rama, cierre frena 0, diff definitivo y permiso según freno:
 `python3 <scripts>/freno comprobar --operacion integrar --destino <principal>`, pedir si requiere,
 y `python3 <scripts>/freno integrar <rama feature>`. Nunca hagas git merge en la carpeta principal.
+Desde `aislado`, `pruebas.py mirar --rama <rama>` y `pruebas.py destrabar` corren por el servicio de
+`freno` (flujo en `orquestador.md`, paso 8). Una feature no delegada, o un plan sin firma, no declara
+pruebas tocadas: la destraba su prueba final.
 Si avanzó la principal entre la comprobación y la operación, repetí desde traerla y verificar.
 `python3 <scripts>/freno publicar <principal>` publica la principal ya integrada sin permiso nuevo
 (conserva la autorización habitual). Publicar un cambio protegido sin integrar a `origin/<principal>`

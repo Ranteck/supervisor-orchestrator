@@ -42,10 +42,21 @@ Sos el worker de la prueba final: no trabajaste en este intent y no cambiás nad
 - Revisión de cierre: hacé la de `<ruta de ai-native-sdlc/SKILL.md>` (sección «Revisión de
   cierre») contra `<ruta del intent>` en este commit, sin escribir `avance.md`. Una línea
   `no cumple` hace fallar la prueba. `no verificable` no la hace fallar.
+- Pruebas tocadas (si te pasaron líneas de `pruebas.py mirar`): leé la diferencia de cada una y
+  reportá una línea por archivo, copiada exacta de `mirar` (sin viñeta ni espacios al inicio),
+  cambiando solo el estado final por `legítima · <referencia>` o `sin motivo · <qué afloja>`:
+  `prueba tocada: <ruta> · <anterior>..<nuevo> · legítima · <referencia>` o
+  `prueba tocada: <ruta> · <anterior>..<nuevo> · sin motivo · <qué afloja>`. En renombres conservá
+  `<nuevo>:<destino>` y en borradas el `<nuevo>` en ceros que imprime `mirar`. La referencia es
+  `<ruta> REQ-<n>` (con ese `REQ-<n>` presente en el commit revisado) o un `msg_…` de la bandeja,
+  nunca una cita. No uses ` · ` extra en la referencia ni en `<qué afloja>`, ni `→`, `->`,
+  «no cumple» ni «no verificable» en esas líneas, porque `cierre` los lee como veredicto. Una
+  `sin motivo` hace fallar la prueba.
 
 Reportá con `worker_done`. La primera línea del body es
 `prueba final: aprueba · commit <sha completo>` si todos los comandos y suites salieron con 0,
-todos los escenarios pasan y la revisión no tiene líneas `no cumple`, o
+todos los escenarios pasan, ninguna prueba tocada es `sin motivo` y la revisión no tiene líneas
+`no cumple`, o
 `prueba final: falla · commit <sha completo>` si no. Debajo de esa primera línea, agregá
 `repo <carpeta> · commit <sha>` por cada repo adicional, con el SHA indicado en esta plantilla.
 Después va una línea por chequeo:
@@ -53,5 +64,5 @@ Después va una línea por chequeo:
 comando nombra su carpeta. Con `aprueba`, un
 chequeo fallido solo se admite si el mismo comando o escenario pasa en una línea posterior o, en una
 prueba negativa, como `<comando> → exit <n> (esperado)`. Agregá las líneas
-de revisión con su evidencia después de los chequeos. Usá
+de revisión con su evidencia y las de `prueba tocada:` (si hubo) después de los chequeos. Usá
 `--outcome succeeded` solo si aprueba; si no, `failed`.
