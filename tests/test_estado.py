@@ -3833,6 +3833,31 @@ class PruebaFinalChequeosTest(unittest.TestCase):
         }
         self._assert_status("sin verificar", {n: [*c, revision] for n, c in casos.items()})
 
+    def test_fallos_fuera_de_los_chequeos_y_repeticiones_sin_exito(self):
+        casos = {
+            "criterio": ["Escenario B → falla · no cumple el criterio"],
+            "no_verificable": ["smoke → exit 1 · no verificable"],
+            "mayusculas": ["E → FALLA"],
+            "pasado": ["E → falló"],
+            "igual": ["t → exit=1"],
+            "exit_mayusculas": ["p → EXIT 1"],
+            "negativo": ["p → exit -1"],
+            "prefijo": ["Revisión: pytest → exit 1"],
+            "otra_flecha": ["A → falla · paso -> cumple"],
+            "cita": ['A → falla · el log decía "campo → cumple"'],
+            "codigo_largo": ["pytest → exit " + "1" * 4301],
+            "previa_no_corrige": ["pytest → exit 1", "pytest → previa"],
+            "sin_comando": ["→ exit 1", "→ exit 0"],
+        }
+        self._assert_status("sin verificar", {n: ["ruff → exit 0", *c] for n, c in casos.items()})
+
+    def test_fallos_en_evidencia_o_citas_de_revision(self):
+        self._assert_status("terminado", {
+            "evidencia": ["ruff → exit 0", 'Resultado · "x" → cumple · `cmd` → exit 1'],
+            "restricciones": ["ruff → exit 0", 'Restricciones · "a" → no verificable · falla la red'],
+            "cita": ["ruff → exit 0", 'R · "a → falla" → cumple · x'],
+        })
+
     def test_repeticion_que_pasa_prueba_negativa_y_citas(self):
         revision = 'Resultado esperado · "Funciona" → cumple · app.py:1'
         casos = {
