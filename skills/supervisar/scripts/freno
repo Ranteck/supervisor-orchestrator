@@ -2140,7 +2140,6 @@ def service_request(request):
                 or not re.fullmatch(r"[A-Za-z0-9_.-]+", terminal)):
             raise Denied("Terminal de destrabe inválida")
         return load_pruebas().destrabar_worker(run, worker, terminal)
-        return
     wait = PUBLISH_LOCK_WAIT if verbo == "publicar" else SERVICE_BUDGET
     with host_lock(common, "servir", time.monotonic() + wait):
         if verbo == "habilitar":

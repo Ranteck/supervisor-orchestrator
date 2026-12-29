@@ -909,6 +909,36 @@ class Revisor(Orca):
         self.assertIn(linea, self.validar(self.cuerpo + "\n" + linea))
         self.assertEqual(self.recibos(), [])
 
+    def test_frase_que_nombra_prueba_tocada_se_ignora(self):
+        frase = "Leí las líneas `prueba tocada:` que pasó el orquestador"
+        self.validar(self.cuerpo + "\n" + frase + "\n" + self.lineas[1] + "legítima · msg_pedido", 0)
+        self.assertEqual(self.rutas(), [])
+
+    def test_cada_marca_delante_de_prueba_tocada_es_invalida(self):
+        for marca in (" ", "\t", "- ", "* ", "> ", "_", "**", "`", "• ", "1. ", "12) ", "> - **"):
+            linea = marca + self.lineas[1] + "legítima · msg_pedido"
+            with self.subTest(marca=marca):
+                self.assertIn("Líneas inválidas: 1", self.validar(self.cuerpo + "\n" + linea))
+                self.assertEqual(self.recibos(), [])
+
+    def test_aviso_de_recibo_suelto_no_cuenta_como_prueba_sin_motivo(self):
+        texto = self.validar(self.cuerpo + "\n" + self.lineas[1] + "sin motivo · quita un caso")
+        self.assertIn("Pruebas sin motivo: 1\n", texto)
+        self.assertIn("\nAviso: el recibo se guardó, pero no corresponde a ningún freno anotado: 1\n", texto)
+
+    def test_sin_motivo_y_aviso_largos_entran_en_16kb(self):
+        rutas = {f"tests/test_{n:03}_{'x' * 80}.py": CASOS for n in range(300)}
+        self.commit(rutas)
+        self.integrar()
+        sha = self.commit(dict.fromkeys(rutas, "nuevo\n"))
+        lineas = [l.removesuffix("frenada") for l in self.cli("mirar").stdout.splitlines()]
+        cuerpo = [l + ("sin motivo · afloja" if n % 2 else "legítima · msg_pedido") for n, l in enumerate(lineas)]
+        texto = self.validar(f"revisión de pruebas: commit {sha}\n" + "\n".join(cuerpo))
+        self.assertIn("Pruebas sin motivo: 150\n", texto)
+        self.assertIn("freno anotado: 150\n", texto)
+        modulo = cargar("pruebas_entra", "pruebas.py")
+        self.assertTrue(modulo.entra(texto.rstrip("\n")))
+
     def test_contenido_nuevo_distinto_sugiere_traer_la_principal(self):
         texto = self.validar(self.cuerpo.replace(self.oid("HEAD", "tests/test_a.py"), "f" * 40))
         self.assertIn("puede faltar traer la principal", texto)

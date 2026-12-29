@@ -497,12 +497,12 @@ def entra(texto: str) -> bool:
     return len(freno.canonical({"status": 4, "message": texto}).encode("utf-8")) + 1 <= MAX_RESPUESTA
 
 
-def _lista(titulo: str, lineas: list[str]) -> str:
-    """El total y las líneas que entren en una respuesta del servicio."""
+def _lista(titulo: str, lineas: list[str], antes: str = "", despues: str = "") -> str:
+    """El total y las líneas que entren en una respuesta del servicio, entre `antes` y `despues`."""
     for cuantas in range(len(lineas), -1, -1):
         resto = [f"… y {len(lineas) - cuantas} más"] if cuantas < len(lineas) else []
-        texto = "\n".join([f"{titulo}: {len(lineas)}", *lineas[:cuantas], *resto])
-        if entra(texto):
+        texto = antes + "\n".join([f"{titulo}: {len(lineas)}", *lineas[:cuantas], *resto])
+        if entra(texto + despues):
             break
     return texto
 
@@ -640,7 +640,8 @@ def _leer_reporte(cuerpo: str, final: bool, fecha, mail: list[dict], parsear_fec
             mensajes.add(m["id"])
     legitimas, restaurar, rutas, invalidas = [], [], set(), []
     for linea in resto.splitlines():
-        if "prueba tocada:" not in linea:
+        # Una frase que solo la nombra no es una línea; con marcas adelante sí cuenta, y es inválida.
+        if not re.sub(r"^(?:[\s*>_`•-]|\d+[.)])+", "", linea).startswith("prueba tocada:"):
             continue
         try:
             fila, veredicto, referencia = _leer_linea(linea, len(sha))
@@ -723,14 +724,19 @@ def destrabar_worker(run: str, worker: str, terminal: str) -> str:
             raise rechazo(str(error), error.code) from error
         sueltos = _recibos_sueltos(legitimas)
         _guardar(legitimas, worker, "legitima")
+        titulo_aviso = "Aviso: el recibo se guardó, pero no corresponde a ningún freno anotado"
         aviso = ""
         if sueltos:
             # No se rechaza: el freno pudo no anotarse, y sería un freno sin salida.
             _evento("WARNING", "destrabar", "recibo_sin_freno", pruebas=len(sueltos))
-            aviso = _lista("Aviso: el recibo se guardó, pero no corresponde a ningún freno anotado", sueltos)
+            aviso = _lista(titulo_aviso, sueltos)
         if restaurar:
-            raise freno.Denied(_lista("Pruebas sin motivo", [linea + " · restaurala" for linea in restaurar]
-                                      + ([aviso] if aviso else [])), "sin_motivo")
+            # Se reserva el aviso sin líneas para que entre después de las pruebas.
+            minimo = f"\n{titulo_aviso}: {len(sueltos)}\n… y {len(sueltos)} más" if sueltos else ""
+            texto = _lista("Pruebas sin motivo", [linea + " · restaurala" for linea in restaurar], despues=minimo)
+            if sueltos:
+                texto = _lista(titulo_aviso, sueltos, antes=texto + "\n")
+            raise freno.Denied(texto, "sin_motivo")
     return aviso
 
 
