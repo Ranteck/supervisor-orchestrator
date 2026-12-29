@@ -294,6 +294,31 @@ class Declaradas(Base):
                                                estado="Estado: aceptado · Firmó: orquestador")})
         self.assertEqual(self.rutas(), ["tests/test_a.py", "tests/test_b.py"])
 
+    def _fijar_nivel(self, valor):
+        self.control.mkdir(parents=True, exist_ok=True)
+        archivo = self.control / "nivel"
+        if valor is None:
+            archivo.unlink(missing_ok=True)
+        else:
+            archivo.write_text(valor)
+
+    def test_plan_sin_firma_solo_declara_en_foco(self):
+        for nivel, esperado in (
+            ("segundo-plano\n", ["tests/test_a.py", "tests/test_b.py"]),
+            ("invalido\n", ["tests/test_a.py", "tests/test_b.py"]),
+            ("foco\n", ["tests/test_b.py"]),
+            (None, ["tests/test_b.py"]),
+        ):
+            with self.subTest(nivel=nivel):
+                self.git("checkout", "-qB", "caso-nivel", "main")
+                self._fijar_nivel(nivel)
+                self.cambiar({"intent/x/plan-y.md": plan("tests/test_a.py")})
+                self.assertEqual(self.rutas(), esperado)
+                # También en el avance siguiente que toca la carpeta del intent.
+                self.commit({"intent/x/avance.md": "siguiente\n"})
+                self.assertEqual(self.rutas(), esperado)
+
+
 
 class Revert(Base):
     def avance(self, archivos):
@@ -442,6 +467,15 @@ class Registro(Base):
         self.assertIn("tests/test_19.py", texto)
         self.assertNotIn("tests/test_20.py", texto)
         self.assertIn("23", texto)
+        self.assertIn("destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)", texto)
+
+    def test_mensaje_con_150_pruebas_largas_entra_en_16kb(self):
+        modulo = cargar("pruebas_mensaje_largo", "pruebas.py")
+        filas = [{"ruta": f"tests/test_{n:03}_{'ñ' * 150}.py"} for n in range(150)]
+        texto = modulo.mensaje(filas)
+        codificado = modulo.freno.canonical({"status": 4, "message": texto}).encode("utf-8") + b"\n"
+        self.assertLessEqual(len(codificado), 16384)
+        self.assertIn("150", texto)
         self.assertIn("destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)", texto)
 
 

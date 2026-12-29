@@ -70,6 +70,7 @@ SECCION = "## Pruebas existentes que cambian"
 DECLARADA = re.compile(r"- `([^`]+)`:\s*\S")
 REGISTRO = "pruebas-tocadas.jsonl"
 MAX_REGISTRO = 16 * 1024 * 1024
+MAX_RESPUESTA = 16384
 MAX_NOMBRADAS = 20
 CAMPOS = {
     "frenado": {"evento", "fecha", "ruta", "anterior", "nuevo", "destino", "punta"},
@@ -297,6 +298,7 @@ def _declaradas(nuevo: str, historia: list[str], viejo: dict, actual: dict) -> s
     root = Path.cwd()
     sup_dir = control.carpeta(root)
     declaradas = set()
+    nivel = None
     for ruta in sorted(planes):
         plan = _leer_plan(actual[ruta], ruta, firma)
         if plan is None:
@@ -314,6 +316,14 @@ def _declaradas(nuevo: str, historia: list[str], viejo: dict, actual: dict) -> s
                 continue
             declaradas |= rutas
         else:
+            if nivel is None:
+                valor, origen, aviso = firma.nivel_mod._leer_nivel(sup_dir)
+                nivel = (valor == "foco" and origen != "invalido", origen, aviso)
+            es_foco, origen, aviso = nivel
+            if not es_foco:
+                _evento("WARNING" if origen == "invalido" else "INFO", "verificar plan",
+                        aviso or "plan_sin_firma", ruta=ruta, origen=origen)
+                continue
             declaradas |= rutas & _aceptacion(ruta, historia, firma)
     return declaradas
 
@@ -437,14 +447,26 @@ def _visible(ruta: str) -> str:
     return ruta if ruta.isprintable() else json.dumps(ruta)
 
 
+def _en_aislamiento() -> bool:
+    return Path("/run/supervisar/scripts").is_dir()
+
+
 def mensaje(lista: list[dict]) -> str:
-    lineas = [f"Pruebas existentes tocadas sin declarar ni destrabar: {len(lista)}"]
-    lineas += [f"- {_visible(fila['ruta'])}" for fila in lista[:MAX_NOMBRADAS]]
-    if len(lista) > MAX_NOMBRADAS:
-        lineas.append(f"… y {len(lista) - MAX_NOMBRADAS} más (todas con pruebas.py mirar)")
-    lineas.append("Restaurá las que ningún pedido justifique. Para el resto, otro agente las lee y después:")
-    lineas.append(f"{SCRIPTS_DIR / 'pruebas.py'} destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)")
-    return "\n".join(lineas)
+    cabecera = f"Pruebas existentes tocadas sin declarar ni destrabar: {len(lista)}"
+    pie = [
+        "Restaurá las que ningún pedido justifique. Para el resto, otro agente las lee y después:",
+        f"{SCRIPTS_DIR / 'pruebas.py'} destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)",
+    ]
+    for cuantas in range(min(len(lista), MAX_NOMBRADAS), -1, -1):
+        lineas = [cabecera] + [f"- {_visible(fila['ruta'])}" for fila in lista[:cuantas]]
+        if cuantas < len(lista):
+            lineas.append(f"… y {len(lista) - cuantas} más (todas con pruebas.py mirar)")
+        lineas += pie
+        texto = "\n".join(lineas)
+        # serve y socket_client cortan la respuesta JSON (ensure_ascii=True) a 16 KB.
+        if len(freno.canonical({"status": 4, "message": texto}).encode("utf-8")) + 1 <= MAX_RESPUESTA:
+            return texto
+    return "\n".join([cabecera, *pie])
 
 
 def _mirar(rama: str | None, motivo: str | None = None) -> list[dict]:
@@ -717,9 +739,23 @@ def main(argv=None) -> int:
         if args.accion == "destrabar":
             if args.worker is not None:
                 run = run_actual() if args.run is None else args.run
-                destrabar_worker(run, args.worker, os.environ.get("ORCA_TERMINAL_HANDLE", "").strip())
+                terminal = os.environ.get("ORCA_TERMINAL_HANDLE", "").strip()
+                if _en_aislamiento():
+                    payload = {"run": run if isinstance(run, str) else "", "worker": args.worker,
+                               "terminal": terminal}
+                    with _comprobando("No se pudo comunicar con el servicio de freno", rechazar=True):
+                        freno.socket_client("destrabar", freno.canonical(payload))
+                else:
+                    destrabar_worker(run, args.worker, terminal)
+            elif _en_aislamiento():
+                with _comprobando("No se pudo comunicar con el servicio de freno", rechazar=True):
+                    freno.socket_client("destrabar", freno.canonical({"pregunta": args.pregunta}))
             else:
                 destrabar_pregunta(args.pregunta)
+            return freno.report("pruebas", args.accion, "ok", "", 0)
+        if args.rama and _en_aislamiento():
+            with _comprobando("No se pudo comunicar con el servicio de freno", rechazar=True):
+                freno.socket_client("mirar", freno.canonical({"rama": args.rama, "motivo": args.pregunta}))
             return freno.report("pruebas", args.accion, "ok", "", 0)
         frenadas = _mirar(args.rama, args.pregunta)
         if frenadas:
