@@ -1219,7 +1219,7 @@ def _cmd_spec_o_plan(
         run_id, ctx_id, [f"revisión {relpath}"], {relpath, *(rutas[a] for a in antecedentes)},
         [*orq_handles, actual_handle, autor_extra], mail, ruta_principal=relpath, slug=slug, artefacto=artefacto)
 
-    # 4. Leer veredicto.
+    # 3. Leer veredicto.
     if en_servicio:
         head_sha = ref
     else:
@@ -1297,7 +1297,7 @@ def _cmd_spec_o_plan(
                          exit_code=4, level=logging.WARNING, outcome="rejected",
                          slug=slug, artefacto=artefacto, revisor=ctx_id, veredicto=veredicto, seguidas=seguidas)
 
-    # 5. Validar commit revisado: existe, es ancestro de ref, revisor inició >= commit, y contenido igual.
+    # 4. Validar commit revisado: existe, es ancestro de ref, revisor inició >= commit, y contenido igual.
     rc_sha, sha_full = _git_text(root, "git rev-parse", "rev-parse", "--verify", "--quiet", f"{sha_wd}^{{commit}}")
     if rc_sha != 0 or not _SHA40_RE.fullmatch(sha_full):
         raise FirmaError("validar commit", "invalid_commit", f"commit revisado inexistente: {sha_wd}",

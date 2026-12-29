@@ -180,22 +180,30 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    con workers nuevos y revisados como un paso, y después va una prueba final nueva; los pasos no
    se reabren, porque `task-update` pisa su `result`.
 
-   **Pruebas tocadas:** antes de la prueba final, y antes de integrar un arreglo sin plan, corré
-   `python3 <scripts>/pruebas.py mirar --rama <rama>`. Si frena: restaurá lo que ningún pedido
+   **Pruebas tocadas:** antes de la prueba final, y antes de integrar un arreglo sin plan, traé la
+   principal a la rama y corré `python3 <scripts>/pruebas.py mirar --rama <rama>`. Si frena: restaurá lo que ningún pedido
    justifique; para el resto, pasale las líneas `prueba tocada:` a la prueba final o, sin plan, a un
    revisor nuevo con tarea titulada `revisión de pruebas <rama>` (`repartir despachar --tipo revision`).
+   Si el pedido que las justifica llegó por chat y no hay `REQ` ni mensaje, antes de despachar a
+   quien las lee mandá el pedido textual con
+   `orca orchestration send --to run:<tu run> --subject "pedido: <tema>" --body "<pedido textual>" --json`
+   y poné en su brief que cite ese `msg_…` como referencia.
    Sin plan, ese revisor no cambia archivos, revisa un commit anterior a su despacho y reporta con
    `worker_done` (`--outcome succeeded`): primera línea `revisión de pruebas: commit <sha completo>` y
    después las líneas `prueba tocada:` con el formato de `assets/prueba-final.md`. Con la prueba final
    aprobada o la entrega del revisor, corré `python3 <scripts>/pruebas.py destrabar --worker <ctx>`.
-   Solo si lo aprobado no se puede cumplir sin cambiar una prueba, corré
+   Un `REQ` o un pedido que pide el cambio se destraba así, con la prueba final o el revisor, sin
+   preguntar. La pregunta a Denis es solo para cuando ningún pedido justifica el cambio y, aun así,
+   lo aprobado no se puede cumplir sin cambiar la prueba: corré
    `python3 <scripts>/pruebas.py mirar --rama <rama> --pregunta '<motivo>'` (sale con 4 aunque la
    pregunta esté bien armada) y mandá su asunto y cuerpo exactos como `pregunta:`; con `a`, corré
    `python3 <scripts>/pruebas.py destrabar --pregunta <msg>`. El destrabe vale para ese contenido
    exacto: si la prueba cambia después, se repite.
 9. **Preguntas que frenan:** si una `pregunta:` frena algo, poné el gate sobre una tarea sin
    despachar. Si frena un paso, va en el paso, y su worker sigue yendo con `--parent`. Si frena
-   algo que todavía no lanzaste (prueba final o arreglo), creá esa tarea con `task-create`, ponele
+   algo que todavía no lanzaste (prueba final o arreglo), creá esa tarea con `task-create`, con la
+   `frase_pruebas` de `repartir` (`assets/reparto.json`) al final de su `--spec`, porque con `--task`
+   no se agrega; ponele
    el gate y, cuando se resuelva, lanzala con `repartir despachar --task <id>`; si la respuesta cambia
    lo que tiene que hacer, cancelala (`failed`, `cancelado`) y lanzá otra con el spec completo,
    porque el spec de una tarea no se edita. Con el id del envío:

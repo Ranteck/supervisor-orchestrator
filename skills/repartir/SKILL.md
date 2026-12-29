@@ -25,7 +25,8 @@ Todo lanzamiento va con:
 - **`--sonnet-alcanza` o `--sonnet-no-alcanza`, siempre uno:** decide la dificultad, no lo delicado de la tarea.
   No alcanza con decisiones de diseño abiertas o un problema sin causa clara. Una tarea que Sonnet resuelve no
   se reserva para un modelo más caro.
-- **Sin padre:** omití `--parent`. Con la tarea ya creada y sin despachar, `--task <id>`. Al relanzar un
+- **Sin padre:** omití `--parent`. Con la tarea ya creada y sin despachar, `--task <id>`; como así no se
+  agrega la `frase_pruebas` de `assets/reparto.json`, va en la `--spec` de su `task-create`. Al relanzar un
   despacho, `--task <tarea que falló> --retry-of <ctx_…>`, en lugar de `--spec-file` y `--parent`.
 - **Concilio** (`concilio` y `concilio-chico`): un `--worktree` por miembro. Claude personal reemplaza al que
   falte solo con `--sonnet-alcanza`. Si avisa que salió uno solo, decilo al presentar el resultado.

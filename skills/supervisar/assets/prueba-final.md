@@ -50,8 +50,9 @@ Sos el worker de la prueba final: no trabajaste en este intent y no cambiás nad
   `<nuevo>:<destino>` y en borradas el `<nuevo>` en ceros que imprime `mirar`. La referencia es
   `<ruta> REQ-<n>` (un `.md` dentro de `intent/`, con ese `REQ-<n>` presente en el commit revisado)
   o un `msg_…` de la bandeja (que no sea un `worker_done` y tenga fecha legible no posterior al
-  despacho del revisor), nunca una cita. No uses ` · ` extra en la referencia ni en `<qué afloja>`, ni `→`, `->`,
-  «no cumple» ni «no verificable» en esas líneas, porque `cierre` los lee como veredicto. Una
+  despacho del revisor), nunca una cita. No uses ` · ` extra en la referencia ni en `<qué afloja>`, porque
+  rompe el formato de la línea. Tampoco `→`, `->`, «no cumple» ni «no verificable» en esas líneas, porque
+  `cierre` los lee como veredicto. Una
   `sin motivo` hace fallar la prueba.
 
 Reportá con `worker_done`. La primera línea del body es
