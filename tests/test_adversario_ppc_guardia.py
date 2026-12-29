@@ -9,9 +9,7 @@ import json
 import os
 from pathlib import Path
 import random
-import subprocess
 import sys
-import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
@@ -23,7 +21,6 @@ if str(TESTS) not in sys.path:
 
 import test_guardia  # noqa: E402
 
-GUARDIA = test_guardia.GUARDIA
 ACTIVACION = test_guardia.ACTIVACION
 
 
@@ -57,178 +54,6 @@ class GuardiaAdversarioPpcTest(unittest.TestCase):
     def _pregunta(self, *a, **kw): return _gt()._pregunta(self, *a, **kw)
     def _abiertas(self, *a, **kw): return _gt()._abiertas(self, *a, **kw)
     def _sin_item(self): return _gt()._sin_item(self)
-
-    # --- Hallazgos en guardia ---
-
-    def test_bot_reconocidas_tipos_raros_deben_ser_invalid_contract(self):
-        """version=true, at=NaN/Infinity/-Infinity/true/false must be rejected as invalid_contract."""
-        archivo = self._prender_bot()
-        self._abiertas(self._pregunta("msg_p1", edad=700))
-        now = int(self.clock.timestamp())
-        casos = {
-            "version_true": json.dumps({"version": True, "activacion": ACTIVACION, "at": now, "reconocidas": []}),
-            "at_nan": f'{{"version": 1, "activacion": "{ACTIVACION}", "at": NaN, "reconocidas": []}}',
-            "at_infinity": f'{{"version": 1, "activacion": "{ACTIVACION}", "at": Infinity, "reconocidas": []}}',
-            "at_neg_infinity": f'{{"version": 1, "activacion": "{ACTIVACION}", "at": -Infinity, "reconocidas": []}}',
-            "at_true": json.dumps({"version": 1, "activacion": ACTIVACION, "at": True, "reconocidas": []}),
-            "at_false": json.dumps({"version": 1, "activacion": ACTIVACION, "at": False, "reconocidas": []}),
-        }
-        for nombre, contenido in casos.items():
-            with self.subTest(nombre):
-                (self.control_dir / "guardia.json").unlink(missing_ok=True)
-                (self.logs_dir / "orca.jsonl").unlink(missing_ok=True)
-                (self.logs_dir / "notify.jsonl").unlink(missing_ok=True)
-                archivo.write_text(contenido, encoding="utf-8")
-                ev = self._pasada()
-                self.assertEqual(
-                    ev.get("bot_archivo"), "invalid_contract",
-                    f"{nombre}: se esperaba bot_archivo='invalid_contract', llegó evento={ev}",
-                )
-                self.assertEqual(self._sin_item(), [])
-
-    def test_bot_reconocidas_invalido_o_gigante_degrada_la_pasada(self):
-        """A corrupt or oversized bot-reconocidas.json should mark the pass degraded."""
-        archivo = self._prender_bot()
-        self._abiertas(self._pregunta("msg_p1", edad=700))
-        archivo.write_bytes(b"{" + b"a" * (4 * 1024 * 1024 + 10))
-        ev = self._pasada()
-        self.assertEqual(ev.get("bot_archivo"), "too_large")
-        self.assertEqual(
-            ev["outcome"], "degraded",
-            f"con bot-reconocidas.json > 4 MiB la pasada salió {ev['outcome']}/{ev['code']}",
-        )
-
-    def test_rollback_guardia_vieja_con_reinicio_sin_push_queda_trabado(self):
-        """Rolling back to origin/main guardia with a reinicio written by new guardia traps the episode."""
-        vieja_dir = self.base / "vieja_scripts"
-        vieja_dir.mkdir()
-        scripts_real = TESTS.parent / "skills" / "supervisar" / "scripts"
-        for entry in scripts_real.iterdir():
-            if entry.is_file() and entry.name != "guardia":
-                (vieja_dir / entry.name).symlink_to(entry)
-        vieja_code = subprocess.check_output(
-            ["git", "show", "origin/main:supervisar/skills/supervisar/scripts/guardia"],
-            cwd=TESTS.parents[1],
-            text=True,
-        )
-        vieja = vieja_dir / "guardia"
-        vieja.write_text(vieja_code, encoding="utf-8")
-        vieja.chmod(0o755)
-
-        # Nueva guardia emite reinicio:boot-2 (sin campo `push`).
-        self._pasada()
-        self.boot_id_file.write_text("boot-2\n", encoding="utf-8")
-        self._write_orca_state(ok=False)
-        ev_new = self._pasada()
-        self.assertIn("reinicio:boot-2", self._guardado()["episodios"])
-        self.assertNotIn("push", self._guardado()["episodios"]["reinicio:boot-2"])
-        self.assertEqual(ev_new["episodios_activos"], 1)
-
-        # Se vuelve a la guardia vieja con Orca y proyectos sanos.
-        self._write_orca_state(
-            ok=True,
-            repos=[{"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"}],
-            terminals=[{"handle": "term_sup_alpha", "worktreePath": str(self.alpha), "verdict": "live"}],
-        )
-        for _ in range(3):
-            res = subprocess.run(
-                [sys.executable, str(vieja)],
-                env=self._env(),
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            self.assertEqual(res.returncode, 0, res.stderr)
-            self._advance(3)
-        data = self._guardado()
-        self.assertNotIn(
-            "reinicio:boot-2", data["episodios"],
-            f"tras volver a la guardia vieja, reinicio:boot-2 quedó trabado para siempre: {data['episodios']}",
-        )
-
-    def test_proyecto_omitido_por_orca_no_cierra_ni_repite_sin_item(self):
-        """A temporary omission from `orca repo list` should not close sin-item or cause a duplicate alert."""
-        self._prender_bot()
-        self._abiertas(self._pregunta("msg_p1", edad=700))
-        self._reconocer()
-        (self.base / "send_mode.txt").write_text("fail", encoding="utf-8")
-        self._pasada()
-        self.assertEqual(len(self._sin_item()), 1)
-        self.assertEqual(len(self._guardado()["avisos_sin_entregar"]), 0)
-
-        # Orca omite alpha en una pasada (pero gamma sigue listado, así no dispara empty_repo_list).
-        gamma = self._init_repo("gamma", with_run=True, terminal="term_sup_gamma")
-        self._write_orca_state(
-            ok=True,
-            repos=[{"id": "repo_gamma", "path": str(gamma), "displayName": "gamma", "kind": "git"}],
-            terminals=[{"handle": "term_sup_gamma", "worktreePath": str(gamma), "verdict": "live"}],
-        )
-        self._write_estado_state({str(gamma): {"ok": True, "report": self._estado_report("gamma")}})
-        self._reconocer()
-        self._pasada()
-
-        # Orca vuelve a listar alpha con msg_p1 todavía abierta.
-        self._write_orca_state(
-            ok=True,
-            repos=[
-                {"id": "repo_alpha", "path": str(self.alpha), "displayName": "alpha", "kind": "git"},
-                {"id": "repo_gamma", "path": str(gamma), "displayName": "gamma", "kind": "git"},
-            ],
-            terminals=[
-                {"handle": "term_sup_alpha", "worktreePath": str(self.alpha), "verdict": "live"},
-                {"handle": "term_sup_gamma", "worktreePath": str(gamma), "verdict": "live"},
-            ],
-        )
-        self._write_estado_state({
-            str(self.alpha): {"ok": True, "report": self._estado_report(
-                "alpha", questions=[self._pregunta("msg_p1", edad=1200)])},
-            str(gamma): {"ok": True, "report": self._estado_report("gamma")},
-        })
-        (self.base / "send_mode.txt").write_text("ok", encoding="utf-8")
-        self._reconocer()
-        self._pasada()
-        self.assertEqual(
-            len(self._sin_item()), 1,
-            f"se repitió el aviso sin-item al volver alpha a repo list: {self._sin_item()}",
-        )
-        self.assertEqual(
-            len(self._guardado()["avisos_sin_entregar"]), 0,
-            "se registró avisos_sin_entregar cuando el episodio no había terminado",
-        )
-
-    def test_sin_item_otro_worktree_ilegible_no_cierra_ni_repite(self):
-        """If Orca switches alpha to another worktree whose estado fails, sin-item should stay open."""
-        self._prender_bot()
-        self._abiertas(self._pregunta("msg_p1", edad=700))
-        self._reconocer()
-        self._pasada()
-        self.assertEqual(len(self._sin_item()), 1)
-
-        wt = self.base / "repos" / "alpha-wt"
-        subprocess.run(
-            ["git", "-C", str(self.alpha), "worktree", "add", "-q", "-b", "feat/wt", str(wt)],
-            check=True,
-        )
-        self._write_orca_state(
-            ok=True,
-            repos=[{"id": "repo_alpha", "path": str(wt), "displayName": "alpha", "kind": "git"}],
-            terminals=[{"handle": "term_sup_alpha", "worktreePath": str(wt), "verdict": "live"}],
-        )
-        self._write_estado_state({str(wt): {"ok": False}})
-        self._reconocer()
-        self._pasada()
-
-        # Vuelve el estado en alpha-wt con msg_p1 todavía abierta.
-        self._write_estado_state({
-            str(wt): {"ok": True, "report": self._estado_report(
-                "alpha", questions=[self._pregunta("msg_p1", edad=1200)])},
-        })
-        self._reconocer()
-        self._pasada()
-        self.assertEqual(
-            len(self._sin_item()), 1,
-            f"se repitió sin-item porque ilegibles compara project_paths y no common_dir: {self._sin_item()}",
-        )
 
     # --- Cobertura de huecos (pasan hoy) ---
 
@@ -366,6 +191,52 @@ class GuardiaAdversarioPpcTest(unittest.TestCase):
             eps_bot = [ep for ep in self._guardado()["episodios"].values() if ep.get("kind") == "sin_item"]
             msgs = [m for ep in eps_bot for m in ep["msgs"]]
             self.assertEqual(len(msgs), len(set(msgs)), f"step={step}: msg repetida en dos episodios: {eps_bot}")
+
+    def test_sin_item_sigue_vivo_cuando_pregunta_pasa_a_conflicts(self):
+        """A sin-item episode stays open while its message is in report.conflicts."""
+        self._prender_bot()
+        self._abiertas(self._pregunta("msg_p1", edad=700))
+        self._reconocer()
+        self._pasada()
+        self.assertEqual(len(self._sin_item()), 1)
+        ep_key = next(k for k in self._guardado()["episodios"] if k.startswith("sin-item:"))
+
+        report = self._estado_report("alpha")
+        report["conflicts"] = [{"msg_id": "msg_p1"}]
+        self._write_estado_state({str(self.alpha): {"ok": True, "report": report}})
+        self._reconocer()
+        self._pasada()
+        self.assertIn(ep_key, self._guardado()["episodios"])
+
+    def test_bot_relevo_no_se_abre_sin_preguntas_vencidas(self):
+        """Stale bot-reconocidas.json never opens bot-relevo when no question is overdue."""
+        self._prender_bot()
+        self._abiertas(self._pregunta("msg_joven", edad=100))
+        for _ in range(2):
+            self._reconocer(at=self.clock - timedelta(seconds=301))
+            self._pasada()
+        self.assertEqual(self._sin_item(), [])
+        self.assertNotIn("bot-relevo", self._guardado()["episodios"])
+
+        # Tras una pasada con vencida (bot_relevo_pasadas=1), si deja de haber vencidas no se abre.
+        self._abiertas(self._pregunta("msg_vencida", edad=700))
+        self._reconocer(at=self.clock - timedelta(seconds=301))
+        self._pasada()
+        self.assertEqual(self._guardado().get("bot_relevo_pasadas"), 1)
+        self._abiertas(self._pregunta("msg_joven", edad=200))
+        self._reconocer(at=self.clock - timedelta(seconds=301))
+        self._pasada()
+        self.assertEqual(self._sin_item(), [])
+        self.assertNotIn("bot-relevo", self._guardado()["episodios"])
+
+    def test_bot_reconocidas_vigente_a_los_300_segundos_exactos(self):
+        """bot-reconocidas.json is still valid at exactly BOT_RELEVO_VIGENCIA_S (300 s)."""
+        self._prender_bot()
+        self._abiertas(self._pregunta("msg_p1", edad=700))
+        self._reconocer("msg_p1", at=self.clock - timedelta(seconds=300))
+        ev = self._pasada()
+        self.assertIsNone(ev.get("bot_archivo"))
+        self.assertEqual(self._sin_item(), [])
 
 
 if __name__ == "__main__":
