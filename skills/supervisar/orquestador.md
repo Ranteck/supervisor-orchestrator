@@ -157,19 +157,7 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    - Conservá tu worktree, los sin integrar y los de pruebas finales.
    - Si no aceptás, primero Contexto; si permite lanzar, otro worker hijo con `--parent <paso> --titulo "arreglo paso <n>: <qué>"`, nunca un `send` al anterior.
    - Si falla el arreglo, misma regla.
-8. **Prueba final:** antes de la prueba final, y antes de integrar un arreglo sin plan, corré
-   `python3 <scripts>/pruebas.py mirar --rama <rama>`. Si frena: restaurá lo que ningún pedido
-   justifique; para el resto, pasale las líneas `prueba tocada:` a la prueba final o, sin plan, a un
-   revisor nuevo con tarea titulada `revisión de pruebas <rama>` (`repartir despachar --tipo revision`).
-   Sin plan, ese revisor no cambia archivos, revisa un commit anterior a su despacho y reporta con
-   `worker_done` (`--outcome succeeded`): primera línea `revisión de pruebas: commit <sha completo>` y
-   después las líneas `prueba tocada:` con el formato de `assets/prueba-final.md`. Con la prueba final
-   aprobada o la entrega del revisor, corré `python3 <scripts>/pruebas.py destrabar --worker <ctx>`. Solo si lo aprobado no se
-   puede cumplir sin cambiar una prueba, corré
-   `python3 <scripts>/pruebas.py mirar --rama <rama> --pregunta '<motivo>'` y mandá su asunto y
-   cuerpo exactos como `pregunta:`; con `a`, corré
-   `python3 <scripts>/pruebas.py destrabar --pregunta <msg>`. El destrabe vale para ese contenido
-   exacto: si la prueba cambia después, se repite. Con todos los pasos aceptados, la lanzás vos, en tu run: completá
+8. **Prueba final:** con todos los pasos aceptados, la lanzás vos, en tu run: completá
    `assets/prueba-final.md` en tu scratchpad, nunca en el repo. Completá las viñetas de suites
    completas y revisión de cierre también para el intent raíz. Si el intent toca varios repos,
    completá la carpeta y el SHA integrado completo de cada repo adicional. Usá
@@ -191,6 +179,20 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    Si falla, los arreglos son hijas de esa prueba final, aunque solo haya que limpiar la carpeta,
    con workers nuevos y revisados como un paso, y después va una prueba final nueva; los pasos no
    se reabren, porque `task-update` pisa su `result`.
+
+   **Pruebas tocadas:** antes de la prueba final, y antes de integrar un arreglo sin plan, corré
+   `python3 <scripts>/pruebas.py mirar --rama <rama>`. Si frena: restaurá lo que ningún pedido
+   justifique; para el resto, pasale las líneas `prueba tocada:` a la prueba final o, sin plan, a un
+   revisor nuevo con tarea titulada `revisión de pruebas <rama>` (`repartir despachar --tipo revision`).
+   Sin plan, ese revisor no cambia archivos, revisa un commit anterior a su despacho y reporta con
+   `worker_done` (`--outcome succeeded`): primera línea `revisión de pruebas: commit <sha completo>` y
+   después las líneas `prueba tocada:` con el formato de `assets/prueba-final.md`. Con la prueba final
+   aprobada o la entrega del revisor, corré `python3 <scripts>/pruebas.py destrabar --worker <ctx>`.
+   Solo si lo aprobado no se puede cumplir sin cambiar una prueba, corré
+   `python3 <scripts>/pruebas.py mirar --rama <rama> --pregunta '<motivo>'` (sale con 4 aunque la
+   pregunta esté bien armada) y mandá su asunto y cuerpo exactos como `pregunta:`; con `a`, corré
+   `python3 <scripts>/pruebas.py destrabar --pregunta <msg>`. El destrabe vale para ese contenido
+   exacto: si la prueba cambia después, se repite.
 9. **Preguntas que frenan:** si una `pregunta:` frena algo, poné el gate sobre una tarea sin
    despachar. Si frena un paso, va en el paso, y su worker sigue yendo con `--parent`. Si frena
    algo que todavía no lanzaste (prueba final o arreglo), creá esa tarea con `task-create`, ponele

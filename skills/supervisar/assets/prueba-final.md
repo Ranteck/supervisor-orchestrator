@@ -48,8 +48,9 @@ Sos el worker de la prueba final: no trabajaste en este intent y no cambiás nad
   `prueba tocada: <ruta> · <anterior>..<nuevo> · legítima · <referencia>` o
   `prueba tocada: <ruta> · <anterior>..<nuevo> · sin motivo · <qué afloja>`. En renombres conservá
   `<nuevo>:<destino>` y en borradas el `<nuevo>` en ceros que imprime `mirar`. La referencia es
-  `<ruta> REQ-<n>` (con ese `REQ-<n>` presente en el commit revisado) o un `msg_…` de la bandeja,
-  nunca una cita. No uses ` · ` extra en la referencia ni en `<qué afloja>`, ni `→`, `->`,
+  `<ruta> REQ-<n>` (un `.md` dentro de `intent/`, con ese `REQ-<n>` presente en el commit revisado)
+  o un `msg_…` de la bandeja (que no sea un `worker_done` y tenga fecha legible no posterior al
+  despacho del revisor), nunca una cita. No uses ` · ` extra en la referencia ni en `<qué afloja>`, ni `→`, `->`,
   «no cumple» ni «no verificable» en esas líneas, porque `cierre` los lee como veredicto. Una
   `sin motivo` hace fallar la prueba.
 
