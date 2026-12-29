@@ -445,5 +445,216 @@ class Registro(Base):
         self.assertIn("destrabar (--worker <ctx> [--run <run>] | --pregunta <msg>)", texto)
 
 
+class Orca(Base):
+    def setUp(self):
+        super().setUp()
+        self.datos = self.root / "datos.json"
+        orca = self.root / "orca"
+        orca.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+datos = json.loads(Path(os.environ["DATOS_ORCA"]).read_text())
+if "--run" in sys.argv:
+    assert sys.argv[sys.argv.index("--run") + 1] == "run_demo"
+print(json.dumps({"ok": True, "result": datos[sys.argv[2]]}))
+""")
+        orca.chmod(0o755)
+        os.environ.update(PATH=f"{self.root}:{os.environ['PATH']}", DATOS_ORCA=str(self.datos),
+                          ORCA_TERMINAL_HANDLE="term_pide")
+        self.mail = []
+        self.orca = {"inbox": {"messages": self.mail}, "run-current": {"runId": "run_demo"}}
+
+    def ejecutar(self, *args, salida=0):
+        self.datos.write_text(json.dumps(self.orca))
+        res = self.cli("destrabar", *args)
+        self.assertEqual(res.returncode, salida, res.stdout + res.stderr)
+        return res.stdout
+
+    def recibos(self):
+        if not self.registro.exists():
+            return []
+        return [f for f in map(json.loads, self.registro.read_text().splitlines()) if f["evento"] == "destrabe"]
+
+    def correo(self, ident, cuerpo, **campos):
+        self.mail.append({"id": ident, "created_at": "2026-12-29 12:00:00", "subject": "informe", "body": cuerpo,
+                          "from_handle": "term_otro", "to_handle": "run:run_demo", **campos})
+
+
+class Revisor(Orca):
+    def setUp(self):
+        super().setUp()
+        self.sha = self.commit({"tests/test_a.py": "nuevo\n", "tests/test_b.py": None,
+                                "intent/x/spec.md": "REQ-12 cambia el resultado\n"})
+        self.lineas = [l.removesuffix("frenada") for l in self.cli("mirar").stdout.splitlines()]
+        self.cuerpo = f"revisión de pruebas: commit {self.sha}\n{self.lineas[0]}legítima · intent/x/spec.md REQ-12"
+        self.worker = {"dispatchId": "ctx_rev", "runId": "run_demo", "taskId": "task_rev",
+                       "agentTerminalHandle": "term_otro", "projection": {"role": "worker"}}
+        self.tarea = {"id": "task_rev", "task_title": "revisión de pruebas rama", "created_at": "2000-01-01 00:00:00"}
+        self.dispatch = {"id": "ctx_rev", "runId": "run_demo", "dispatchedAt": "2099-01-01 00:00:00"}
+        self.orca.update({"worker-list": {"workers": [self.worker], "page": {"total": 1, "hasMore": False}},
+                          "task-list": {"tasks": [self.tarea]}, "worker-show": {"dispatch": self.dispatch}})
+        self.payload = {"dispatchId": "ctx_rev", "outcome": "succeeded", "filesModified": []}
+        self.correo("msg_fin", self.cuerpo, type="worker_done", run_id="run_demo", payload=self.payload)
+        self.correo("msg_pedido", "cambiar la prueba")
+
+    def validar(self, cuerpo=None, salida=4, *extra):
+        self.mail[0]["body"] = cuerpo or self.cuerpo
+        return self.ejecutar("--worker", "ctx_rev", *extra, salida=salida)
+
+    def test_ajeno_en_foco_sin_plan_y_reintento_con_run(self):
+        cuerpo = self.cuerpo + "\n" + self.lineas[1] + "legítima · msg_pedido"
+        self.validar(cuerpo, 0)
+        self.validar(cuerpo, 0, "--run", "run_demo")
+        self.assertEqual(self.rutas(), [])
+        self.assertEqual([(f["por"], f["referencia"], f["desenlace"]) for f in self.recibos()],
+                         [("ctx_rev", "intent/x/spec.md REQ-12", "legitima"), ("ctx_rev", "msg_pedido", "legitima")])
+
+    def test_autor_posible_autor_y_terminal_de_quien_pide(self):
+        for archivos in (["tests/test_a.py"], None):
+            with self.subTest(archivos=archivos):
+                self.correo("msg_otro", "anterior", type="worker_done", run_id="run_demo",
+                            payload={"dispatchId": "ctx_otro", "filesModified": archivos})
+                self.validar()
+                self.mail.pop()
+        self.worker["agentTerminalHandle"] = "term_pide"
+        self.validar()
+        self.assertEqual(self.recibos(), [])
+
+    def test_fecha_igual_y_terminal_explicita_del_servicio(self):
+        self.dispatch["dispatchedAt"] = self.git("show", "-s", "--format=%cI", "HEAD")
+        self.datos.write_text(json.dumps(self.orca))
+        modulo = cargar("pruebas_servicio", "pruebas.py")
+        os.environ.update(ORCA_TERMINAL_HANDLE="term_otro")
+        with contextlib.chdir(self.repo):
+            modulo.destrabar_worker("run_demo", "ctx_rev", "term_servicio")
+        self.assertEqual(self.rutas(), ["tests/test_b.py"])
+
+    def test_no_lee_un_dispatch_de_otro_run_o_de_otro_worker(self):
+        for campo, valor in (("runId", "run_otro"), ("id", "ctx_otro")):
+            with self.subTest(campo=campo), mock.patch.dict(self.dispatch, {campo: valor}):
+                self.validar()
+                self.assertEqual(self.recibos(), [])
+
+    def test_titulo_rol_resultado_y_fecha(self):
+        for dato, campo, valor in [(self.tarea, "task_title", "otra"), (self.tarea, "task_title", "revisión de pruebas otra"),
+                                   (self.worker["projection"], "role", "coordinator"), (self.payload, "outcome", "failed"),
+                                   (self.dispatch, "dispatchedAt", None), (self.dispatch, "dispatchedAt", "2000-01-01 00:00:00")]:
+            with self.subTest(campo=campo, valor=valor), mock.patch.dict(dato, {campo: valor}):
+                self.validar()
+                self.assertEqual(self.recibos(), [])
+
+    def test_valida_todo_antes_de_anotar(self):
+        for linea in ("prueba tocada: incompleta", self.lineas[1] + "legítima · msg_ausente",
+                      self.lineas[1] + "legítima · intent/x/spec.md REQ-1",
+                      self.lineas[1] + "legítima · falta.md REQ-12",
+                      self.lineas[1] + "legítima · msg_pedido → cumple",
+                      self.lineas[1] + "sin motivo · no cumple",
+                      self.lineas[1] + "sin motivo · no verificable"):
+            with self.subTest(linea=linea):
+                self.assertIn(linea, self.validar(self.cuerpo + "\n" + linea))
+                self.assertEqual(self.recibos(), [])
+
+    def test_sin_motivo_solo_destraba_la_legitima(self):
+        texto = self.validar(self.cuerpo + "\n" + self.lineas[1] + "sin motivo · quita un caso")
+        self.assertIn("restaurala", texto.lower())
+        self.assertIn("tests/test_b.py", texto)
+        self.assertEqual(self.rutas(), ["tests/test_b.py"])
+
+    def test_commit_revisado_y_contenido_exacto(self):
+        self.validar(self.cuerpo.replace(self.sha, self.sha[:12]))
+        self.validar(self.cuerpo.replace(self.oid("HEAD", "tests/test_a.py"), "f" * 40))
+        self.validar(self.cuerpo.replace("revisión de pruebas:", "prueba final: aprueba ·"))
+        self.assertEqual(self.recibos(), [])
+        self.commit({"tests/test_a.py": "otra\n"})
+        self.validar(salida=0)
+        self.assertEqual(self.rutas(), ["tests/test_a.py", "tests/test_b.py"])
+
+    def test_renombre_y_ruta_json(self):
+        self.commit({"tests/test_a.py": CASOS, "tests/test_b.py": CASOS + "# b\n"})
+        self.integrar()
+        self.commit({"tests/test_b.py": "cambia otro caso\n"})
+        self.mover("tests/test_a.py", "tests/con\nsalto.py")
+        linea = self.cli("mirar").stdout.splitlines()[0].replace("frenada", "legítima · msg_pedido")
+        self.assertIn(':"tests/con\\nsalto.py"', linea)
+        cuerpo = "revisión de pruebas: commit " + self.git("rev-parse", "HEAD") + "\n" + linea
+        self.validar(cuerpo.replace("salto", "otra"))
+        self.payload["filesModified"] = ["tests/con\nsalto.py"]
+        self.validar(cuerpo)
+        self.assertEqual(self.recibos(), [])
+        self.payload["filesModified"] = []
+        self.validar(cuerpo, 0)
+        self.assertEqual(self.rutas(), ["tests/test_b.py"])
+
+    def test_prueba_final_con_y_sin_lineas_en_cierre_y_estado(self):
+        self.tarea["task_title"] = "prueba final"
+        cuerpo = (f"prueba final: aprueba · commit {self.sha}\npytest → exit 0\n"
+                  'Flujo · "Punta a punta" → cumple · test verde\n')
+        cierre = cargar("cierre_pruebas", "cierre")
+        estado = cargar("estado_pruebas", "estado")
+
+        def leer(texto):
+            prueba = cierre.parsear_ultima_prueba_final("## 2026-12-20 · prueba final · run run_1 · task_pf\n" + texto)
+            tarea = dict(self.tarea, status="completed", result={"body": texto})
+            estado_final = estado.task_status([tarea], {"body": "resultado: terminado · " + self.sha}, False, False)
+            return prueba, estado_final
+
+        completo = cuerpo + self.lineas[0] + "legítima · msg_pedido"
+        original = leer(cuerpo)
+        self.assertEqual(original[0]["errores"], [])
+        self.assertEqual(original[1][1], "terminado")
+        self.assertEqual(leer(completo), original)
+        self.validar(completo, 0)
+        self.assertEqual(self.rutas(), ["tests/test_b.py"])
+
+
+class Pregunta(Orca):
+    def preguntar(self):
+        result = self.cli("mirar", "--rama", "rama", "--pregunta", "Cambia el caso · por el pedido")
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        asunto, cuerpo = result.stdout.splitlines()
+        self.correo("msg_p", cuerpo, subject=asunto, to_handle="run:run_sup")
+        self.correo("msg_r", "a", subject="Re: " + asunto, thread_id="msg_p")
+        sup = self.repo / ".git/supervisar"
+        sup.mkdir(exist_ok=True)
+        (sup / "run").write_text("run_sup")
+        (sup / "respuestas.jsonl").write_text(json.dumps({"reply_id": "msg_r", "canal": "panel"}) + "\n")
+        return asunto, cuerpo
+
+    def test_pregunta_cubre_150_y_no_sigue_la_rama(self):
+        archivos = {f"tests/test_{i}.py": CASOS for i in range(150)}
+        self.commit(archivos)
+        self.integrar()
+        self.commit(dict.fromkeys(archivos, "nuevo\n"))
+        asunto, cuerpo = self.preguntar()
+        self.assertIn("150 pruebas", asunto)
+        resumen = cuerpo.split(" · resumen: ")[1]
+        self.assertLessEqual(len(resumen), 500)
+        self.assertNotIn(" · ", resumen)
+        self.assertIn("más)", resumen)
+        self.assertIn("150", resumen)
+        self.commit({"tests/test_0.py": "distinto\n"})
+        for _ in range(2):
+            self.ejecutar("--pregunta", "msg_p")
+        self.assertEqual(len(self.recibos()), 150)
+        self.assertEqual({(f["por"], f["referencia"]) for f in self.recibos()}, {("msg_p", "msg_p")})
+        self.assertEqual(self.rutas(), ["tests/test_0.py"])
+        self.assertIn("preguntas: 150", self.cli("cuenta").stdout)
+
+    def test_opciones_comentario_rechazo_y_grupo_ausente(self):
+        self.commit({"tests/test_a.py": "cambio\n"})
+        _, cuerpo = self.preguntar()
+        self.mail[0]["body"] = cuerpo.replace("Restaurarlas", "Otro cambio")
+        self.ejecutar("--pregunta", "msg_p", salida=4)
+        self.mail[0]["body"] = cuerpo
+        self.mail[1]["body"] = "a si pasa"
+        self.ejecutar("--pregunta", "msg_p", salida=4)
+        self.mail[1]["body"] = "b"
+        self.assertIn("restaur", self.ejecutar("--pregunta", "msg_p", salida=4).lower())
+        self.mail[1]["body"] = "a"
+        self.registro.unlink()
+        self.assertIn("mirar", self.ejecutar("--pregunta", "msg_p", salida=4))
+        self.assertEqual(self.recibos(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
