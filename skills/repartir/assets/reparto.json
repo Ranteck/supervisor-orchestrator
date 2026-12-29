@@ -65,5 +65,6 @@
     "modelos": ["gpt-6.3-astra*", "gemini-4-neon-*", "gemini-4-carbon-high*", "claude-fable-5-2*"],
     "esfuerzos": ["max", "ultra"]
   },
-  "frase_codex": "si el sandbox de tu herramienta bloquea una operación, pedí la aprobación por la vía normal y reintentá"
+  "frase_codex": "si el sandbox de tu herramienta bloquea una operación, pedí la aprobación por la vía normal y reintentá",
+  "frase_pruebas": "Si una prueba que ya existía contradice lo que te piden, frená y avisale a tu orquestador citando las dos cosas, sin cambiar la prueba."
 }

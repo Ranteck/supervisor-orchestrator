@@ -71,8 +71,8 @@ una vez da lo mismo. No vale si:
    - Codex en foco: `orca orchestration worker-start <encargo> --agent codex --model <m> --effort <e>
      --worktree <selector>`.
    - `<encargo>` es `--spec-file <brief> --task-title "<título>" --parent <id del paso>` o, si `despachar` iba con `--task`,
-     `--task <id> --task-title "<título>"` y el mismo `--retry-of`. Con Codex en segundo plano, copiá al final del brief la
-     `frase_codex` de `assets/reparto.json`.
+     `--task <id> --task-title "<título>"` y el mismo `--retry-of`. Copiá al final del brief la `frase_pruebas` de
+     `assets/reparto.json` y, con Codex en segundo plano, también la `frase_codex`.
 3. Avisale a Denis en tu pestaña el código del error, el `ctx_…` y la terminal que haya quedado abierta: ese despacho queda sin
    registro en `metricas`. Vale para ese lanzamiento; el próximo vuelve a `despachar`.
 

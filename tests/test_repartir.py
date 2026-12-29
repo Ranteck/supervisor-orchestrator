@@ -554,6 +554,42 @@ class DespacharTests(Base):
         certified = re.sub(r"'\s*f'", "", (SUPERVISAR / "tests/probar-frenos").read_text())
         self.assertIn(phrase, certified.replace("Si el sandbox", "si el sandbox"))
 
+    def test_every_spec_file_ends_with_the_test_phrase(self):
+        phrase = ("Si una prueba que ya existía contradice lo que te piden, frená y avisale a tu orquestador "
+                  "citando las dos cosas, sin cambiar la prueba.")
+        claude, codex = {}, {"claude_personal": 1}
+        cases = (("claude", claude, None, CLAUDE_SCREEN), ("codex", codex, None, CODEX_SCREEN),
+                 ("antigravity", {"claude_personal": 1, "codex": 1}, None, CLAUDE_SCREEN),
+                 ("claude", claude, "claude-personal", CLAUDE_SCREEN), ("codex", codex, "codex", CODEX_SCREEN))
+        for ejecutor, quota, certified, shown in cases:
+            with self.subTest(ejecutor, fondo=bool(certified)):
+                (self.fake / "calls").unlink(missing_ok=True)
+                self.full(**quota)
+                if certified:
+                    self.background(certified)
+                self.orca(screen=shown)
+                out = json.loads(self.dispatch("implementar").stdout)
+                self.assertEqual([e["ejecutor"] for e in out["elecciones"]],
+                                 ["claude-personal" if ejecutor == "claude" else ejecutor])
+                [start] = self.calls("orchestration worker-start")
+                self.assertTrue(start["spec"].startswith("hacé el paso\n"), start["spec"])
+                self.assertTrue(start["spec"].endswith(f"\n{phrase}\n"), start["spec"])
+                self.assertEqual(start["spec"].count(phrase), 1)
+                certification = "si el sandbox de tu herramienta" in start["spec"]
+                self.assertEqual(certification, ejecutor == "codex" and bool(certified))
+                self.assertEqual(self.spec.read_text(), "hacé el paso\n")
+
+    def test_with_task_warns_that_the_test_phrase_was_not_added(self):
+        phrase = ("Si una prueba que ya existía contradice lo que te piden, frená y avisale a tu orquestador "
+                  "citando las dos cosas, sin cambiar la prueba.")
+        self.full()
+        out = json.loads(self.dispatch("implementar", "--task", "task_9").stdout)
+        [warning] = out["avisos"]
+        self.assertIn("no se agrega", warning)
+        self.assertIn(phrase, warning)
+        [start] = self.calls("orchestration worker-start")
+        self.assertNotIn("--spec-file", start["args"])
+
     def test_dialog_or_unreadable_screen_leaves_tab_untouched(self):
         self.full()
         menu = screen("  Try the new fullscreen renderer?", "❯ 1. Yes, try it", "  2. Not now")

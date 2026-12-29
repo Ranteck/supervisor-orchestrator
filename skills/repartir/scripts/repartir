@@ -520,7 +520,7 @@ def lanzar(args, plan, fondo, worktree):
     """Abre lo necesario y corre worker-start. Devuelve (rc, resultado, terminal) o anula la reserva."""
     handle = args.terminal
     propia = handle or fondo or plan["ejecutor"] != "codex"
-    spec, temporal = args.spec_file, None
+    temporal = None
     try:
         if propia:
             if not handle:
@@ -547,12 +547,12 @@ def lanzar(args, plan, fondo, worktree):
         if args.task:
             comando += ["--task", args.task]
         else:
-            if fondo and plan["ejecutor"] == "codex":
-                temporal = tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8")
-                temporal.write(f"{Path(spec).read_text(encoding='utf-8')}\n\n{plan['frase']}\n")
-                temporal.flush()
-                spec = temporal.name
-            comando += ["--spec-file", str(Path(spec).resolve())]
+            frases = [plan["frase"]] if fondo and plan["ejecutor"] == "codex" else []
+            temporal = tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8")
+            encargo = Path(args.spec_file).read_text(encoding="utf-8")
+            temporal.write("\n\n".join([encargo, *frases, plan["frase_pruebas"]]) + "\n")
+            temporal.flush()
+            comando += ["--spec-file", str(Path(temporal.name).resolve())]
         if args.parent:
             comando += ["--parent", args.parent]
         if args.retry_of:
@@ -675,7 +675,8 @@ def despachar(datos, args):
             for plan in planes:
                 lectura = cuotas.lecturas.get(plan["bolsa"])
                 plan.update(reserva=uuid.uuid4().hex, leida=lectura[0] if lectura else None,
-                            libre=lectura[1] if lectura else {}, frase=datos["frase_codex"])
+                            libre=lectura[1] if lectura else {}, frase=datos["frase_codex"],
+                            frase_pruebas=datos["frase_pruebas"])
                 plan.setdefault("fijado_por", args.fijado_por)
                 anotar({"evento": "reserva", "id": plan["reserva"], "bolsa": plan["bolsa"], "nivel": plan["nivel"]})
     except Fallo as error:
@@ -687,6 +688,8 @@ def despachar(datos, args):
         raise
     if args.task and fondo and any(p["ejecutor"] == "codex" for p in planes):
         avisos.append(f"Con --task no se agrega la frase de certificación de Codex: «{datos['frase_codex']}»")
+    if args.task:
+        avisos.append(f"Con --task no se agrega la frase sobre las pruebas: «{datos['frase_pruebas']}»")
     lanzados, fallos = [], []
     worktrees = args.worktree or [None]
     for indice, plan in enumerate(planes):
