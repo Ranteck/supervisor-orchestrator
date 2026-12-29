@@ -78,6 +78,9 @@ that keep it light:
   (sign-on) when it starts, `pregunta` (question) when it needs your decision, `decisión`
   (decision) when you answered in its tab, and `cierre` (close) when it finishes. The supervisor
   reads progress from Orca and `intent/` when it needs it, so its context fills up more slowly.
+- **Messages to itself.** The supervisor uses `scripts/sin-eco` for its own questions (including forwarded
+  ones), decisions to its run and replies to its own questions. It handles any other mail the script
+  prints right away because Orca has already marked it as read.
 - **One supervisor per project.** Its address lives in `.git/supervisar/run`. Every worktree of
   the repo shares that `.git`, and git does not track it. An orchestrator that starts in the repo
   finds the supervisor on its own; in a repo without one, it works as usual.
@@ -315,7 +318,7 @@ The last readings are in `~/.local/state/supervisar-control/cuotas.json` and the
 To authorize that merge:
 
 1. In the feature's worktree, bring in the main branch and run `scripts/freno pedir --operacion integrar --destino <main branch>`. It prints the subject and the body of a question.
-2. Send them to the supervisor's run with `orca orchestration send`, and answer `a` in the panel, the bot or the supervisor chat.
+2. Send them to the supervisor's run with `orca orchestration send`. If the supervisor sends the question, prefix the command with `python3 <skill folder>/scripts/sin-eco`. Answer `a` in the panel, the bot or the supervisor chat.
 3. In the same worktree, run `scripts/freno habilitar --pregunta <msg_id>` and then `scripts/freno integrar <feature branch>`. The second command needs `supervisar-freno.socket` running (see [Setup](#setup)) and the repository's main folder on the main branch with no uncommitted changes.
 
 The approval is valid once, for that destination and that exact content: if either branch changes, ask again. It is also spent if the push does not reach the remote. When the result is «Resultado desconocido», look at the remote before you repeat the push.

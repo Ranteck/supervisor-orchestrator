@@ -18,6 +18,10 @@ def section(text, heading):
 
 
 class SupervisarSkillTest(unittest.TestCase):
+    def test_supervisor_envuelve_envios_propios(self):
+        self.assertEqual(read("supervisor.md").count("python3 <carpeta de esta skill>/scripts/sin-eco <comando>"), 1)
+        self.assertTrue(os.access(FOLDER / "scripts/sin-eco", os.X_OK))
+
     def test_failed_final_test_asks_for_the_cause_line_with_its_layer(self):
         skill = read("orquestador.md")
         self.assertIn("`causa: <qué la produjo> · capa: <control|test|regla|ninguna|pendiente> · "
