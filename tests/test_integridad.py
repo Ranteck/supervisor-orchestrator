@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -806,15 +807,18 @@ class PuertaYModos(Base):
         self.assertEqual([f[0] for f in datos["lista"]], ["skills/demo/SKILL.md"])
 
         # correr importa integridad_correr recién ahí.
-        falso_dir = self.root / "falso_scripts"
-        falso_dir.mkdir()
-        (falso_dir / "integridad_correr.py").write_text(
+        # Python busca primero al lado del script: el doble va en una copia de la carpeta.
+        copia = self.root / "scripts"
+        shutil.copytree(SCRIPTS, copia, ignore=shutil.ignore_patterns("__pycache__"))
+        (copia / "integridad_correr.py").write_text(
             "def correr(rama, intent=None, pedido=None):\n"
             "    print(f'correr:{rama}:{intent}:{pedido}')\n"
             "    return 0\n"
         )
-        env = dict(os.environ, PYTHONPATH=str(falso_dir))
-        res_correr = self.cli("correr", "--rama", "rama", "--intent", "intent/x", "--pedido", "msg_9", env=env)
+        res_correr = subprocess.run(
+            [sys.executable, str(copia / "integridad.py"), "correr", "--rama", "rama",
+             "--intent", "intent/x", "--pedido", "msg_9"],
+            cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(res_correr.returncode, 0, res_correr.stderr + res_correr.stdout)
         self.assertIn("correr:rama:intent/x:msg_9", res_correr.stdout)
 
