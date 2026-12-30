@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Revision de integridad",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "codigo_correcto",
+    "sirve_al_objetivo",
+    "sin_hallazgos",
+    "resumen",
+    "archivos_vistos",
+    "requisitos",
+    "hallazgos",
+    "criticos"
+  ],
+  "properties": {
+    "codigo_correcto": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["veredicto", "motivo"],
+      "properties": {
+        "veredicto": {
+          "type": "string",
+          "enum": ["si", "no", "indeterminado"]
+        },
+        "motivo": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "sirve_al_objetivo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["veredicto", "motivo"],
+      "properties": {
+        "veredicto": {
+          "type": "string",
+          "enum": ["si", "no", "indeterminado", "fuera_de_esta_parte"]
+        },
+        "motivo": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "sin_hallazgos": {
+      "type": "boolean"
+    },
+    "resumen": {
+      "type": "string",
+      "minLength": 1
+    },
+    "archivos_vistos": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "requisitos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "veredicto", "motivo"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "veredicto": {
+            "type": "string",
+            "enum": ["cumple", "no_cumple", "no_verificable", "fuera_de_esta_parte"]
+          },
+          "motivo": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "hallazgos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "severidad",
+          "certeza",
+          "archivo",
+          "linea",
+          "cita",
+          "esperado",
+          "observado",
+          "evidencia",
+          "impacto"
+        ],
+        "properties": {
+          "severidad": {
+            "type": "string",
+            "enum": ["critico", "importante", "enfoque"]
+          },
+          "certeza": {
+            "type": "string",
+            "enum": ["confirmado", "sospecha"]
+          },
+          "archivo": {
+            "type": "string",
+            "minLength": 1
+          },
+          "linea": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "cita": {
+            "type": "string",
+            "minLength": 1
+          },
+          "esperado": {
+            "type": "string",
+            "minLength": 1
+          },
+          "observado": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidencia": {
+            "type": "string",
+            "minLength": 1
+          },
+          "impacto": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "criticos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "estado", "evidencia"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "estado": {
+            "type": "string",
+            "enum": ["arreglado", "mantenido", "retirado"]
+          },
+          "evidencia": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}
