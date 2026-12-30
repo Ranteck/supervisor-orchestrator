@@ -194,6 +194,10 @@ def gasto_de(datos, bolsa, nivel, clase="rutina"):
     raise KeyError(clase)
 
 
+def umbral_efectivo(minimo, propio):
+    return {v: _num(max(Decimal(str(minimo[v])), Decimal(str(propio.get(v, 0))))) for v in VENTANAS}
+
+
 def minimo_de(datos, bolsa, nivel, clase="rutina"):
     """Devuelve (minimo_sumado, minimo_propio)."""
     info = datos["bolsas"].get(bolsa, {})
@@ -329,9 +333,10 @@ class Cuotas:
         hora, ventanas = self.lecturas[bolsa]
         ahora = datetime.now(timezone.utc)
         minimo, propio = minimo_de(self.datos, bolsa, nivel, clase)
+        umbrales = umbral_efectivo(minimo, propio)
         cortas, detalles, renovada, por_nivel = [], [], False, False
         for nombre, ventana in ventanas.items():
-            umbral = _num(max(Decimal(str(minimo[nombre])), Decimal(str(propio.get(nombre, 0)))))
+            umbral = umbrales[nombre]
             if ventana["renueva"] and leer_hora(ventana["renueva"]) <= ahora:
                 renovada = True
             elif (libre := self.libre(bolsa, nombre)) < umbral:
@@ -438,7 +443,7 @@ def comprobar_cuota(datos, cuotas, args, bolsa, modelo, esfuerzo, run=None):
     queda = ", ".join(f"{v} {cuotas.libre(bolsa, v):g} %" for v in cuotas.lecturas[bolsa][1])
     gasto = gasto_de(datos, bolsa, nivel, clase)
     minimo, propio = minimo_de(datos, bolsa, nivel, clase)
-    umbral = {v: _num(max(Decimal(str(minimo[v])), Decimal(str(propio.get(v, 0))))) for v in VENTANAS}
+    umbral = umbral_efectivo(minimo, propio)
     pide = (f"; pide {umbral['5h']:g} % de 5 h y {umbral['semana']:g} % de la semana"
             if umbral != gasto else "")
     raise Fallo(
@@ -451,13 +456,18 @@ def comprobar_cuota(datos, cuotas, args, bolsa, modelo, esfuerzo, run=None):
         renueva={"bolsa": bolsa, "hora": renueva}, nivel=nivel)
 
 
-def aviso_familia_fijada(datos, bolsa, excluidas, sin_autor):
+def adversario_fijado(datos, lineas, tipo, bolsa, paso):
+    """Devuelve (avisos, notas) para un adversario con modelo fijado o terminal reusada."""
+    if tipo != "adversario":
+        return [], []
+    excluidas, sin_autor = familias_de_autores(datos, lineas, paso)
+    notas = ["sin autor registrado, supone familia claude"] if sin_autor else []
     fam = familia_de(datos, bolsa)
     if fam not in excluidas:
-        return None
+        return [], notas
     if sin_autor:
-        return f"adversario con modelo fijado de la familia {fam} (sin autor registrado, supone familia claude)"
-    return f"adversario con modelo fijado de la familia del autor ({fam})"
+        return [f"adversario con modelo fijado de la familia {fam} (sin autor registrado, supone familia claude)"], notas
+    return [f"adversario con modelo fijado de la familia del autor ({fam})"], notas
 
 
 def elegir_fijado(datos, cuotas, args, permitidos, run=None, paso=None):
@@ -472,15 +482,7 @@ def elegir_fijado(datos, cuotas, args, permitidos, run=None, paso=None):
                     SALIDA_NO_SE_LANZA)
     esfuerzo = None if ejecutor == "antigravity" else args.esfuerzo
     nivel, estado, clase = comprobar_cuota(datos, cuotas, args, bolsa, args.modelo, esfuerzo, run)
-    avisos = []
-    notas = []
-    if args.tipo == "adversario":
-        excluidas, sin_autor = familias_de_autores(datos, cuotas.lineas, paso)
-        if sin_autor:
-            notas.append("sin autor registrado, supone familia claude")
-        aviso = aviso_familia_fijada(datos, bolsa, excluidas, sin_autor)
-        if aviso:
-            avisos.append(aviso)
+    avisos, notas = adversario_fijado(datos, cuotas.lineas, args.tipo, bolsa, paso)
     motivo = f"modelo fijado por {args.fijado_por}; {bolsa} {estado}" + (
         f"; {'; '.join(notas)}" if notas else "")
     return [eleccion(datos, cuotas, bolsa, nivel, args.modelo, esfuerzo, motivo, clase)], avisos
@@ -866,14 +868,7 @@ def plan_de_terminal(datos, cuotas, args, permitidos, run=None, paso=None):
                     "su ejecutor tenga certificado vigente. Lanzá en una terminal nueva (sin --terminal)",
                     SALIDA_NO_SE_LANZA)
     nivel, estado, clase = comprobar_cuota(datos, cuotas, args, plan["bolsa"], plan["modelo"], plan["esfuerzo"], run)
-    avisos, notas = [], []
-    if args.tipo == "adversario":
-        excluidas, sin_autor = familias_de_autores(datos, cuotas.lineas, paso)
-        if sin_autor:
-            notas.append("sin autor registrado, supone familia claude")
-        aviso = aviso_familia_fijada(datos, plan["bolsa"], excluidas, sin_autor)
-        if aviso:
-            avisos.append(aviso)
+    avisos, notas = adversario_fijado(datos, cuotas.lineas, args.tipo, plan["bolsa"], paso)
     motivo = f"reusa la terminal {args.terminal}; {plan['bolsa']} {estado}" + (
         f"; {'; '.join(notas)}" if notas else "")
     return {**plan, "nivel": nivel, "clase": clase, "aislado": aislado, "motivo": motivo}, avisos
@@ -975,7 +970,7 @@ def tabla(datos):
             modelo = bolsa[nivel]
             siguiente = modelo.get("siguiente")
             minimo, propio = minimo_de(datos, nombre, nivel, "rutina")
-            ef = {v: _num(max(Decimal(str(minimo[v])), Decimal(str(propio.get(v, 0))))) for v in VENTANAS}
+            ef = umbral_efectivo(minimo, propio)
             gasto = gasto_de(datos, nombre, nivel, "rutina")
             linea = f"{nombre} ({bolsa['ejecutor']}) {nivel}: {modelo['modelo']} {modelo.get('esfuerzo', '')}".rstrip()
             if siguiente:
@@ -1000,7 +995,7 @@ def tabla(datos):
             print(f"{nombre} integridad{mp}: pide {fmt_par(pide_i)}, descuenta {fmt_par(ci)}")
         if "tope" in bolsa.get("gastos", {}):
             min_t, prop_t = minimo_de(datos, nombre, "tope", "rutina")
-            ef_t = {v: _num(max(Decimal(str(min_t[v])), Decimal(str(prop_t.get(v, 0))))) for v in VENTANAS}
+            ef_t = umbral_efectivo(min_t, prop_t)
             gasto_t = gasto_de(datos, nombre, "tope", "rutina")
             print(f"{nombre}: tope en rutina gasta {fmt_par(gasto_t)} (mínimo {fmt_par(ef_t)})")
         if "minimo_propio" in bolsa:

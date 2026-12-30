@@ -8,8 +8,7 @@ description: Usar SIEMPRE antes de lanzar un worker, revisor, concilio, prueba f
 `<repartir>` es `scripts/repartir` de la carpeta de esta skill (ruta absoluta).
 Los tipos con su nivel, los umbrales y los modelos salen de `<repartir> tabla`; lo que queda en cada bolsa, de
 `<repartir> cuotas`. `<repartir> elegir` muestra la elección sin lanzar (acepta `--parent`, opcional, para coincidir con `despachar`).
-Cada cuenta usa sus costos y reservas (el mínimo semanal de 10 % de Claude personal rige siempre para la rutina, desde cualquier
-perfil). En rutina sin modelo fijado, si Sonnet alcanza y Claude personal llega a su mínimo, va primero; si no, gana la que más
+En rutina sin modelo fijado, si Sonnet alcanza y Claude personal llega a su mínimo, va primero; si no, gana la que más
 margen semanal tenga (`semana libre − % que falta hasta renovarse`, con las desconocidas al final y empate por el orden de
 `reparto.json`). Los concilios conservan su orden respetando las reservas; `concilio` y `revision` avisan si salen en `bajo`.
 
