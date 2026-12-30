@@ -17,7 +17,9 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    prompt no trae `run-use --id`, incluí `/rename sup-<repo>` en tu primera respuesta para el
    Remote Control. Si tomás el run de otro supervisor, reenviá a tu run cada `pregunta:` propia de
    él que tu prompt traiga sin respuesta, con el mismo cuerpo y el mismo asunto más
-   ` · reemplaza a <msg_id>`: al cerrarse su pestaña, el panel deja de mostrarlas.
+   ` · reemplaza a <msg_id>` (si la original es de producto, con `sin-eco` y
+   `python3 <carpeta de esta skill>/scripts/preguntar-producto --a run:<tu run> --reemplaza <msg_id>`
+   en vez de `send`): al cerrarse su pestaña, el panel deja de mostrarlas.
    Al arrancar o retomar, corré `estado`; por cada aceptado de «Sin arrancar», leé el intent y su
    `avance.md`, y proponele a Denis abrir los que no tengan trabajo hecho ni una condición pendiente.
 2. **Altas, decisiones y cierres:** no respondas; quedan en el inbox. `alta:` y `decisión:`
@@ -71,7 +73,8 @@ Corrés en una carpeta de tu proyecto y solo ves ese proyecto.
    (con su rótulo si eligió una opción; escapá las comillas simples como en `send`); si ya cerró o fue reemplazado, avisale sin mandar `reply`.
    Tus preguntas a Denis también van a tu run como `pregunta:`, citando su `msg_…`.
    Usá `python3 <carpeta de esta skill>/scripts/sin-eco <comando>` para tus `pregunta:` (incluidas las que
-   reenviás de otro supervisor), las `decisión:` a tu run y `responder` para tus preguntas y los avisos de la guardia (salen con tu identidad y la respuesta vuelve a tu run). Atendé ahora
+   reenviás de otro supervisor y las de producto con `preguntar-producto`, incluidas sus repreguntas
+   `--reemplaza <msg_id>` y `--decir-preferida`), las `decisión:` a tu run y `responder` para tus preguntas y los avisos de la guardia (salen con tu identidad y la respuesta vuelve a tu run). Atendé ahora
    el correo de otros que muestre: ya quedó leído. A otros runs mandá directo.
    Si `estado` lista un caído (releelo ante `vigía: orquestador caído`), proponé `orca terminal create --worktree "path:<worktree>" --command "<comando de estado>"` (en foco, tal cual; en segundo plano, envuelto en `aislado`).
    Si dice «sin sesión», proponé nueva con perfil del alta, `run-use --id <run>` en el prompt, esfuerzo y tope de Contexto. En ambos, esperá OK explícito para retomar.

@@ -62,12 +62,15 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    o el texto exacto de una opción (comparando rótulos sin mayúsculas y con espacios
    recortados); sin opciones, cualquier texto. Nunca apliques ni asumas opciones si una respuesta
    no es válida (tampoco bloquea una válida posterior): ante un `Re:` no válido, mandá primero una
-   `pregunta:` nueva al supervisor con `reemplaza a <msg_id>` en el asunto (paso 9 si frena algo)
+   `pregunta:` nueva al supervisor con `reemplaza a <msg_id>` en el asunto (si la original es de
+   producto, usá `python3 <carpeta de esta skill>/scripts/preguntar-producto --a run:<supervisor> --reemplaza <msg_id>`
+   en vez de `send`, agregando `--decir-preferida` si Denis preguntó «¿vos qué harías?`; paso 9 si frena algo)
    y después preguntá en tu pestaña; si la respuesta no válida fue en tu pestaña y la pregunta
    sigue abierta sin `reply` ni `decisión:`, volvé a preguntar solo en tu pestaña. Una respuesta
    válida posterior se ignora si elige lo mismo y, si elige otra cosa, no se aplica: mandá primero
    una `pregunta:` de conflicto al supervisor con `reemplaza a <msg_id>` en el asunto y las dos
-   respuestas en desacuerdo (conservando las opciones si tenía; paso 9 si frena algo) y después
+   respuestas en desacuerdo (conservando las opciones si tenía; si la original es de producto,
+   `preguntar-producto --reemplaza <msg_id> --resumen '<las dos respuestas>'`; paso 9 si frena algo) y después
    preguntá en tu pestaña cuál vale. Si
    una mudanza o traspaso choca con algo que deba decidir el usuario, mandá primero una
    `pregunta:` nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`)

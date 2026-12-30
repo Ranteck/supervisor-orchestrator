@@ -189,3 +189,30 @@ class SupervisarSkillTest(unittest.TestCase):
                          "Si en esta sesión cargaste la skill supervisar, el resumen borró el archivo de tu rol. "
                          "Antes de seguir, volvé a cargar supervisar y leé entero el archivo que te toca según "
                          "«Tu rol».\n")
+
+    def test_product_questions_rule_lives_in_common_file(self):
+        """preguntas-de-producto REQ-1, REQ-5, REQ-7 y REQ-8."""
+        fmt = " ".join(section(read("SKILL.md"), "### Formato de una pregunta").split())
+        for text in (
+            "preguntar-producto",
+            "--prefiero",
+            "--motivo",
+            "--contexto",
+            "--reemplaza <msg_id> --decir-preferida",
+            "¿vos qué harías?",
+            "Ante la duda",
+            "siguen con su recomendada",
+            "no se pregunta nada que hoy decida el agente",
+            "«todas las recomendadas»",
+        ):
+            with self.subTest(section="SKILL.md", text=text):
+                self.assertIn(text, fmt)
+
+        self.assertIn("preguntar-producto", read("orquestador.md"))
+        self.assertIn("--reemplaza", read("orquestador.md"))
+        supervisor = " ".join(read("supervisor.md").split())
+        self.assertIn("preguntar-producto", supervisor)
+        self.assertIn("sin-eco", supervisor)
+        bg = " ".join(read("assets/segundo-plano.md").split())
+        self.assertIn("--tanda", bg)
+        self.assertIn("cuántas", bg)

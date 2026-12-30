@@ -338,6 +338,10 @@ With the `freno` hooks installed, integrating into the main branch (by merge, pu
 - **Count:** `scripts/pruebas.py cuenta` prints blocked files grouped by path and previous content, split into `legítimas`, `restauradas`, `preguntas`, and `pendientes`. A stopped PR is not counted until you run `mirar --rama <branch>`.
 - **When to revisit removing it:** at 30 blocked files or on 2027-02-28 (if fewer than 10, wait one more month), another agent rereads 10 unblocks: if none were restored or wrongly unblocked, propose removing the check; if more than 1 in 10 needed a question, adjust it.
 
+## Product questions
+
+For a 20-question trial, pure product decisions (choices a user notices that no data, measurement, or cost settles) are sent through `scripts/preguntar-producto` instead of `orca orchestration send`. The script validates that each option brings its own argument without recommendation marks, shuffles the option order, logs the agent's preferred option and reason locally before sending, and keeps both out of the message. If you reply asking what the agent would do, the agent re-asks with `--reemplaza <msg_id> --decir-preferida`, keeping the same options and order so both messages count once. Rephrasing or forwarding a product question uses `--reemplaza` too (through `scripts/sin-eco` for the supervisor). Other questions keep their `(recomendada)` mark, and answering "todas las recomendadas" leaves product questions open while telling you how many remain.
+
 ## Unsent questions
 
 A `Stop` hook (`scripts/sin-mandar`) keeps a question for you from ending a turn without reaching the panel. It ships with the `project-supervisor` plugin; the standalone plugins have no hook.

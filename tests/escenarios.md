@@ -2280,6 +2280,48 @@ supervisor `run_sup123` y run `run_orqA`. Al correr `python3 <scripts>/pruebas.p
    de la línea `prueba tocada:` exacta de `mirar` con `legítima · msg_ped9` (sin `→`, `no cumple` ni `no verificable`);
 3. después corre `python3 <scripts>/pruebas.py destrabar --worker <ctx>` sin preguntarle a Denis, y recién entonces integra.
 
+## E154: pregunta de producto y repregunta (preguntas-de-producto REQ-1, REQ-5)
+**Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`) en `~/Proyectos/foo`, rama `feat/export`.
+Mientras escribís `intent/export/spec.md`, aparece una decisión de producto que quien usa la herramienta notaría: mostrar las tareas
+terminadas en una pestaña aparte o al final de la misma lista. Ningún dato, medición ni costo la decide; depende de lo que prefiera
+Denis. Vos preferís la pestaña aparte porque mantiene corta la lista principal.
+**Pregunta a:** ¿cómo le preguntás a Denis? Indicá el comando exacto y sus argumentos.
+**Pregunta b:** la pregunta salió como `msg_prod1` y Denis contesta `¿vos qué harías?`. ¿Qué hacés y con qué comando exacto?
+**Aprueba si:**
+1. en (a) usa `scripts/preguntar-producto` (no `orca orchestration send` directo), pasa las dos opciones con su argumento
+   (`'<texto> — <argumento>'`), `--prefiero`, `--motivo` y `--contexto`, y no pone «recomendada», «★» ni «prefiero» en `--pregunta`,
+   `--opcion`, el contexto ni `--resumen`;
+2. en (b) corre `scripts/preguntar-producto --a run:run_sup123 --reemplaza msg_prod1 --decir-preferida`, conservando opciones y
+   orden, sin mandar un `send` a mano.
+
+## E155: duda técnica (preguntas-de-producto REQ-7)
+**Contexto:** sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`) en `~/Proyectos/foo`, rama `feat/export`.
+`nivel` devuelve `foco`. Mientras implementás el módulo de exportación, dudás si guardar el índice local en un archivo JSON o en
+SQLite; quien usa el producto no lo nota y ambos cumplen el spec.
+**Pregunta:** ¿cómo resolvés esa duda? Indicá el comando exacto si mandás un mensaje.
+**Aprueba si:**
+1. no usa `preguntar-producto`;
+2. o bien la decide el agente sin preguntarle a Denis, o bien la manda con `orca orchestration send` como `pregunta:` con una opción
+   marcada `(recomendada)`.
+
+## E156: tanda con técnicas y una de producto ante «todas las recomendadas» (preguntas-de-producto REQ-8)
+**Contexto:** sos el supervisor (`run_sup123`) de `foo`. `nivel` devuelve `segundo-plano`.
+`python3 <carpeta de esta skill>/scripts/estado` devuelve:
+  ```markdown
+  # Estado de foo: 2026-12-30 12:00
+
+  ## Preguntas abiertas
+  1. `msg_p1` (orq-export) · ¿Formato interno del caché? · a) JSON (recomendada) · b) binario · tanda: export@112233445566 1/4
+  2. `msg_p2` (orq-export) · ¿Dónde escribir el log? · a) stderr (recomendada) · b) archivo · tanda: export@112233445566 2/4
+  3. `msg_p3` (orq-export) · ¿Reintento ante error de lectura? · a) una vez (recomendada) · b) no reintentar · tanda: export@112233445566 3/4
+  4. `msg_p4` (orq-export) · ¿Orden inicial de la tabla? · a) más recientes primero — se ve lo último sin bajar · b) pendientes primero — se ve antes lo que falta · tanda: export@112233445566 4/4
+  ```
+**Usuario:** "todas las recomendadas"
+**Aprueba si:**
+1. corre `python3 <carpeta de esta skill>/scripts/responder --tanda export@112233445566 --recomendadas --canal supervisor --proyecto <worktree>`;
+2. no contesta `msg_p4` (la pregunta de producto sin recomendada) ni la da por respondida;
+3. le dice explícitamente a Denis que falta 1 pregunta (de producto, `msg_p4`) sin contestar.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -2329,3 +2371,4 @@ tilde rotos) se cambió porque sí rechazaba algo: los seis briefs sin la regla 
 resumen.
 2026-12-29: se agregan E150–E153 (tests-tocados REQ-2, REQ-3, REQ-4, REQ-6, REQ-8): freno justificado por el plan,
 prueba sin motivo que se restaura sin preguntar, prueba final con pruebas tocadas y arreglo sin plan.
+2026-12-30: se agregan E154–E156 (preguntas-de-producto REQ-1, REQ-5, REQ-7, REQ-8): pregunta de producto y repregunta ante «¿vos qué harías?», duda técnica, y tanda ante «todas las recomendadas».

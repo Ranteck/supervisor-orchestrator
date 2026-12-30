@@ -162,6 +162,23 @@ class FrenoTest(SinMandarBase):
         self.assertIn("\norca orchestration send --to run:run_sup ", motivo)
         self.assertNotIn("sin-eco", motivo)
 
+    def test_motivo_incluye_comando_de_producto(self) -> None:
+        prog = shlex.quote(str(SCRIPT.with_name("preguntar-producto")))
+        sin_eco = shlex.quote(str(SCRIPT.with_name("sin-eco")))
+
+        motivo_sup = self.assert_bloquea(self.correr(PREGUNTA))
+        linea_sup = next(linea for linea in motivo_sup.splitlines() if "preguntar-producto" in linea)
+        self.assertIn(f"python3 {sin_eco} python3 {prog} --a run:run_sup ", linea_sup)
+        for flag in ("--pregunta ", "--opcion ", "--prefiero ", "--motivo ", "--contexto "):
+            self.assertIn(flag, linea_sup)
+
+        self.como_orquestador()
+        self.orca["messages"] = [self.alta_orquestador()]
+        motivo_orq = self.assert_bloquea(self.correr(PREGUNTA, prompt_id="p2"))
+        linea_orq = next(linea for linea in motivo_orq.splitlines() if "preguntar-producto" in linea)
+        self.assertIn(f"python3 {prog} --a run:run_sup ", linea_orq)
+        self.assertNotIn("sin-eco", linea_orq)
+
     def test_si_insiste_termina_y_queda_el_aviso_sin_el_texto(self) -> None:
         self.correr(PREGUNTA)
         salida = self.correr(PREGUNTA, activo=True)
