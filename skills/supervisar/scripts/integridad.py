@@ -4,10 +4,7 @@
 Estado: integridad.jsonl, en la carpeta de control del repositorio.
 Las reglas están en intent/revision-integridad/decisiones/.
 """
-from contextlib import contextmanager
 from datetime import datetime, timezone
-import importlib.machinery
-import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -21,26 +18,11 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import control  # noqa: E402
+import pruebas  # noqa: E402
 
-
-def _cargar_script(nombre: str, archivo: str):
-    loader = importlib.machinery.SourceFileLoader(nombre, str(SCRIPTS_DIR / archivo))
-    modulo = importlib.util.module_from_spec(importlib.util.spec_from_loader(nombre, loader))
-    loader.exec_module(modulo)
-    return modulo
-
-
-def _cargar_freno():
-    # En el hook freno es __main__: una segunda copia tendría otra clase Denied, que su gate
-    # no atraparía.
-    main = sys.modules.get("__main__")
-    archivo = getattr(main, "__file__", None)
-    if archivo and Path(archivo).resolve() == SCRIPTS_DIR / "freno":
-        return main
-    return _cargar_script("supervisar_freno", "freno")
-
-
-freno = _cargar_freno()
+freno = pruebas.freno
+_causa = pruebas._causa
+_comprobando = pruebas._comprobando
 
 TOPE_BYTES = 400_000
 REGISTRO = "integridad.jsonl"
@@ -97,38 +79,6 @@ def _evento(nivel: str, operacion: str, codigo: str, **campos) -> None:
     print(freno.canonical({"event": "integridad", "level": nivel, "operation": operacion, "code": codigo,
                            "pid": os.getpid(), "ts": datetime.now(timezone.utc).isoformat(), **campos}),
           file=sys.stderr)
-
-
-def _causa(error: Exception) -> str:
-    if isinstance(error, control.ControlError):
-        return f"{error.operation}: {error.code}: {error}"
-    if isinstance(error, OSError) and error.strerror:
-        return f"{type(error).__name__}: {error.strerror}"
-    return type(error).__name__
-
-
-@contextmanager
-def _comprobando(que: str, *, rechazar: bool = False):
-    """Asegura GIT_NO_REPLACE_OBJECTS=1 y traduce fallos a freno.Failed."""
-    previo = os.environ.get("GIT_NO_REPLACE_OBJECTS")
-    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
-    try:
-        yield
-    except freno.Failed:
-        raise
-    except freno.Denied as error:
-        if rechazar:
-            raise
-        raise freno.Failed(f"{que}: {error}", error.code, **error.fields) from error
-    except control.ControlError as error:
-        raise freno.Failed(f"{que}: {_causa(error)}", error.code) from error
-    except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
-        raise freno.Failed(f"{que}: {_causa(error)}", type(error).__name__) from error
-    finally:
-        if previo is None:
-            del os.environ["GIT_NO_REPLACE_OBJECTS"]
-        else:
-            os.environ["GIT_NO_REPLACE_OBJECTS"] = previo
 
 
 def _carpeta_control() -> Path:
@@ -388,20 +338,41 @@ def a_revisar(anterior: str, nuevo: str, intent: str | None = None,
         return _fusionar_listas(pendientes, alc["lista"])
 
 
+def _archivado(carpeta: str, viejo: dict, actual: dict) -> bool:
+    # No usamos freno.archived: exige intent.md idéntico y dejaría pasar ediciones o borrados.
+    intent_md = f"{carpeta}/intent.md"
+    return freno.accepted(viejo.get(intent_md)) and intent_md not in actual
+
+
+def _es_requisito(ruta: str, carpeta: str) -> bool:
+    posix = PurePosixPath(ruta)
+    padre = posix.parent.as_posix()
+    return (ruta in (f"{carpeta}/intent.md", f"{carpeta}/spec.md")
+            or (padre == carpeta and posix.match("plan*.md"))
+            or ruta.startswith(f"{carpeta}/decisiones/"))
+
+
 def requisitos(commit: str, intents) -> str:
     """Huella de los blobs de intent.md, spec.md, plan*.md y decisiones/** de los intents."""
     with _comprobando("No se pudo calcular la huella de requisitos"):
         arbol = freno.tree(commit)
         carpetas = sorted({carpeta.rstrip("/") for carpeta in intents if carpeta})
+        origenes: dict[str, str] = {}
+        for carpeta in carpetas:
+            origen = carpeta
+            if not any(ruta.startswith(f"{carpeta}/") for ruta in arbol):
+                partes = carpeta.split("/")
+                if len(partes) == 2 and partes[0] == "intent" and partes[1] != "archivo":
+                    alterna = f"intent/archivo/{partes[1]}"
+                    if any(ruta.startswith(f"{alterna}/") for ruta in arbol):
+                        origen = alterna
+            origenes[carpeta] = origen
         filas: list[list[str]] = []
         for ruta, entrada in arbol.items():
-            posix = PurePosixPath(ruta)
-            padre = posix.parent.as_posix()
-            for carpeta in carpetas:
-                if (ruta in (f"{carpeta}/intent.md", f"{carpeta}/spec.md")
-                        or (padre == carpeta and posix.match("plan*.md"))
-                        or ruta.startswith(f"{carpeta}/decisiones/")):
-                    filas.append([ruta, entrada[1]])
+            for carpeta, origen in origenes.items():
+                if _es_requisito(ruta, origen):
+                    normalizada = f"{carpeta}{ruta[len(origen):]}" if origen != carpeta else ruta
+                    filas.append([normalizada, entrada[1]])
                     break
         filas.sort(key=lambda item: item[0])
         return freno.digest(freno.canonical(filas).encode("utf-8"))
@@ -552,7 +523,7 @@ def _a_revisar_con_alcance(alc: dict, intent: str | None, eventos: list[dict]) -
 
 
 def _tiene_saltear(alc: dict, eventos: list[dict]) -> bool:
-    huellas = {huella(alc["lista"])}
+    huellas = {huella(alc["lista"])} if alc["lista"] else set()
     for intent in alc["intents"]:
         huellas.add(huella(_a_revisar_con_alcance(alc, intent, eventos)))
     return any(ev["evento"] == "permiso" and ev["que"] == "saltear" and ev["huella"] in huellas
@@ -625,13 +596,12 @@ def _examinar(anterior: str, nuevo: str, eventos: list[dict]) -> tuple[dict, lis
         alc = _alcance_con_arboles(viejo, actual)
         if not alc["lista"] and not alc["intents"]:
             return alc, []
-        pruebas = _cargar_script("supervisar_pruebas", "pruebas.py")
         if pruebas._es_revert(principal, anterior, viejo, actual):
             _evento("INFO", "revisar", "revert", archivos=len(alc["lista"]))
             return alc, []
-        if _tiene_saltear(alc, eventos):
+        salteada = _tiene_saltear(alc, eventos)
+        if salteada:
             _evento("INFO", "revisar", "salteada", archivos=len(alc["lista"]))
-            return alc, []
 
         faltas: list[dict] = []
         criticos_vistos: set[tuple[str, str | None]] = set()
@@ -640,10 +610,11 @@ def _examinar(anterior: str, nuevo: str, eventos: list[dict]) -> tuple[dict, lis
         archivados: set[str] = set()
 
         for carpeta in alc["intents"]:
-            if freno.archived(f"{carpeta}/intent.md", viejo, actual):
+            if _archivado(carpeta, viejo, actual):
                 archivados.add(carpeta)
-                for fila in _aplazos_pendientes(carpeta, eventos):
-                    faltas.append({"ruta": fila[0], "motivo": "aplazo_pendiente", "intent": carpeta})
+                if not salteada:
+                    for fila in _aplazos_pendientes(carpeta, eventos):
+                        faltas.append({"ruta": fila[0], "motivo": "aplazo_pendiente", "intent": carpeta})
                 for c in abiertos:
                     if c["intent"] == carpeta:
                         criticos_vistos.add((c["id"], carpeta))
@@ -653,7 +624,7 @@ def _examinar(anterior: str, nuevo: str, eventos: list[dict]) -> tuple[dict, lis
         rutas_entrantes = {fila[0] for fila in alc["lista"]}
         for c in abiertos:
             if c["intent"] is not None:
-                if c["intent"] in alc["intents"] and (c["id"], c["intent"]) not in criticos_vistos:
+                if alc["lista"] and c["intent"] in alc["intents"] and (c["id"], c["intent"]) not in criticos_vistos:
                     criticos_vistos.add((c["id"], c["intent"]))
                     faltas.append({"ruta": c["ruta"], "motivo": "critico_abierto",
                                    "critico": c["id"], "intent": c["intent"]})
@@ -662,7 +633,7 @@ def _examinar(anterior: str, nuevo: str, eventos: list[dict]) -> tuple[dict, lis
                 faltas.append({"ruta": c["ruta"], "motivo": "critico_abierto",
                                "critico": c["id"], "intent": None})
 
-        if alc["lista"]:
+        if alc["lista"] and not salteada:
             aplazadas_exactas = {
                 tuple(fila)
                 for carpeta in alc["intents"]
@@ -797,9 +768,14 @@ def _aplazar(rama: str, intent_arg: str) -> int:
         intent_md = f"{intent}/intent.md"
         if not (freno.accepted(viejo.get(intent_md)) or freno.accepted(actual.get(intent_md))):
             raise freno.Denied(f"El intent {intent} no está activo (intent.md no aceptado)", "intent_inactivo")
-        if freno.archived(intent_md, viejo, actual):
+        if _archivado(intent, viejo, actual):
             raise freno.Denied(f"No se puede aplazar mientras se archiva {intent}", "archivando_intent")
         alc = _alcance_con_arboles(viejo, actual)
+        if intent not in alc["intents"]:
+            raise freno.Denied(
+                f"La entrega tiene que tocar la carpeta {intent}/ para aplazarlo",
+                "intent_no_tocado",
+            )
         eventos = leer()
         fusionada = _a_revisar_con_alcance(alc, intent, eventos)
         total = tamano(fusionada)
