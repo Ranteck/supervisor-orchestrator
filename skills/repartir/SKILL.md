@@ -27,19 +27,19 @@ Todo lanzamiento va con:
 - **`--sonnet-alcanza` o `--sonnet-no-alcanza`, siempre uno:** decide la dificultad, no lo delicado de la tarea.
   No alcanza con decisiones de diseño abiertas o un problema sin causa clara. Una tarea que Sonnet resuelve no
   se reserva para un modelo más caro.
-- **Adversario:** pasá `--parent <id del paso que ataca>` para que elija una familia distinta de la de quienes lo implementaron
+- **Adversario:** pasá `--parent <id del paso que ataca, o de la tarea si no tiene padre>` para que elija una familia distinta de la de quienes lo implementaron
   (Claude personal y `agy-claude-gpt` son la misma familia). Sin autor registrado supone Claude y lo dice en el motivo; si ninguna
   otra familia llega a su mínimo (desconocida no alcanza), sale con la elección normal y lo avisa.
 - **Sin padre:** omití `--parent`. Con la tarea ya creada y sin despachar, `--task <id>`; como así no se
   agrega la `frase_pruebas` de `assets/reparto.json`, va en la `--spec` de su `task-create`. Al relanzar un
-  despacho, `--task <tarea que falló> --retry-of <ctx_…>`, en lugar de `--spec-file` y `--parent` (hereda el
-  paso de la última línea de esa tarea).
+  despacho, `--task <tarea que falló> --retry-of <ctx_…>`, en lugar de `--spec-file` y `--parent`. El paso es
+  el de la última línea de esa tarea o, si no hay, el de su padre en Orca.
 - **Concilio** (`concilio` y `concilio-chico`): un `--worktree` por miembro. Claude personal reemplaza al que
   falte solo con `--sonnet-alcanza`. Si avisa que salió uno solo, decilo al presentar el resultado.
 - **Modelo fijado** por Denis o por una regla (consultas de arquitectura, un tope que pida Denis o un cambio de ejecutor): sumá
   `--modelo <m> --esfuerzo <e> --fijado-por <quién>`. No se sustituye. Si es `arquitectura` con esfuerzo `max` es cruzada (la
   primera parte pide libre su costo entero y descuenta eso menos la segunda; la segunda pide y descuenta el suyo); con otro
-  esfuerzo es consulta. En ninguna parte de una cruzada ni en una consulta se suma el 10 % semanal de Claude personal.
+  esfuerzo es consulta. En ninguna parte de una cruzada ni en una consulta rige el piso del 10 % semanal de Claude personal.
   Si es tope y no alcanza, no se lanza:
   salvo que su regla prevea otra cosa, mandá a Denis la `pregunta:` con el asunto y el cuerpo que devuelve.
 - **Reusar la terminal de un worker:** `--terminal <handle>` conserva su bolsa, modelo y esfuerzo, y comprueba
@@ -61,7 +61,7 @@ Si falla la comprobación del worktree o la lectura o escritura del archivo, sal
 
 La revisión de integridad corre `codex exec` sin pasar por `despachar` y usa:
 
-- `<repartir> reservar --para integridad --proyecto <carpeta> --json`: con salida `1` o `3` (`sin_cuota` o `cuota_desconocida`), no arranca.
+- `<repartir> reservar --para integridad --proyecto <carpeta> --json`: con salida `3` (`sin_cuota` o `cuota_desconocida`) o `1` (error propio), no arranca.
 - `<repartir> cerrar --id <id> --resultado terminada|anulada --json`: quien reserva cierra (`anulada` solo si no empezó; sin cerrar, descuenta hasta que vence la ventana de 5 horas).
 
 ## Salida de emergencia
@@ -75,7 +75,7 @@ una vez da lo mismo. No vale si:
   `worker-list`);
 - los argumentos están mal: corregilos.
 
-1. Corré `<repartir> elegir` con el mismo `--tipo`, la misma opción de Sonnet y, si el modelo iba fijado, los mismos
+1. Corré `<repartir> elegir` con el mismo `--tipo`, la misma opción de Sonnet, el mismo `--parent` si lo tenía y, si el modelo iba fijado, los mismos
    `--modelo`, `--esfuerzo` y `--fijado-por`. Si también falla o no elige, no lances: mandale a Denis una `pregunta:` y esperá.
 2. Lanzá con el ejecutor, el modelo y el esfuerzo que eligió, sin cambiarlos. No uses la terminal que `despachar` haya dejado
    abierta: puede tener otro modelo o un menú.

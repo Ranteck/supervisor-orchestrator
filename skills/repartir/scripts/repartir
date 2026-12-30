@@ -242,7 +242,8 @@ def familias_de_autores(datos, lineas, paso):
         return {"claude"}, True
     familias = set()
     for fila in lineas:
-        if fila.get("evento") != "despacho" or fila.get("paso") != paso:
+        # `tarea`: quien implementó una tarea sin padre se ataca por su id.
+        if fila.get("evento") != "despacho" or paso not in (fila.get("paso"), fila.get("tarea")):
             continue
         tipo = datos["tipos"].get(fila.get("tipo"))
         if tipo and tipo.get("implementa"):
@@ -255,7 +256,10 @@ def familias_de_autores(datos, lineas, paso):
 
 
 class Cuotas:
-    """Última lectura buena de cada bolsa, con el descuento de lo reservado después."""
+    """Última lectura buena de cada bolsa, con el descuento de lo reservado después.
+
+    Una reserva de integridad abierta descuenta aunque sea anterior a la lectura.
+    """
 
     def __init__(self, datos):
         self.datos = datos
@@ -528,7 +532,11 @@ def elegir_fijado(datos, cuotas, args, permitidos, run=None, paso=None):
 
 
 def candidatas(datos, cuotas, bolsas, nivel, permitidos, sonnet, *, por_margen=True, solo_alcanza=False):
-    """Las lanzables que cubren el nivel: primero Claude personal, luego mayor margen semanal, luego desconocidas."""
+    """Las lanzables que cubren el nivel.
+
+    Con `por_margen=True`: primero Claude personal, luego mayor margen semanal, luego desconocidas. Sin él, las que
+    alcanzan antes que las desconocidas, en el orden de `bolsas`.
+    """
     lanzables, faltas, descartes, sin_certificado = [], [], [], False
     ahora = datetime.now(timezone.utc)
     for nombre in bolsas:
@@ -671,6 +679,19 @@ def run_actual():
         registrar_fallo("WARNING", "degraded", error)
         return None
     return run if isinstance(run, str) else None
+
+
+def padre_de(run, tarea):
+    """El `parent_id` de la tarea en Orca, o None si no tiene o no se pudo consultar."""
+    try:
+        tareas = resultado_orca("orchestration", "task-list", "--run", run, "--full").get("tasks")
+        if not isinstance(tareas, list):
+            raise Fallo("orca orchestration task-list", "formato", "Orca no devolvió las tareas")
+    except Fallo as error:
+        registrar_fallo("WARNING", "degraded", error)
+        return None
+    padre = next((t.get("parent_id") for t in tareas if isinstance(t, dict) and t.get("id") == tarea), None)
+    return padre if isinstance(padre, str) else None
 
 
 def rutas_del_proyecto(worktree, proyecto):
@@ -931,10 +952,13 @@ def despachar(datos, args):
         raise Fallo("despachar", "argumentos", "Falta --worktree")
     permitidos = certificados(datos) if fondo else None
     run = run_actual()  # fuera del candado para no retenerlo mientras corre Orca
+    padre = None
+    if args.task and run and not paso_de(leer_despachos(), args):
+        padre = padre_de(run, args.task)
     try:
         with candado():
             cuotas = Cuotas(datos)
-            paso = paso_de(cuotas.lineas, args)
+            paso = paso_de(cuotas.lineas, args) or padre
             if args.terminal:
                 plan, avisos = plan_de_terminal(datos, cuotas, args, permitidos, run, paso)
                 planes = [plan]
@@ -1114,6 +1138,7 @@ def tabla(datos):
             print(f"{nombre}: tope en rutina gasta {fmt_par(gasto_t)} (mínimo {fmt_par(ef_t)})")
         if "minimo_propio" in bolsa:
             print(f"{nombre}: mínimo propio {bolsa['minimo_propio']} (siempre para rutina)")
+    print("(p): umbral provisorio")
     print(f"solo fijados: {', '.join(datos['topes']['modelos'])}; esfuerzos {', '.join(datos['topes']['esfuerzos'])}")
     fams = ", ".join(f"{fam} ({', '.join(bs)})" for fam, bs in datos.get("familias", {}).items())
     if fams:

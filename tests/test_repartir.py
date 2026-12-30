@@ -61,6 +61,10 @@ if cmd == "terminal read":
     out(cfg["screen_agy" if agy else "screen"])
 if cmd == "orchestration run-current":
     out({"ok": True, "result": {"runId": "run_1"}})
+if cmd == "orchestration task-list":
+    if cfg.get("tasks_fail"):
+        out({"ok": False, "error": {"code": "run_not_found"}}, 1)
+    out({"ok": True, "result": {"tasks": cfg.get("tasks", [])}})
 if cmd == "orchestration worker-start":
     reply = cfg.get("start")
     if reply is None:
@@ -1745,6 +1749,106 @@ class ReservaIntegridadTests(Base):
         chosen = self.choose("implementar", sonnet=False)
         self.assertEqual(self.bags(chosen), ["gemini"])
         self.assertIn("codex 5h 66 % < 76 %", chosen["elecciones"][0]["motivo"])
+
+
+class AutorDeTareaTests(Base):
+    CODEX = ("--modelo", "gpt-6.2-sol", "--esfuerzo", "medium", "--fijado-por", "denis")
+
+    def full_without_discounts(self):
+        """Cuotas llenas y leídas después de lo ya reservado, para que Codex siga llegando."""
+        if self.lines():
+            (self.state / "despachos.jsonl").write_text(
+                "".join(json.dumps({**r, "hora": iso(minutes=-10)}) + "\n" for r in self.lines()))
+        self.full(codex=(90, 90))
+
+    def author(self, task, tasks=(), **orca):
+        """Implementa `task` en Codex con --task; Codex queda con el mayor margen para el adversario."""
+        self.full_without_discounts()
+        self.orca(screen=CODEX_SCREEN, tasks=list(tasks), start={"ok": True, "result": {
+            "dispatchId": f"ctx_{task}", "taskId": task, "state": "ready"}}, **orca)
+        return self.dispatch("implementar", "--task", task, *self.CODEX)
+
+    def attack(self, paso):
+        self.full_without_discounts()
+        return self.bags(self.choose("adversario", "--parent", paso))
+
+    def test_author_with_task_takes_the_parent_from_orca(self):
+        self.author("task_imp", [{"id": "task_imp", "parent_id": "task_p"}])
+        self.assertEqual(self.lines("despacho")[-1]["paso"], "task_p")
+        self.assertEqual(self.lines("reserva")[-1]["paso"], "task_p")
+        [call] = self.calls("orchestration task-list")
+        self.assertEqual(self.flag(call, "--run"), "run_1")
+        self.assertEqual(self.attack("task_p"), ["claude-personal"])
+
+    def test_task_without_parent_is_attacked_by_its_id(self):
+        self.author("task_solo", [{"id": "task_solo", "parent_id": None}])
+        self.assertIsNone(self.lines("despacho")[-1]["paso"])
+        self.assertEqual(self.attack("task_solo"), ["claude-personal"])
+
+    def test_authors_with_parent_and_with_task_both_count(self):
+        self.full()
+        self.dispatch("implementar", "--parent", "task_p")
+        self.author("task_imp", [{"id": "task_imp", "parent_id": "task_p"}])
+        self.assertEqual(self.attack("task_p"), ["gemini"])
+
+    def test_known_step_is_not_asked_again_and_null_step_is(self):
+        tasks = [{"id": "task_imp", "parent_id": "task_p"}]
+        self.author("task_imp", [{"id": "task_imp", "parent_id": None}])
+        self.author("task_imp", tasks)  # la línea previa tiene paso nulo: consulta
+        self.assertEqual(self.lines("despacho")[-1]["paso"], "task_p")
+        self.author("task_imp", tasks)  # ya tiene paso: no consulta
+        self.assertEqual(self.lines("despacho")[-1]["paso"], "task_p")
+        self.assertEqual(len(self.calls("orchestration task-list")), 2)
+
+    def test_orca_failure_launches_with_null_step_and_warns(self):
+        result = self.author("task_imp", tasks_fail=True)
+        self.assertIsNone(self.lines("despacho")[-1]["paso"])
+        [warning] = [e for e in events(result) if e["operation"] == "orca orchestration task-list"]
+        self.assertEqual((warning["level"], warning["code"], warning["codigo_orca"]),
+                         ("WARNING", "fallo", "run_not_found"))
+        self.assertNotIn("task-list", result.stdout)
+
+
+class HallazgosDeRevisionTests(Base):
+    add_line = ReservaIntegridadTests.add_line
+    codex_reading = ReservaIntegridadTests.codex_reading
+
+    def test_dispatch_keeps_retry_of_so_a_replaced_first_part_does_not_count(self):
+        astra = ("--modelo", "gpt-6.3-astra", "--esfuerzo", "max", "--fijado-por", "denis")
+
+        def lanzar(despacho, ok, *extra):
+            # Las reservas previas quedan antes de la lectura: no descuentan.
+            if self.lines():
+                (self.state / "despachos.jsonl").write_text(
+                    "".join(json.dumps({**r, "hora": iso(minutes=-10)}) + "\n" for r in self.lines()))
+            self.full(codex=(90, 90))
+            self.orca(screen=CODEX_SCREEN, start={"ok": ok, "result": {
+                "dispatchId": despacho, "taskId": "task_a", "state": "ready" if ok else "failed"}},
+                start_rc=0 if ok else 1)
+            self.dispatch("arquitectura", *astra, *extra, rc=0 if ok else 1)
+            return self.lines("reserva")[-1]["clase"]
+
+        self.assertEqual(lanzar("ctx_f1", False), "cruzada_1")
+        self.assertEqual(lanzar("ctx_f2", True, "--task", "task_a", "--retry-of", "ctx_f1"), "cruzada_1")
+        self.assertEqual(lanzar("ctx_s", True), "cruzada_2")
+        self.full(codex=(30, 90))
+        self.assertEqual(self.choose("arquitectura", *astra, rc=3)["codigo"], "pregunta")
+
+    def test_two_short_windows_report_the_later_renewal(self):
+        corta, larga = iso(hours=2), iso(days=3)
+        self.quota(codex=self.codex_reading(1, 1, five_renueva=corta, week_renueva=larga))
+        reserva = self.run_cli("reservar", "--para", "integridad", "--proyecto", str(self.repo), "--json")
+        self.assertEqual(json.loads(reserva.stdout)["renueva"]["hora"], larga, reserva.stderr)
+        fijado = self.choose("implementar", "--modelo", "gpt-6.2-sol", "--esfuerzo", "medium",
+                             "--fijado-por", "denis", rc=3)
+        self.assertEqual(fijado["renueva"]["hora"], larga)
+
+    def test_adversario_in_the_authors_terminal_warns(self):
+        self.full()
+        self.dispatch("implementar", "--parent", "task_p")
+        out = json.loads(self.dispatch("adversario", "--parent", "task_p", "--terminal", "term_agent",
+                                       worktrees=0).stdout)
+        self.assertTrue(any("familia del autor (claude)" in a for a in out["avisos"]), out["avisos"])
 
 
 if __name__ == "__main__":
