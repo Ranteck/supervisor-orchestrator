@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 from pathlib import Path
 import stat
 import subprocess
@@ -149,9 +150,17 @@ class FrenoTest(SinMandarBase):
 
     def test_la_linea_del_comando_dice_que_ese_run_es_lo_que_denis_lee(self) -> None:
         lineas = self.assert_bloquea(self.correr(PREGUNTA)).split("\n")
-        presenta = lineas[next(i for i, linea in enumerate(lineas) if linea.startswith("orca ")) - 1]
+        prefijo = f"python3 {shlex.quote(str(SCRIPT.with_name('sin-eco')))} orca orchestration send "
+        presenta = lineas[next(i for i, linea in enumerate(lineas) if linea.startswith(prefijo)) - 1]
 
         self.assertIn("run:run_sup es lo que Denis lee en el panel", presenta)
+
+    def test_orquestador_manda_directo(self) -> None:
+        self.como_orquestador()
+        self.orca["messages"] = [self.alta_orquestador()]
+        motivo = self.assert_bloquea(self.correr(PREGUNTA))
+        self.assertIn("\norca orchestration send --to run:run_sup ", motivo)
+        self.assertNotIn("sin-eco", motivo)
 
     def test_si_insiste_termina_y_queda_el_aviso_sin_el_texto(self) -> None:
         self.correr(PREGUNTA)
@@ -536,7 +545,7 @@ class FrenoTest(SinMandarBase):
     def test_plantilla_del_freno_preserva_backticks_dolar_y_comilla_simple_en_bash(self) -> None:
         motivo = self.assert_bloquea(self.correr(PREGUNTA))
         self.assertIn("Una comilla simple adentro se escribe '\\''.", motivo)
-        comando = next(linea for linea in motivo.splitlines() if linea.startswith("orca "))
+        comando = next(linea for linea in motivo.splitlines() if linea.startswith("python3 "))
         pregunta_rara = "¿Corro `uname` y $(echo EXPANDIDO) o 'otra'?"
         cuerpo_raro = "opciones: a) `id` · b) $(echo NO) · contexto: 'a.md'"
         linea = (
@@ -545,8 +554,11 @@ class FrenoTest(SinMandarBase):
             .replace("opciones: a) <texto> · b) <texto> · contexto: <archivo> · resumen: <opcional>",
                      cuerpo_raro.replace("'", r"'\''"))
         )
+        (self.bin / "orca").write_text(
+            '#!/bin/bash\nif [[ $2 == run-current ]]; then echo \'{"result":{"runId":null}}\'; '
+            'else printf "%s\\0" "$@"; fi\n')
         salida = subprocess.run(
-            ["bash", "-c", 'orca() { printf "%s\\0" "$@"; }\n' + linea],
+            ["bash", "-c", linea], env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}"},
             capture_output=True, text=True, check=True,
         )
         args = [item for item in salida.stdout.split("\0") if item]
