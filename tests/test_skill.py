@@ -18,6 +18,10 @@ def section(text, heading):
 
 
 class SupervisarSkillTest(unittest.TestCase):
+    def test_supervisor_envuelve_envios_propios(self):
+        self.assertEqual(read("supervisor.md").count("python3 <carpeta de esta skill>/scripts/sin-eco <comando>"), 1)
+        self.assertTrue(os.access(FOLDER / "scripts/sin-eco", os.X_OK))
+
     def test_failed_final_test_asks_for_the_cause_line_with_its_layer(self):
         skill = read("orquestador.md")
         self.assertIn("`causa: <qué la produjo> · capa: <control|test|regla|ninguna|pendiente> · "
@@ -70,12 +74,17 @@ class SupervisarSkillTest(unittest.TestCase):
 
     def test_decision_example_preserves_special_characters_in_answers(self):
         skill = FOLDER / "supervisor.md"
-        example = re.search(r'`(orca orchestration send --to run:<tu run> --subject "decisión: <msg_id>" --body [^`]+)`',
-                            skill.read_text()).group(1)
+        prefix = "python3 <carpeta de esta skill>/scripts/sin-eco "
+        spans = [" ".join(span.split()) for span in re.findall(r"`([^`]*)`", skill.read_text())]
+        commands = [span for span in spans if "--to run:<tu run>" in span]
+        for command in commands:
+            self.assertTrue(command.startswith(prefix + "orca "), command)
+        example = next(c for c in commands if '--subject "decisión: <msg_id>" --body ' in c)
         answer = """Denis dijo: 'usá "$SHELL"'"""
         command = (example.replace("<tu run>", "run_sup").replace("<msg_id>", "msg_fixture")
-                   .replace("<respuesta textual>", answer.replace("'", r"'\''")))
-        output = subprocess.run(["bash", "-c", 'orca() { printf "%s" "${!#}"; }\n' + command],
+                   .replace("<respuesta textual>", answer.replace("'", r"'\''"))
+                   .replace("<carpeta de esta skill>", "/skill"))
+        output = subprocess.run(["bash", "-c", 'python3() { printf "%s" "${!#}"; }\n' + command],
                                 capture_output=True, text=True, check=True)
         self.assertEqual(output.stdout, answer)
         self.assertIn(r"`'\''`", skill.read_text())

@@ -92,7 +92,7 @@ tal cual y el orquestador lo atiende y repregunta con `reemplaza a <msg_id>`.
 El panel ofrece sumar un comentario: cerrá el cuerpo de esas preguntas con ` · resumen: <qué se aprueba y qué
 pasa si no, en llano>. Elegí la opción sola: con un comentario no autoriza.` `freno pedir` ya lo agrega.
 
-La guardia de usuario avisa PC y celular aun sin Orca, una vez por episodio;
+La guardia de usuario avisa en la PC aun sin Orca (y por Orca si responde), una vez por episodio;
 mostrá los avisos sin entregar de estado. Si `estado` dice «guardia desactualizada», nadie está
 vigilando caídas: avisale a Denis (se revisa con `systemctl --user status supervisar-guardia.timer`). No retomes un caído sin OK de Denis ni avises por un
 intent explícitamente pausado; conserva sus preguntas.

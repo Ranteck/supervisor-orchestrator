@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Recibe el eco del envío propio y muestra el correo que llegó con él."""
+import contextlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+ORCA = ["orca", "orchestration"]
+PATRON_PROPIO = re.compile(
+    r'^(?:messageId|reply_id)=(msg_[\w-]+)(?![\w-])'
+    r'|"(?:messageId|reply_id)"\s*:\s*"(msg_[\w-]+)"',
+    re.MULTILINE,
+)
+SENALES = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+_demoradas = None  # lista dentro de un tramo sin cortes
+
+
+# Sin pthread_sigmask: el hijo heredaría la máscara.
+@contextlib.contextmanager
+def _sin_cortes():
+    """Lo abierto, leído o mostrado queda anotado antes de atender una señal."""
+    global _demoradas
+    _demoradas = []
+    try:
+        yield
+    finally:
+        senales, _demoradas = _demoradas, None
+        if senales:
+            signal.raise_signal(senales[0])
+
+
+def _resultado(datos):
+    respuesta = json.loads(datos)
+    if not isinstance(respuesta, dict) or respuesta.get("ok") is False:
+        raise ValueError("respuesta inválida")
+    resultado = respuesta.get("result")
+    if not isinstance(resultado, dict):
+        raise ValueError("falta result")
+    return resultado
+
+
+def _mensajes(datos):
+    mensajes = _resultado(datos).get("messages")
+    if not isinstance(mensajes, list):
+        raise ValueError("faltan messages")
+    return mensajes
+
+
+def _consultar(*args):
+    return subprocess.run([*ORCA, *args, "--json"], stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=5, check=True).stdout
+
+
+# Popen y no run(): al interrumpirse, run() descarta lo que el check ya marcó como leído.
+def _abrir(*args):
+    lectura = subprocess.Popen([*ORCA, *args, "--json"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    lectura.datos = None  # leído y todavía sin mostrar
+    return lectura
+
+
+def _abrir_receptor(run):
+    return _abrir("check", "--run", run, "--wait", "--timeout-ms", "10000", "--full")
+
+
+def _leer_tramo(lectura):
+    with _sin_cortes():
+        try:
+            lectura.datos = lectura.communicate(timeout=0.02)[0]
+        except subprocess.TimeoutExpired:
+            return False
+    return True
+
+
+def _solo_ajenos(receptor):
+    propia = os.environ.get("ORCA_TERMINAL_HANDLE")
+    if not propia or receptor.returncode:
+        return False
+    try:
+        mensajes = _mensajes(receptor.datos)
+    except (ValueError, RecursionError):
+        return False
+    return bool(mensajes) and not any(
+        isinstance(m, dict) and m.get("from_handle") == propia for m in mensajes)
+
+
+def _enviar(comando, lecturas, evento):
+    receptor = lecturas[-1] if lecturas else None
+    with subprocess.Popen(comando, stdout=subprocess.PIPE) as envio:
+        try:
+            while True:
+                try:
+                    salida = envio.communicate(timeout=0.02 if receptor else None)[0]
+                    return subprocess.CompletedProcess(comando, envio.returncode, salida)
+                except subprocess.TimeoutExpired:
+                    pass
+                # communicate y no poll(): un mensaje más grande que el pipe traba al receptor.
+                if not _leer_tramo(receptor):
+                    continue
+                # Reabrir siempre dejaría un receptor de más por envío, y matarlo puede perder correo.
+                reabrir = envio.poll() is None and _solo_ajenos(receptor)
+                receptor = None
+                if reabrir:
+                    try:
+                        with _sin_cortes():
+                            receptor = _abrir_receptor(evento["run"])
+                            lecturas.append(receptor)
+                            evento["reaperturas"] += 1
+                    except OSError:
+                        evento.update(outcome="degraded", code="receptor_error")
+        except BaseException:
+            envio.kill()
+            raise
+
+
+def _leer(lectura):
+    limite = time.monotonic() + 15
+    while not _leer_tramo(lectura):
+        if time.monotonic() > limite:
+            lectura.kill()
+
+
+def _fallo(datos):
+    try:
+        respuesta = json.loads(datos)
+    except (ValueError, RecursionError):
+        return None
+    return respuesta if isinstance(respuesta, dict) and respuesta.get("ok") is False else None
+
+
+def _escuchar(evento, lecturas):
+    paso = "run_current"
+    try:
+        run = _resultado(_consultar("run-current")).get("runId")
+        if not run:
+            evento["code"] = "sin_run"
+            return
+        if not isinstance(run, str) or not run.strip():
+            raise ValueError("run inválido")
+        evento["run"] = run
+        paso = "peek"
+        if _mensajes(_consultar("check", "--run", run, "--peek")):
+            evento["code"] = "correo_previo"
+            return
+        paso = "receptor"
+        with _sin_cortes():
+            lecturas.append(_abrir_receptor(run))
+    except (OSError, subprocess.SubprocessError):
+        evento.update(outcome="degraded", code=paso + "_error")
+    except (ValueError, RecursionError):
+        evento.update(outcome="degraded", code=paso + "_json")
+
+
+def _mostrar(datos, ids, evento):
+    vistos = set()
+    try:
+        mensajes = _mensajes(datos)
+    except (ValueError, RecursionError):
+        fallo = _fallo(datos)
+        if fallo:
+            print(f"La lectura del correo falló: {json.dumps(fallo.get('error'))}", file=sys.stderr)
+            # Sin pisar un código más preciso: receptor_error, check_error o la señal.
+            if evento["code"] == "ok":
+                evento.update(outcome="degraded", code="lectura_error")
+            return vistos
+        evento.update(outcome="degraded", code="correo_json")
+        mensajes = [datos] if datos else []
+    for mensaje in mensajes:
+        if isinstance(mensaje, dict) and isinstance(mensaje.get("id"), str) and mensaje["id"] in ids:
+            evento["propio"] = True
+            vistos.add(mensaje["id"])
+            continue
+        if not evento["ajenos"]:
+            print("\nCorreo de otros: ya quedó leído, atendelo ahora.", flush=True)
+        evento["ajenos"] += 1
+        if isinstance(mensaje, bytes):
+            sys.stdout.buffer.write(mensaje if mensaje.endswith(b"\n") else mensaje + b"\n")
+        elif isinstance(mensaje, dict):
+            for campo, valor in mensaje.items():
+                if valor is None or valor == "":
+                    continue
+                texto = valor if isinstance(valor, str) else json.dumps(valor, ensure_ascii=False)
+                print(f"{campo}: {texto}")
+        else:
+            print(json.dumps(mensaje, ensure_ascii=False))
+    return vistos
+
+
+def _drenar(receptor, evento):
+    # Primero sin cortar: SIGTERM truncaría un mensaje más grande que el pipe.
+    for espera, cortar in ((0.5, receptor.terminate), (2, receptor.kill), (None, None)):
+        try:
+            datos, _ = receptor.communicate(timeout=espera)
+            break
+        except subprocess.TimeoutExpired:
+            cortar()
+    if datos:
+        _mostrar(datos, set(), evento)
+
+
+def _recibir(lecturas, envio, evento):
+    if envio.returncode == 0:
+        salida = envio.stdout.decode(errors="replace")
+        propios = {a or b for a, b in PATRON_PROPIO.findall(salida)}
+    else:
+        propios = set()
+    vistos = set()
+    for receptor in lecturas:
+        if receptor.returncode is None:
+            _leer(receptor)
+        if receptor.returncode:
+            evento.update(outcome="degraded", code="receptor_error")
+        if receptor.datos:
+            with _sin_cortes():
+                vistos |= _mostrar(receptor.datos, propios, evento)
+                receptor.datos = None
+        elif not receptor.returncode:
+            evento.update(outcome="degraded", code="receptor_vacio")
+    if envio.returncode == 0 and (not evento["propio"] or propios - vistos):
+        try:
+            with _sin_cortes():
+                segunda = _abrir("check", "--run", evento["run"], "--full")
+                lecturas.append(segunda)
+        except OSError:
+            evento.update(outcome="degraded", code="check_error")
+        else:
+            _leer(segunda)
+            if segunda.returncode:
+                evento.update(outcome="degraded", code="check_error")
+            if segunda.datos:
+                with _sin_cortes():
+                    _mostrar(segunda.datos, propios, evento)
+                    segunda.datos = None
+        if evento["code"] == "ok":
+            evento["code"] = "segundo_check" if evento["propio"] else "sin_propio"
+
+
+def main(comando):
+    if comando[:1] == ["--"]:
+        comando = comando[1:]
+    if not comando:
+        sys.exit("Uso: sin-eco [--] <comando> [args…]")
+    evento = dict(event="sin-eco", level="INFO", unit_id=uuid.uuid4().hex, operation="sin-eco",
+                  outcome="success", code="ok", run=None, reaperturas=0, ajenos=0, propio=False, returncode=None)
+
+    def interrumpir(sig, frame):
+        if _demoradas is not None:
+            _demoradas.append(sig)
+            return
+        evento.update(outcome="interrupted", code=signal.Signals(sig).name)
+        raise SystemExit(128 + sig)
+
+    for sig in SENALES:
+        signal.signal(sig, interrumpir)
+    lecturas = []
+    try:
+        _escuchar(evento, lecturas)
+        if lecturas:
+            # Orca no confirma cuándo empieza a escuchar.
+            time.sleep(0.5)
+        try:
+            envio = _enviar(comando, lecturas, evento)
+        except OSError as exc:
+            evento.update(outcome="failure", code="comando_error")
+            print(f"No pude ejecutar el comando: {exc.strerror}", file=sys.stderr)
+            return 127 if isinstance(exc, FileNotFoundError) else 126
+        evento["returncode"] = envio.returncode
+        sys.stdout.buffer.write(envio.stdout)
+        sys.stdout.buffer.flush()
+        if lecturas:
+            _recibir(lecturas, envio, evento)
+        if envio.returncode:
+            evento.update(outcome="failure", code="envio_error")
+        return envio.returncode if envio.returncode >= 0 else 128 - envio.returncode
+    finally:
+        for sig in SENALES:
+            signal.signal(sig, signal.SIG_IGN)
+        for lectura in lecturas:
+            if lectura.returncode is None:
+                _drenar(lectura, evento)
+            elif lectura.datos:
+                _mostrar(lectura.datos, set(), evento)
+        if evento["outcome"] != "success":
+            evento["level"] = "WARNING" if evento["outcome"] == "degraded" else "ERROR"
+        print(json.dumps(evento), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -78,6 +78,9 @@ that keep it light:
   (sign-on) when it starts, `pregunta` (question) when it needs your decision, `decisión`
   (decision) when you answered in its tab, and `cierre` (close) when it finishes. The supervisor
   reads progress from Orca and `intent/` when it needs it, so its context fills up more slowly.
+- **Messages to itself.** The supervisor uses `scripts/sin-eco` for its own questions (including forwarded
+  ones), decisions to its run and replies to its own questions. It handles any other mail the script
+  prints right away because Orca has already marked it as read.
 - **One supervisor per project.** Its address lives in `.git/supervisar/run`. Every worktree of
   the repo shares that `.git`, and git does not track it. An orchestrator that starts in the repo
   finds the supervisor on its own; in a repo without one, it works as usual.
@@ -273,6 +276,10 @@ Do this once per machine, except step 2, before moving a project to `segundo-pla
    systemctl --user enable --now supervisar-freno.socket supervisar-guardia.timer
    ```
 
+   The guard notifies on the desktop (even without Orca) and sends an Orca question with `a) Visto` to each affected project's supervisor while Orca responds, once per episode. It does not send Claude mobile push notifications. An entry appears under undelivered notices if an Orca-sent episode closes without Orca accepting it for a project with a supervisor, or if Orca is down and the desktop notification fails. A reboot with open work drops the earlier episodes without listing them, since the reboot notice covers them; the ones about questions missing from the bot stay. Legacy push fields and `guardia-envios/` are ignored; previously saved rows remain and are cleared with `guardia limpiar`.
+
+   With the `bot` channel on, the guard also reports the questions that do not show up in the bot: those still open that after 10 minutes are missing from `~/.local/state/supervisar/bot-reconocidas.json`, which the Orca plugin writes. Questions already answered in free text and `a) Visto` notices do not count, and questions older than the activation count only if they were handed to the bot. One notice per project and pass, never with the question text, and not repeated while its questions stay open. If that file is invalid, stale or from another activation on two passes in a row, one notice says the bot does not confirm the overdue questions not reported yet; a question that becomes overdue later gets its own notice. If the file is missing (a plugin that has not been updated) nothing is evaluated and the pass ends `degraded` with `sin_archivo_bot`.
+
    The guard can also tell the supervisor when the last finished `push` run of a GitHub Actions workflow on `main` did not succeed, or when it cannot be read two passes in a row. It is off by default and set per repository, in its local git config, with the workflow file name:
 
    ```bash
@@ -315,7 +322,7 @@ The last readings are in `~/.local/state/supervisar-control/cuotas.json` and the
 To authorize that merge:
 
 1. In the feature's worktree, bring in the main branch and run `scripts/freno pedir --operacion integrar --destino <main branch>`. It prints the subject and the body of a question.
-2. Send them to the supervisor's run with `orca orchestration send`, and answer `a` in the panel, the bot or the supervisor chat.
+2. Send them to the supervisor's run with `orca orchestration send`. If the supervisor sends the question, prefix the command with `python3 <skill folder>/scripts/sin-eco`. Answer `a` in the panel, the bot or the supervisor chat.
 3. In the same worktree, run `scripts/freno habilitar --pregunta <msg_id>` and then `scripts/freno integrar <feature branch>`. The second command needs `supervisar-freno.socket` running (see [Setup](#setup)) and the repository's main folder on the main branch with no uncommitted changes.
 
 The approval is valid once, for that destination and that exact content: if either branch changes, ask again. It is also spent if the push does not reach the remote. When the result is «Resultado desconocido», look at the remote before you repeat the push.
