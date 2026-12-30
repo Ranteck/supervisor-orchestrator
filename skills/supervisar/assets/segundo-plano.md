@@ -25,6 +25,8 @@ y su respuesta registrada) contra el historial en
    `python3 <scripts>/firma huella intent/<slug>/intent.md`. Enviá todas las preguntas abiertas
    juntas, cada una por el protocolo `pregunta:`, con cuerpo
    `opciones: a) … (recomendada) · b) … · contexto: intent/<slug>/intent.md · tanda: <slug>@<huella12> <k>/<n>`.
+   Las de producto de la tanda (criterio en `SKILL.md`) van con `scripts/preguntar-producto` y
+   `--tanda '<slug>@<huella12> <k>/<n>'`, sin marca.
    No agregues frenos ni aprobación a esa tanda. Si no hay dudas, dejá en `## Preguntas abiertas` del
    intent commiteado una única línea, `Ninguna.`: así `firma intent` acepta que no haya tanda; con otra
    redacción, más líneas o sin la sección, puede rechazar.
@@ -34,7 +36,8 @@ y su respuesta registrada) contra el historial en
 2. Supervisor: presentá la tanda completa con recomendadas. Solo ante «todas las recomendadas»,
    `python3 <scripts>/responder --tanda <slug>@<huella12> --recomendadas --canal supervisor --proyecto <worktree>`.
    Solo contesta abiertas con recomendada y sin conflicto de esa tanda; los frenos y la aprobación
-   son preguntas separadas. Las demás respuestas van por el protocolo habitual. Para firmas y
+   son preguntas separadas. Tras correrlo, decile a Denis cuántas preguntas de producto faltan sin
+   contestar. Las demás respuestas van por el protocolo habitual. Para firmas y
    frenos, qué respuesta autoriza está en `SKILL.md` de supervisar.
 3. Tras la tanda (o sin tanda si no hay dudas), incorporá las respuestas al intent y commitealo como borrador. Pedí a Denis el OK
    aparte, con `opciones: a) Aceptar · b) Rechazar · contexto: intent/<slug>/intent.md · versión: <huella12 vigente> · resumen: …`.
