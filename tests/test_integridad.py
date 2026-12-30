@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -416,6 +417,398 @@ class InterfazCompartida(Base):
         self.assertEqual(set(res), {"k_1", "k_2"})
         self.assertEqual(res["k_1"]["estado"], "arreglado")
         self.assertEqual(res["k_2"]["estado"], "abierto")
+
+
+class PuertaYModos(Base):
+    def cli(self, *args, env=None):
+        return subprocess.run(
+            [sys.executable, str(CLI), *args],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            env=env,
+        )
+
+    def eventos(self):
+        if not self.registro.exists():
+            return []
+        return [json.loads(linea) for linea in self.registro.read_text(encoding="utf-8").splitlines() if linea]
+
+    def poner_modo(self, modo="freno", sueltos=True, referencia="msg_modo"):
+        self.sembrar({
+            "evento": "modo",
+            "fecha": "2026-12-30T00:00:00+00:00",
+            "modo": modo,
+            "sueltos": sueltos,
+            "referencia": referencia,
+        })
+
+    def revision(self, mod, base, commit, lista, *, intent=None, reqs=None, resultado="completa",
+                 rev_id="i_1", pasada=1):
+        return {
+            "evento": "revision",
+            "fecha": "2026-12-30T00:01:00+00:00",
+            "id": rev_id,
+            "intent": intent,
+            "base": base,
+            "commit": commit,
+            "lista": lista,
+            "requisitos": reqs if reqs is not None else mod.requisitos(commit, [intent] if intent else []),
+            "pasada": pasada,
+            "partes": 1,
+            "resultado": resultado,
+            "motivo": "",
+            "consumo": self.consumo(),
+        }
+
+    def test_apagado_sin_archivo_y_explicito_no_toca_git_de_arbol(self):
+        mod = cargar()
+        with contextlib.chdir(self.repo), \
+                mock.patch.object(mod.freno, "tree", side_effect=AssertionError("no debe leer árbol")), \
+                mock.patch.object(mod.freno, "principal", side_effect=AssertionError("no debe leer principal")):
+            self.assertEqual(mod.revisar("main", "HEAD"), [])
+            self.assertEqual(mod.frenar("main", "HEAD"), [])
+            self.poner_modo("apagado", sueltos=False)
+            self.assertEqual(mod.revisar("main", "HEAD"), [])
+            self.assertEqual(mod.frenar("main", "HEAD"), [])
+
+    def test_ensayo_anota_sin_revision_y_no_frena_mirar_no_anota(self):
+        mod = cargar()
+        self.poner_modo("ensayo", sueltos=True)
+        base = self.git("rev-parse", "main")
+        head = self.commit({"skills/demo/SKILL.md": "# Skill cambiada\n"})
+        res_mirar = self.cli("mirar", "--rama", "rama")
+        self.assertEqual(res_mirar.returncode, 4, res_mirar.stdout + res_mirar.stderr)
+        self.assertIn("skills/demo/SKILL.md", res_mirar.stdout)
+        self.assertEqual([e["evento"] for e in self.eventos()], ["modo"])
+        with contextlib.chdir(self.repo):
+            self.assertEqual(mod.frenar(base, head), [])
+        self.assertEqual([e["evento"] for e in self.eventos()], ["modo", "sin_revision"])
+        self.assertEqual(self.eventos()[-1]["lista"], [
+            ["skills/demo/SKILL.md", self.oid(base, "skills/demo/SKILL.md"),
+             self.oid(head, "skills/demo/SKILL.md")]
+        ])
+
+    def test_sueltos_en_falso_anota_y_no_frena(self):
+        mod = cargar()
+        self.poner_modo("freno", sueltos=False)
+        base = self.git("rev-parse", "main")
+        head = self.commit({"skills/demo/SKILL.md": "# Skill cambiada\n"})
+        with contextlib.chdir(self.repo):
+            self.assertEqual(mod.frenar(base, head), [])
+        self.assertEqual([e["evento"] for e in self.eventos()], ["modo", "sin_revision"])
+
+    def test_linea_invalida_en_cada_modo(self):
+        mod = cargar()
+        for modo, debe_fallar in (("freno", True), ("ensayo", False), ("apagado", False), (None, True)):
+            with self.subTest(modo=modo):
+                self.registro.unlink(missing_ok=True)
+                if modo is not None:
+                    self.poner_modo(modo, sueltos=True)
+                self.sembrar("{roto\n")
+                aviso = io.StringIO()
+                with contextlib.chdir(self.repo), contextlib.redirect_stderr(aviso):
+                    if debe_fallar:
+                        with self.assertRaises(mod.freno.Failed):
+                            mod.frenar("main", "HEAD")
+                    else:
+                        self.assertEqual(mod.frenar("main", "HEAD"), [])
+                        self.assertTrue(aviso.getvalue().strip())
+
+    def test_req1_intent_activo_protegido_docs_y_revert(self):
+        mod = cargar()
+        self.poner_modo("freno", sueltos=True)
+        self.commit({"intent/x/intent.md": intent_md("aceptado")})
+        base = self.integrar()
+
+        # Solo documentos pasan.
+        docs = self.commit({"docs/guia.md": "# Docs\n", "graphify-out/graph.json": "{\"a\":1}\n",
+                            "intent/x/avance.md": "1\n"})
+        with contextlib.chdir(self.repo):
+            self.assertEqual(mod.frenar(base, docs), [])
+
+        # Código de intent activo sin recibo frena.
+        head = self.commit({"src/a.py": "a = 2\n"})
+        with contextlib.chdir(self.repo):
+            faltas = mod.frenar(base, head)
+        self.assertEqual([f["ruta"] for f in faltas], ["src/a.py"])
+
+        # Recibo incompleto no alcanza.
+        lista = [["src/a.py", self.oid(base, "src/a.py"), self.oid(head, "src/a.py")]]
+        with contextlib.chdir(self.repo):
+            self.sembrar(self.revision(mod, base, head, lista, intent="intent/x", resultado="incompleta"))
+            self.assertEqual([f["ruta"] for f in mod.revisar(base, head)], ["src/a.py"])
+            self.sembrar(self.revision(mod, base, head, lista, intent="intent/x", resultado="completa",
+                                       rev_id="i_2"))
+            self.assertEqual(mod.revisar(base, head), [])
+
+        # Un revert pasa sin recibo.
+        nuevo_main = self.integrar()
+        parche = subprocess.run(["/usr/bin/git", "diff", "--binary", base, nuevo_main], cwd=self.repo,
+                                capture_output=True, check=True).stdout
+        subprocess.run(["/usr/bin/git", "apply", "-R", "--index"], cwd=self.repo, input=parche, check=True)
+        self.git("commit", "-qm", "revert")
+        rev = self.git("rev-parse", "HEAD")
+        with contextlib.chdir(self.repo):
+            self.assertEqual(mod.revisar(nuevo_main, rev), [])
+
+    def test_req1_salir_de_lista_y_main_avanza_pide_solo_ese_archivo(self):
+        mod = cargar()
+        self.poner_modo("freno", sueltos=True)
+        self.commit({"intent/x/intent.md": intent_md("aceptado")})
+        c0 = self.integrar()
+        head = self.commit({"intent/x/avance.md": "1\n", "src/a.py": "a = 2\n", "src/b.py": "b = 2\n"})
+        lista = [
+            ["src/a.py", self.oid(c0, "src/a.py"), self.oid(head, "src/a.py")],
+            ["src/b.py", self.oid(c0, "src/b.py"), self.oid(head, "src/b.py")],
+        ]
+        with contextlib.chdir(self.repo):
+            self.sembrar(self.revision(mod, c0, head, lista, intent="intent/x"))
+            self.assertEqual(mod.revisar(c0, head), [])
+
+        # Sacar src/b.py de la rama frena nombrando src/b.py.
+        self.git("checkout", "-qB", "menos", c0)
+        head_menos = self.commit({"intent/x/avance.md": "1\n", "src/a.py": "a = 2\n"})
+        with contextlib.chdir(self.repo):
+            faltas = mod.revisar(c0, head_menos)
+        self.assertEqual([f["ruta"] for f in faltas], ["src/b.py"])
+        self.assertEqual(faltas[0]["motivo"], "salio_de_lista")
+
+        # main avanza y toca src/a.py: vuelve a pedir pasada solo por src/a.py.
+        self.git("checkout", "-q", "main")
+        c1 = self.commit({"src/a.py": "a = 99\n"})
+        self.git("checkout", "-qB", "rebased", c1)
+        head2 = self.commit({"intent/x/avance.md": "1\n", "src/a.py": "a = 2\n", "src/b.py": "b = 2\n"})
+        with contextlib.chdir(self.repo):
+            faltas_main = mod.revisar(c1, head2)
+        self.assertEqual([f["ruta"] for f in faltas_main], ["src/a.py"])
+        self.assertEqual(faltas_main[0]["motivo"], "cambio_contenido")
+
+        # Si cambian los requisitos, el recibo vence para todos los archivos.
+        self.git("checkout", "-qB", "spec_cambio", c0)
+        head_spec = self.commit({
+            "intent/x/spec.md": "# Spec nuevo\n",
+            "intent/x/avance.md": "1\n",
+            "src/a.py": "a = 2\n",
+            "src/b.py": "b = 2\n",
+        })
+        with contextlib.chdir(self.repo):
+            faltas_req = mod.revisar(c0, head_spec)
+        self.assertEqual([(f["ruta"], f["motivo"]) for f in faltas_req], [
+            ("src/a.py", "requisitos_cambiaron"),
+            ("src/b.py", "requisitos_cambiaron"),
+        ])
+
+    def test_permiso_saltear_con_huella_exacta(self):
+        mod = cargar()
+        self.poner_modo("freno", sueltos=True)
+        base = self.git("rev-parse", "main")
+        head = self.commit({"skills/demo/SKILL.md": "# Skill 2\n"})
+        lista = [["skills/demo/SKILL.md", self.oid(base, "skills/demo/SKILL.md"),
+                  self.oid(head, "skills/demo/SKILL.md")]]
+        self.sembrar({
+            "evento": "permiso",
+            "fecha": "2026-12-30T00:02:00+00:00",
+            "que": "saltear",
+            "huella": mod.huella([]),
+            "critico": None,
+            "referencia": "msg_mal",
+        })
+        with contextlib.chdir(self.repo):
+            self.assertEqual([f["ruta"] for f in mod.revisar(base, head)], ["skills/demo/SKILL.md"])
+        self.sembrar({
+            "evento": "permiso",
+            "fecha": "2026-12-30T00:03:00+00:00",
+            "que": "saltear",
+            "huella": mod.huella(lista),
+            "critico": None,
+            "referencia": "msg_ok",
+        })
+        with contextlib.chdir(self.repo):
+            self.assertEqual(mod.revisar(base, head), [])
+
+    def test_req8_critico_abierto_intent_y_suelto(self):
+        mod = cargar()
+        self.poner_modo("freno", sueltos=True)
+        self.commit({"intent/x/intent.md": intent_md("aceptado")})
+        base = self.integrar()
+        head_intent = self.commit({"intent/x/avance.md": "1\n"})
+        crit = {
+            "evento": "critico",
+            "fecha": "2026-12-30T00:01:00+00:00",
+            "id": "k_1",
+            "revision": "i_1",
+            "intent": "intent/x",
+            "ruta": "src/a.py",
+            "linea": 1,
+            "titulo": "falla grave",
+            "estado": "abierto",
+            "referencia": None,
+        }
+        self.sembrar(crit)
+        with contextlib.chdir(self.repo):
+            faltas = mod.revisar(base, head_intent)
+        self.assertEqual([(f["motivo"], f["critico"]) for f in faltas], [("critico_abierto", "k_1")])
+
+        for estado in ("arreglado", "aceptado", "refutado"):
+            with self.subTest(estado=estado):
+                self.sembrar({**crit, "estado": estado, "referencia": "msg_cierre"})
+                with contextlib.chdir(self.repo):
+                    self.assertEqual(mod.revisar(base, head_intent), [])
+
+        # Crítico en suelto frena solo entregas que traen su ruta.
+        self.git("checkout", "-qB", "suelto_a", base)
+        head_a = self.commit({"skills/demo/SKILL.md": "# Skill a\n"})
+        lista_a = [["skills/demo/SKILL.md", self.oid(base, "skills/demo/SKILL.md"),
+                    self.oid(head_a, "skills/demo/SKILL.md")]]
+        with contextlib.chdir(self.repo):
+            self.sembrar(self.revision(mod, base, head_a, lista_a, intent=None, rev_id="i_s"))
+        crit_s = {
+            **crit,
+            "id": "k_2",
+            "revision": "i_s",
+            "intent": None,
+            "ruta": "skills/demo/SKILL.md",
+        }
+        self.sembrar(crit_s)
+        with contextlib.chdir(self.repo):
+            faltas_s = mod.revisar(base, head_a)
+        self.assertEqual([(f["motivo"], f["critico"]) for f in faltas_s], [("critico_abierto", "k_2")])
+
+        self.git("checkout", "-qB", "suelto_b", base)
+        head_b = self.commit({"skills/otra/SKILL.md": "# Otra\n"})
+        lista_b = [["skills/otra/SKILL.md", None, self.oid(head_b, "skills/otra/SKILL.md")]]
+        with contextlib.chdir(self.repo):
+            self.sembrar(self.revision(mod, base, head_b, lista_b, intent=None, rev_id="i_s2"))
+            self.assertEqual(mod.revisar(base, head_b), [])
+
+    def test_req2_aplazar_continuar_cambiando_y_cerrar_con_una_revision(self):
+        mod = cargar()
+        self.poner_modo("freno", sueltos=True)
+        self.commit({"intent/x/intent.md": intent_md("aceptado")})
+        c0 = self.integrar()
+        c1 = self.commit({"intent/x/avance.md": "1\n", "src/a.py": "a = 2\n"})
+        res = self.cli("aplazar", "--rama", "rama", "--intent", "x")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        with contextlib.chdir(self.repo):
+            self.assertEqual(mod.frenar(c0, c1), [])
+        self.integrar()
+
+        # Seguir cambiando el mismo archivo y cerrar con una revisión que cubre b0 -> b2.
+        c2 = self.commit({"intent/x/avance.md": "2\n", "src/a.py": "a = 3\n"})
+        with contextlib.chdir(self.repo):
+            faltas = mod.revisar(c1, c2)
+        self.assertEqual([f["ruta"] for f in faltas], ["src/a.py"])
+        lista_fusion = [["src/a.py", self.oid(c0, "src/a.py"), self.oid(c2, "src/a.py")]]
+        with contextlib.chdir(self.repo):
+            self.sembrar(self.revision(mod, c1, c2, lista_fusion, intent="intent/x"))
+            self.assertEqual(mod.revisar(c1, c2), [])
+
+    def test_req2_aplazar_tope_intent_inactivo_y_archivar(self):
+        mod = cargar()
+        self.poner_modo("freno", sueltos=True)
+        self.commit({"intent/activo/intent.md": intent_md("aceptado"),
+                     "intent/borrador/intent.md": intent_md("borrador")})
+        base = self.integrar()
+
+        # Intent no activo rechazado.
+        self.commit({"intent/borrador/avance.md": "1\n", "src/a.py": "a = 2\n"})
+        res_b = self.cli("aplazar", "--rama", "rama", "--intent", "borrador")
+        self.assertEqual(res_b.returncode, 4, res_b.stdout + res_b.stderr)
+
+        # Supera TOPE_BYTES rechazado (entrega sola y acumulado entre dos aplazos).
+        self.git("checkout", "-qB", "grande", base)
+        self.commit({"intent/activo/avance.md": "1\n", "src/grande.py": "x = '" + ("a" * (mod.TOPE_BYTES + 1000)) + "'\n"})
+        res_g = self.cli("aplazar", "--rama", "grande", "--intent", "intent/activo")
+        self.assertEqual(res_g.returncode, 4, res_g.stdout + res_g.stderr)
+
+        self.git("checkout", "-qB", "mitad1", base)
+        m1 = self.commit({"intent/activo/avance.md": "1\n", "src/m1.py": "x = '" + ("b" * (mod.TOPE_BYTES // 2 + 2000)) + "'\n"})
+        self.assertEqual(self.cli("aplazar", "--rama", "mitad1", "--intent", "intent/activo").returncode, 0)
+        self.integrar("mitad1")
+        self.git("checkout", "-qB", "mitad2", m1)
+        self.commit({"intent/activo/avance.md": "2\n", "src/m2.py": "x = '" + ("c" * (mod.TOPE_BYTES // 2 + 2000)) + "'\n"})
+        res_acum = self.cli("aplazar", "--rama", "mitad2", "--intent", "intent/activo")
+        self.assertEqual(res_acum.returncode, 4, res_acum.stdout + res_acum.stderr)
+        # Limpiamos el registro de mitades para probar archivar con un solo aplazo limpio.
+        self.registro.unlink()
+        self.poner_modo("freno", sueltos=True)
+        self.git("checkout", "-qB", "base_arch", base)
+        self.git("branch", "-f", "main", base)
+
+        # Archivar con aplazo pendiente o crítico abierto frena aunque no entre código.
+        self.git("checkout", "-qB", "chica", base)
+        c1 = self.commit({"intent/activo/avance.md": "1\n", "src/a.py": "a = 2\n"})
+        res_ok = self.cli("aplazar", "--rama", "chica", "--intent", "intent/activo")
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+        self.integrar("chica")
+
+        self.git("checkout", "-qB", "archivar", "main")
+        (self.repo / "intent/archivo").mkdir(parents=True, exist_ok=True)
+        self.git("mv", "intent/activo", "intent/archivo/activo")
+        self.git("commit", "-qm", "archivar")
+        c_arch = self.git("rev-parse", "HEAD")
+        with contextlib.chdir(self.repo):
+            faltas = mod.revisar(c1, c_arch)
+        self.assertTrue(any(f["motivo"] == "aplazo_pendiente" and f["intent"] == "intent/activo" for f in faltas))
+
+        # Crítico abierto también frena el archivo.
+        self.sembrar({
+            "evento": "critico",
+            "fecha": "2026-12-30T00:02:00+00:00",
+            "id": "k_arch",
+            "revision": "i_1",
+            "intent": "intent/activo",
+            "ruta": "src/a.py",
+            "linea": 1,
+            "titulo": "sin cerrar",
+            "estado": "abierto",
+            "referencia": None,
+        })
+        with contextlib.chdir(self.repo):
+            faltas2 = mod.revisar(c1, c_arch)
+        self.assertTrue(any(f["motivo"] == "critico_abierto" and f["critico"] == "k_arch" for f in faltas2))
+
+    def test_dos_intents_tocados_y_recibo_con_uno(self):
+        mod = cargar()
+        self.poner_modo("freno", sueltos=True)
+        self.commit({"intent/uno/intent.md": intent_md("aceptado"),
+                     "intent/dos/intent.md": intent_md("aceptado")})
+        base = self.integrar()
+        head = self.commit({"intent/uno/avance.md": "1\n", "intent/dos/avance.md": "2\n", "src/a.py": "a = 2\n"})
+        lista = [["src/a.py", self.oid(base, "src/a.py"), self.oid(head, "src/a.py")]]
+        with contextlib.chdir(self.repo):
+            reqs_ambos = mod.requisitos(head, ["intent/dos", "intent/uno"])
+            self.sembrar(self.revision(mod, base, head, lista, intent="intent/uno", reqs=reqs_ambos))
+            self.assertEqual(mod.revisar(base, head), [])
+
+    def test_mensaje_y_cli_alcance_y_correr_perezoso(self):
+        mod = cargar()
+        texto = mod.mensaje([{"ruta": f"src/f{n:02}.py", "motivo": "sin_revision"} for n in range(25)], rama="feat")
+        self.assertIn("25", texto)
+        self.assertIn(f"python3 {CLI.resolve()} correr --rama feat", texto)
+        self.assertLessEqual(len(mod.freno.canonical({"status": 4, "message": texto}).encode("utf-8")) + 1, 16384)
+
+        self.commit({"skills/demo/SKILL.md": "# Skill cli\n"})
+        res_alc = self.cli("alcance")
+        self.assertEqual(res_alc.returncode, 0, res_alc.stderr)
+        datos = json.loads(res_alc.stdout)
+        self.assertTrue(datos["suelto"])
+        self.assertEqual([f[0] for f in datos["lista"]], ["skills/demo/SKILL.md"])
+
+        # correr importa integridad_correr recién ahí.
+        falso_dir = self.root / "falso_scripts"
+        falso_dir.mkdir()
+        (falso_dir / "integridad_correr.py").write_text(
+            "def correr(rama, intent=None, pedido=None):\n"
+            "    print(f'correr:{rama}:{intent}:{pedido}')\n"
+            "    return 0\n"
+        )
+        env = dict(os.environ, PYTHONPATH=str(falso_dir))
+        res_correr = self.cli("correr", "--rama", "rama", "--intent", "intent/x", "--pedido", "msg_9", env=env)
+        self.assertEqual(res_correr.returncode, 0, res_correr.stderr + res_correr.stdout)
+        self.assertIn("correr:rama:intent/x:msg_9", res_correr.stdout)
 
 
 if __name__ == "__main__":
