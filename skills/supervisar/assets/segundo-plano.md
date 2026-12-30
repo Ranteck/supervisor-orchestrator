@@ -33,7 +33,7 @@ y su respuesta registrada) contra el historial en
    Una repregunta conserva el número y la huella
    originales. No cierres una tanda hasta que `estado --json` muestre todos sus números contestados
    sin conflicto. Si Denis respondió 3 de 5, quedan 2 abiertas.
-2. Supervisor: presentá la tanda completa con recomendadas. Solo ante «todas las recomendadas»,
+2. Supervisor: presentá la tanda completa con recomendadas (las de producto sin marca). Solo ante «todas las recomendadas»,
    `python3 <scripts>/responder --tanda <slug>@<huella12> --recomendadas --canal supervisor --proyecto <worktree>`.
    Solo contesta abiertas con recomendada y sin conflicto de esa tanda; los frenos y la aprobación
    son preguntas separadas. Tras correrlo, decile a Denis cuántas preguntas de producto faltan sin

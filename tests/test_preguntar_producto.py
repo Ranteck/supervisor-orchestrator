@@ -222,8 +222,7 @@ class Producto(test_traspaso.TraspasoTestBase):
         self.assertNotEqual(res.returncode, 0)
         log = json.loads(res.stderr)
         self.assertEqual(log["code"], "fixture_error")
-        self.assertIn("no se mandó", log["detail"])
-        self.assertNotIn("buzón", res.stderr)
+        self.assertIn("buzón", log["detail"])
         self.assertEqual([e["evento"] for e in self.eventos()], ["declarada"])
         with patch.dict(os.environ, self.env), patch.object(sys, "argv", [str(CLI), *self.args]), \
                 patch.object(Path, "cwd", return_value=self.repo), \
@@ -233,8 +232,12 @@ class Producto(test_traspaso.TraspasoTestBase):
         self.assertIn("msg_uno", logs.output[0])
         self.assertIn("enviada", logs.output[0])
 
-    def test_error_de_orca_con_resultado_incierto_manda_a_mirar_el_buzon(self):
-        for codigo in ("runtime_timeout", "outcome_unknown", "in_progress", "runtime_unavailable", "client_disconnected"):
+    def test_error_de_orca_con_resultado_incierto_o_desconocido_manda_a_mirar_el_buzon(self):
+        for codigo in (
+            "runtime_timeout", "outcome_unknown", "in_progress", "runtime_unavailable",
+            "client_disconnected", "internal_error", "TIMEOUT",
+            "invalid_args extra", "pre_invalid_args", "run_not_found_extra",
+        ):
             with self.subTest(codigo=codigo):
                 self.respuesta.write_text(json.dumps({"ok": False, "error": {"code": codigo}}))
                 res = self.correr(self.args)
@@ -242,6 +245,17 @@ class Producto(test_traspaso.TraspasoTestBase):
                 log = json.loads(res.stderr)
                 self.assertEqual(log["code"], codigo)
                 self.assertIn("buzón", log["detail"])
+
+    def test_error_de_orca_con_rechazo_seguro_dice_que_no_se_mando(self):
+        for codigo in ("invalid_argument", "invalid_target", "run_not_found", "recipient_not_found"):
+            with self.subTest(codigo=codigo):
+                self.respuesta.write_text(json.dumps({"ok": False, "error": {"code": codigo}}))
+                res = self.correr(self.args)
+                self.assertNotEqual(res.returncode, 0)
+                log = json.loads(res.stderr)
+                self.assertEqual(log["code"], codigo)
+                self.assertIn("no se mandó", log["detail"])
+                self.assertNotIn("buzón", log["detail"])
 
     def test_control_error_expone_code_y_operation(self):
         error = control.ControlError("git rev-parse", "not_a_git_repo", "la carpeta no pertenece a un repo")
