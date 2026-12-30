@@ -805,6 +805,10 @@ class CierreTests(unittest.TestCase):
             "dividir-supervisar": ("aprueba", [
                 "línea de revisión incomprensible: claude plugin validate → no verificable",
             ]),
+            # Cerró en foco.
+            "tests-tocados": ("aprueba", [
+                "línea de revisión incomprensible: - Entrega: los cinco campos",
+            ]),
             # Anterior al script `cierre`.
             "menos-tokens": ("aprueba", [
                 f"{FALLIDO}: configurar.py ver, aplicar interrumpido en total−2, aplicar mismo código, "
