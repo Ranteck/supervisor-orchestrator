@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Sortea y registra las opciones antes de mandar una pregunta de producto."""
+
+import argparse
+from datetime import datetime, timezone
+import errno
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+
+import control
+
+REGISTRO = "producto.jsonl"
+ESTADO = control._cargar_estado()
+MARCA = re.compile(r"★|⭐|\b(?:recomendad[oa]s?|recomiendo|prefier[oe]|preferid[oa]s?|"
+                   r"mi elección|elegiría|me quedo con|me inclino por)\b", re.I)
+LOG = logging.getLogger("supervisar.preguntar-producto")
+
+
+class ErrorProducto(Exception):
+    def __init__(self, codigo, detalle):
+        super().__init__(detalle)
+        self.codigo = codigo
+
+
+class Argumentos(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse incluye los valores rechazados en el diagnóstico.
+        raise ErrorProducto("argumentos", "Revisá los parámetros con --help.")
+
+
+def argumentos():
+    parser = Argumentos(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--a", required=True, metavar="run:<id>")
+    parser.add_argument("--pregunta")
+    parser.add_argument("--opcion", action="append", metavar="TEXTO — ARGUMENTO")
+    parser.add_argument("--prefiero")
+    parser.add_argument("--motivo")
+    parser.add_argument("--contexto")
+    parser.add_argument("--resumen")
+    parser.add_argument("--tanda")
+    parser.add_argument("--reemplaza")
+    parser.add_argument("--decir-preferida", action="store_true")
+    args = parser.parse_args()
+    if not re.fullmatch(r"run:run_[\w-]+", args.a):
+        raise ErrorProducto("destino", "Usá --a run:run_<id>.")
+    if args.reemplaza is not None:
+        if not re.fullmatch(r"msg_[\w-]+", args.reemplaza):
+            raise ErrorProducto("mensaje", "Usá --reemplaza msg_<id>.")
+        if any(x is not None for x in (args.pregunta, args.opcion, args.prefiero, args.motivo,
+                                       args.contexto, args.tanda)):
+            raise ErrorProducto("reemplazo", "Con --reemplaza usá solo --a, --resumen y --decir-preferida.")
+    elif args.decir_preferida:
+        raise ErrorProducto("repregunta", "Usá --decir-preferida solo con --reemplaza.")
+    return args
+
+
+def linea(campo, texto, *, privado=False):
+    if not texto or not texto.strip() or len(texto.splitlines()) != 1 or "\n" in texto or "\r" in texto:
+        raise ErrorProducto("linea", f"Completá {campo} en una línea.")
+    if " · " in texto or "|" in texto:
+        raise ErrorProducto("separador", f"Quitá el separador « · » o «|» de {campo}.")
+    if not privado and MARCA.search(texto):
+        raise ErrorProducto("marca", f"Quitá la marca de preferencia de {campo}.")
+    return texto.strip()
+
+
+def declarar(args):
+    pregunta = linea("--pregunta", args.pregunta)
+    if re.search(ESTADO.REPLACES, pregunta, re.I):
+        raise ErrorProducto("asunto", "Quitá la referencia a otro mensaje de --pregunta y usá --reemplaza.")
+    contexto = linea("--contexto", args.contexto)
+    if not (Path.cwd() / contexto).is_file():
+        raise ErrorProducto("contexto", "Indicá un archivo existente en --contexto.")
+    if args.tanda is not None:
+        args.tanda = linea("--tanda", args.tanda)
+    if not 2 <= len(args.opcion or []) <= 8:
+        raise ErrorProducto("cantidad", "Pasá entre 2 y 8 opciones con --opcion.")
+    opciones = []
+    for i, valor in enumerate(args.opcion, 1):
+        campo = f"--opcion {i}"
+        opcion = linea(campo, valor)
+        texto, _, argumento = opcion.partition(" — ")
+        if not texto.strip() or not argumento.strip() or "opciones:" in opcion.casefold():
+            raise ErrorProducto("argumento", f"Usá {campo} «texto — argumento» sin «opciones:».")
+        if len(opcion) > 150:
+            raise ErrorProducto("largo", f"Acortá {campo} a 150 caracteres o menos.")
+        if opcion in opciones:
+            raise ErrorProducto("duplicada", f"Cambiá {campo} porque repite una opción anterior.")
+        opciones.append(opcion)
+    if args.prefiero not in [str(i) for i in range(1, len(opciones) + 1)]:
+        raise ErrorProducto("preferencia", "Pasá --prefiero con el número de una opción en el orden original.")
+    motivo = linea("--motivo", args.motivo, privado=True)
+    if len(f"Prefiero a) porque {motivo}.") > 500:
+        raise ErrorProducto("motivo", "Acortá --motivo para poder decir la preferida en 500 caracteres.")
+    preferida = opciones[int(args.prefiero) - 1]
+    secrets.SystemRandom().shuffle(opciones)
+    letras = "abcdefgh"
+    return dict(evento="declarada", id="p_" + secrets.token_hex(6), pregunta=pregunta,
+                opciones=[f"{letra}) {texto}" for letra, texto in zip(letras, opciones)],
+                preferida=letras[opciones.index(preferida)], motivo=motivo, contexto=contexto, tanda=args.tanda)
+
+
+def original(carpeta, msg_id, log):
+    declaradas = {}
+    try:
+        archivo = (carpeta / REGISTRO).open("rb")
+    except FileNotFoundError as error:
+        raise ErrorProducto("sin_registro", "Revisá --reemplaza. No hay preguntas de producto registradas.") from error
+    with archivo as registro:
+        for numero, raw in enumerate(registro, 1):
+            try:
+                evento = json.loads(raw)
+                if not isinstance(evento, dict) or not isinstance(evento.get("id"), str):
+                    raise ValueError
+            except ValueError:
+                LOG.warning(json.dumps(dict(log, operation="leer registro", outcome="degraded",
+                                            code="linea_invalida", level="WARNING", linea=numero)))
+                continue
+            if evento.get("evento") == "declarada":
+                declaradas[evento["id"]] = evento
+            elif evento.get("evento") == "enviada" and evento.get("msg_id") == msg_id:
+                if evento["id"] in declaradas:
+                    return declaradas[evento["id"]]
+    raise ErrorProducto("desconocido", "Revisá --reemplaza y usá un mensaje de producto registrado.")
+
+
+def mensaje(args, pregunta):
+    asunto = "pregunta: " + pregunta["pregunta"]
+    if args.reemplaza:
+        asunto += " · reemplaza a " + args.reemplaza
+    opciones = pregunta["opciones"]
+    contexto = pregunta["contexto"]
+    tanda = pregunta["tanda"]
+    resumen = linea("--resumen", args.resumen) if args.resumen is not None else ""
+    if args.decir_preferida:
+        resumen = f"Prefiero {pregunta['preferida']}) porque {pregunta['motivo']}. {resumen}".strip()
+    if len(resumen) > 500:
+        raise ErrorProducto("resumen", "Acortá --resumen o --motivo para que el resumen entre en 500 caracteres.")
+    texto = " · ".join(opciones)
+    cuerpo = f"opciones: {texto} · contexto: {contexto}"
+    if tanda:
+        cuerpo += " · tanda: " + tanda
+    if resumen:
+        cuerpo += " · resumen: " + resumen
+    if ESTADO.question_fields(cuerpo) != (opciones, texto, None, contexto, resumen):
+        raise ErrorProducto("formato", "Revisá los separadores de --opcion, --contexto y --resumen.")
+    lote = ESTADO.question_batch(cuerpo)
+    if tanda and (not lote or not lote["valid"]):
+        raise ErrorProducto("tanda", "Usá --tanda «slug@huella12 k/n» con 1 ≤ k ≤ n y huella hexadecimal.")
+    return asunto, cuerpo
+
+
+def mandar(destino, asunto, cuerpo):
+    comando = ["orca", "orchestration", "send", "--to", destino, "--subject", asunto, "--body", cuerpo, "--json"]
+    if os.environ.get("ORCA_TERMINAL_HANDLE"):
+        comando.extend(["--from", os.environ["ORCA_TERMINAL_HANDLE"]])
+    try:
+        resultado = subprocess.run(comando, stdin=subprocess.DEVNULL, capture_output=True,
+                                   timeout=30, check=True)
+        datos = json.loads(resultado.stdout)
+        msg_id = datos["result"]["messageId"]
+        if datos["ok"] is not True or not isinstance(msg_id, str) or not re.fullmatch(r"msg_[\w-]+", msg_id):
+            raise ValueError
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        raise ErrorProducto(type(error).__name__, "Orca falló o no confirmó el envío. Revisá el buzón antes de repetir.") from error
+    return msg_id, resultado.stdout
+
+
+def anotar(carpeta, evento):
+    try:
+        control.agregar(carpeta, REGISTRO, dict(evento, ts=datetime.now(timezone.utc).isoformat()))
+    except (OSError, control.ControlError) as error:
+        if evento["evento"] == "enviada":
+            raise ErrorProducto("sin_enviada", f"Salió {evento['msg_id']} y no se pudo registrar enviada.") from error
+        if isinstance(error, OSError) and error.errno == errno.EROFS:
+            raise ErrorProducto("registro_solo_lectura", "El registro es de solo lectura y no se mandó nada.") from error
+        raise ErrorProducto("sin_declarada", "Revisá la escritura del registro. No se mandó nada.") from error
+
+
+def main():
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    log = dict(event="preguntar-producto", unit_id=secrets.token_hex(6), operation="validar")
+    try:
+        args = argumentos()
+        carpeta = control.carpeta(Path.cwd())
+        pregunta = original(carpeta, args.reemplaza, log) if args.reemplaza else declarar(args)
+        log.update(unit_id=pregunta["id"])
+        asunto, cuerpo = mensaje(args, pregunta)
+        if not args.reemplaza:
+            log.update(operation="declarar")
+            anotar(carpeta, pregunta)
+        log.update(operation="mandar")
+        msg_id, salida = mandar(args.a, asunto, cuerpo)
+        log.update(operation="registrar envío", msg_id=msg_id)
+        anotar(carpeta, dict(evento="enviada", id=pregunta["id"], msg_id=msg_id, reemplaza=args.reemplaza))
+    except (ErrorProducto, control.ControlError, OSError, ValueError, KeyError, TypeError) as error:
+        detalle = str(error) if isinstance(error, ErrorProducto) else "Revisá el repositorio y el registro de producto."
+        log.update(level="ERROR", outcome="error", code=getattr(error, "codigo", type(error).__name__), detail=detalle)
+        LOG.error(json.dumps(log, ensure_ascii=False))
+        sys.exit(1)
+    log.update(level="INFO", outcome="success", code="ok")
+    LOG.info(json.dumps(log))
+    sys.stdout.buffer.write(salida)
+
+
+if __name__ == "__main__":
+    main()
