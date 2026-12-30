@@ -66,7 +66,8 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    producto, usá `python3 <carpeta de esta skill>/scripts/preguntar-producto --a run:<supervisor> --reemplaza <msg_id>`
    en vez de `send`, agregando `--decir-preferida` si Denis preguntó «¿vos qué harías?»; paso 9 si frena algo)
    y después preguntá en tu pestaña; si la respuesta no válida fue en tu pestaña y la pregunta
-   sigue abierta sin `reply` ni `decisión:`, volvé a preguntar solo en tu pestaña. Una respuesta
+   sigue abierta sin `reply` ni `decisión:`, volvé a preguntar solo en tu pestaña (si es de producto y
+   preguntó «¿vos qué harías?», antes de contestarle mandá esa misma repregunta con `--decir-preferida`). Una respuesta
    válida posterior se ignora si elige lo mismo y, si elige otra cosa, no se aplica: mandá primero
    una `pregunta:` de conflicto al supervisor con `reemplaza a <msg_id>` en el asunto y las dos
    respuestas en desacuerdo (conservando las opciones si tenía; si la original es de producto,

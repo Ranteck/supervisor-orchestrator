@@ -132,9 +132,10 @@ python3 <scripts>/preguntar-producto --a run:<supervisor> --pregunta '<una líne
 ```
 De 2 a 8 opciones, cada una con su mejor argumento, sin rótulo (el programa pone las letras) y de hasta
 147 caracteres (un emoji cuenta 2). `--prefiero` es el número de opción en el orden en que las pasás. El motivo va
-solo en `--motivo`: no pongas ninguna frase que diga cuál preferís en la pregunta, las opciones, el contexto
-ni el resumen. El programa sortea el orden y muestra por stderr las opciones con sus letras: tu pestaña, la
-respuesta de Denis y el `decisión:` usan esas letras. Para repreguntar o reenviar una de producto, usá:
+solo en `--motivo`: no pongas ninguna frase que diga cuál preferís en la pregunta, las opciones, el contexto,
+el resumen ni tu pestaña. El programa sortea el orden y muestra por stderr las opciones con sus letras: tu pestaña, la
+respuesta de Denis y el `decisión:` usan esas letras. Para repreguntar o reenviar una de producto (lo es si su
+`<msg_id>` figura en `producto.jsonl`, en la carpeta de `run`), usá:
 ```
 python3 <scripts>/preguntar-producto --a run:<supervisor> --reemplaza <msg_id> [--decir-preferida] [--resumen '<texto>']
 ```
