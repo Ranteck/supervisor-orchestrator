@@ -2384,7 +2384,7 @@ class GuardiaTest(unittest.TestCase):
         self._reconocer()
         self._pasada()
         self.assertEqual(self._sin_item(),
-                         ["alpha: 2 preguntas no aparecen en el bot (del supervisor, orq-feat-c)"])
+                         ["alpha: 2 preguntas no aparecen en el bot (supervisor, orq-feat-c)"])
 
     def test_sin_item_del_supervisor_en_singular(self):
         self._prender_bot()

@@ -19,9 +19,9 @@ Archivos de estado bajo `~/.local/state/supervisar-control/` (o `--estado-dir` /
     y en episodios guardados antes: dict por `common_dir` del proyecto afectado con `pending`,
     `accepted`, `sin_supervisor` o el código de la última falla).
   - `avisos_sin_entregar` (list[dict]): avisos que al cerrar el episodio Orca no aceptó en algún proyecto
-    con supervisor, o de Orca caído si falló la notificación de la PC. Se conservan los anteriores (`id`, `episode`,
+    con supervisor, o de Orca caído si falló la notificación de la PC (`id`, `episode`,
     `kind`, `projects`, `project_paths`, `common_dirs`, `message`, `created_at`, `failed_at`, `reason`;
-    como máximo los 50 últimos). Lo lee `estado` directamente.
+    como máximo los 50 últimos). Las filas guardadas antes se conservan. Lo lee `estado` directamente.
   - Los episodios `sin-item:<repo>:<msg>` y `bot-relevo:<msg>` (`kind: "sin_item"`) guardan además `msgs`, las
     preguntas que cubren; viven mientras alguna siga abierta.
   - `bot_relevo_pasadas` (int, opcional): pasadas seguidas con `bot-reconocidas.json` sin usar y alguna
@@ -668,7 +668,7 @@ def _leer_reconocidas(activacion: str, now_ts: float) -> tuple[set[str] | None, 
 
 
 def _quien(row: dict) -> str:
-    return "del supervisor" if row.get("run") is None else str(row.get("orchestrator"))
+    return "supervisor" if row.get("run") is None else str(row.get("orchestrator"))
 
 
 def _episodio_sin_item(title: str, message: str, proyectos: list[dict], msgs: list[str]) -> dict:
@@ -743,7 +743,7 @@ def _evaluar_bot(
     for proyecto, rows in vencidas:
         quienes = _nombres_unicos([_quien(r) for r in rows])
         if len(rows) == 1:
-            de = quienes[0] if rows[0].get("run") is None else f"de {quienes[0]}"
+            de = "del supervisor" if rows[0].get("run") is None else f"de {quienes[0]}"
             texto = f"una pregunta {de} no aparece en el bot"
         else:
             texto = f"{len(rows)} preguntas no aparecen en el bot ({', '.join(quienes)})"
