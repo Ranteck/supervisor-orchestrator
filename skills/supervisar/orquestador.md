@@ -70,7 +70,7 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    válida posterior se ignora si elige lo mismo y, si elige otra cosa, no se aplica: mandá primero
    una `pregunta:` de conflicto al supervisor con `reemplaza a <msg_id>` en el asunto y las dos
    respuestas en desacuerdo (conservando las opciones si tenía; si la original es de producto,
-   `preguntar-producto --reemplaza <msg_id> --resumen '<las dos respuestas>'`; paso 9 si frena algo) y después
+   `preguntar-producto --reemplaza <msg_id> --resumen '«<respuesta 1>» y «<respuesta 2>»'`; paso 9 si frena algo) y después
    preguntá en tu pestaña cuál vale. Si
    una mudanza o traspaso choca con algo que deba decidir el usuario, mandá primero una
    `pregunta:` nueva al supervisor (salvo que la anterior siga abierta sin `reply` ni `decisión:`)

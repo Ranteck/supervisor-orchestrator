@@ -37,7 +37,7 @@ y su respuesta registrada) contra el historial en
    `python3 <scripts>/responder --tanda <slug>@<huella12> --recomendadas --canal supervisor --proyecto <worktree>`.
    Solo contesta abiertas con recomendada y sin conflicto de esa tanda; los frenos y la aprobación
    son preguntas separadas. Tras correrlo, decile a Denis cuántas preguntas de producto faltan sin
-   contestar. Las demás respuestas van por el protocolo habitual. Para firmas y
+   contestar (las abiertas de esa tanda sin recomendada). Las demás respuestas van por el protocolo habitual. Para firmas y
    frenos, qué respuesta autoriza está en `SKILL.md` de supervisar.
 3. Tras la tanda (o sin tanda si no hay dudas), incorporá las respuestas al intent y commitealo como borrador. Pedí a Denis el OK
    aparte, con `opciones: a) Aceptar · b) Rechazar · contexto: intent/<slug>/intent.md · versión: <huella12 vigente> · resumen: …`.

@@ -128,11 +128,9 @@ pregunta es de producto solo si cumple las dos:
 
 Las de producto no van con `orca orchestration send` sino con:
 ```
-python3 <scripts>/preguntar-producto --a run:<supervisor> --pregunta '<una línea>' --opcion '<texto> — <argumento>' (2 a 8) --prefiero <n, según el orden en que se pasan> --motivo '<una línea>' --contexto <archivo> [--resumen '<texto>'] [--tanda '<slug>@<huella12> <k>/<n>']
+python3 <scripts>/preguntar-producto --a run:<supervisor> --pregunta '<una línea>' --opcion '<texto> — <argumento>' --opcion '<texto> — <argumento>' --prefiero <n> --motivo '<una línea>' --contexto <archivo> [--resumen '<texto>'] [--tanda '<slug>@<huella12> <k>/<n>']
 ```
-Cada opción lleva su mejor argumento; el script sortea el orden y anota preferida y motivo antes
-de mandar. No pongas «recomendada», «★» ni «prefiero» (ni el motivo) en la pregunta, las opciones,
-el contexto ni el resumen. Para repreguntar o reenviar una de producto, usá:
+De 2 a 8 opciones, cada una sin rótulo (el programa pone las letras) y de hasta 147 unidades UTF-16 (un emoji cuenta 2); `--prefiero` es el número de opción en el orden pasado. El motivo va solo en `--motivo`. No pongas ninguna frase que diga cuál preferís en la pregunta, las opciones, el contexto ni el resumen. El programa muestra por stderr las opciones con las letras sorteadas: tu pestaña, la respuesta de Denis y el `decisión:` usan esas letras. Para repreguntar o reenviar una de producto, usá:
 ```
 python3 <scripts>/preguntar-producto --a run:<supervisor> --reemplaza <msg_id> [--decir-preferida] [--resumen '<texto>']
 ```

@@ -146,9 +146,11 @@ class Producto(test_traspaso.TraspasoTestBase):
     def test_logs_identifican_el_envio_sin_mostrar_la_decision(self):
         res = self.correr(self.args)
         self.assertEqual(res.returncode, 0, res.stderr)
-        log = json.loads(res.stderr)
+        lineas = res.stderr.splitlines()
+        log = json.loads(lineas[0])
         self.assertEqual((log["unit_id"], log["msg_id"], log["outcome"]),
                          (self.eventos()[0]["id"], "msg_uno", "success"))
+        self.assertEqual(lineas[1:], self.eventos()[0]["opciones"])
         for privado in (MOTIVO, PREGUNTA, "preferida"):
             self.assertNotIn(privado, res.stderr)
         res = self.correr(self.args + ["--desconocido", MOTIVO])
@@ -176,9 +178,13 @@ class Producto(test_traspaso.TraspasoTestBase):
         self.respuesta.write_text('{"ok":true,"result":{"messageId":"msg_dos"}}')
         res = self.correr(self.base + ["--reemplaza", "msg_uno", "--resumen", "Dos vistas"])
         self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout, self.respuesta.read_text() + "\n")
+        self.assertEqual(res.stderr.splitlines()[1:], declarada["opciones"])
         self.assertEqual(self.mensaje(), (asunto + " · reemplaza a msg_uno", cuerpo))
         res = self.correr(self.base + ["--reemplaza", "msg_dos", "--decir-preferida"])
         self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout, self.respuesta.read_text() + "\n")
+        self.assertEqual(res.stderr.splitlines()[2:], declarada["opciones"])
         nuevo, texto = self.mensaje()
         self.assertEqual(nuevo, asunto + " · reemplaza a msg_dos")
         self.assertEqual(ESTADO.question_fields(texto)[:4], ESTADO.question_fields(cuerpo)[:4])
@@ -186,6 +192,7 @@ class Producto(test_traspaso.TraspasoTestBase):
         self.assertIn(declarada["preferida"] + ")", resumen)
         self.assertIn(MOTIVO, resumen)
         self.assertNotIn(MOTIVO, res.stderr)
+        self.assertNotIn("preferida", res.stderr)
         lineas = self.registro.read_bytes().splitlines()
         self.assertEqual(len(lineas), 5)
         for linea, anterior in zip(lineas[-2:], ("msg_uno", "msg_dos")):
@@ -213,7 +220,10 @@ class Producto(test_traspaso.TraspasoTestBase):
     def test_falla_orca_y_falla_al_anotar_enviada(self):
         res = self.correr(self.args, FIXTURE_FAIL="orchestration send")
         self.assertNotEqual(res.returncode, 0)
-        self.assertIn("buzón", res.stderr)
+        log = json.loads(res.stderr)
+        self.assertEqual(log["code"], "fixture_error")
+        self.assertIn("no se mandó", log["detail"])
+        self.assertNotIn("buzón", res.stderr)
         self.assertEqual([e["evento"] for e in self.eventos()], ["declarada"])
         with patch.dict(os.environ, self.env), patch.object(sys, "argv", [str(CLI), *self.args]), \
                 patch.object(Path, "cwd", return_value=self.repo), \
@@ -222,6 +232,102 @@ class Producto(test_traspaso.TraspasoTestBase):
             runpy.run_path(str(CLI), run_name="__main__")
         self.assertIn("msg_uno", logs.output[0])
         self.assertIn("enviada", logs.output[0])
+
+    def test_control_error_expone_code_y_operation(self):
+        error = control.ControlError("git rev-parse", "not_a_git_repo", "la carpeta no pertenece a un repo")
+        with patch.dict(os.environ, self.env), patch.object(sys, "argv", [str(CLI), *self.args]), \
+                patch.object(Path, "cwd", return_value=self.repo), \
+                patch.object(control, "carpeta", side_effect=error), \
+                self.assertRaises(SystemExit) as salida, self.assertLogs(level="ERROR") as logs:
+            runpy.run_path(str(CLI), run_name="__main__")
+        self.assertNotEqual(salida.exception.code, 0)
+        payload = json.loads(logs.output[0].split(":", 2)[2])
+        self.assertEqual((payload["operation"], payload["code"]), ("git rev-parse", "not_a_git_repo"))
+
+    def test_filtro_de_marca_citas_y_formas(self):
+        for palabra in ("recomendados", "recomendadas", "preferidos", "preferidas", "prefiere"):
+            with self.subTest(permitida=palabra):
+                args = self.args.copy()
+                args[args.index("--pregunta") + 1] = f"¿Mostramos {palabra}?"
+                res = self.correr(args)
+                self.assertEqual(res.returncode, 0, res.stderr)
+        for marca in ("recomendaría", "preferiría", "sugiero", "yo iría por",
+                      "recomendado", "recomendada", "preferido", "preferida", "★", "prefiero"):
+            with self.subTest(rechazada=marca):
+                args = self.args.copy()
+                args[args.index("--pregunta") + 1] += f" {marca}"
+                res = self.correr(args)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(json.loads(res.stderr)["code"], "marca")
+        # Sin --reemplaza, ni siquiera entre «» pasa la marca.
+        res = self.correr(self.args + ["--resumen", "«prefiero la b»"])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(json.loads(res.stderr)["code"], "marca")
+        # Con --reemplaza, lo que va entre «» no se revisa; el resto sí.
+        res = self.correr(self.args)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.correr(self.base + ["--reemplaza", "msg_uno", "--resumen", "«prefiero la b» y «recomendada»"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.correr(self.base + ["--reemplaza", "msg_uno", "--resumen", "«prefiero la b» y prefiero la a"])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(json.loads(res.stderr)["code"], "marca")
+        self.assertIn("--resumen", res.stderr)
+
+    def test_doble_rotulo_dice_que_el_programa_pone_las_letras(self):
+        for opcion in ("a) Uno — primero", "1) Dos — segundo", "H) Ocho — octavo"):
+            with self.subTest(opcion=opcion):
+                args = self.args.copy()
+                args[args.index("--opcion") + 1] = opcion
+                res = self.correr(args)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("--opcion 1", res.stderr)
+                self.assertIn("letras", res.stderr)
+        self.assertFalse(self.orca_calls.exists())
+
+    def test_resumen_largo_solo_y_con_decir_preferida(self):
+        res = self.correr(self.args + ["--resumen", "r" * 501])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("--resumen", res.stderr)
+        self.assertFalse(self.orca_calls.exists())
+        args = self.args.copy()
+        args[args.index("--motivo") + 1] = "m" * 100
+        res = self.correr(args)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.correr(self.base + ["--reemplaza", "msg_uno", "--decir-preferida", "--resumen", "r" * 450])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("--resumen", res.stderr)
+        self.assertEqual(len(self.orca_calls.read_text().splitlines()), 1)
+
+    def test_pasa_from_con_la_terminal(self):
+        res = self.correr(self.args, ORCA_TERMINAL_HANDLE="term_prueba")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        args = json.loads(self.orca_calls.read_text().splitlines()[-1])
+        self.assertEqual(args[args.index("--from") + 1], "term_prueba")
+
+    def test_cantidad_de_opciones_y_ocho_al_maximo(self):
+        una = self.base + ["--pregunta", PREGUNTA, "--opcion", OPCIONES[0],
+                           "--prefiero", "1", "--motivo", MOTIVO, "--contexto", "lista.md"]
+        nueve_ops = [f"Op{i} — arg {i}" for i in range(1, 10)]
+        nueve = self.base + ["--pregunta", PREGUNTA] + [x for op in nueve_ops for x in ("--opcion", op)] + [
+            "--prefiero", "1", "--motivo", MOTIVO, "--contexto", "lista.md"]
+        for args in (una, nueve):
+            res = self.correr(args)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("--opcion", res.stderr)
+        self.assertFalse(self.orca_calls.exists())
+        ocho_ops = [f"Op{i} — " + "x" * (147 - len(f"Op{i} — ")) for i in range(1, 9)]
+        for op in ocho_ops:
+            self.assertEqual(len(op), 147)
+        ocho = self.base + ["--pregunta", PREGUNTA] + [x for op in ocho_ops for x in ("--opcion", op)] + [
+            "--prefiero", "1", "--motivo", MOTIVO, "--contexto", "lista.md"]
+        res = self.correr(ocho)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        _, cuerpo = self.mensaje()
+        leidas = ESTADO.question_fields(cuerpo)[0]
+        self.assertEqual(len(leidas), 8)
+        self.assertEqual(leidas, self.eventos()[0]["opciones"])
+        for op in leidas:
+            self.assertEqual(len(op.encode("utf-16-le")) // 2, 150)
 
     def test_dos_agentes_comparten_registro(self):
         with ThreadPoolExecutor(2) as pool:

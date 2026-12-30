@@ -17,8 +17,10 @@ import control
 
 REGISTRO = "producto.jsonl"
 ESTADO = control._cargar_estado()
-MARCA = re.compile(r"★|⭐|\b(?:recomendad[oa]s?|recomiendo|prefier[oe]|preferid[oa]s?|"
-                   r"mi elección|elegiría|me quedo con|me inclino por)\b", re.I)
+MARCA = re.compile(r"★|⭐|\b(?:recomendad[oa]|recomiendo|recomendaría|prefiero|preferid[oa]|"
+                   r"preferiría|sugiero|yo iría por|mi elección|elegiría|me quedo con|me inclino por)\b", re.I)
+ROTULO = re.compile(r"^(?:[a-h]|\d)\)", re.I)
+CITA = re.compile(r"«[^«»]*»")
 LOG = logging.getLogger("supervisar.preguntar-producto")
 
 
@@ -60,12 +62,17 @@ def argumentos():
     return args
 
 
-def linea(campo, texto, *, privado=False):
+def largo_utf16(texto):
+    return len(texto.encode("utf-16-le")) // 2
+
+
+def linea(campo, texto, *, privado=False, permitir_citas=False):
     if not texto or not texto.strip() or len(texto.splitlines()) != 1 or "\n" in texto or "\r" in texto:
         raise ErrorProducto("linea", f"Completá {campo} en una línea.")
     if " · " in texto or "|" in texto:
         raise ErrorProducto("separador", f"Quitá el separador « · » o «|» de {campo}.")
-    if not privado and MARCA.search(texto):
+    revisar = CITA.sub("", texto) if permitir_citas else texto
+    if not privado and MARCA.search(revisar):
         raise ErrorProducto("marca", f"Quitá la marca de preferencia de {campo}.")
     return texto.strip()
 
@@ -85,11 +92,13 @@ def declarar(args):
     for i, valor in enumerate(args.opcion, 1):
         campo = f"--opcion {i}"
         opcion = linea(campo, valor)
+        if ROTULO.match(opcion):
+            raise ErrorProducto("rotulo", f"Quitá el rótulo de {campo}: el programa pone las letras.")
         texto, _, argumento = opcion.partition(" — ")
         if not texto.strip() or not argumento.strip() or "opciones:" in opcion.casefold():
             raise ErrorProducto("argumento", f"Usá {campo} «texto — argumento» sin «opciones:».")
-        if len(opcion) > 150:
-            raise ErrorProducto("largo", f"Acortá {campo} a 150 caracteres o menos.")
+        if largo_utf16(f"a) {opcion}") > 150:
+            raise ErrorProducto("largo", f"Acortá {campo} a 147 unidades UTF-16 o menos (un emoji cuenta 2).")
         if opcion in opciones:
             raise ErrorProducto("duplicada", f"Cambiá {campo} porque repite una opción anterior.")
         opciones.append(opcion)
@@ -137,7 +146,7 @@ def mensaje(args, pregunta):
     opciones = pregunta["opciones"]
     contexto = pregunta["contexto"]
     tanda = pregunta["tanda"]
-    resumen = linea("--resumen", args.resumen) if args.resumen is not None else ""
+    resumen = linea("--resumen", args.resumen, permitir_citas=bool(args.reemplaza)) if args.resumen is not None else ""
     if args.decir_preferida:
         resumen = f"Prefiero {pregunta['preferida']}) porque {pregunta['motivo']}. {resumen}".strip()
     if len(resumen) > 500:
@@ -161,13 +170,24 @@ def mandar(destino, asunto, cuerpo):
     if os.environ.get("ORCA_TERMINAL_HANDLE"):
         comando.extend(["--from", os.environ["ORCA_TERMINAL_HANDLE"]])
     try:
-        resultado = subprocess.run(comando, stdin=subprocess.DEVNULL, capture_output=True,
-                                   timeout=30, check=True)
+        resultado = subprocess.run(comando, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ErrorProducto(type(error).__name__, "Orca falló o no confirmó el envío. Revisá el buzón antes de repetir.") from error
+    try:
         datos = json.loads(resultado.stdout)
+    except (ValueError, TypeError) as error:
+        raise ErrorProducto(type(error).__name__, "Orca falló o no confirmó el envío. Revisá el buzón antes de repetir.") from error
+    if isinstance(datos, dict) and datos.get("ok") is False and isinstance(datos.get("error"), dict):
+        codigo = datos["error"].get("code")
+        if isinstance(codigo, str) and codigo.strip():
+            raise ErrorProducto(codigo.strip(), "Orca rechazó el envío y no se mandó.")
+    try:
+        if resultado.returncode != 0:
+            raise ValueError
         msg_id = datos["result"]["messageId"]
         if datos["ok"] is not True or not isinstance(msg_id, str) or not re.fullmatch(r"msg_[\w-]+", msg_id):
             raise ValueError
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+    except (ValueError, KeyError, TypeError) as error:
         raise ErrorProducto(type(error).__name__, "Orca falló o no confirmó el envío. Revisá el buzón antes de repetir.") from error
     return msg_id, resultado.stdout
 
@@ -200,12 +220,18 @@ def main():
         log.update(operation="registrar envío", msg_id=msg_id)
         anotar(carpeta, dict(evento="enviada", id=pregunta["id"], msg_id=msg_id, reemplaza=args.reemplaza))
     except (ErrorProducto, control.ControlError, OSError, ValueError, KeyError, TypeError) as error:
-        detalle = str(error) if isinstance(error, ErrorProducto) else "Revisá el repositorio y el registro de producto."
-        log.update(level="ERROR", outcome="error", code=getattr(error, "codigo", type(error).__name__), detail=detalle)
+        if isinstance(error, control.ControlError):
+            log.update(level="ERROR", outcome="error", operation=error.operation,
+                       code=error.code, detail="Revisá el repositorio y el registro de producto.")
+        else:
+            detalle = str(error) if isinstance(error, ErrorProducto) else "Revisá el repositorio y el registro de producto."
+            log.update(level="ERROR", outcome="error", code=getattr(error, "codigo", type(error).__name__), detail=detalle)
         LOG.error(json.dumps(log, ensure_ascii=False))
         sys.exit(1)
     log.update(level="INFO", outcome="success", code="ok")
     LOG.info(json.dumps(log))
+    for opcion in pregunta["opciones"]:
+        print(opcion, file=sys.stderr)
     sys.stdout.buffer.write(salida)
 
 
