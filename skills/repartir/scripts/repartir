@@ -375,7 +375,7 @@ class Cuotas:
                 self.por_margen.add(bolsa)
             return "no_alcanza", None if None in cortas else max(cortas, key=leer_hora)
         self.descartes.pop((bolsa, nivel, clase), None)
-        if self.vieja(hora) or renovada or not ventanas:
+        if self.vieja(hora) or renovada or any(v not in ventanas for v in VENTANAS):
             return "desconocida", None
         return "alcanza", None
 
