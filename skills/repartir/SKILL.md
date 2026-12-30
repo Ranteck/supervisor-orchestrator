@@ -32,14 +32,15 @@ Todo lanzamiento va con:
   otra familia llega a su mínimo (desconocida no alcanza), sale con la elección normal y lo avisa.
 - **Sin padre:** omití `--parent`. Con la tarea ya creada y sin despachar, `--task <id>`; como así no se
   agrega la `frase_pruebas` de `assets/reparto.json`, va en la `--spec` de su `task-create`. Al relanzar un
-  despacho, `--task <tarea que falló> --retry-of <ctx_…>`, en lugar de `--spec-file` y `--parent` (si es un `adversario`, hereda el
+  despacho, `--task <tarea que falló> --retry-of <ctx_…>`, en lugar de `--spec-file` y `--parent` (hereda el
   paso de la última línea de esa tarea).
 - **Concilio** (`concilio` y `concilio-chico`): un `--worktree` por miembro. Claude personal reemplaza al que
   falte solo con `--sonnet-alcanza`. Si avisa que salió uno solo, decilo al presentar el resultado.
 - **Modelo fijado** por Denis o por una regla (consultas de arquitectura, un tope que pida Denis o un cambio de ejecutor): sumá
   `--modelo <m> --esfuerzo <e> --fijado-por <quién>`. No se sustituye. Si es `arquitectura` con esfuerzo `max` es cruzada (la
-  primera parte pide libre su costo entero y descuenta eso menos la segunda; la segunda pide y descuenta el suyo, sin sumar el
-  10 % semanal); con otro esfuerzo es consulta. Si es tope y no alcanza, no se lanza:
+  primera parte pide libre su costo entero y descuenta eso menos la segunda; la segunda pide y descuenta el suyo); con otro
+  esfuerzo es consulta. En ninguna parte de una cruzada ni en una consulta se suma el 10 % semanal de Claude personal.
+  Si es tope y no alcanza, no se lanza:
   salvo que su regla prevea otra cosa, mandá a Denis la `pregunta:` con el asunto y el cuerpo que devuelve.
 - **Reusar la terminal de un worker:** `--terminal <handle>` conserva su bolsa, modelo y esfuerzo, y comprueba
   la cuota como con un modelo fijado. En segundo plano solo sirve una abierta con `aislado` y con el certificado

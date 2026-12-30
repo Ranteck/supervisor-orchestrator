@@ -213,7 +213,7 @@ def minimo_de(datos, bolsa, nivel, clase="rutina"):
     if clase == "integridad" and "integridad" in costos and "cruzada" in costos:
         ci, cc = costos["integridad"], costos["cruzada"]
         return {v: _num(Decimal(str(cc[v])) + Decimal(str(ci[v]))) for v in VENTANAS}, {}
-    if clase != "rutina" and clase in ("cruzada_1", "cruzada_2", "consulta"):
+    if clase in ("cruzada_1", "cruzada_2", "consulta"):
         return dict(datos["niveles"][nivel]["minimo"]), {}
     if "protege_rutina" not in info:
         return dict(datos["niveles"][nivel]["minimo"]), {}
@@ -271,9 +271,6 @@ class Cuotas:
         self.por_margen = set()  # bolsas rechazadas solo por su margen propio
         self.descartes = {}  # (bolsa, nivel, clase) -> [(ventana, libre, umbral)]
 
-    def sumar_reserva(self, reserva):
-        self.reservas.append(reserva)
-
     def clase_cruzada(self, bolsa, run, retry_of=None):
         """Resuelve si una cruzada es primera o segunda parte."""
         if retry_of:
@@ -330,9 +327,7 @@ class Cuotas:
 
     def margen_semana(self, bolsa, ahora=None):
         """Semana libre (ya descontada) menos % de la semana que falta hasta renovarse."""
-        w = self.lecturas[bolsa][1].get("semana")
-        if not w:
-            return 0.0
+        w = self.lecturas[bolsa][1]["semana"]
         if not w["renueva"]:
             falta = 100.0
         else:
@@ -454,10 +449,28 @@ def resolver_clase(cuotas, args, bolsa, esfuerzo, run=None):
     return base
 
 
+def nivel_de_modelo(datos, bolsa, modelo, esfuerzo, nivel_tipo):
+    """Devuelve el nivel de `reparto.json` donde figura (modelo, esfuerzo) en `bolsa`, o `nivel_tipo`."""
+    info = datos["bolsas"].get(bolsa, {})
+    coinciden = []
+    for nombre in datos["niveles"]:
+        entrada = info.get(nombre)
+        if not isinstance(entrada, dict):
+            continue
+        opciones = [entrada]
+        if isinstance(entrada.get("siguiente"), dict):
+            opciones.append(entrada["siguiente"])
+        if any(o.get("modelo") == modelo and o.get("esfuerzo") == esfuerzo for o in opciones):
+            coinciden.append(nombre)
+    if not coinciden:
+        return nivel_tipo
+    return nivel_tipo if nivel_tipo in coinciden else coinciden[0]
+
+
 def comprobar_cuota(datos, cuotas, args, bolsa, modelo, esfuerzo, run=None):
     """Para un modelo ya decidido: devuelve (nivel, estado, clase) o levanta Fallo si la bolsa no alcanza."""
     tope = es_tope(datos, modelo, esfuerzo)
-    nivel = "tope" if tope else datos["tipos"][args.tipo]["nivel"]
+    nivel = "tope" if tope else nivel_de_modelo(datos, bolsa, modelo, esfuerzo, datos["tipos"][args.tipo]["nivel"])
     clase = resolver_clase(cuotas, args, bolsa, esfuerzo, run)
     estado, renueva = cuotas.estado(bolsa, nivel, clase)
     if estado != "no_alcanza":
@@ -597,19 +610,27 @@ def elegir(datos, cuotas, args, permitidos, run=None, paso=None):
             if bajos:
                 avisos.append(f"{args.tipo} salió en nivel bajo (bajó de {nivel}): {', '.join(bajos)}")
         descarte_txt = formatear_descartes(descartes)
-        notas = []
-        if excluidas:
-            notas.append(f"evita familia {', '.join(sorted(excluidas))}")
-        if sin_autor:
-            notas.append("sin autor registrado, supone familia claude")
-        if descarte_txt:
-            notas.append(f"descartadas: {descarte_txt}")
-        sufijo = "".join(f"; {nota}" for nota in notas)
+
+        def motivo_de(estado, n, actual):
+            notas = []
+            if excluidas:
+                fam = familia_de(datos, n)
+                if fam in excluidas:
+                    notas.append(f"salió por familia del autor ({fam}): ninguna otra tenía cuota confirmada")
+                else:
+                    notas.append(f"evita familia {', '.join(sorted(excluidas))}")
+            if sin_autor:
+                notas.append("sin autor registrado, supone familia claude")
+            if descarte_txt:
+                notas.append(f"descartadas: {descarte_txt}")
+            sufijo = "".join(f"; {nota}" for nota in notas)
+            return (f"{n} {estado}, nivel {actual}"
+                    + ("" if actual == nivel else f"; baja de {nivel} a {actual}")
+                    + sufijo)
+
         return [eleccion(datos, cuotas, n, actual, datos["bolsas"][n][actual]["modelo"],
                          datos["bolsas"][n][actual].get("esfuerzo"),
-                         f"{n} {estado}, nivel {actual}"
-                         + ("" if actual == nivel else f"; baja de {nivel} a {actual}")
-                         + sufijo, "rutina")
+                         motivo_de(estado, n, actual), "rutina")
                 for estado, n, actual in elegidas], avisos
     if faltas:
         raise sin_cuota(faltas, nivel, cuotas.por_margen, descartes)

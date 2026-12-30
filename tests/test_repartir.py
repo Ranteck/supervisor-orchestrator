@@ -654,8 +654,8 @@ class DespacharTests(Base):
         first, second = self.lines("despacho")
         for key in ("bolsa", "ejecutor", "modelo", "esfuerzo"):
             self.assertEqual(second[key], first[key])
-        self.assertEqual((second["tipo"], second["nivel"]), ("arreglo", "bajo"))
-        self.assertEqual(self.lines("reserva")[-1]["nivel"], "bajo")
+        self.assertEqual((second["tipo"], second["nivel"]), ("arreglo", "medio"))
+        self.assertEqual(self.lines("reserva")[-1]["nivel"], "medio")
         result = self.dispatch("arreglo", "--terminal", "term_nueva", worktrees=0, rc=1)
         self.assertIn("term_nueva", result.stdout)
 
@@ -668,7 +668,7 @@ class DespacharTests(Base):
         self.assertEqual(len(self.calls("orchestration worker-start")), 1)
         self.assertEqual(len(self.lines("reserva")), 1)
         [wait] = self.lines("espera")
-        self.assertEqual((wait["bolsa"], wait["nivel"]), ("claude-personal", "bajo"))
+        self.assertEqual((wait["bolsa"], wait["nivel"]), ("claude-personal", "medio"))
 
     def test_reused_top_terminal_asks(self):
         self.full(codex=99)
@@ -1355,6 +1355,135 @@ class RepartoPorMargenTests(Base):
         self.assertEqual(self.lines("reserva")[-1]["paso"], "task_p")
         self.assertEqual(self.lines("despacho")[-1]["paso"], "task_p")
         self.assertEqual(self.lines("despacho")[-1]["bolsa"], "gemini")
+
+    def test_fixed_model_and_reused_terminal_use_model_level(self):
+        # REQ-1, REQ-2: modelo fijado o terminal reusada se cobran y reservan por el nivel del modelo.
+        self.orca(screen=CODEX_SCREEN)
+
+        # Hacia arriba: implementar (medio) fijado en gpt-6.2-sol high -> alto (pide 87/14, descuenta 28/5).
+        sol_high = ("--modelo", "gpt-6.2-sol", "--esfuerzo", "high", "--fijado-por", "denis")
+        for free in ((76, 12), (86, 90)):
+            self.full(codex=free)
+            refused = self.choose("implementar", *sol_high, rc=3)
+            self.assertEqual(refused["codigo"], "sin_cuota")
+            self.assertIn("87 %", refused["mensaje"])
+        self.full(codex=(87, 14))
+        self.assertEqual(self.choose("implementar", *sol_high)["elecciones"][0]["nivel"], "alto")
+        self.full(codex=(90, 50))
+        self.dispatch("implementar", *sol_high)
+        self.assertEqual(self.lines("reserva")[-1]["nivel"], "alto")
+        self.assertEqual(self.lines("despacho")[-1]["nivel"], "alto")
+        cx = json.loads(self.run_cli("cuotas", "--json").stdout)["bolsas"]["codex"]
+        self.assertEqual((cx["ventanas"]["5h"]["libre"], cx["ventanas"]["semana"]["libre"]), (62, 45))
+
+        # Siguiente: gpt-6.2-sol xhigh -> alto.
+        (self.state / "despachos.jsonl").unlink(missing_ok=True)
+        sol_xhigh = ("--modelo", "gpt-6.2-sol", "--esfuerzo", "xhigh", "--fijado-por", "denis")
+        self.full(codex=(86, 90))
+        self.assertEqual(self.choose("implementar", *sol_xhigh, rc=3)["codigo"], "sin_cuota")
+        self.full(codex=(87, 14))
+        self.assertEqual(self.choose("implementar", *sol_xhigh)["elecciones"][0]["nivel"], "alto")
+        self.full(codex=(90, 50))
+        self.dispatch("implementar", *sol_xhigh)
+        self.assertEqual(self.lines("reserva")[-1]["nivel"], "alto")
+        cx = json.loads(self.run_cli("cuotas", "--json").stdout)["bolsas"]["codex"]
+        self.assertEqual((cx["ventanas"]["5h"]["libre"], cx["ventanas"]["semana"]["libre"]), (62, 45))
+
+        # Hacia abajo: implementar (medio) fijado en gpt-6.2-sol low -> bajo (pide 70/11, descuenta 11/2).
+        (self.state / "despachos.jsonl").unlink(missing_ok=True)
+        sol_low = ("--modelo", "gpt-6.2-sol", "--esfuerzo", "low", "--fijado-por", "denis")
+        self.full(codex=(69, 90))
+        self.assertEqual(self.choose("implementar", *sol_low, rc=3)["codigo"], "sin_cuota")
+        self.full(codex=(70, 11))
+        self.assertEqual(self.choose("implementar", *sol_low)["elecciones"][0]["nivel"], "bajo")
+        self.full(codex=(90, 50))
+        self.dispatch("implementar", *sol_low)
+        self.assertEqual(self.lines("reserva")[-1]["nivel"], "bajo")
+        cx = json.loads(self.run_cli("cuotas", "--json").stdout)["bolsas"]["codex"]
+        self.assertEqual((cx["ventanas"]["5h"]["libre"], cx["ventanas"]["semana"]["libre"]), (79, 48))
+
+        # Mismo par en varios niveles (agy-claude-gpt claude-opus-5-5-medium en bajo y medio):
+        # conserva el del tipo si está; si no, el más bajo.
+        opus_med = ("--modelo", "claude-opus-5-5-medium", "--fijado-por", "denis")
+        self.full(agy_claude_gpt=(90, 90))
+        for tipo, esperado in (("arreglo", "bajo"), ("implementar", "medio"), ("corto", "bajo")):
+            with self.subTest(tipo=tipo):
+                self.assertEqual(self.choose(tipo, *opus_med)["elecciones"][0]["nivel"], esperado)
+
+        # Par que no está en la bolsa sigue con el nivel del tipo.
+        (self.state / "despachos.jsonl").unlink(missing_ok=True)
+        raro = ("--modelo", "gpt-6.2-sol", "--esfuerzo", "minimal", "--fijado-por", "denis")
+        self.full(codex=(75, 90))
+        self.assertEqual(self.choose("implementar", *raro, rc=3)["codigo"], "sin_cuota")
+        self.full(codex=(76, 12))
+        self.assertEqual(self.choose("implementar", *raro)["elecciones"][0]["nivel"], "medio")
+
+        # Terminal reusada con modelo alto para tarea media -> alto en cuota, espera, reserva y descuento.
+        (self.state / "despachos.jsonl").unlink(missing_ok=True)
+        self.full(claude_personal=1, codex=(90, 90))
+        self.dispatch("corto", sonnet=False)
+        self.full(codex=(86, 90))
+        self.dispatch("implementar", "--terminal", "term_agent", worktrees=0, rc=3)
+        self.assertEqual(self.lines("espera")[-1]["nivel"], "alto")
+        (self.state / "despachos.jsonl").write_text(
+            "".join(json.dumps({**r, "hora": iso(minutes=-10)}) + "\n" for r in self.lines()))
+        self.full(codex=(90, 50))
+        self.dispatch("implementar", "--terminal", "term_agent", worktrees=0)
+        self.assertEqual(self.lines("reserva")[-1]["nivel"], "alto")
+        self.assertEqual(self.lines("despacho")[-1]["nivel"], "alto")
+        cx = json.loads(self.run_cli("cuotas", "--json").stdout)["bolsas"]["codex"]
+        self.assertEqual((cx["ventanas"]["5h"]["libre"], cx["ventanas"]["semana"]["libre"]), (62, 45))
+
+    def test_adversario_motivo_reflects_whether_family_was_avoided(self):
+        # REQ-12: «evita familia …» solo cuando la evitó; si salió por familia del autor, el motivo lo dice.
+        self.add_line(evento="despacho", despacho="ctx_imp1", tarea="t_imp1", paso="task_p",
+                      tipo="implementar", bolsa="claude-personal")
+
+        # Primer camino: evita claude eligiendo gemini con cuota confirmada.
+        self.full(claude_personal=60, codex=60, gemini=60, agy_claude_gpt=60)
+        adv = self.choose("adversario", "--parent", "task_p")["elecciones"][0]
+        self.assertEqual(adv["bolsa"], "gemini")
+        self.assertIn("evita familia claude", adv["motivo"])
+        self.assertNotIn("familia del autor", adv["motivo"])
+
+        # Segundo camino con fallback a la familia del autor: lo dice en motivo y en el registro, sin «evita familia».
+        self.full(claude_personal=60, codex=60, gemini=10, agy_claude_gpt=60)
+        fallback = self.choose("adversario", "--parent", "task_p")
+        self.assertEqual(self.bags(fallback), ["claude-personal"])
+        motivo = fallback["elecciones"][0]["motivo"]
+        self.assertIn("familia del autor (claude)", motivo)
+        self.assertIn("ninguna otra tenía cuota confirmada", motivo)
+        self.assertNotIn("evita familia", motivo)
+        self.dispatch("adversario", "--parent", "task_p")
+        self.assertEqual(self.lines("despacho")[-1]["motivo"], motivo)
+
+        # Segundo camino eligiendo otra familia con lectura desconocida: sí la evitó.
+        self.full(claude_personal=1, codex=1, gemini=lectura(90, age=1200), agy_claude_gpt=1)
+        desc = self.choose("adversario", "--parent", "task_p")
+        self.assertEqual(self.bags(desc), ["gemini"])
+        self.assertTrue(desc["avisos"])
+        self.assertIn("evita familia claude", desc["elecciones"][0]["motivo"])
+        self.assertNotIn("familia del autor", desc["elecciones"][0]["motivo"])
+
+        # Sin autor registrado y fallback a claude-personal: supone claude y tampoco dice «evita familia».
+        self.full(claude_personal=60, codex=60, gemini=10, agy_claude_gpt=60)
+        sin = self.choose("adversario", "--parent", "task_sin_autor")["elecciones"][0]
+        self.assertEqual(sin["bolsa"], "claude-personal")
+        self.assertIn("familia del autor (claude)", sin["motivo"])
+        self.assertIn("sin autor registrado, supone familia claude", sin["motivo"])
+        self.assertNotIn("evita familia", sin["motivo"])
+
+    def test_consulta_claude_personal_does_not_add_weekly_margin(self):
+        # REQ-6: consulta en Claude personal pide y descuenta 6 / 0.5, sin sumar el 10 % semanal.
+        fable = ("--modelo", "claude-fable-5-2", "--esfuerzo", "high", "--fijado-por", "denis")
+        self.full(claude_personal=(6, 0.4))
+        self.assertEqual(self.choose("arquitectura", *fable, rc=3)["codigo"], "pregunta")
+        self.full(claude_personal=(6, 0.5))
+        self.dispatch("arquitectura", *fable)
+        self.assertEqual(self.lines("reserva")[-1]["clase"], "consulta")
+        cl = json.loads(self.run_cli("cuotas", "--json").stdout)["bolsas"]["claude-personal"]
+        self.assertEqual(cl["ventanas"]["5h"]["libre"], 0)
+        self.assertEqual(cl["ventanas"]["semana"]["libre"], 0)
 
     def test_table_shows_spec_minimums_and_provisional_markers(self):
         table = self.run_cli("tabla").stdout
