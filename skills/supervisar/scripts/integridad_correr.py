@@ -11,8 +11,6 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import hashlib
-import importlib.machinery
-import importlib.util
 import io
 import json
 import os
@@ -35,20 +33,13 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import control  # noqa: E402
 import genai  # noqa: E402
+import pruebas  # noqa: E402
 
+freno = pruebas.freno
+_causa = pruebas._causa
+_comprobando = pruebas._comprobando
+_cargar_script = pruebas._cargar_script
 
-def _cargar_script(nombre: str, archivo: str):
-    main = sys.modules.get("__main__")
-    archivo_main = getattr(main, "__file__", None)
-    if archivo_main and Path(archivo_main).resolve() == SCRIPTS_DIR / archivo:
-        return main
-    loader = importlib.machinery.SourceFileLoader(nombre, str(SCRIPTS_DIR / archivo))
-    modulo = importlib.util.module_from_spec(importlib.util.spec_from_loader(nombre, loader))
-    loader.exec_module(modulo)
-    return modulo
-
-
-freno = _cargar_script("supervisar_freno", "freno")
 _integridad_cache = None
 
 MODELO = "gpt-6.3-astra"
@@ -62,8 +53,6 @@ GH_TIMEOUT = 30
 REQ_RE = re.compile(r"\bREQ-[0-9]+\b")
 MSG_RE = re.compile(r"^msg_[\w-]+$")
 CARPETAS_PRUEBA = {"test", "tests", "__tests__"}
-HOUSE_START = "<!-- house-rules:start -->"
-HOUSE_END = "<!-- house-rules:end -->"
 APPS_TEXTO_RE = re.compile(
     r"<apps_instructions>|<available_apps>|^##\s+Apps\b|^Available apps:\s*\S|\bapps?\s*:\s*\[[^\]]+\]",
     re.MULTILINE | re.IGNORECASE,
@@ -74,7 +63,7 @@ PREFIJOS_APP = ("app__", "apps__", "connector__", "mcp__")
 VEREDICTOS_PREGUNTA = {"si", "no", "indeterminado"}
 VEREDICTOS_OBJETIVO = VEREDICTOS_PREGUNTA | {"fuera_de_esta_parte"}
 VEREDICTOS_REQ = {"cumple", "no_cumple", "no_verificable", "fuera_de_esta_parte"}
-SEVERIDADES = {"critico", "importante", "enfoque"}
+SEVERIDADES = {"critico", "importante", "menor", "enfoque"}
 CERTEZAS = {"confirmado", "sospecha"}
 ESTADOS_CRITICO = {"arreglado", "mantenido", "retirado"}
 CAMPOS_HALLAZGO_TEXTO = ("archivo", "cita", "esperado", "observado", "evidencia", "impacto")
@@ -106,37 +95,6 @@ def _evento(nivel: str, operacion: str, codigo: str, **campos) -> None:
         }),
         file=sys.stderr,
     )
-
-
-def _causa(error: Exception) -> str:
-    if isinstance(error, control.ControlError):
-        return f"{error.operation}: {error.code}: {error}"
-    if isinstance(error, OSError) and error.strerror:
-        return f"{type(error).__name__}: {error.strerror}"
-    return type(error).__name__
-
-
-@contextmanager
-def _comprobando(que: str, *, rechazar: bool = False):
-    previo = os.environ.get("GIT_NO_REPLACE_OBJECTS")
-    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
-    try:
-        yield
-    except freno.Failed:
-        raise
-    except freno.Denied as error:
-        if rechazar:
-            raise
-        raise freno.Failed(f"{que}: {error}", error.code, **error.fields) from error
-    except control.ControlError as error:
-        raise freno.Failed(f"{que}: {_causa(error)}", error.code) from error
-    except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
-        raise freno.Failed(f"{que}: {_causa(error)}", type(error).__name__) from error
-    finally:
-        if previo is None:
-            del os.environ["GIT_NO_REPLACE_OBJECTS"]
-        else:
-            os.environ["GIT_NO_REPLACE_OBJECTS"] = previo
 
 
 def _git(*args, cwd: Path | None = None, timeout: int = 120) -> bytes:
@@ -397,27 +355,27 @@ def _no_vacio(valor) -> bool:
     return isinstance(valor, str) and bool(valor.strip())
 
 
-def _cita_en_blob(blob: bytes, linea: int, cita: str) -> bool:
-    lineas = blob.decode("utf-8", errors="replace").splitlines()
-    if linea < 1 or linea > len(lineas):
-        return False
+def _linea_de_cita(blob: bytes, linea: int, cita: str) -> int | None:
+    """La línea más cercana a `linea` donde está la cita, o None si no está en el archivo."""
+    lineas = [l.rstrip("\r") for l in blob.decode("utf-8", errors="replace").splitlines()]
     cita_limpia = cita.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not cita_limpia:
-        return False
-    if "\n" not in cita_limpia:
-        return cita_limpia in lineas[linea - 1].rstrip("\r")
-    cita_lineas = cita_limpia.split("\n")
-    fin = linea - 1 + len(cita_lineas)
-    if fin > len(lineas):
-        return False
-    bloque = "\n".join(l.rstrip("\r") for l in lineas[linea - 1:fin])
-    return cita_limpia in bloque
+        return None
+    alto = cita_limpia.count("\n") + 1
+    halladas = [i + 1 for i in range(len(lineas) - alto + 1)
+                if cita_limpia in "\n".join(lineas[i:i + alto])]
+    return min(halladas, key=lambda n: abs(n - linea), default=None)
 
 
 def comprobar(respuesta, parte: list[list], requisitos: list[str], *,
               exigir_objetivo: bool = True,
-              criticos_esperados: list[str] | None = None) -> list[str]:
-    """Comprueba estructura, archivos, requisitos, citas y críticos de una parte."""
+              criticos_esperados: list[str] | None = None,
+              citables: dict[str, str] | None = None) -> list[str]:
+    """Comprueba estructura, archivos, requisitos, citas y críticos de una parte.
+
+    `citables` son los blobs de los archivos fuera de la parte que también se pueden citar. Si una
+    cita está en otra línea, corrige `linea` en `respuesta`.
+    """
     if not isinstance(respuesta, dict):
         return ["la respuesta no es un objeto JSON"]
     problemas: list[str] = []
@@ -504,13 +462,10 @@ def comprobar(respuesta, parte: list[list], requisitos: list[str], *,
         if not (_no_vacio(archivo) and _no_vacio(cita) and linea is not None):
             continue
         fila = mapa_parte.get(archivo)
-        if fila is None:
-            problemas.append(f"hallazgo #{idx} cita archivo fuera de esta parte: {archivo}")
-            continue
         # En archivos borrados (nuevo is None) se verifica contra el blob de la base.
-        oid = _oid_real(fila[2]) or _oid_real(fila[1])
+        oid = (_oid_real(fila[2]) or _oid_real(fila[1])) if fila else (citables or {}).get(archivo)
         if oid is None:
-            problemas.append(f"hallazgo #{idx} sin blob verificable para {archivo}")
+            problemas.append(f"hallazgo #{idx} cita un archivo que no está en el commit: {archivo}")
             continue
         if oid not in cache_blobs:
             try:
@@ -518,8 +473,11 @@ def comprobar(respuesta, parte: list[list], requisitos: list[str], *,
             except (freno.Failed, OSError, subprocess.SubprocessError):
                 problemas.append(f"hallazgo #{idx} no se pudo leer blob de {archivo}")
                 continue
-        if not _cita_en_blob(cache_blobs[oid], linea, cita):
-            problemas.append(f"hallazgo #{idx} cita no coincide en {archivo}:{linea}")
+        hallada = _linea_de_cita(cache_blobs[oid], linea, cita)
+        if hallada is None:
+            problemas.append(f"hallazgo #{idx} cita que no está en {archivo}")
+        else:
+            h["linea"] = hallada
 
     criticos_resp = respuesta.get("criticos")
     if not isinstance(criticos_resp, list):
@@ -872,18 +830,17 @@ def _leer_ci(commit: str, cwd: Path) -> str:
 
 def _leer_house_rules(home: Path | None = None) -> str:
     base_home = Path.home() if home is None else home
-    for candidato in (base_home / ".claude" / "CLAUDE.md", base_home / "CLAUDE.md"):
-        try:
-            texto = candidato.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        if HOUSE_START in texto and HOUSE_END in texto:
-            inicio = texto.index(HOUSE_START) + len(HOUSE_START)
-            fin = texto.index(HOUSE_END, inicio)
-            bloque = texto[inicio:fin].strip()
-            if bloque:
-                return bloque
-    return "sin House Rules locales en el entorno"
+    try:
+        texto = (base_home / ".claude" / "HOUSE-RULES.md").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as error:
+        return f"sin House Rules: no se pudo leer ~/.claude/HOUSE-RULES.md ({_causa(error)})"
+    return texto or "sin House Rules: ~/.claude/HOUSE-RULES.md está vacío"
+
+
+def _delimitar(texto: str, lengua: str = "") -> str:
+    # Más comillas que cualquier tanda del contenido: así el contenido no puede cerrar el bloque.
+    marca = "`" * max([3, *(len(tanda) + 1 for tanda in re.findall("`+", texto))])
+    return f"{marca}{lengua}\n{texto}\n{marca}"
 
 
 def _armar_pedido(*, contexto: str, es_parte_objetivo: bool, lista_completa: list[list],
@@ -912,17 +869,14 @@ def _armar_pedido(*, contexto: str, es_parte_objetivo: bool, lista_completa: lis
         "{{LISTA_CAMBIOS}}": "\n".join(lineas_lista) if lineas_lista else "(sin cambios)",
         "{{ARCHIVOS_PARTE}}": "\n".join(f"- `{f[0]}`" for f in parte) if parte else "(sin archivos nuevos en esta parte)",
         "{{REQUISITOS_IDS}}": "\n".join(f"- {r}" for r in reqs) if reqs else "(ningún REQ listado)",
-        "{{DIFF}}": diff_texto,
+        "{{DIFF}}": _delimitar(diff_texto, "diff"),
         "{{ARTEFACTOS_INTENT}}": artefactos,
         "{{CRITICOS_ABIERTOS}}": criticos_texto,
         "{{HOUSE_RULES}}": house_rules,
         "{{CI}}": ci_texto,
-        "{{AFIRMACIONES_IMPLEMENTADOR}}": afirmaciones,
+        "{{AFIRMACIONES_IMPLEMENTADOR}}": _delimitar(afirmaciones),
     }
-    resultado = plantilla
-    for marca, valor in reemplazos.items():
-        resultado = resultado.replace(marca, valor)
-    return resultado
+    return re.sub("|".join(map(re.escape, reemplazos)), lambda m: reemplazos[m[0]], plantilla)
 
 
 def _leer_archivo_commit(commit: str, ruta: str) -> str | None:
@@ -940,6 +894,9 @@ def _extraer_artefactos_y_reqs(commit: str, intents: list[str]) -> tuple[str, li
 
     for carpeta in intents:
         res = _git("ls-tree", "-r", "--name-only", "-z", commit, "--", carpeta)
+        if not res:
+            carpeta = f"intent/archivo/{PurePosixPath(carpeta).name}"
+            res = _git("ls-tree", "-r", "--name-only", "-z", commit, "--", carpeta)
         rutas = sorted(os.fsdecode(r) for r in res.split(b"\0") if r)
         for ruta in rutas:
             nombre = PurePosixPath(ruta).name
@@ -1048,38 +1005,39 @@ def _guardar_respuesta(carpeta_ctrl: Path, revision_id: str, datos: dict) -> Non
         raise
 
 
-def _en_arbol(arbol: dict, ruta: str, nue: str | None) -> bool:
-    if nue is None:
-        return ruta not in arbol
-    entrada = arbol.get(ruta)
-    return entrada is not None and entrada[1] == nue
-
-
-def _ultima_pasada_activa(eventos: list[dict], base_tree: dict, intent_sel: str | None,
+def _ultima_pasada_activa(eventos: list[dict], base: str, intent_sel: str | None,
                           rutas_actuales: set[str]) -> dict | None:
-    candidatas = []
-    for ev in eventos:
-        if ev.get("evento") != "revision" or ev.get("resultado") != "completa":
+    """La última completa del mismo cambio, si su commit todavía no entró en la principal."""
+    for ev in reversed(eventos):
+        if ev.get("evento") != "revision" or ev.get("resultado") != "completa" or ev.get("intent") != intent_sel:
             continue
-        ev_intent = ev.get("intent")
-        ev_lista = ev.get("lista") or []
-        if intent_sel is not None:
-            if ev_intent != intent_sel:
-                continue
-        else:
-            if ev_intent is not None:
-                continue
-            ev_rutas = {fila[0] for fila in ev_lista}
-            if not (ev_rutas & rutas_actuales):
-                continue
-        # Sigue activa mientras al menos una ruta de su lista no esté todavía con ese blob en la principal.
-        entro_toda = bool(ev_lista) and all(_en_arbol(base_tree, ruta, nue) for ruta, _, nue in ev_lista)
-        if not entro_toda:
-            candidatas.append(ev)
-    return candidatas[-1] if candidatas else None
+        if intent_sel is None and not rutas_actuales & {fila[0] for fila in ev["lista"]}:
+            continue
+        # Un commit que ya no existe (rama borrada) nunca entró.
+        entro = freno.exists(ev["commit"] + "^{commit}") and freno.ancestor(ev["commit"], base)
+        return None if entro else ev
+    return None
 
 
-def _calcular_diferencia(prev_lista: list[list], lista_completa: list[list]) -> list[list]:
+def _recibo_vigente(eventos: list[dict], integridad, base: str, commit: str, intent_sel: str | None,
+                    req_huella: str) -> dict | None:
+    """La revisión completa que ya cubre lo que entra, aunque el modo esté apagado."""
+    for idx in range(len(eventos) - 1, -1, -1):
+        ev = eventos[idx]
+        if (ev.get("evento") != "revision" or ev.get("resultado") != "completa"
+                or ev.get("intent") != intent_sel or ev.get("requisitos") != req_huella):
+            continue
+        aplazado_despues = [fila for posterior in eventos[idx + 1:]
+                            if posterior.get("evento") == "aplazo" and posterior.get("intent") == intent_sel
+                            for fila in posterior["lista"]]
+        if (all(fila in ev["lista"] for fila in aplazado_despues)
+                and ev["lista"] == integridad.a_revisar(base, commit, intent=intent_sel, eventos=eventos[:idx])):
+            return ev
+    return None
+
+
+def _calcular_diferencia(prev_lista: list[list], lista_completa: list[list],
+                         arbol: dict[str, str]) -> list[list]:
     prev_por_ruta = {fila[0]: (fila[1], fila[2]) for fila in prev_lista}
     delta = []
     for ruta, ant, nue in lista_completa:
@@ -1087,11 +1045,16 @@ def _calcular_diferencia(prev_lista: list[list], lista_completa: list[list]) -> 
             delta.append([ruta, ant, nue])
         elif prev_por_ruta[ruta][1] != nue:
             delta.append([ruta, prev_por_ruta[ruta][1], nue])
+    actuales = {fila[0] for fila in lista_completa}
+    for ruta, (_, revisado) in prev_por_ruta.items():
+        # Si salió de la lista con el contenido revisado intacto, ya entró: no hay nada que releer.
+        if ruta not in actuales and arbol.get(ruta) != revisado:
+            delta.append([ruta, revisado, arbol.get(ruta)])
     return delta
 
 
 def _criticos_y_replicas(eventos: list[dict], integridad, intent_sel: str | None,
-                         prev_rev: dict | None) -> tuple[list[dict], dict[str, list[dict]]]:
+                         rutas: set[str]) -> tuple[list[dict], dict[str, list[dict]]]:
     mapa_criticos = integridad.criticos(eventos)
     replicas: dict[str, list[dict]] = defaultdict(list)
     for ev in eventos:
@@ -1099,14 +1062,11 @@ def _criticos_y_replicas(eventos: list[dict], integridad, intent_sel: str | None
             cid = ev.get("critico")
             if isinstance(cid, str):
                 replicas[cid].append(ev)
-    abiertos = []
-    for cid, crit in sorted(mapa_criticos.items()):
-        if crit.get("estado") != "abierto":
-            continue
-        if intent_sel is not None and crit.get("intent") == intent_sel:
-            abiertos.append(crit)
-        elif intent_sel is None and prev_rev is not None and crit.get("revision") == prev_rev.get("id"):
-            abiertos.append(crit)
+    abiertos = [
+        crit for _, crit in sorted(mapa_criticos.items())
+        if crit.get("estado") == "abierto" and crit.get("intent") == intent_sel
+        and (intent_sel is not None or crit.get("ruta") in rutas)
+    ]
     return abiertos, replicas
 
 
@@ -1150,6 +1110,23 @@ def _correr_debug_prompt_input(copia: Path) -> tuple[bool, str]:
     if apps:
         return False, f"codex debug prompt-input listó apps no permitidas: {', '.join(apps[:5])}"
     return True, ""
+
+
+def _sesiones_codex() -> dict[str, int]:
+    """Fecha de cada archivo de sesión de Codex; no se lee ninguno."""
+    def avisar(error: OSError) -> None:
+        if not isinstance(error, FileNotFoundError):
+            _evento("WARNING", "mirar sesiones de codex", type(error).__name__)
+
+    fechas = {}
+    for carpeta, _, nombres in os.walk(Path.home() / ".codex" / "sessions", onerror=avisar):
+        for nombre in nombres:
+            ruta = os.path.join(carpeta, nombre)
+            try:
+                fechas[ruta] = os.stat(ruta).st_mtime_ns
+            except OSError as error:
+                avisar(error)
+    return fechas
 
 
 def _consumo_vacio(antes: dict | None) -> dict:
@@ -1207,6 +1184,7 @@ def _correr_parte(copia: Path, esquema: Path, prompt: str, *,
             texto_resp = ""
         if not texto_resp.strip() and info["ultima_respuesta"]:
             texto_resp = info["ultima_respuesta"]
+        info["texto"] = texto_resp
         if not texto_resp.strip():
             return "incompleta", None, info, "codex exec no devolvió respuesta"
         try:
@@ -1287,13 +1265,12 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                 alc = integridad.alcance(base, commit)
                 intents_tocados = list(alc.get("intents") or [])
                 if intent is not None:
-                    intent_norm = intent if intent.startswith("intent/") else f"intent/{intent}"
-                    if intents_tocados and intent_norm not in intents_tocados and intent not in intents_tocados:
+                    intent_sel = intent if intent.startswith("intent/") else f"intent/{intent}"
+                    if intent_sel not in intents_tocados and alc["lista"]:
                         raise freno.Denied(
-                            f"El intent {intent} no está entre los tocados ({', '.join(intents_tocados)}).",
+                            f"La rama trae código y no toca {intent_sel}: su recibo no valdría.",
                             "intent_invalido",
                         )
-                    intent_sel = intent_norm
                 elif len(intents_tocados) > 1:
                     raise freno.Denied(
                         f"El cambio toca varios intents ({', '.join(intents_tocados)}); pasá --intent.",
@@ -1305,30 +1282,43 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                     intent_sel = None
 
                 lista_completa = integridad.a_revisar(base, commit, intent=intent_sel, eventos=eventos)
-                if not lista_completa:
+                rutas_actuales = {fila[0] for fila in lista_completa}
+                abiertos, replicas = _criticos_y_replicas(eventos, integridad, intent_sel, rutas_actuales)
+                if not lista_completa and not abiertos:
                     return freno.report("integridad_correr", "correr", "sin_cambios",
                                         "No hay archivos en alcance para revisar.", 0)
 
-                base_tree = freno.tree(base)
-                rutas_actuales = {fila[0] for fila in lista_completa}
-                prev_rev = _ultima_pasada_activa(eventos, base_tree, intent_sel, rutas_actuales)
+                # Sin código que entra, el intent pedido puede no estar entre los tocados.
+                carpetas = (intents_tocados if intent_sel is None or intent_sel in intents_tocados
+                            else [intent_sel])
+                req_huella = integridad.requisitos(commit, carpetas)
+                recibo = None if abiertos else _recibo_vigente(
+                    eventos, integridad, base, commit, intent_sel, req_huella)
+                if recibo:
+                    return freno.report("integridad_correr", "correr", "ya_revisado",
+                                        f"Ya está revisado en {recibo['id']}; no se gasta cuota.", 0,
+                                        revision=recibo["id"])
+
+                prev_rev = _ultima_pasada_activa(eventos, base, intent_sel, rutas_actuales)
                 pasada = 1 if prev_rev is None else int(prev_rev.get("pasada", 1)) + 1
                 if pasada > 3:
                     raise freno.Denied(
-                        f"Ya se realizaron 3 pasadas para este cambio; una cuarta se rechaza y debe decidir Denis.",
+                        "Ya se realizaron 3 pasadas para este cambio; una cuarta se rechaza y debe decidir Denis.",
                         "limite_pasadas",
                     )
 
+                arbol = {ruta: entrada[1] for ruta, entrada in freno.tree(commit).items()}
+                # Un borrado se cita con su versión base.
+                citables = {ruta: ant for ruta, ant, nue in lista_completa if nue is None and ant} | arbol
                 if prev_rev is None:
                     lista_delta = lista_completa
-                    abiertos, replicas = [], {}
                 else:
-                    lista_delta = _calcular_diferencia(prev_rev.get("lista") or [], lista_completa)
-                    abiertos, replicas = _criticos_y_replicas(eventos, integridad, intent_sel, prev_rev)
+                    lista_delta = _calcular_diferencia(prev_rev["lista"], lista_completa, arbol)
+                    if not lista_delta and prev_rev["requisitos"] != req_huella:
+                        lista_delta = lista_completa
 
                 partes = partir(lista_delta, integridad.TOPE_BYTES) if lista_delta else [[]]
-                req_huella = integridad.requisitos(commit, intents_tocados)
-                artefactos_txt, reqs_ids, avance_txt = _extraer_artefactos_y_reqs(commit, intents_tocados)
+                artefactos_txt, reqs_ids, avance_txt = _extraer_artefactos_y_reqs(commit, carpetas)
                 mensajes_txt = _mensajes_commit(base, commit)
                 if intent_sel is None:
                     if pedido is not None:
@@ -1384,6 +1374,8 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
 
             signal.signal(signal.SIGTERM, _manejar_senal)
             signal.signal(signal.SIGINT, _manejar_senal)
+            sesiones_antes = _sesiones_codex()
+            texto_sin_leer = ""
             try:
                 with tempfile.TemporaryDirectory(prefix="supervisar-integridad-") as tmpdir:
                     copia = Path(tmpdir)
@@ -1413,7 +1405,8 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                                 reqs=reqs_ids,
                                 diff_texto=diff_texto,
                                 artefactos=artefactos_txt,
-                                criticos_texto=criticos_texto if idx == 1 else "respondidos en la parte 1",
+                                criticos_texto=criticos_texto if idx == 1 or not abiertos else (
+                                    f"{criticos_texto}\n\nLos contesta la parte 1: acá devolvé `criticos: []`."),
                                 house_rules=house_rules,
                                 ci_texto=ci_texto,
                                 afirmaciones=afirmaciones_txt,
@@ -1436,6 +1429,10 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                                 todo_ok = False
                                 hubo_incompleta = True
                                 problemas_total.append(mot_parte)
+                                if resp is not None:
+                                    respuestas.append(resp)
+                                else:
+                                    texto_sin_leer = info.get("texto", "")
                                 break
                             assert resp is not None
                             problemas = comprobar(
@@ -1444,6 +1441,7 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                                 reqs_ids,
                                 exigir_objetivo=False,
                                 criticos_esperados=abiertos_ids if idx == 1 else None,
+                                citables=citables,
                             )
                             if problemas:
                                 todo_ok = False
@@ -1470,21 +1468,49 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                 consumo["cortada"] = True
                 estado_final = "fallida"
                 motivo_final = f"interrumpida por señal {interrupcion.senal}"
+            except Exception as error:
+                # Lo que sea (disco, tar, git): la corrida tiene que quedar anotada y la reserva cerrada.
+                estado_final = "fallida"
+                motivo_final = str(error) if isinstance(error, freno.Denied) else _causa(error)
             finally:
                 signal.signal(signal.SIGTERM, prev_sigterm)
                 signal.signal(signal.SIGINT, prev_sigint)
                 _cerrar_cuota(reserva, "terminada" if codex_lanzado else "anulada")
+                consumo["otra_sesion"] = codex_lanzado and any(
+                    sesiones_antes.get(ruta) != fecha for ruta, fecha in _sesiones_codex().items())
 
-            if estado_final == "completa":
-                _guardar_respuesta(carpeta_ctrl, revision_id, {
-                    "id": revision_id,
-                    "rama": rama,
-                    "intent": intent_sel,
-                    "base": base,
-                    "commit": commit,
-                    "pasada": pasada,
-                    "partes": respuestas,
-                })
+            archivo_respuesta = carpeta_ctrl / "integridad" / f"{revision_id}.json"
+            try:
+                if estado_final in {"completa", "incompleta"}:
+                    _guardar_respuesta(carpeta_ctrl, revision_id, {
+                        "id": revision_id,
+                        "rama": rama,
+                        "intent": intent_sel,
+                        "base": base,
+                        "commit": commit,
+                        "pasada": pasada,
+                        "partes": respuestas,
+                        "problemas": problemas_total,
+                        "sin_leer": texto_sin_leer,
+                    })
+                if estado_final == "completa":
+                    # Antes que la revisión: un corte no puede dejar un recibo sin su crítico.
+                    for h in (h for resp in respuestas for h in resp["hallazgos"]):
+                        if h["severidad"] == "critico" and h["certeza"] == "confirmado":
+                            integridad.anotar({
+                                "evento": "critico",
+                                "id": f"k_{secrets.token_hex(6)}",
+                                "revision": revision_id,
+                                "intent": intent_sel,
+                                "ruta": h["archivo"],
+                                "linea": h["linea"],
+                                "titulo": h["observado"][:120],
+                                "estado": "abierto",
+                                "referencia": revision_id,
+                            })
+            except Exception as error:
+                estado_final = "fallida"
+                motivo_final = f"no se pudo guardar el resultado: {_causa(error)}"
 
             _anotar_revision(
                 integridad,
@@ -1528,26 +1554,13 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                                 "estado": nuevo_estado,
                                 "referencia": revision_id,
                             })
-                    for h in resp.get("hallazgos") or []:
-                        if h.get("severidad") == "critico" and h.get("certeza") == "confirmado":
-                            integridad.anotar({
-                                "evento": "critico",
-                                "id": f"k_{secrets.token_hex(6)}",
-                                "revision": revision_id,
-                                "intent": intent_sel,
-                                "ruta": h["archivo"],
-                                "linea": h["linea"],
-                                "titulo": h["observado"][:120],
-                                "estado": "abierto",
-                                "referencia": revision_id,
-                            })
                 return freno.report("integridad_correr", "correr", "completa",
                                     f"Revisión {revision_id} completa (pasada {pasada}, {len(partes)} parte(s)).",
                                     0, revision=revision_id)
 
             if estado_final == "incompleta":
                 return freno.report("integridad_correr", "correr", "incompleta",
-                                    f"Revisión {revision_id} incompleta: {motivo_final}",
+                                    f"Revisión {revision_id} incompleta: {motivo_final}\nDetalle en {archivo_respuesta}",
                                     4, revision=revision_id)
             return freno.report("integridad_correr", "correr", "fallida",
                                 f"Revisión {revision_id} fallida: {motivo_final}",
@@ -1556,6 +1569,9 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
         return freno.report("integridad_correr", "correr", error.code, str(error), error.status, **error.fields)
     except freno.Failed as error:
         return freno.report("integridad_correr", "correr", error.code, str(error), 1, **error.fields)
+    except Exception as error:
+        return freno.report("integridad_correr", "correr", "error_inesperado",
+                            f"No se pudo completar la revisión: {_causa(error)}", 1)
 
 
 def main(argv=None) -> int:

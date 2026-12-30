@@ -59,6 +59,9 @@ def main() -> int:
             import time
             time.sleep(float(paso["sleep_s"]))
 
+        if paso.get("tocar"):
+            os.utime(paso["tocar"], (0, 0))
+
         if paso.get("salida_raw") is not None and out_path is not None:
             out_path.write_text(paso["salida_raw"], encoding="utf-8")
         elif "respuesta" in paso and out_path is not None:

@@ -99,7 +99,7 @@
         "properties": {
           "severidad": {
             "type": "string",
-            "enum": ["critico", "importante", "enfoque"]
+            "enum": ["critico", "importante", "menor", "enfoque"]
           },
           "certeza": {
             "type": "string",
