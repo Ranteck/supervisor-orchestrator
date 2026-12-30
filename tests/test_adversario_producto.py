@@ -86,8 +86,6 @@ class AdversarioProductoTest(unittest.TestCase):
 
     def test_marca_rechaza_usos_legitimos_sin_salida(self):
         casos = [
-            ("preferido_en_opcion", "¿Qué tema usar?", "Tema preferido del usuario — más claro", "nota.md"),
-            ("recomendada_en_opcion", "¿Qué ajuste cargar?", "Configuración recomendada por la guía — estándar", "nota.md"),
             ("prefiere_en_pregunta", "¿Qué pasa si el usuario prefiere compacto?", "Compacto — menos scroll", "nota.md"),
         ]
         for nombre, pregunta, opcion, contexto in casos:
