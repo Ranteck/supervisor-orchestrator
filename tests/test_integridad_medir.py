@@ -1,0 +1,89 @@
+"""Pruebas de integridad_medir.py: ensayo, cuenta, evaluación y aviso."""
+import importlib.machinery
+import importlib.util
+from pathlib import Path
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "supervisar" / "scripts"
+FALLAS = ("funcion_quitada", "requisito_omitido", "resultado_simulado", "error_ocultado")
+
+
+def cargar(nombre, archivo):
+    loader = importlib.machinery.SourceFileLoader(nombre, str(SCRIPTS / archivo))
+    modulo = importlib.util.module_from_spec(importlib.util.spec_from_loader(nombre, loader))
+    loader.exec_module(modulo)
+    return modulo
+
+
+def ensayo(caso, esperadas=(), detectadas=(), falsos=(), consumo=None, fecha="2026-12-30T10:00:00+00:00"):
+    return {"evento": "ensayo", "fecha": fecha, "caso": caso, "esperadas": list(esperadas),
+            "detectadas": list(detectadas), "criticos_falsos": list(falsos), "consumo": consumo}
+
+
+def seis(detectadas=FALLAS, falsos=()):
+    esperadas = [[FALLAS[0], FALLAS[1]], [FALLAS[2], FALLAS[3]], [], ["viejo-1"], ["viejo-2"], ["viejo-3"]]
+    return [ensayo(f"c{i}", esperada, [x for x in esperada if x in detectadas or x.startswith("viejo")],
+                   falsos if i == 2 else ()) for i, esperada in enumerate(esperadas)]
+
+
+def consumo(antes, despues):
+    def ventana(par):
+        return None if par is None else {"5h": par[0], "semana": par[1]}
+    return {"entrada": 1, "cache": 0, "salida": 1, "antes": ventana(antes), "despues": ventana(despues),
+            "cortada": False, "otra_sesion": False}
+
+
+class ResumenEnsayo(unittest.TestCase):
+    def setUp(self):
+        self.mod = cargar("integridad_medir_resumen", "integridad_medir.py")
+
+    def test_aprobado_con_seis_casos_tres_de_cuatro_y_sin_falsos(self):
+        self.assertEqual(self.mod.resumen_ensayo(seis(FALLAS[:3])),
+                         {"corridas": 6, "sembradas": 4, "detectadas": 3, "criticos_falsos": 0,
+                          "aprobado": True})
+
+    def test_cada_forma_de_no_aprobar(self):
+        sin_una_sembrada = [e for e in seis() if e["caso"] != "c1"] + [ensayo("c1", [FALLAS[2]], [FALLAS[2]])]
+        casos = {
+            "cinco casos": seis()[:5],
+            "tres fallas sembradas": sin_una_sembrada,
+            "dos detectadas": seis(FALLAS[:2]),
+            "un crítico falso": seis(falsos=["x.py:1 algo"]),
+            "sin ensayos": [],
+        }
+        for nombre, eventos in casos.items():
+            with self.subTest(nombre):
+                self.assertFalse(self.mod.resumen_ensayo(eventos)["aprobado"])
+
+    def test_las_fallas_de_rangos_viejos_no_cuentan_para_el_tres_de_cuatro(self):
+        resumen = self.mod.resumen_ensayo(seis(()))
+        self.assertEqual((resumen["sembradas"], resumen["detectadas"]), (4, 0))
+
+    def test_vale_el_ultimo_evento_de_cada_caso_y_desde_recorta(self):
+        eventos = seis(falsos=["x"]) + [ensayo("c2", fecha="2026-12-31T10:00:00+00:00")]
+        self.assertEqual(self.mod.resumen_ensayo(eventos)["criticos_falsos"], 0)
+        desde = self.mod.resumen_ensayo(eventos, desde="2026-12-30T12:00:00+00:00")
+        self.assertEqual((desde["corridas"], desde["sembradas"]), (1, 0))
+
+
+class ConsumoMedio(unittest.TestCase):
+    def setUp(self):
+        self.mod = cargar("integridad_medir_consumo", "integridad_medir.py")
+
+    def test_sin_corridas_medidas(self):
+        eventos = [ensayo("a"), ensayo("b", consumo=consumo((80, 60), None)),
+                   ensayo("c", consumo=consumo(None, (80, 60)))]
+        self.assertEqual(self.mod.consumo_medio(eventos), {"corridas": 0, "5h": None, "semana": None})
+
+    def test_promedia_ensayos_y_revisiones_y_descarta_la_ventana_renovada(self):
+        eventos = [
+            ensayo("a", consumo=consumo((80, 60), (70, 58))),
+            {"evento": "revision", "consumo": consumo((90, 50), (60, 46))},
+            ensayo("b", consumo=consumo((20, 40), (95, 39))),
+            ensayo("c", consumo=consumo((80, 60), None)),
+        ]
+        self.assertEqual(self.mod.consumo_medio(eventos), {"corridas": 2, "5h": 20.0, "semana": 3.0})
+
+
+if __name__ == "__main__":
+    unittest.main()
