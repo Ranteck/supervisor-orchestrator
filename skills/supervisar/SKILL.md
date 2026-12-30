@@ -130,7 +130,11 @@ Las de producto no van con `orca orchestration send` sino con:
 ```
 python3 <scripts>/preguntar-producto --a run:<supervisor> --pregunta '<una línea>' --opcion '<texto> — <argumento>' --opcion '<texto> — <argumento>' --prefiero <n> --motivo '<una línea>' --contexto <archivo> [--resumen '<texto>'] [--tanda '<slug>@<huella12> <k>/<n>']
 ```
-De 2 a 8 opciones, cada una sin rótulo (el programa pone las letras) y de hasta 147 unidades UTF-16 (un emoji cuenta 2); `--prefiero` es el número de opción en el orden pasado. El motivo va solo en `--motivo`. No pongas ninguna frase que diga cuál preferís en la pregunta, las opciones, el contexto ni el resumen. El programa muestra por stderr las opciones con las letras sorteadas: tu pestaña, la respuesta de Denis y el `decisión:` usan esas letras. Para repreguntar o reenviar una de producto, usá:
+De 2 a 8 opciones, cada una con su mejor argumento, sin rótulo (el programa pone las letras) y de hasta
+147 caracteres (un emoji cuenta 2). `--prefiero` es el número de opción en el orden en que las pasás. El motivo va
+solo en `--motivo`: no pongas ninguna frase que diga cuál preferís en la pregunta, las opciones, el contexto
+ni el resumen. El programa sortea el orden y muestra por stderr las opciones con sus letras: tu pestaña, la
+respuesta de Denis y el `decisión:` usan esas letras. Para repreguntar o reenviar una de producto, usá:
 ```
 python3 <scripts>/preguntar-producto --a run:<supervisor> --reemplaza <msg_id> [--decir-preferida] [--resumen '<texto>']
 ```

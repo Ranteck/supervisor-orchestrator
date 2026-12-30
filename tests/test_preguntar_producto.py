@@ -233,6 +233,16 @@ class Producto(test_traspaso.TraspasoTestBase):
         self.assertIn("msg_uno", logs.output[0])
         self.assertIn("enviada", logs.output[0])
 
+    def test_error_de_orca_con_resultado_incierto_manda_a_mirar_el_buzon(self):
+        for codigo in ("runtime_timeout", "outcome_unknown", "in_progress", "runtime_unavailable", "client_disconnected"):
+            with self.subTest(codigo=codigo):
+                self.respuesta.write_text(json.dumps({"ok": False, "error": {"code": codigo}}))
+                res = self.correr(self.args)
+                self.assertNotEqual(res.returncode, 0)
+                log = json.loads(res.stderr)
+                self.assertEqual(log["code"], codigo)
+                self.assertIn("buzón", log["detail"])
+
     def test_control_error_expone_code_y_operation(self):
         error = control.ControlError("git rev-parse", "not_a_git_repo", "la carpeta no pertenece a un repo")
         with patch.dict(os.environ, self.env), patch.object(sys, "argv", [str(CLI), *self.args]), \

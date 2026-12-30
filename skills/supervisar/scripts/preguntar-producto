@@ -20,6 +20,8 @@ ESTADO = control._cargar_estado()
 MARCA = re.compile(r"★|⭐|\b(?:recomendad[oa]|recomiendo|recomendaría|prefiero|preferid[oa]|"
                    r"preferiría|sugiero|yo iría por|mi elección|elegiría|me quedo con|me inclino por)\b", re.I)
 ROTULO = re.compile(r"^(?:[a-h]|\d)\)", re.I)
+# Códigos de Orca que no aseguran que el mensaje no salió.
+INCIERTO = re.compile(r"unknown|timeout|timed_out|in_progress|unavailable|disconnect|unreachable")
 CITA = re.compile(r"«[^«»]*»")
 LOG = logging.getLogger("supervisar.preguntar-producto")
 
@@ -180,6 +182,8 @@ def mandar(destino, asunto, cuerpo):
     if isinstance(datos, dict) and datos.get("ok") is False and isinstance(datos.get("error"), dict):
         codigo = datos["error"].get("code")
         if isinstance(codigo, str) and codigo.strip():
+            if INCIERTO.search(codigo):
+                raise ErrorProducto(codigo.strip(), "Orca falló o no confirmó el envío. Revisá el buzón antes de repetir.")
             raise ErrorProducto(codigo.strip(), "Orca rechazó el envío y no se mandó.")
     try:
         if resultado.returncode != 0:
