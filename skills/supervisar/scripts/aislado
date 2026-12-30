@@ -720,11 +720,12 @@ def run(args):
         activation[1] = 'pedir'
         subprocess.run(activation, check=True, stdout=2)
         raise Denied('Activación requiere permiso', 'activation_required')
-    hallazgos = state / 'hallazgos.jsonl'
-    if hallazgos.is_symlink() or (hallazgos.exists() and not hallazgos.is_file()):
-        raise Denied('Archivo hallazgos.jsonl inválido', 'invalid_hallazgos')
+    registros = (state / 'hallazgos.jsonl', state / 'producto.jsonl')
     state.mkdir(parents=True, exist_ok=True)
-    hallazgos.touch(exist_ok=True)
+    for registro in registros:
+        if registro.is_symlink() or (registro.exists() and not registro.is_file()):
+            raise Denied(f'Archivo {registro.name} inválido', f'invalid_{registro.stem}')
+        registro.touch(exist_ok=True)
     command = ['/usr/bin/bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
                '--unshare-pid', '--die-with-parent', '--clearenv', '--tmpfs', '/run',
                '--bind', '/tmp', '/tmp',
@@ -827,7 +828,8 @@ def run(args):
         for path in (hooks, control_dir, registry, home / '.local/state/supervisar-control', home / '.config/supervisar'):
             if path.exists():
                 command += ['--ro-bind', str(path.resolve()), str(path.resolve())]
-        command += ['--bind', str(hallazgos.resolve()), str(hallazgos.resolve())]
+        for registro in registros:
+            command += ['--bind', str(registro), str(registro)]
         for local_git_file in ('commondir', 'gitdir', 'config.worktree'):
             target = git_dir / local_git_file
             if target.exists():

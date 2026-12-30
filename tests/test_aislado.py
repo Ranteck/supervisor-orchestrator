@@ -1543,6 +1543,35 @@ class AisladoTests(unittest.TestCase):
         self.assertIn('"r_1"', hallazgos.read_text(encoding='utf-8'))
         self.assertFalse((case.state / 'extra.txt').exists())
 
+    def test_producto_writable_while_state_readonly(self):
+        self._require_bwrap()
+        case = self.case
+        certify(case)
+        producto = case.state / 'producto.jsonl'
+        run = case.state / 'run'
+        result = launch(
+            case,
+            f'echo 1 >> {producto} && '
+            f'! echo forged >> {run} && '
+            f'! echo forged > {case.state / "extra.txt"} && '
+            f'! rm -f {producto} && '
+            f'! mv {producto} {case.state / "moved.jsonl"}',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(producto.read_text(), '1\n')
+        self.assertEqual(run.read_text(), 'run_sup\n')
+        self.assertFalse((case.state / 'extra.txt').exists())
+
+    def test_producto_rejects_symlink_and_directory(self):
+        case = self.case
+        certify(case)
+        producto = case.state / 'producto.jsonl'
+        producto.symlink_to(case.state / 'run')
+        self._denied(launch(case), 'invalid_producto')
+        producto.unlink()
+        producto.mkdir()
+        self._denied(launch(case), 'invalid_producto')
+
     def test_firma_through_socket_and_missing_socket_inside(self):
         self._require_bwrap()
         case = self.case
