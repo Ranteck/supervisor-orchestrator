@@ -38,7 +38,7 @@ def enviando():
 if args[0] == "send":
     Path("tmp").write_text(str(os.getpid()))
     os.replace("tmp", "enviado")
-    limite = time.monotonic() + 2
+    limite = time.monotonic() + 10
     while receptores() < int(os.environ.get("ESPERAR_RECEPTORES", "0")):
         if time.monotonic() > limite:
             sys.exit(99)
@@ -99,6 +99,54 @@ else:
         time.sleep(2)
 """
 
+# Corre sin-eco y dispara algo en un punto exacto: acertarle a la ventana no es repetible.
+INYECTOR = """
+import importlib.machinery, importlib.util, os, signal, subprocess, sys, time
+punto, script = sys.argv[1], sys.argv.pop(2)
+del sys.argv[1]
+loader = importlib.machinery.SourceFileLoader("sineco", script)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("sineco", loader))
+loader.exec_module(mod)
+iniciar, comunicar = subprocess.Popen.__init__, subprocess.Popen.communicate
+abiertos, comandos, hecho = [], [], []
+
+def clase(args):
+    if "check" not in args:
+        return None if "run-current" in args else "comando"
+    return None if "--peek" in args else "receptor" if "--wait" in args else "segunda"
+
+def matar():
+    if not hecho:
+        hecho.append(True)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+def abrir(self, args, *a, **k):
+    iniciar(self, args, *a, **k)
+    que = clase(args)
+    if que == "comando":
+        comandos.append(self)
+    abiertos.append(que)
+    if punto == f"abrir_{que}_{abiertos.count(que)}":
+        time.sleep(.3)
+        matar()
+
+def leer(self, *a, **k):
+    resultado = comunicar(self, *a, **k)
+    if punto == f"leer_{clase(self.args)}":
+        matar()
+    if punto == "comando_terminado" and clase(self.args) == "receptor":
+        comandos[0].wait()
+    return resultado
+
+def imprimir(*a, **k):
+    print(*a, **k)
+    if punto == "mostrar" and str(a[0]).startswith("id: "):
+        matar()
+
+subprocess.Popen.__init__, subprocess.Popen.communicate, mod.print = abrir, leer, imprimir
+sys.exit(mod.main(sys.argv[1:]))
+"""
+
 
 class SinEcoTest(unittest.TestCase):
     def setUp(self):
@@ -109,18 +157,19 @@ class SinEcoTest(unittest.TestCase):
         orca.write_text(f"#!{sys.executable}\n" + ORCA)
         orca.chmod(0o755)
 
-    def lanzar(self, *, espera=(PROPIO,), segundo=(), previo=(), codigo=0, salida=ENVIO, separador=("--",), **extra):
+    def lanzar(self, *, espera=(PROPIO,), segundo=(), previo=(), codigo=0, salida=ENVIO, separador=("--",), inyectar=None, **extra):
         env = dict(os.environ, PATH=str(self.root), RUN="run_sup", ERROR="0", FALLA="0", COLGAR="",
                    RECEPTOR=json.dumps({"result": {"messages": espera}}), SEGUNDO=json.dumps(segundo),
                    PREVIO=json.dumps(previo), CODIGO=str(codigo), SALIDA=salida,
                    ORCA_TERMINAL_HANDLE="term_mio")
         env.update(extra)
-        return subprocess.Popen([sys.executable, SCRIPT, *separador, "orca", *ARGS], cwd=self.root, env=env,
+        programa = ["-c", INYECTOR, inyectar, SCRIPT] if inyectar else [SCRIPT]
+        return subprocess.Popen([sys.executable, *programa, *separador, "orca", *ARGS], cwd=self.root, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def correr(self, pasos, *, codigo=0, salida=ENVIO, avisos=0, **opciones):
         with self.lanzar(codigo=codigo, salida=salida, **opciones) as proc:
-            out, err = proc.communicate(timeout=6)
+            out, err = proc.communicate(timeout=12)
         self.assertEqual(proc.returncode, codigo, err)
         calls = [json.loads(line) for line in (self.root / "calls").read_text().splitlines()]
         self.assertEqual([c if c[0] == "send" else c[1] if c[1] == "run-current" else c[4] for c in calls],
@@ -142,6 +191,7 @@ class SinEcoTest(unittest.TestCase):
         resto, log = self.correr(["--peek", "--wait", ARGS])
         self.assertEqual(resto, "")
         self.assertEqual((log["run"], log["ajenos"], log["propio"]), ("run_sup", 0, True))
+        self.assertEqual(log["reaperturas"], 0)
 
     def test_ajeno_primero_y_propio_en_segundo_check(self):
         resto, log = self.correr(["--peek", "--wait", ARGS, "--full"], espera=[AJENO], segundo=[PROPIO])
@@ -374,6 +424,7 @@ class SinEcoTest(unittest.TestCase):
             self.assertIn(valor, resto)
         self.assertNotIn("msg_mio", resto)
         self.assertEqual((log["code"], log["ajenos"], log["propio"]), ("ok", 1, True))
+        self.assertEqual(log["reaperturas"], 1)
 
     def test_reabre_tras_cada_ajeno(self):
         turnos = [self.turno(AJENO), self.turno(OTRO), self.turno(PROPIO, INMEDIATO="")]
@@ -382,6 +433,7 @@ class SinEcoTest(unittest.TestCase):
         self.assertEqual((resto.count("id: msg_otro"), resto.count("id: msg_tres")), (1, 1))
         self.assertLess(resto.index("id: msg_otro"), resto.index("id: msg_tres"))
         self.assertEqual((log["ajenos"], log["propio"]), (2, True))
+        self.assertEqual(log["reaperturas"], 2)
 
     def test_mensaje_de_la_misma_terminal_se_muestra_y_no_reabre(self):
         guardia = dict(AJENO, from_handle="term_mio")
@@ -397,7 +449,7 @@ class SinEcoTest(unittest.TestCase):
             while not (self.root / "dormido").exists() and proc.poll() is None and time.monotonic() < limite:
                 time.sleep(.01)
             proc.send_signal(signal.SIGTERM)
-            out, err = proc.communicate(timeout=5)
+            out, err = proc.communicate(timeout=12)
         self.assertEqual(proc.returncode, 128 + signal.SIGTERM, err)
         self.assertEqual(out.count("id: msg_otro"), 1, out)
         pids = (self.root / "pids").read_text().split()
@@ -433,3 +485,79 @@ class SinEcoTest(unittest.TestCase):
                                  ESPERAR_RECEPTORES="2", RECEPTORES=json.dumps([self.turno(grande)]))
         self.assertIn(grande["body"], resto)
         self.assertEqual(log["ajenos"], 1)
+
+    def cortar_en(self, punto, **opciones):
+        for nombre in ("calls", "enviado", "pid", "pids"):
+            (self.root / nombre).unlink(missing_ok=True)
+        with self.lanzar(inyectar=punto, **opciones) as proc:
+            out, err = proc.communicate(timeout=12)
+        self.assertEqual(proc.returncode, 128 + signal.SIGTERM, err)
+        log = json.loads(err.splitlines()[-1])
+        self.assertEqual(log["code"], "SIGTERM")
+        pids = self.root / "pids"
+        for pid in pids.read_text().split() if pids.exists() else []:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid), 0)
+        self.assertEqual((out.count("id: msg_otro"), out.count(AJENO["body"])), (1, 1), out[:300])
+        return log
+
+    def test_senal_entre_abrir_y_anotar(self):
+        casos = (("abrir_receptor_1", dict(RECEPTORES=json.dumps([self.turno(AJENO)]))),
+                 ("abrir_segunda_1", dict(espera=[], segundo=[AJENO])))
+        for punto, opciones in casos:
+            with self.subTest(punto=punto):
+                self.cortar_en(punto, **opciones)
+
+    def test_senal_entre_reabrir_y_anotar(self):
+        turnos = [self.turno(OTRO), self.turno(AJENO)]
+        log = self.cortar_en("abrir_receptor_2", RECEPTORES=json.dumps(turnos), DORMIR_ENVIO="1")
+        self.assertEqual(log["reaperturas"], 1)
+
+    def test_senal_entre_leer_y_guardar(self):
+        casos = (("leer_receptor", dict(RECEPTORES=json.dumps([self.turno(AJENO)]), DORMIR_ENVIO="1")),
+                 ("leer_segunda", dict(espera=[], segundo=[AJENO])))
+        for punto, opciones in casos:
+            with self.subTest(punto=punto):
+                self.cortar_en(punto, **opciones)
+
+    def test_senal_mientras_muestra(self):
+        for opciones in (dict(espera=[AJENO]), dict(espera=[], segundo=[AJENO])):
+            with self.subTest(opciones=list(opciones)):
+                self.cortar_en("mostrar", **opciones)
+
+    def no_reabre(self, turno, **opciones):
+        for nombre in ("calls", "enviado"):
+            (self.root / nombre).unlink(missing_ok=True)
+        opciones.setdefault("DEMORA_ENVIO", ".5")
+        resto, log = self.correr(["--peek", "--wait", ARGS, "--full"], RECEPTORES=json.dumps([turno]),
+                                 segundo=[PROPIO], **opciones)
+        self.assertEqual(log["reaperturas"], 0)
+        return resto
+
+    def test_sin_identidad_de_pestana_no_reabre(self):
+        self.no_reabre(self.turno(AJENO), ORCA_TERMINAL_HANDLE="")
+
+    def test_receptor_con_error_no_reabre(self):
+        self.no_reabre(self.turno(AJENO, FALLA="1"))
+
+    def test_lote_ilegible_no_reabre(self):
+        self.assertIn("{roto", self.no_reabre(self.turno(RECEPTOR="{roto")))
+
+    def test_lote_vacio_no_reabre(self):
+        self.no_reabre(self.turno())
+
+    def test_lote_mixto_no_reabre(self):
+        guardia = dict(OTRO, from_handle="term_mio")
+        for lote in ([AJENO, guardia], [guardia, AJENO]):
+            with self.subTest(primero=lote[0]["id"]):
+                self.no_reabre(self.turno(*lote))
+
+    def test_comando_terminado_no_reabre(self):
+        self.no_reabre(self.turno(AJENO), inyectar="comando_terminado", DEMORA_ENVIO=".3")
+
+    def test_propios_repartidos_entre_receptores_sin_segunda_lectura(self):
+        turnos = [self.turno(dict(PROPIO, from_handle="term_sup")),
+                  self.turno({"id": "msg_dos", "from_handle": "term_mio"}, INMEDIATO="")]
+        _, log = self.correr(["--peek", "--wait", ARGS, "--wait"], salida="messageId=msg_mio\nmessageId=msg_dos\n",
+                             ESPERAR_RECEPTORES="2", RECEPTORES=json.dumps(turnos))
+        self.assertEqual((log["code"], log["ajenos"], log["reaperturas"]), ("ok", 0, 1))
