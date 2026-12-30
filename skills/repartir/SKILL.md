@@ -95,8 +95,14 @@ una vez da lo mismo. No vale si:
 
 ## Sin cuota
 
-Si ninguna bolsa alcanza, `despachar` dice cuál se renueva primero. Si Sonnet alcanza,
-`project-supervisor:ejecutor` lo implementa sin esperar (lo protege la revisión). Si no, se espera esa
+Una revisión crítica (cruzada o consulta de arquitectura) no baja de modelo ni de esfuerzo, ni pasa a
+`project-supervisor:ejecutor`. Si no alcanza la cuota o se corta a mitad, usá el respaldo que nombre la regla de Denis, con el
+encargo original y sin lo que quedó a medias, y registrá el reemplazo con su motivo. Si el respaldo no puede salir, o en una
+cruzada faltan los dos (ahí no lo lances), informá y esperá a Denis; con supervisor, mandá una `pregunta:` que diga por qué no salió
+cada uno, también en segundo plano. La revisión de integridad tampoco baja y no tiene respaldo: espera la renovación como abajo.
+
+Si ninguna bolsa alcanza (fuera de una revisión crítica o de integridad), `despachar` dice cuál se renueva primero. Si
+Sonnet alcanza, `project-supervisor:ejecutor` lo implementa sin esperar (lo protege la revisión). Si no, se espera esa
 renovación y se avisa con ese motivo:
 
 - En foco: avisale a Denis (con supervisor, `pregunta:`) y esperá.
@@ -105,7 +111,7 @@ renovación y se avisa con ese motivo:
   borrando los crons al cerrar (`CronDelete`). Funciona mientras la sesión siga abierta (si se cierra, avisa la
   guardia).
 
-Si un worker se corta por cuota (fuera de una revisión cruzada de arquitectura), relanzalo sin preguntar con
+Si un worker se corta por cuota (fuera de una revisión crítica o de integridad), relanzalo sin preguntar con
 `despachar --task <tarea> --retry-of <ctx_…>` y el mismo `--tipo`: el nivel baja solo si el tipo lo admite.
 Un miembro de un concilio va con `--tipo revision`, porque un concilio no admite `--task`; si era `concilio-chico`,
 fijá además un modelo del nivel bajo de la tabla, para que no suba de nivel.
