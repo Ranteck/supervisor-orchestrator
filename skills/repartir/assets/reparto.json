@@ -30,6 +30,9 @@
     "gemini": ["gemini"]
   },
   "provisorios": ["codex.integridad", "codex.consulta", "gemini", "agy-claude-gpt"],
+  "reservas": {
+    "integridad": {"bolsa": "codex", "modelo": "gpt-6.3-astra", "esfuerzo": "high"}
+  },
   "concilios": {"concilio": [["codex"], ["gemini", "agy-claude-gpt"]], "concilio-chico": [["codex"], ["gemini", "agy-claude-gpt"]]},
   "reemplazo_de_concilio": "claude-personal",
   "bolsas": {

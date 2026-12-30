@@ -1363,5 +1363,260 @@ class RepartoPorMargenTests(Base):
             self.assertIn(text, table)
 
 
+class ReservaIntegridadTests(Base):
+    def add_line(self, **fields):
+        self.state.mkdir(parents=True, exist_ok=True)
+        fields.setdefault("hora", iso(minutes=0))
+        with (self.state / "despachos.jsonl").open("a") as f:
+            f.write(json.dumps(fields) + "\n")
+
+    def codex_reading(self, five=90, week=90, *, age=1, five_renueva=None, week_renueva=None,
+                      omit_5h=False, omit_semana=False):
+        ventanas = {}
+        if not omit_5h:
+            ventanas["5h"] = {"libre": five, "renueva": iso(hours=2) if five_renueva is None else five_renueva}
+        if not omit_semana:
+            ventanas["semana"] = {"libre": week, "renueva": iso(days=3) if week_renueva is None else week_renueva}
+        return {"buena": {"hora": iso(minutes=-age), "ventanas": ventanas},
+                "intento": {"hora": iso(minutes=-age), "codigo": "ok"}}
+
+    def reservar(self, rc=0, proyecto=None):
+        dest = str(self.repo if proyecto is None else proyecto)
+        res = self.run_cli("reservar", "--para", "integridad", "--proyecto", dest, "--json")
+        self.assertEqual(res.returncode, rc, res.stderr + res.stdout)
+        return json.loads(res.stdout)
+
+    def cerrar(self, rid, resultado, rc=0):
+        res = self.run_cli("cerrar", "--id", rid, "--resultado", resultado, "--json")
+        self.assertEqual(res.returncode, rc, res.stderr + res.stdout)
+        return json.loads(res.stdout)
+
+    def test_reservar_success_contract_and_libre_without_new_reservation(self):
+        # REQ-8: claves exactas de salida 0; libre descuenta reservas previas, sin contar la nueva.
+        self.quota(codex=self.codex_reading(90, 50))
+        self.add_line(evento="reserva", id="w1", bolsa="codex", nivel="medio", clase="rutina", hora=iso(minutes=0))
+        out = self.reservar(rc=0)
+        self.assertEqual(set(out), {"ok", "id", "bolsa", "modelo", "esfuerzo", "libre", "leida"})
+        self.assertIs(out["ok"], True)
+        self.assertTrue(out["id"])
+        self.assertEqual((out["bolsa"], out["modelo"], out["esfuerzo"]), ("codex", "gpt-6.3-astra", "high"))
+        self.assertEqual(set(out["libre"]), {"5h", "semana"})
+        self.assertEqual(set(out["libre"]["5h"]), {"libre", "renueva"})
+        self.assertEqual(set(out["libre"]["semana"]), {"libre", "renueva"})
+        self.assertEqual(out["libre"]["5h"]["libre"], 73)
+        self.assertEqual(out["libre"]["semana"]["libre"], 47)
+        self.assertTrue(out["leida"])
+        [r] = [x for x in self.lines("reserva") if x["id"] == out["id"]]
+        self.assertEqual(r["clase"], "integridad")
+        self.assertEqual(r["bolsa"], "codex")
+        self.assertEqual(r["vence"], out["libre"]["5h"]["renueva"])
+        self.assertNotIn("nivel", r)
+
+    def test_reservar_threshold_edges(self):
+        # REQ-8: bordes 59/58 en 5h y 9/8 en semana.
+        for free, ok in (((59, 9), True), ((58, 90), False), ((90, 9), True), ((90, 8), False)):
+            with self.subTest(free=free):
+                (self.state / "despachos.jsonl").unlink(missing_ok=True)
+                self.quota(codex=self.codex_reading(*free))
+                out = self.reservar(rc=0 if ok else 3)
+                if ok:
+                    self.assertIs(out["ok"], True)
+                    self.assertEqual(set(out), {"ok", "id", "bolsa", "modelo", "esfuerzo", "libre", "leida"})
+                else:
+                    self.assertEqual(set(out), {"ok", "codigo", "mensaje", "renueva"})
+                    self.assertIs(out["ok"], False)
+                    self.assertEqual(out["codigo"], "sin_cuota")
+                    self.assertEqual(set(out["renueva"]), {"bolsa", "hora"})
+                    self.assertEqual(out["renueva"]["bolsa"], "codex")
+                    self.assertTrue(out["renueva"]["hora"])
+                    self.assertNotIn("nivel", out)
+                    self.assertEqual(self.lines("espera"), [])
+                    self.assertEqual(self.lines("reserva"), [])
+
+    def test_reservar_cuota_desconocida_causes_checked_before_minimum(self):
+        # REQ-8: lectura faltante, vieja (incluso baja), falta ventana o renovación vencida -> 3 y cuota_desconocida.
+        cases = {
+            "missing_file": None,
+            "missing_codex": {},
+            "stale_low": {"codex": self.codex_reading(10, 2, age=60)},
+            "missing_5h": {"codex": self.codex_reading(90, 90, omit_5h=True)},
+            "missing_semana": {"codex": self.codex_reading(90, 90, omit_semana=True)},
+            "expired_5h_low": {"codex": self.codex_reading(10, 90, five_renueva=iso(minutes=-1))},
+            "expired_semana_low": {"codex": self.codex_reading(90, 2, week_renueva=iso(minutes=-1))},
+        }
+        for name, bolsas in cases.items():
+            with self.subTest(name=name):
+                (self.state / "despachos.jsonl").unlink(missing_ok=True)
+                (self.control / "cuotas.json").unlink(missing_ok=True)
+                if bolsas is not None:
+                    self.quota(**bolsas)
+                out = self.reservar(rc=3)
+                self.assertEqual(set(out), {"ok", "codigo", "mensaje", "renueva"})
+                self.assertIs(out["ok"], False)
+                self.assertEqual(out["codigo"], "cuota_desconocida")
+                self.assertIsNone(out["renueva"])
+                self.assertNotIn("nivel", out)
+                self.assertEqual(self.lines("espera"), [])
+                self.assertEqual(self.lines("reserva"), [])
+
+    def test_reservar_write_failure_exits_1_without_id(self):
+        # REQ-8: si no se puede anotar, sale 1 sin id y con claves exactas.
+        self.quota(codex=self.codex_reading(90, 90))
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "despachos.jsonl").mkdir()
+        out = self.reservar(rc=1)
+        self.assertEqual(set(out), {"ok", "codigo", "mensaje"})
+        self.assertIs(out["ok"], False)
+        self.assertNotIn("id", out)
+
+    def test_two_concurrent_reservar_only_one_fits_and_annul_frees_space(self):
+        # REQ-8: dos procesos reservar simultáneos con lugar para uno (60/90 -> 60-14=46 < 59).
+        self.quota(codex=self.codex_reading(60, 90))
+        slow = self.root / "lento_reservar.py"
+        slow.write_text(
+            "import importlib.machinery, importlib.util, sys, time\n"
+            f"loader = importlib.machinery.SourceFileLoader('r', {str(REPARTIR)!r})\n"
+            "r = importlib.util.module_from_spec(importlib.util.spec_from_loader('r', loader))\n"
+            "loader.exec_module(r)\n"
+            "read = r.Cuotas.__init__\n"
+            "r.Cuotas.__init__ = lambda self, datos: (read(self, datos), time.sleep(1))[0]\n"
+            "sys.exit(r.main())\n")
+        cmd = [sys.executable, "-B", str(slow), "reservar", "--para", "integridad",
+               "--proyecto", str(self.repo), "--json"]
+        procs = [subprocess.Popen(cmd, cwd=self.repo, env=self.env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        results = []
+        for p in procs:
+            out, _ = p.communicate(timeout=30)
+            results.append((p.returncode, json.loads(out)))
+        self.assertEqual(sorted(rc for rc, _ in results), [0, 3])
+        winner = next(out for rc, out in results if rc == 0)
+        loser = next(out for rc, out in results if rc == 3)
+        self.assertEqual(loser["codigo"], "sin_cuota")
+        self.assertEqual(len(self.lines("reserva")), 1)
+        self.assertEqual(self.lines("espera"), [])
+        # Anular la primera libera el lugar para otra.
+        self.cerrar(winner["id"], "anulada", rc=0)
+        second = self.reservar(rc=0)
+        self.assertNotEqual(second["id"], winner["id"])
+
+    def test_discount_table_states(self):
+        # REQ-8: abierta con lectura nueva; abierta vencida (con vence y sin vence);
+        # terminada hasta la primera lectura posterior al cierre; anulada nada.
+        def codex_free():
+            return json.loads(self.run_cli("cuotas", "--json").stdout)["bolsas"]["codex"]["ventanas"]
+
+        # 1. Abierta descuenta aunque haya lectura posterior.
+        self.quota(codex=self.codex_reading(90, 50, age=10))
+        rid = self.reservar(rc=0)["id"]
+        self.quota(codex=self.codex_reading(90, 50, age=1))
+        w = codex_free()
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (76, 48))
+
+        # 2. Anulada deja de descontar enseguida.
+        self.cerrar(rid, "anulada", rc=0)
+        w = codex_free()
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (90, 50))
+
+        # 3. Abierta y vencida (vence pasado) no descuenta.
+        (self.state / "despachos.jsonl").unlink(missing_ok=True)
+        self.add_line(evento="reserva", id="exp-v", bolsa="codex", clase="integridad",
+                      hora=iso(minutes=-30), vence=iso(minutes=-1))
+        self.quota(codex=self.codex_reading(90, 50, age=1))
+        w = codex_free()
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (90, 50))
+
+        # 4. Abierta sin vence: descuenta antes de 5h, vencida después de 5h.
+        (self.state / "despachos.jsonl").unlink(missing_ok=True)
+        self.add_line(evento="reserva", id="sin-v-ok", bolsa="codex", clase="integridad",
+                      hora=iso(hours=-4))
+        w = codex_free()
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (76, 48))
+        (self.state / "despachos.jsonl").unlink(missing_ok=True)
+        self.add_line(evento="reserva", id="sin-v-exp", bolsa="codex", clase="integridad",
+                      hora=iso(hours=-5, minutes=-1))
+        w = codex_free()
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (90, 50))
+
+        # 5. Terminada descuenta hasta la primera lectura posterior al cierre.
+        (self.state / "despachos.jsonl").unlink(missing_ok=True)
+        self.add_line(evento="reserva", id="term-1", bolsa="codex", clase="integridad",
+                      hora=iso(minutes=-12), vence=iso(hours=2))
+        self.add_line(evento="terminada", id="term-1", hora=iso(minutes=-5))
+        # Lectura anterior al cierre (-8 < -5): sigue descontando.
+        self.quota(codex=self.codex_reading(90, 50, age=8))
+        w = codex_free()
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (76, 48))
+        # Lectura igual al cierre (-5 == -5): sigue descontando.
+        cierre_hora = self.lines("terminada")[0]["hora"]
+        (self.control / "cuotas.json").write_text(json.dumps({"version": 1, "bolsas": {
+            "codex": {"buena": {"hora": cierre_hora, "ventanas": {
+                "5h": {"libre": 90, "renueva": iso(hours=2)},
+                "semana": {"libre": 50, "renueva": iso(days=3)}}},
+                "intento": {"hora": cierre_hora, "codigo": "ok"}}}}))
+        w = codex_free()
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (76, 48))
+        # Lectura posterior al cierre (-2 > -5): deja de descontar.
+        self.quota(codex=self.codex_reading(90, 50, age=2))
+        w = codex_free()
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (90, 50))
+
+        # 6. Con lectura vieja sigue sin descontar.
+        self.add_line(evento="reserva", id="abierta-vieja", bolsa="codex", clase="integridad",
+                      hora=iso(minutes=-10), vence=iso(hours=2))
+        self.quota(codex=self.codex_reading(90, 50, age=60))
+        w = codex_free()
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (90, 50))
+
+    def test_cerrar_contract_idempotency_and_errors(self):
+        # REQ-8: cerrar repetido sale 0 sin duplicar línea; desconocido, otro resultado o de worker sale 1;
+        # cerrar una reserva ya vencida es válido.
+        self.quota(codex=self.codex_reading(90, 90))
+        rid = self.reservar(rc=0)["id"]
+        closed = self.cerrar(rid, "terminada", rc=0)
+        self.assertEqual(set(closed), {"ok", "id"})
+        self.assertEqual(closed, {"ok": True, "id": rid})
+        self.assertEqual(len(self.lines("terminada")), 1)
+        # Repetir mismo resultado: sale 0 y no agrega línea.
+        again = self.cerrar(rid, "terminada", rc=0)
+        self.assertEqual(again, {"ok": True, "id": rid})
+        self.assertEqual(len(self.lines("terminada")), 1)
+        # Otro resultado: sale 1.
+        other = self.cerrar(rid, "anulada", rc=1)
+        self.assertEqual(set(other), {"ok", "codigo", "mensaje"})
+        self.assertIs(other["ok"], False)
+        self.assertEqual(self.lines("anulada"), [])
+
+        # Anulada repetida sale 0; cambiar a terminada sale 1.
+        rid2 = self.reservar(rc=0)["id"]
+        self.assertEqual(self.cerrar(rid2, "anulada", rc=0), {"ok": True, "id": rid2})
+        self.assertEqual(self.cerrar(rid2, "anulada", rc=0), {"ok": True, "id": rid2})
+        self.assertEqual(len(self.lines("anulada")), 1)
+        self.assertEqual(set(self.cerrar(rid2, "terminada", rc=1)), {"ok", "codigo", "mensaje"})
+
+        # ID desconocido: sale 1.
+        unknown = self.cerrar("no-existe", "terminada", rc=1)
+        self.assertEqual(set(unknown), {"ok", "codigo", "mensaje"})
+
+        # Reserva de un worker: sale 1.
+        self.add_line(evento="reserva", id="worker-1", bolsa="codex", nivel="medio", clase="rutina")
+        worker_err = self.cerrar("worker-1", "anulada", rc=1)
+        self.assertEqual(set(worker_err), {"ok", "codigo", "mensaje"})
+
+        # Reserva de integridad ya vencida: cerrarla sale 0.
+        self.add_line(evento="reserva", id="old-int", bolsa="codex", clase="integridad",
+                      hora=iso(hours=-6), vence=iso(hours=-1))
+        self.assertEqual(self.cerrar("old-int", "terminada", rc=0), {"ok": True, "id": "old-int"})
+
+    def test_worker_sees_open_integridad_reservation_in_elegir(self):
+        # REQ-8: un worker ve la reserva abierta de integridad en elegir (80 - 14 = 66 < 76).
+        self.full(claude_personal=1, codex=(80, 90), gemini=(60, 20), agy_claude_gpt=1)
+        self.assertEqual(self.bags(self.choose("implementar", sonnet=False)), ["codex"])
+        self.reservar(rc=0)
+        chosen = self.choose("implementar", sonnet=False)
+        self.assertEqual(self.bags(chosen), ["gemini"])
+        self.assertIn("codex 5h 66 % < 76 %", chosen["elecciones"][0]["motivo"])
+
+
 if __name__ == "__main__":
     unittest.main()

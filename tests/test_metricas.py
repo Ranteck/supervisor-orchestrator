@@ -743,6 +743,26 @@ class MetricasTest(unittest.TestCase):
         self.assertEqual(slug.returncode, 0, slug.stderr)
         self.assertIn("**Esperas por cuota:** codex: 1", slug.stdout)
 
+    def test_metricas_ignora_eventos_de_reserva_de_integridad(self):
+        registro = self.base / "home/.local/state/supervisar/despachos.jsonl"
+        registro.parent.mkdir(parents=True)
+        lineas = [
+            {"evento": "reserva", "hora": "2026-12-14T10:00:00Z", "id": "i1", "bolsa": "codex",
+             "clase": "integridad", "proyecto": "/repo", "vence": "2026-12-14T15:00:00Z"},
+            {"evento": "terminada", "hora": "2026-12-14T10:15:00Z", "id": "i1"},
+            {"evento": "reserva", "hora": "2026-12-14T10:20:00Z", "id": "i2", "bolsa": "codex",
+             "clase": "integridad", "proyecto": "/repo", "vence": "2026-12-14T15:20:00Z"},
+            {"evento": "anulada", "hora": "2026-12-14T10:21:00Z", "id": "i2"},
+        ]
+        registro.write_text("".join(json.dumps(x) + "\n" for x in lineas), encoding="utf-8")
+        slug = self._correr_metricas("demo", "--json")
+        self.assertEqual(slug.returncode, 0, slug.stderr)
+        datos = json.loads(slug.stdout)["despachos"]
+        self.assertEqual(datos["cobertura"]["con_linea"], 0)
+        self.assertEqual(datos["esperas"], {})
+        self.assertEqual(datos["lineas_invalidas"], 0)
+        self.assertTrue(all(d["despacho"] not in ("i1", "i2") for d in datos["despachos"]))
+
     def test_errores_stderr_con_operacion_codigo_y_salida_distinta_de_cero(self):
         casos = [
             ([], "missing_target"),

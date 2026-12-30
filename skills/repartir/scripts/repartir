@@ -187,6 +187,8 @@ def gasto_de(datos, bolsa, nivel, clase="rutina"):
         return {v: _num(Decimal(str(costos["cruzada_2"][v]))) for v in VENTANAS}
     if clase == "consulta" and "consulta" in costos:
         return {v: _num(Decimal(str(costos["consulta"][v]))) for v in VENTANAS}
+    if clase == "integridad" and "integridad" in costos:
+        return {v: _num(Decimal(str(costos["integridad"][v]))) for v in VENTANAS}
     if clase == "rutina":
         return dict(info.get("gastos", {}).get(nivel, datos["niveles"][nivel]["gasto"]))
     if clase in ("cruzada_1", "cruzada_2", "consulta"):
@@ -208,6 +210,9 @@ def minimo_de(datos, bolsa, nivel, clase="rutina"):
         return {v: _num(Decimal(str(costos["cruzada_2"][v]))) for v in VENTANAS}, {}
     if clase == "consulta" and "consulta" in costos:
         return {v: _num(Decimal(str(costos["consulta"][v]))) for v in VENTANAS}, {}
+    if clase == "integridad" and "integridad" in costos and "cruzada" in costos:
+        ci, cc = costos["integridad"], costos["cruzada"]
+        return {v: _num(Decimal(str(cc[v])) + Decimal(str(ci[v]))) for v in VENTANAS}, {}
     if clase != "rutina" and clase in ("cruzada_1", "cruzada_2", "consulta"):
         return dict(datos["niveles"][nivel]["minimo"]), {}
     if "protege_rutina" not in info:
@@ -257,6 +262,10 @@ class Cuotas:
         self.lecturas = leer_cuotas()
         self.lineas = leer_despachos()
         anuladas = {fila.get("id") for fila in self.lineas if fila.get("evento") == "anulada"}
+        self.terminadas = {
+            fila["id"]: fila["hora"] for fila in self.lineas
+            if fila.get("evento") == "terminada" and isinstance(fila.get("id"), str) and isinstance(fila.get("hora"), str)
+        }
         self.reservas = [fila for fila in self.lineas
                          if fila.get("evento") == "reserva" and fila.get("id") not in anuladas]
         self.por_margen = set()  # bolsas rechazadas solo por su margen propio
@@ -287,17 +296,34 @@ class Cuotas:
                  and r.get("id") not in reemplazadas)
         return "cruzada_2" if c1 > c2 else "cruzada_1"
 
+    def _vence_reserva(self, reserva):
+        if reserva.get("vence"):
+            return leer_hora(reserva["vence"])
+        return leer_hora(reserva["hora"]) + timedelta(hours=5)
+
+    def _reserva_descuenta(self, reserva, hora_lectura, ahora):
+        clase = reserva.get("clase") or "rutina"
+        if clase in self.datos.get("reservas", {}):
+            cierre = self.terminadas.get(reserva.get("id"))
+            if cierre is not None:
+                return leer_hora(cierre) >= hora_lectura
+            return ahora < self._vence_reserva(reserva)
+        return leer_hora(reserva["hora"]) >= hora_lectura
+
     def libre(self, bolsa, ventana):
         hora, ventanas = self.lecturas[bolsa]
         libre = Decimal(str(ventanas[ventana]["libre"]))
         if self.vieja(hora):
             return _num(libre)  # sobre una lectura vieja, una estimación no puede bloquear la bolsa
+        hora_lectura = leer_hora(hora)
+        ahora = datetime.now(timezone.utc)
         for reserva in self.reservas:
             try:
-                if reserva["bolsa"] == bolsa and leer_hora(reserva["hora"]) >= leer_hora(hora):
-                    clase = reserva.get("clase") or "rutina"
-                    gasto = gasto_de(self.datos, bolsa, reserva["nivel"], clase)
-                    libre -= Decimal(str(gasto[ventana]))
+                if reserva["bolsa"] != bolsa or not self._reserva_descuenta(reserva, hora_lectura, ahora):
+                    continue
+                clase = reserva.get("clase") or "rutina"
+                gasto = gasto_de(self.datos, bolsa, reserva.get("nivel"), clase)
+                libre -= Decimal(str(gasto[ventana]))
             except (KeyError, ValueError, TypeError):
                 continue  # línea ajena o incompleta: no descuenta
         return _num(max(libre, Decimal(0)))
@@ -931,6 +957,73 @@ def despachar(datos, args):
     return lanzados, avisos, fallos
 
 
+def reservar(datos, args):
+    cfg = datos["reservas"][args.para]
+    bolsa = cfg["bolsa"]
+    if bolsa not in datos["bolsas"]:
+        raise Fallo("reservar", "formato", f"La bolsa {bolsa} no existe en reparto.json")
+    with candado():
+        cuotas = Cuotas(datos)
+        if bolsa not in cuotas.lecturas:
+            raise Fallo("reservar", "cuota_desconocida",
+                        f"No hay lectura de cuota para {bolsa}", SALIDA_NO_SE_LANZA, renueva=None)
+        hora, ventanas = cuotas.lecturas[bolsa]
+        ahora = datetime.now(timezone.utc)
+        if cuotas.vieja(hora):
+            raise Fallo("reservar", "cuota_desconocida",
+                        f"La lectura de cuota de {bolsa} es vieja ({hora})", SALIDA_NO_SE_LANZA, renueva=None)
+        faltantes = [v for v in VENTANAS if v not in ventanas]
+        if faltantes:
+            raise Fallo("reservar", "cuota_desconocida",
+                        f"A la lectura de {bolsa} le falta {', '.join(faltantes)}", SALIDA_NO_SE_LANZA, renueva=None)
+        vencidas = [v for v in VENTANAS if ventanas[v]["renueva"] and leer_hora(ventanas[v]["renueva"]) <= ahora]
+        if vencidas:
+            raise Fallo("reservar", "cuota_desconocida",
+                        f"Ya pasó la hora de renovación de {', '.join(vencidas)} en {bolsa}",
+                        SALIDA_NO_SE_LANZA, renueva=None)
+        libre = {v: {"libre": cuotas.libre(bolsa, v), "renueva": ventanas[v]["renueva"]} for v in VENTANAS}
+        minimo, propio = minimo_de(datos, bolsa, None, args.para)
+        umbrales = umbral_efectivo(minimo, propio)
+        cortas = [v for v in VENTANAS if libre[v]["libre"] < umbrales[v]]
+        if cortas:
+            renuevas = [ventanas[v]["renueva"] for v in cortas]
+            renueva_hora = None if None in renuevas else max(renuevas, key=leer_hora)
+            cuando = renueva_hora or "sin fecha informada"
+            detalle = ", ".join(f"{v} {libre[v]['libre']:g} % < {umbrales[v]:g} %" for v in cortas)
+            raise Fallo("reservar", "sin_cuota",
+                        f"No alcanza la cuota: se renueva primero {bolsa} ({cuando}); {bolsa} {detalle}",
+                        SALIDA_NO_SE_LANZA, renueva={"bolsa": bolsa, "hora": renueva_hora})
+        rid = uuid.uuid4().hex
+        anotar({"evento": "reserva", "id": rid, "bolsa": bolsa, "clase": args.para,
+                "proyecto": args.proyecto, "vence": ventanas["5h"]["renueva"]})
+    registrar("INFO", "reservar", "ok", "reservada", reserva=rid, bolsa=bolsa)
+    return {"ok": True, "id": rid, "bolsa": bolsa, "modelo": cfg["modelo"],
+            "esfuerzo": cfg["esfuerzo"], "libre": libre, "leida": hora}
+
+
+def cerrar(datos, args):
+    with candado():
+        lineas = leer_despachos()
+        reserva = next((f for f in lineas if f.get("evento") == "reserva" and f.get("id") == args.id), None)
+        if reserva is None:
+            raise Fallo("cerrar", "id_desconocido", f"No existe la reserva {args.id}")
+        if reserva.get("clase") not in datos["reservas"]:
+            raise Fallo("cerrar", "no_es_reserva_de_integridad",
+                        f"La reserva {args.id} no es de integridad")
+        cierres = [f.get("evento") for f in lineas
+                   if f.get("evento") in ("terminada", "anulada") and f.get("id") == args.id]
+        if cierres:
+            previo = cierres[-1]
+            if previo == args.resultado:
+                registrar("INFO", "cerrar", "ok", "repetida", reserva=args.id)
+                return {"ok": True, "id": args.id}
+            raise Fallo("cerrar", "ya_cerrada",
+                        f"La reserva {args.id} ya está cerrada como {previo}")
+        anotar({"evento": args.resultado, "id": args.id})
+    registrar("INFO", "cerrar", "ok", args.resultado, reserva=args.id)
+    return {"ok": True, "id": args.id}
+
+
 def cuotas_de(datos):
     cuotas = Cuotas(datos)
     bolsas = {}
@@ -990,9 +1083,9 @@ def tabla(datos):
             print(f"{nombre} consulta{mp}: pide {fmt_par(c)}, descuenta {fmt_par(c)}")
         if "integridad" in costos and "cruzada" in costos:
             mp = " (p)" if f"{nombre}.integridad" in provisorios else ""
-            ci, cc = costos["integridad"], costos["cruzada"]
-            pide_i = {v: _num(Decimal(str(cc[v])) + Decimal(str(ci[v]))) for v in VENTANAS}
-            print(f"{nombre} integridad{mp}: pide {fmt_par(pide_i)}, descuenta {fmt_par(ci)}")
+            pide_i, _ = minimo_de(datos, nombre, None, "integridad")
+            gasta_i = gasto_de(datos, nombre, None, "integridad")
+            print(f"{nombre} integridad{mp}: pide {fmt_par(pide_i)}, descuenta {fmt_par(gasta_i)}")
         if "tope" in bolsa.get("gastos", {}):
             min_t, prop_t = minimo_de(datos, nombre, "tope", "rutina")
             ef_t = umbral_efectivo(min_t, prop_t)
@@ -1031,7 +1124,17 @@ def argumentos(datos, argv):
             encargo.add_argument("--task")
             cmd.add_argument("--retry-of")
             cmd.add_argument("--terminal")
+    res_cmd = sub.add_parser("reservar")
+    res_cmd.add_argument("--para", required=True, choices=datos["reservas"])
+    res_cmd.add_argument("--proyecto", required=True)
+    res_cmd.add_argument("--json", action="store_true")
+    cer_cmd = sub.add_parser("cerrar")
+    cer_cmd.add_argument("--id", required=True)
+    cer_cmd.add_argument("--resultado", required=True, choices=("terminada", "anulada"))
+    cer_cmd.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.comando in ("elegir", "despachar", "reservar"):
+        args.proyecto = str(Path(args.proyecto).resolve())
     if args.comando in ("elegir", "despachar"):
         if bool(args.modelo) != bool(args.fijado_por) or (args.esfuerzo and not args.modelo):
             parser.error("--modelo, --esfuerzo y --fijado-por van juntos")
@@ -1042,7 +1145,6 @@ def argumentos(datos, argv):
                 parser.error("--retry-of necesita --task con la tarea que falló")
             if args.terminal and not TERMINAL_RE.fullmatch(args.terminal):
                 parser.error("--terminal no es un handle")
-        args.proyecto = str(Path(args.proyecto).resolve())
     return args
 
 
@@ -1083,6 +1185,18 @@ def main(argv=None):
         elif args.comando == "cuotas":
             bolsas = cuotas_de(datos)
             print(json.dumps({"bolsas": bolsas})) if en_json else texto_cuotas(bolsas)
+        elif args.comando == "reservar":
+            res = reservar(datos, args)
+            if en_json:
+                print(json.dumps(res, ensure_ascii=False))
+            else:
+                print(" · ".join(f"{k}: {v}" for k, v in res.items() if k != "ok"))
+        elif args.comando == "cerrar":
+            res = cerrar(datos, args)
+            if en_json:
+                print(json.dumps(res, ensure_ascii=False))
+            else:
+                print(f"id: {res['id']}")
         elif args.comando == "elegir":
             permitidos = certificados(datos) if segundo_plano(args.proyecto) else None
             run = run_actual() if clase_de_pedido(args.tipo, args.esfuerzo) == "cruzada" else None

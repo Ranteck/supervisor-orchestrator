@@ -56,6 +56,13 @@ En foco, antes de abrir Antigravity `despachar` agrega el worktree a `trustedWor
 Si estás en otro repo, pasá `--proyecto <carpeta del repo del worktree>` (por defecto, `.`).
 Si falla la comprobación del worktree o la lectura o escritura del archivo, sale con 3 sin lanzar.
 
+## Reserva de integridad
+
+La revisión de integridad corre `codex exec` sin pasar por `despachar` y usa:
+
+- `<repartir> reservar --para integridad --proyecto <carpeta> --json`: con salida `1` o `3` (`sin_cuota` o `cuota_desconocida`), no arranca.
+- `<repartir> cerrar --id <id> --resultado terminada|anulada --json`: quien reserva cierra (`anulada` solo si no empezó; sin cerrar, descuenta hasta que vence la ventana de 5 horas).
+
 ## Salida de emergencia
 
 Solo si `despachar` se rompe por un error propio (un traceback, o salida 1 con un pedido bien armado) y repetirlo
