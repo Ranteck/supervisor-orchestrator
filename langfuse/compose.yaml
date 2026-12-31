@@ -9,6 +9,7 @@
 #   - redis: 7.4.12 (mismo digest que :7 en Docker Hub)
 #   - postgres: 17.12 (mismo digest que :17 en Docker Hub)
 # Todos los puertos se publican solo en 127.0.0.1 y los secretos se leen de .env (sin defaults).
+# Opcional, con Bitwarden: sección "Opcional: claves en Bitwarden Secrets Manager" de README.md.
 
 services:
   langfuse-worker:

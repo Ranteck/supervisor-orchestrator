@@ -79,3 +79,51 @@ docker compose down
 ```
 
 Para borrar también los volúmenes locales (datos y contraseñas guardadas): `docker compose down -v`.
+
+## 5. Opcional: claves en Bitwarden Secrets Manager
+
+Sin Bitwarden no cambia nada: todo sigue con el `.env` de los pasos anteriores.
+
+### Secretos a cargar
+
+En un proyecto de Bitwarden, un secreto por fila con este nombre exacto y el valor de tu `.env`: `POSTGRES_PASSWORD`, `DATABASE_URL`, `SALT`, `ENCRYPTION_KEY`, `NEXTAUTH_SECRET`, `CLICKHOUSE_PASSWORD`, `REDIS_AUTH`, `MINIO_ROOT_PASSWORD`, `SUPERVISAR_LANGFUSE_PUBLIC_KEY` y `SUPERVISAR_LANGFUSE_SECRET_KEY`. Las tres `LANGFUSE_S3_…` no hacen falta: compose usa `MINIO_ROOT_PASSWORD`.
+
+### Levantar
+
+```sh
+cd supervisar/langfuse
+bws run --project-id <id> -- docker compose --env-file /dev/null up -d
+```
+
+`--env-file /dev/null` evita que compose lea el `.env`: si falta un secreto en Bitwarden, falla en vez de usar el del archivo. Si en el `.env` habías cambiado algo que no es secreto, pasalo como variable de entorno.
+
+### Credencial para `traza --exportar`
+
+La exportación no recibe el token de Bitwarden, sino una copia cifrada con systemd de la URL y las dos claves de exportación. Si las cambiás, repetí este paso.
+
+```sh
+mkdir -p -m 700 ~/.config/credstore.encrypted
+bws run --project-id <id> -- ': "${SUPERVISAR_LANGFUSE_PUBLIC_KEY:?}" "${SUPERVISAR_LANGFUSE_SECRET_KEY:?}"; printf "SUPERVISAR_LANGFUSE_URL=http://127.0.0.1:3000\nSUPERVISAR_LANGFUSE_PUBLIC_KEY=%s\nSUPERVISAR_LANGFUSE_SECRET_KEY=%s\n" "$SUPERVISAR_LANGFUSE_PUBLIC_KEY" "$SUPERVISAR_LANGFUSE_SECRET_KEY" | systemd-creds encrypt --user --name=langfuse-export - "$HOME/.config/credstore.encrypted/langfuse-export"' && echo GUARDADA
+```
+
+`traza` usa la credencial solo cuando systemd se la entrega; corrido a mano sigue con el `.env`. La ruta de `LoadCredentialEncrypted` va absoluta (`$HOME/…`): así la unidad falla si falta el archivo, en lugar de arrancar sin él.
+
+### Exportar cada hora
+
+```sh
+systemd-run --user --unit=supervisar-langfuse --collect -p SyslogIdentifier=supervisar-langfuse \
+  --working-directory=<carpeta principal del repo> --setenv=PATH="$PATH" \
+  -p LoadCredentialEncrypted=langfuse-export:"$HOME/.config/credstore.encrypted/langfuse-export" \
+  /usr/bin/bash -c 'while true; do supervisar/skills/supervisar/scripts/traza <slug> --exportar; sleep 3600; done'
+```
+
+Para exportar varios intents, reemplazá `-c '…'` por la ruta absoluta de un script propio. La salida queda en `journalctl --user -t supervisar-langfuse` (con `-u` pueden faltar líneas de procesos cortos) y la unidad no vuelve sola tras reiniciar la PC.
+
+### Exportar al cerrar un slug
+
+```sh
+systemd-run --user --wait --pipe --collect \
+  --working-directory=<carpeta principal del repo> --setenv=PATH="$PATH" \
+  -p LoadCredentialEncrypted=langfuse-export:"$HOME/.config/credstore.encrypted/langfuse-export" \
+  <carpeta principal del repo>/supervisar/skills/supervisar/scripts/traza <slug> --exportar
+```
