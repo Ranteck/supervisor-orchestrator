@@ -203,6 +203,29 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    pregunta esté bien armada) y mandá su asunto y cuerpo exactos como `pregunta:`; con `a`, corré
    `python3 <scripts>/pruebas.py destrabar --pregunta <msg>`. El destrabe vale para ese contenido
    exacto: si la prueba cambia después, se repite.
+
+   **Revisión de integridad:** salteá este bloque si `python3 <scripts>/integridad.py cuenta` dice `apagado` o
+   `Modo: apagado`; en `ensayo` se corre igual y no frena. Va en cada cierre de intent y cada arreglo suelto en rutas
+   protegidas, con los hallazgos de las otras revisiones ya arreglados y la principal traída a la rama, antes de la
+   prueba final (o de integrar, si no hay): `python3 <scripts>/integridad.py correr --rama <rama>
+   [--intent <intent>] [--pedido <msg_id>]`. En un suelto sin `--pedido` se juzga contra los mensajes de commit (un
+   pedido por chat se registra como en «Pruebas tocadas»). Tarda: corrélo en segundo plano de tu herramienta.
+   - Lo que sale en `frena` y en `arreglar antes de integrar` se arregla como lo demás y se vuelve a correr; `no frena`
+     no obliga. No hay cuarta pasada: decide Denis.
+   - Entrega parcial: `aplazar --rama <rama> --intent <intent>`. Con aplazos pendientes no se archiva: corré la
+     revisión antes.
+   - Crítico que creés falso: no lo des por falso vos. Lo comprueba un worker nuevo, que no implementó ni es de Codex
+     (`repartir despachar --tipo revision` con un `--modelo` de otro proveedor y `--fijado-por integridad`, tarea titulada
+     `refutación <k>`, solo lectura). Si lo demuestra, con la prueba repetible en su `worker_done`,
+     `refutar --critico <k> --worker <ctx>` y otra pasada. Es un solo intento; si Codex lo mantiene,
+     `pedir aceptar <k>`.
+   - Sin cuota, `fallida` o `incompleta` no cuentan como aprobada. Sin cuota, esperá la renovación (skill `repartir`,
+     «Sin cuota») y avisá; las otras se vuelven a correr. Si no puede esperar, `pedir saltear --rama <rama>`. Nunca
+     otro modelo ni otro esfuerzo.
+   - Lo que imprime `pedir` va como `pregunta:` con ese asunto y cuerpo exactos, con gate (paso 9); con `a`,
+     `habilitar --pregunta <msg_id>`.
+   - Si `correr` avisa que toca evaluar: `python3 <scripts>/integridad.py evaluar`, que antes pide repetir las fallas con
+     `ensayo --caso <archivo>`. El resultado y los ajustes que propongas van a Denis como `pregunta:`.
 9. **Preguntas que frenan:** si una `pregunta:` frena algo, poné el gate sobre una tarea sin
    despachar. Si frena un paso, va en el paso, y su worker sigue yendo con `--parent`. Si frena
    algo que todavía no lanzaste (prueba final o arreglo), creá esa tarea con `task-create`, con la
@@ -224,7 +247,7 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    una `definitiva:` cuando la repregunta sigue abierta, resolvé también su gate con la respuesta
    sin prefijo.
 10. **Hallazgos:** después de verificar en el código la entrega de cada paso de verificación
-    (concilio, adversario, revisión, consulta a Fable, prueba final), hacé UNA sola llamada
+    (concilio, adversario, revisión, consulta a Fable, prueba final, integridad), hacé UNA sola llamada
     `python3 <carpeta de esta skill>/scripts/hallazgo revision --run <tu run> --paso <paso> --sobre <texto corto> --rango <base>..<commit> --revisor <nombre>=<clave>[,modelo=<m>][,effort=<e>] …`
     con todos los hallazgos por stdin (`severidad | desenlace | revisores | ubicación | título`) y el
     desenlace ya decidido, también si no encontró nada (stdin vacío). Si dos revisores encontraron el
@@ -233,10 +256,10 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
     `hallazgo escape (--de r_… | --run <run> --paso <paso>) --donde paso|manual|otro-intent <título>`.
     Un cambio posterior va con `hallazgo cambio --id h_… (--desenlace <d> | --tambien r_…/<revisor>)`
     (hace falta uno de los dos; la revisión y el revisor deben existir en el registro).
-    Valores: `--paso` `concilio|adversario|revision|fable|prueba-final`; severidad
+    Valores: `--paso` `concilio|adversario|revision|fable|prueba-final|integridad`; severidad
     `critico|importante|menor` (sin tilde); desenlace `aplicado|riesgo|descartado`. `<clave>` es
     `dispatch:ctx_…` (worker), `terminal:term_…` (consulta, p. ej. Fable), `agente:<agentId>`
-    (subagente) o `workflow:<id>`.
+    (subagente), `workflow:<id>` o `integridad:<i_…>` (revisión de integridad).
 11. **Al quedarte esperando:** con cualquier nivel, cada vez que terminás el turno esperando algo
     que no depende de Denis (también una entrega de tus workers), el último comando es este aviso;
     lo mandás vos, no tus workers:
