@@ -7,8 +7,10 @@ description: Usar SIEMPRE antes de lanzar un worker, revisor, concilio, prueba f
 
 `<repartir>` es `scripts/repartir` de la carpeta de esta skill (ruta absoluta).
 Los tipos con su nivel, los umbrales y los modelos salen de `<repartir> tabla`; lo que queda en cada bolsa, de
-`<repartir> cuotas`. `<repartir> elegir` muestra la elección sin lanzar. Si quien lanza corre en la cuenta personal,
-esa bolsa pide además el mínimo propio que muestra la tabla.
+`<repartir> cuotas`. `<repartir> elegir` muestra la elección sin lanzar (acepta `--parent`, opcional, para coincidir con `despachar`).
+En rutina sin modelo fijado, si Sonnet alcanza y Claude personal llega a su mínimo, va primero; si no, gana la que más
+margen semanal tenga (`semana libre − % que falta hasta renovarse`, con las desconocidas al final y empate por el orden de
+`reparto.json`). Los concilios conservan su orden respetando las reservas; `concilio` y `revision` avisan si salen en `bajo`.
 
 ## Lanzar
 
@@ -25,13 +27,20 @@ Todo lanzamiento va con:
 - **`--sonnet-alcanza` o `--sonnet-no-alcanza`, siempre uno:** decide la dificultad, no lo delicado de la tarea.
   No alcanza con decisiones de diseño abiertas o un problema sin causa clara. Una tarea que Sonnet resuelve no
   se reserva para un modelo más caro.
+- **Adversario:** pasá `--parent <id del paso que ataca, o de la tarea si no tiene padre>` para que elija una familia distinta de la de quienes lo implementaron
+  (Claude personal y `agy-claude-gpt` son la misma familia). Sin autor registrado supone Claude y lo dice en el motivo; si ninguna
+  otra familia llega a su mínimo (desconocida no alcanza), sale con la elección normal y lo avisa.
 - **Sin padre:** omití `--parent`. Con la tarea ya creada y sin despachar, `--task <id>`; como así no se
   agrega la `frase_pruebas` de `assets/reparto.json`, va en la `--spec` de su `task-create`. Al relanzar un
-  despacho, `--task <tarea que falló> --retry-of <ctx_…>`, en lugar de `--spec-file` y `--parent`.
+  despacho, `--task <tarea que falló> --retry-of <ctx_…>`, en lugar de `--spec-file` y `--parent`. El paso es
+  el de la última línea de esa tarea o, si no hay, el de su padre en Orca.
 - **Concilio** (`concilio` y `concilio-chico`): un `--worktree` por miembro. Claude personal reemplaza al que
   falte solo con `--sonnet-alcanza`. Si avisa que salió uno solo, decilo al presentar el resultado.
 - **Modelo fijado** por Denis o por una regla (consultas de arquitectura, un tope que pida Denis o un cambio de ejecutor): sumá
-  `--modelo <m> --esfuerzo <e> --fijado-por <quién>`. No se sustituye. Si es tope y no alcanza, no se lanza:
+  `--modelo <m> --esfuerzo <e> --fijado-por <quién>`. No se sustituye. Si es `arquitectura` con esfuerzo `max` es cruzada (la
+  primera parte pide libre su costo entero y descuenta eso menos la segunda; la segunda pide y descuenta el suyo); con otro
+  esfuerzo es consulta. En ninguna parte de una cruzada ni en una consulta rige el piso del 10 % semanal de Claude personal.
+  Si es tope y no alcanza, no se lanza:
   salvo que su regla prevea otra cosa, mandá a Denis la `pregunta:` con el asunto y el cuerpo que devuelve.
 - **Reusar la terminal de un worker:** `--terminal <handle>` conserva su bolsa, modelo y esfuerzo, y comprueba
   la cuota como con un modelo fijado. En segundo plano solo sirve una abierta con `aislado` y con el certificado
@@ -48,6 +57,13 @@ En foco, antes de abrir Antigravity `despachar` agrega el worktree a `trustedWor
 Si estás en otro repo, pasá `--proyecto <carpeta del repo del worktree>` (por defecto, `.`).
 Si falla la comprobación del worktree o la lectura o escritura del archivo, sale con 3 sin lanzar.
 
+## Reserva de integridad
+
+La revisión de integridad corre `codex exec` sin pasar por `despachar` y usa:
+
+- `<repartir> reservar --para integridad --proyecto <carpeta> --json`: con salida `3` (`sin_cuota` o `cuota_desconocida`) o `1` (error propio), no arranca.
+- `<repartir> cerrar --id <id> --resultado terminada|anulada --json`: quien reserva cierra (`anulada` solo si no empezó; sin cerrar, descuenta hasta que vence la ventana de 5 horas).
+
 ## Salida de emergencia
 
 Solo si `despachar` se rompe por un error propio (un traceback, o salida 1 con un pedido bien armado) y repetirlo
@@ -59,7 +75,7 @@ una vez da lo mismo. No vale si:
   `worker-list`);
 - los argumentos están mal: corregilos.
 
-1. Corré `<repartir> elegir` con el mismo `--tipo`, la misma opción de Sonnet y, si el modelo iba fijado, los mismos
+1. Corré `<repartir> elegir` con el mismo `--tipo`, la misma opción de Sonnet, el mismo `--parent` si lo tenía y, si el modelo iba fijado, los mismos
    `--modelo`, `--esfuerzo` y `--fijado-por`. Si también falla o no elige, no lances: mandale a Denis una `pregunta:` y esperá.
 2. Lanzá con el ejecutor, el modelo y el esfuerzo que eligió, sin cambiarlos. No uses la terminal que `despachar` haya dejado
    abierta: puede tener otro modelo o un menú.
@@ -79,8 +95,14 @@ una vez da lo mismo. No vale si:
 
 ## Sin cuota
 
-Si ninguna bolsa alcanza, `despachar` dice cuál se renueva primero. Si Sonnet alcanza,
-`project-supervisor:ejecutor` lo implementa sin esperar (lo protege la revisión). Si no, se espera esa
+Una revisión crítica (cruzada o consulta de arquitectura) no baja de modelo ni de esfuerzo, ni pasa a
+`project-supervisor:ejecutor`. Si no alcanza la cuota o se corta a mitad, usá el respaldo que nombre la regla de Denis, con el
+encargo original y sin lo que quedó a medias, y registrá el reemplazo con su motivo. Si el respaldo no puede salir, o en una
+cruzada faltan los dos (ahí no lo lances), informá y esperá a Denis; con supervisor, mandá una `pregunta:` que diga por qué no salió
+cada uno, también en segundo plano. La revisión de integridad tampoco baja y no tiene respaldo: espera la renovación como abajo.
+
+Si ninguna bolsa alcanza (fuera de una revisión crítica o de integridad), `despachar` dice cuál se renueva primero. Si
+Sonnet alcanza, `project-supervisor:ejecutor` lo implementa sin esperar (lo protege la revisión). Si no, se espera esa
 renovación y se avisa con ese motivo:
 
 - En foco: avisale a Denis (con supervisor, `pregunta:`) y esperá.
@@ -89,7 +111,7 @@ renovación y se avisa con ese motivo:
   borrando los crons al cerrar (`CronDelete`). Funciona mientras la sesión siga abierta (si se cierra, avisa la
   guardia).
 
-Si un worker se corta por cuota (fuera de una revisión cruzada de arquitectura), relanzalo sin preguntar con
+Si un worker se corta por cuota (fuera de una revisión crítica o de integridad), relanzalo sin preguntar con
 `despachar --task <tarea> --retry-of <ctx_…>` y el mismo `--tipo`: el nivel baja solo si el tipo lo admite.
 Un miembro de un concilio va con `--tipo revision`, porque un concilio no admite `--task`; si era `concilio-chico`,
 fijá además un modelo del nivel bajo de la tabla, para que no suba de nivel.

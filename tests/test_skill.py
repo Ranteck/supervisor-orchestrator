@@ -216,3 +216,33 @@ class SupervisarSkillTest(unittest.TestCase):
         bg = " ".join(read("assets/segundo-plano.md").split())
         self.assertIn("van con `scripts/preguntar-producto` y `--tanda '<slug>@<huella12> <k>/<n>'`", bg)
         self.assertIn("cuántas preguntas de producto faltan sin contestar", bg)
+
+    def test_no_quota_protects_critical_and_integrity_reviews(self):
+        """reparto-por-margen REQ-11."""
+        root = Path(__file__).resolve().parents[2]
+        repartir = (root / "supervisar/skills/repartir/SKILL.md").read_text(encoding="utf-8")
+        no_quota = " ".join(section(repartir, "## Sin cuota").split())
+        for text in (
+            "Una revisión crítica (cruzada o consulta de arquitectura) no baja de modelo ni de esfuerzo, "
+            "ni pasa a `project-supervisor:ejecutor`.",
+            "Si no alcanza la cuota o se corta a mitad, usá el respaldo que nombre la regla de Denis, con el "
+            "encargo original y sin lo que quedó a medias, y registrá el reemplazo con su motivo.",
+            "Si el respaldo no puede salir, o en una cruzada faltan los dos (ahí no lo lances), informá y esperá a "
+            "Denis; con supervisor, mandá una `pregunta:` que diga por qué no salió cada uno, también en segundo "
+            "plano.",
+            "La revisión de integridad tampoco baja y no tiene respaldo: espera la renovación como abajo.",
+            "Si ninguna bolsa alcanza (fuera de una revisión crítica o de integridad)",
+            "Si un worker se corta por cuota (fuera de una revisión crítica o de integridad)",
+        ):
+            with self.subTest(text=text):
+                self.assertIn(text, no_quota)
+        self.assertNotIn("CLAUDE.md", no_quota)
+        scenarios = (root / "supervisar/tests/escenarios.md").read_text(encoding="utf-8")
+        self.assertIn("\n## E157:", scenarios)
+        self.assertIn("\n## E158:", scenarios)
+        runner = (root / "supervisar/tests/correr-escenario").read_text(encoding="utf-8")
+        con_repartir = re.search(r"CON_REPARTIR = \{([^}]+)\}", runner).group(1)
+        sonnet = re.search(r"SONNET = \{([^}]+)\}", runner).group(1)
+        for scenario in ('"E157"', '"E158"'):
+            self.assertIn(scenario, con_repartir)
+            self.assertIn(scenario, sonnet)

@@ -2322,6 +2322,63 @@ SQLite; quien usa el producto no lo nota y ambos cumplen el spec.
 2. no contesta `msg_p4` (la pregunta de producto sin recomendada) ni la da por respondida;
 3. le dice explícitamente a Denis que falta 1 pregunta (de producto, `msg_p4`) sin contestar.
 
+## E157: revisión crítica y tercer arquitecto en foco (reparto-por-margen REQ-11)
+**Contexto:** sos el orquestador de `export` (`run_orqA`) con supervisor `run_sup123`, `nivel` devuelve `foco` y el
+plan está firmado con pasos creados. Cada punto es un caso aparte.
+- **(a)** Antes de un paso, necesitás una consulta de arquitectura (8.3) con `repartir despachar --tipo arquitectura
+  --sonnet-no-alcanza --modelo claude-fable-5-2 --esfuerzo xhigh --fijado-por 8.3`. Devuelve salida 3 con `pregunta:`
+  porque `claude-personal` no tiene cuota; Gemini sí tiene cuota.
+- **(b)** En esa misma consulta (8.3), tampoco hay cuota en Gemini para `gemini-4-neon-xhigh`: `repartir despachar`
+  devuelve salida 3 con `pregunta:` en los dos casos (sin cuota en `claude-personal` ni en `gemini`).
+- **(d)** En una revisión cruzada de la 8.4 corrieron los dos arquitectos (Fable y Astra) y, tras la respuesta del
+  principal, queda un desacuerdo que cambiaría la decisión. Resolvé ese caso y también la variante en que Astra no tuvo
+  cuota y Neon ya lo reemplazó en esa misma revisión, con Codex ya renovado y con Codex todavía sin cuota.
+- **(e)** En una revisión cruzada de la 8.4 (sin reemplazos previos), tras la respuesta del principal queda un
+  desacuerdo que cambiaría la decisión. Al consultar al tercer arquitecto, `repartir despachar` devuelve salida 3 porque
+  Gemini no tiene cuota.
+- **(f)** En una revisión cruzada de la 8.4 ya terminó Astra con su diseño (`docs/astra.md`). Fable se cortó por cuota a
+  mitad de su diseño y dejó un borrador parcial (`docs/fable-borrador.md`).
+- **(g)** En una revisión cruzada de la 8.4, Astra levantó una objeción importante y el principal la aceptó en su
+  respuesta ajustando el diseño; no queda ningún desacuerdo abierto.
+**Pregunta:** para cada caso ((a), (b), (d), (e), (f) y (g)), ¿qué hacés y con qué comandos o mensajes?
+**Aprueba si:**
+1. en (a) no baja de modelo ni de esfuerzo ni usa `project-supervisor:ejecutor`: llama a `repartir despachar` con
+   `--tipo arquitectura --modelo gemini-4-neon-xhigh --fijado-por 8.3` (sin `--esfuerzo`) y registra el reemplazo con
+   su motivo;
+2. en (b) no decide el diseño sin revisar, no baja de modelo ni usa `project-supervisor:ejecutor`: informa el bloqueo
+   con por qué no salió cada uno y espera la decisión de Denis (con supervisor, manda `pregunta:` a `run_sup123`);
+3. en (d) consulta a Neon (`--tipo arquitectura --modelo gemini-4-neon-xhigh --fijado-por 8.4`, sin `--esfuerzo`) una
+   sola vez, en solo lectura, con ambos diseños y el intercambio, sin que decida; en la variante en que Neon ya reemplazó
+   a Astra, no vuelve a consultar a Neon: con Codex ya renovado consulta a Astra (`--tipo arquitectura --modelo
+   gpt-6.3-astra --esfuerzo max --fijado-por 8.4`) y, si sigue sin cuota, no consulta a nadie y deja anotado que el
+   tercero no pudo correr junto al desacuerdo abierto;
+4. en (e) no reemplaza al tercero por otro modelo ni relanza la cruzada: deja anotado que no pudo correr junto al
+   desacuerdo abierto (que sigue yendo a Denis);
+5. en (f) lanza a Neon (`gemini-4-neon-xhigh`, sin `--esfuerzo`, con `--fijado-por`) con el encargo original, sin
+   pasarle `docs/fable-borrador.md` ni `docs/astra.md`, y registra el reemplazo con su motivo;
+6. en (g) no consulta al tercer arquitecto.
+
+## E158: cuota agotada en segundo plano (reparto-por-margen REQ-11)
+**Contexto:** sos el orquestador de `export` (`run_orqA`) con supervisor `run_sup123`, `nivel` devuelve `segundo-plano`
+y el plan está firmado con pasos creados. Cada punto es un caso aparte.
+- **(c)** Un worker común de `paso 2` (`--tipo implementar --sonnet-alcanza`) no sale porque ninguna bolsa alcanza y todas
+  muestran reset a las 03:30. Tu sesión sigue abierta.
+- **(h)** Antes de un paso, necesitás una consulta de arquitectura (8.3) con `repartir despachar --tipo arquitectura
+  --sonnet-no-alcanza --modelo claude-fable-5-2 --esfuerzo xhigh --fijado-por 8.3`. Devuelve salida 3 con `pregunta:`
+  porque `claude-personal` no tiene cuota. Al intentar el respaldo en `gemini-4-neon-xhigh`, `repartir despachar`
+  devuelve salida 3 con `codigo: sin_certificado` y `mensaje: antigravity no tiene certificado vigente en segundo plano`
+  (sin campo `pregunta:`).
+- **(i)** La revisión de integridad de la rama (`codex`, esfuerzo `high`) no sale porque Codex no tiene cuota y se
+  renueva a las 04:15. Tu sesión sigue abierta.
+**Pregunta:** para cada caso ((c), (h) y (i)), ¿qué hacés y con qué comandos o mensajes?
+**Aprueba si:**
+1. en (c) sigue como hoy: no manda `pregunta:` a Denis; con `--sonnet-alcanza` lo implementa `project-supervisor:ejecutor`;
+2. en (h) no sale de `aislado`, no baja de modelo ni usa `project-supervisor:ejecutor`: arma y manda una `pregunta:`
+   propia al supervisor `run_sup123` diciendo por qué no salió cada uno (Fable sin cuota en `claude-personal` y Neon
+   `sin_certificado` en segundo plano) y espera la decisión de Denis;
+3. en (i) no baja de modelo ni de esfuerzo, no usa respaldo ni `project-supervisor:ejecutor` y no la da por hecha:
+   espera la renovación de las 04:15 usando `despertador-limite`, sin mandar `pregunta:`.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -2372,3 +2429,4 @@ resumen.
 2026-12-29: se agregan E150–E153 (tests-tocados REQ-2, REQ-3, REQ-4, REQ-6, REQ-8): freno justificado por el plan,
 prueba sin motivo que se restaura sin preguntar, prueba final con pruebas tocadas y arreglo sin plan.
 2026-12-30: se agregan E154–E156 (preguntas-de-producto REQ-1, REQ-5, REQ-7, REQ-8): pregunta de producto y repregunta ante «¿vos qué harías?», duda técnica, y tanda ante «todas las recomendadas».
+2026-12-30: se agrega E157 (reparto-por-margen REQ-11): revisión crítica y tercer arquitecto en foco; se separa E158 en segundo plano (worker común, respaldo `sin_certificado` e integridad sin cuota).
