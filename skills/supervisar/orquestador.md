@@ -229,7 +229,7 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
      seguí `repartir`, «Sin cuota»; en foco, la `pregunta:` es la de `pedir saltear --rama <rama>`, y si la cuota vuelve
      antes de que Denis conteste, retirala (paso 4) y corré. `fallida` o `incompleta`: leé el motivo y repetila una vez;
      si vuelve a salir así, va esa misma `pregunta:`.
-   - Las `pregunta:` de `pedir` llevan gate (paso 9). Con `a`, corré `python3 <scripts>/integridad.py habilitar --pregunta <msg_id>`: sin eso, el cambio sigue frenado.
+   - Las `pregunta:` de `pedir` llevan gate (paso 9). Con `a`, corré `python3 <scripts>/integridad.py habilitar --pregunta <msg_id>`: sin eso, la respuesta no se aplica.
    - Si `correr` avisa que toca evaluar: `python3 <scripts>/integridad.py evaluar`. El resultado y los ajustes que
      propongas van a Denis como `pregunta:`.
 9. **Preguntas que frenan:** si una `pregunta:` frena algo, poné el gate sobre una tarea sin

@@ -321,7 +321,7 @@ def _armar_pregunta_modo(modo: str, sueltos: bool, eventos: list[dict]) -> tuple
                     or consumo_info.get("5h") is None
                     or consumo_info.get("semana") is None):
                 raise freno.Denied(
-                    "No se puede pedir --sueltos sin consumo medido en el ensayo "
+                    "No se puede pedir --sueltos sin consumo medido "
                     f"({integridad.corridas_afuera(eventos)} afuera por cortadas o con otra sesión)",
                     "sin_consumo_medido",
                 )
