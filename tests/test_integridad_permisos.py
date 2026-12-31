@@ -411,13 +411,11 @@ class PedirYHabilitarModo(BasePermisos):
         self.usar_copia_scripts(codigo)
 
     def test_pedir_modo_freno_sin_integridad_medir_rechaza(self):
-        self.usar_copia_scripts(None)
-        medir_path = self.scripts_dir / "integridad_medir.py"
-        if medir_path.exists():
-            medir_path.unlink()
+        (self.usar_copia_scripts(None) / "integridad_medir.py").unlink()
         res = self.cli("pedir", "modo", "freno")
         self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
         self.assertIn("integridad_medir", res.stdout)
+        self.assertIn('"code":"sin_integridad_medir"', res.stderr)
 
     def test_req16_freno_sin_ensayo_aprobado_rechaza(self):
         self.escribir_medir(aprobado=False, corridas_ensayo=4, detectadas=2, falsos=1)
