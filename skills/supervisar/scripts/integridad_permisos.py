@@ -81,19 +81,6 @@ def _recortar(texto: str, maximo: int) -> str:
     return texto[:maximo - 1] + "…"
 
 
-def _ultima_pasada_activa(eventos: list[dict], base: str, intent_sel: str | None,
-                          rutas_actuales: set[str]) -> dict | None:
-    """La última completa del mismo cambio, si su commit todavía no entró en la principal."""
-    for ev in reversed(eventos):
-        if ev.get("evento") != "revision" or ev.get("resultado") != "completa" or ev.get("intent") != intent_sel:
-            continue
-        if intent_sel is None and not rutas_actuales & {fila[0] for fila in ev["lista"]}:
-            continue
-        entro = freno.exists(ev["commit"] + "^{commit}") and freno.ancestor(ev["commit"], base)
-        return None if entro else ev
-    return None
-
-
 def _ultima_revision_completa(eventos: list[dict], crit: dict, rev_origen: dict | None) -> dict | None:
     """Última revisión completa del mismo cambio que el crítico."""
     intent_sel = crit["intent"]
@@ -205,7 +192,8 @@ def refutar(critico_id: str, worker: str, run: str | None = None, terminal: str 
         principal = freno.principal()
         base = freno.git("rev-parse", "--verify", f"refs/heads/{principal}^{{commit}}")
         rutas_origen = {fila[0] for fila in rev_origen["lista"]}
-        ultima = _ultima_pasada_activa(eventos, base, crit["intent"], rutas_origen)
+        import integridad_correr
+        ultima = integridad_correr._ultima_pasada_activa(eventos, base, crit["intent"], rutas_origen)
         if ultima is not None and ultima["pasada"] >= MAX_PASADAS:
             raise freno.Denied(
                 f"Ya se hicieron {ultima['pasada']} pasadas de este cambio; Astra no puede contestar otra réplica. "
