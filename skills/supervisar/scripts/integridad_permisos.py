@@ -96,6 +96,20 @@ def _ultima_revision_completa(eventos: list[dict], crit: dict, rev_origen: dict 
     return None
 
 
+def _estado_replica(eventos: list[dict], crit: dict) -> str:
+    """Qué pasó con la réplica: la corrida la contesta en la siguiente completa del mismo cambio."""
+    replicado = next((i for i, ev in enumerate(eventos)
+                      if ev["evento"] == "replica" and ev["critico"] == crit["id"]), None)
+    if replicado is None:
+        return ""
+    mantenido = any(
+        ev["evento"] == "revision" and ev["resultado"] == "completa" and ev["intent"] == crit["intent"]
+        and (crit["intent"] is not None or crit["ruta"] in {fila[0] for fila in ev["lista"]})
+        for ev in eventos[replicado + 1:]
+    )
+    return " Otro agente lo discute y Codex ya lo mantuvo." if mantenido else " Otro agente lo discute."
+
+
 def _verificar_despacho_no_codex(worker: str, run: str) -> None:
     ruta = Path.home() / ".local" / "state" / "supervisar" / "despachos.jsonl"
     crudo, error = control._leer_archivo_regular(ruta, MAX_DESPACHOS)
@@ -366,18 +380,15 @@ def _armar_pregunta_aceptar(critico_id: str, eventos: list[dict]) -> tuple[str, 
     contexto = freno.visible(crit["intent"] or _contexto_repo())
     ubicacion = f"{freno.visible(crit['ruta'])}:{crit['linea']}" if crit["linea"] is not None else freno.visible(crit["ruta"])
     titulo = " ".join(freno.visible(crit["titulo"]).split())
-    prefijo = f"Aceptás {critico_id} ({ubicacion}) en esta revisión ("
-    sufijo = f") y puede entrar cerrado como aceptado. Si elegís b, sigue frenado{freno.SOLO_OPCION}"
-    max_titulo = MAX_RESUMEN - len(prefijo) - len(sufijo)
-    if max_titulo < 1:
-        resumen = _recortar(
-            f"Aceptás {critico_id} en esta revisión y puede entrar. Si elegís b, sigue frenado",
-            MAX_RESUMEN - len(freno.SOLO_OPCION),
-        ) + freno.SOLO_OPCION
-    else:
-        resumen = f"{prefijo}{_recortar(titulo, max_titulo)}{sufijo}"
-    asunto = f"pregunta: ¿Aceptás el crítico {critico_id} en {contexto}?"
-    opciones = f"opciones: a) Aceptar el crítico {critico_id} · b) Dejarlo abierto"
+    disputa = _estado_replica(eventos, crit)
+    plantilla = ("Codex marcó un error crítico en {}: «{}».{} Con «a» el cambio entra sin arreglarlo; "
+                 "con «b» sigue frenado")
+    libre = MAX_RESUMEN - len(freno.SOLO_OPCION) - len(plantilla.format("", "", disputa))
+    ubicacion = _recortar(ubicacion, libre - 1)
+    titulo = _recortar(titulo, libre - len(ubicacion))
+    resumen = plantilla.format(ubicacion, titulo, disputa) + freno.SOLO_OPCION
+    asunto = f"pregunta: ¿Dejás entrar el cambio de {contexto} sin arreglar un error que marcó Codex?"
+    opciones = "opciones: a) Dejarlo entrar sin arreglar · b) Mantenerlo frenado"
     cuerpo = (
         f"{opciones} · accion: aceptar · critico: {critico_id}"
         f" · versión: {version} · contexto: {contexto} · resumen: {resumen}"
@@ -444,8 +455,10 @@ def _armar_pregunta_saltear(rama: str, eventos: list[dict]) -> tuple[str, str, l
     aviso_crit = ""
     if abiertos:
         ids = ", ".join(c["id"] for c in abiertos)
-        aviso_crit = f" No cierra {freno.plural(len(abiertos), 'crítico abierto', 'críticos abiertos')} ({ids})."
-    texto = f"Salteás la revisión de integridad de {contexto} ({alcance_txt}).{aviso_crit} Si elegís b, sigue frenado"
+        aviso_crit = (f". Este permiso no cierra "
+                      f"{freno.plural(len(abiertos), 'error crítico abierto', 'errores críticos abiertos')} ({ids})")
+    # El aviso va al final: si hay que recortar, no se pierde qué pasa con «a» ni con «b».
+    texto = f"Con «a» el cambio entra sin que Codex lo revise ({alcance_txt}); con «b» sigue frenado{aviso_crit}"
     resumen = _recortar(texto, MAX_RESUMEN - len(freno.SOLO_OPCION)) + freno.SOLO_OPCION
     asunto = f"pregunta: ¿Salteás la revisión de integridad de {contexto}?"
     opciones = "opciones: a) Saltear la revisión · b) No saltear"

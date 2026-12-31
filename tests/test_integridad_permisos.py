@@ -545,6 +545,62 @@ class PedirYHabilitarAceptarYSaltear(BasePermisos):
         mod = cargar()
         self.assertEqual(mod.criticos(self.eventos())["k_1"]["estado"], "aceptado")
 
+    def pedir_aceptar(self):
+        res = self.cli("pedir", "aceptar", "k_1")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        return res.stdout.splitlines()
+
+    def replicar(self):
+        self.sembrar({"evento": "replica", "fecha": "2026-12-30T00:02:00+00:00", "critico": "k_1",
+                      "worker": "ctx_rev", "evidencia": "no falla"})
+
+    def test_aceptar_explica_el_error_la_replica_y_que_codex_lo_mantuvo(self):
+        self.sembrar_revision_y_critico(self.c0, self.c1, self.lista1)
+        base = ("Codex marcó un error crítico en src/a.py:1: «falla grave en la validación».{} "
+                "Con «a» el cambio entra sin arreglarlo; con «b» sigue frenado. "
+                "Elegí la opción sola: con un comentario no autoriza.")
+        asunto, cuerpo = self.pedir_aceptar()
+        self.assertNotIn("k_1", asunto)
+        self.assertNotIn("crítico", asunto)
+        self.assertEqual(cuerpo.split(" · resumen: ")[1], base.format(""))
+        self.replicar()
+        self.assertEqual(self.pedir_aceptar()[1].split(" · resumen: ")[1],
+                         base.format(" Otro agente lo discute."))
+        self.sembrar_revision_y_critico(self.c0, self.c1, self.lista1, rev_id="i_2", crit_id="k_2", pasada=2)
+        self.assertEqual(self.pedir_aceptar()[1].split(" · resumen: ")[1],
+                         base.format(" Otro agente lo discute y Codex ya lo mantuvo."))
+
+    def test_aceptar_recorta_el_titulo_y_nunca_las_consecuencias(self):
+        self.sembrar_revision_y_critico(self.c0, self.c1, self.lista1)
+        largo = [e for e in self.eventos() if e["evento"] == "critico"][-1]
+        self.sembrar({**largo, "titulo": "x" * 900})
+        resumen = self.pedir_aceptar()[1].split(" · resumen: ")[1]
+        self.assertEqual(len(resumen), 500)
+        self.assertIn("…». Con «a» el cambio entra sin arreglarlo; con «b» sigue frenado.", resumen)
+
+    def test_una_replica_entre_pregunta_y_respuesta_rechaza_y_repetir_es_inocuo(self):
+        self.sembrar_revision_y_critico(self.c0, self.c1, self.lista1)
+        asunto, cuerpo = self.pedir_aceptar()
+        self.replicar()
+        self.responder_denis("msg_a1", asunto, cuerpo)
+        res = self.cli("habilitar", "--pregunta", "msg_a1")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        self.assertIn('"code":"pregunta_alterada"', res.stderr)
+        asunto, cuerpo = self.pedir_aceptar()
+        self.mail.clear()
+        self.responder_denis("msg_a2", asunto, cuerpo, reply_id="msg_r2")
+        self.assertEqual(self.cli("habilitar", "--pregunta", "msg_a2").returncode, 0)
+        antes = self.eventos()
+        self.assertEqual(self.cli("habilitar", "--pregunta", "msg_a2").returncode, 0)
+        self.assertEqual(self.eventos(), antes)
+
+    def test_saltear_dice_que_pasa_con_cada_opcion(self):
+        res = self.cli("pedir", "saltear", "--rama", "rama")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.splitlines()[1].split(" · resumen: ")[1],
+                         "Con «a» el cambio entra sin que Codex lo revise (1 archivo); con «b» sigue frenado. "
+                         "Elegí la opción sola: con un comentario no autoriza.")
+
     def test_saltear_con_aplazos_archiva_sin_nueva_pregunta_y_nuevo_aplazo_frena(self):
         # Entrega 1 aplazada.
         res_apl = self.cli("aplazar", "--rama", "rama", "--intent", "x")
