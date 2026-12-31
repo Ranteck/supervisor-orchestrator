@@ -1026,6 +1026,24 @@ class ContestadaTest(SinMandarBase):
         self.assertNotIn("Denis ya contestó", motivo)
         self.assertIn("no autoriza nada más", motivo)
 
+    def test_la_respuesta_cortada_lo_avisa_y_la_que_entra_justa_va_entera(self) -> None:
+        condicion = " Pero NO publiques"
+        justa = "x" * (300 - len(condicion)) + condicion
+        for cuerpo, texto, prompt_id, dato in (
+            ("x" * 300 + condicion, PREGUNTA, "p1", "x" * 300 + "… (cortada)"),
+            (justa, "¿Entonces? (msg_hecha)", "p2", justa),
+        ):
+            with self.subTest(largo=len(cuerpo)):
+                self.orca["messages"] = [
+                    mensaje("msg_hecha", f"pregunta: {PREGUNTA}"),
+                    mensaje("msg_resp", "decisión: msg_hecha", cuerpo=cuerpo, minuto=2),
+                ]
+
+                motivo = self.assert_bloquea(self.correr(texto, prompt_id=prompt_id))
+
+                linea = next(l for l in motivo.splitlines() if l.startswith("- msg_hecha: "))
+                self.assertEqual(linea, f'- msg_hecha: "{dato}"')
+
     def test_el_orquestador_se_bloquea_sin_la_respuesta(self) -> None:
         self.como_orquestador()
         self.orca["messages"] = [self.alta_orquestador()]
