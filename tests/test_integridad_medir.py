@@ -549,7 +549,7 @@ class CuentaYEvaluar(Base):
         self._integridad([modo("ensayo", hace(1))])
         _, salida = self._correr(integridad_medir.cuenta)
         for linea in ("Confirmados y falsos: sin datos", "Únicos importantes o críticos: sin datos",
-                      "Refutados que después fueron escape: sin datos", "Consumo: sin datos",
+                      "Refutados con un escape en el mismo archivo: sin datos", "Consumo: sin datos",
                       "Aplazos pendientes: ninguno"):
             self.assertIn(linea, salida)
 
@@ -589,7 +589,7 @@ class CuentaYEvaluar(Base):
                       "1 sin otra revisión", "k_pasada pasada.py:3: cerrado por pasada (i_2)",
                       "k_denis denis.py:3: cerrado por Denis (msg_d)",
                       "k_refutado refutado.py:3: cerrado por refutación (i_3)", "k_abierto abierto.py:3: abierto",
-                      "Refutados que después fueron escape: k_refutado",
+                      "Refutados con un escape en el mismo archivo: k_refutado",
                       "Preguntas a Denis por semana: 0.5", "10.0 puntos de 5h y 2.0 de semana",
                       "intent/x: 1 archivo(s), hace 5 día(s)", "4 importantes que nadie más vio: no cumple (2)",
                       "20 % de falsos positivos: cumple (20 %)", "una pregunta semanal: cumple"):
