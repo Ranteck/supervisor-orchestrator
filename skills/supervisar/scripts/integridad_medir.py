@@ -277,13 +277,24 @@ def _correr_caso(ruta: Path) -> int:
     estado, reserva, detalle = corrida._reservar_cuota(raiz)
     if estado != "ok":
         return freno.report("integridad_medir", "reservar", detalle.get("codigo", "cuota_error"),
-                            f"{detalle['motivo']} El caso no se anota.", 4 if estado == "sin_cuota" else 1)
+                            f"{detalle['motivo']} El caso no se anota.", 4 if estado == "sin_cuota" else 1,
+                            **({"detalle": detalle["detalle"]} if detalle.get("detalle") else {}))
     res = corrida.ejecutar(reserva, commit=commit, partes=partes, armar_prompt=armar_prompt, reqs_ids=reqs,
                            citables=citables, preparar=preparar)
+    ident = f"en_{secrets.token_hex(6)}"
     if res["estado"] != "completa":
-        return freno.report("integridad_medir", "ensayo", res["estado"],
-                            f"Ensayo {res['estado']}: {res['motivo']}\nEl caso no se anota.",
-                            4 if res["estado"] == "incompleta" else 1)
+        lineas = [f"Ensayo {res['estado']}: {res['motivo']}", "El caso no se anota."]
+        if res["lanzado"]:
+            # La cuota ya se gastó: lo que volvió y lo que costó quedan para mirarlo.
+            corrida._guardar_respuesta(carpeta_ctrl, ident, {
+                "id": ident, "fecha": _ahora().isoformat(), "caso": ruta.stem, "estado": res["estado"],
+                "motivo": res["motivo"], "partes": res["respuestas"], "problemas": res["problemas"],
+                "sin_leer": res["sin_leer"], "consumo": res["consumo"],
+            })
+            lineas.append(f"Respuesta y consumo en {carpeta_ctrl / 'integridad' / (ident + '.json')}")
+        return freno.report("integridad_medir", "ensayo", res["estado"], "\n".join(lineas),
+                            4 if res["estado"] == "incompleta" else 1,
+                            **({"detalle": res["detalle"]} if res["detalle"] else {}))
 
     graves = [h for resp in res["respuestas"] for h in resp["hallazgos"]
               if h["severidad"] in GRAVES and h["certeza"] == "confirmado"]
@@ -293,7 +304,6 @@ def _correr_caso(ruta: Path) -> int:
 
     pendientes = [h for h in graves if h["severidad"] == "critico"
                   and not any(coincide(h, e) for e in caso["esperadas"])]
-    ident = f"en_{secrets.token_hex(6)}"
     datos = {
         "id": ident, "fecha": _ahora().isoformat(), "caso": ruta.stem,
         # Un id repetido da lugares alternativos para la misma falla.
@@ -324,9 +334,13 @@ def _cerrar_caso(ident: str, falsos: str) -> int:
     try:
         datos = json.loads((integridad._carpeta_control() / "integridad" / f"{ident}.json")
                            .read_text(encoding="utf-8"))
-        cuantos, fecha = len(datos["pendientes"]), datos["fecha"]
-    except (OSError, ValueError, KeyError, TypeError) as error:
+        sin_terminar = datos.get("estado")
+        cuantos, fecha = (0, "") if sin_terminar else (len(datos["pendientes"]), datos["fecha"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise freno.Denied(f"No se encontró el ensayo {ident}.", "ensayo_desconocido") from error
+    if sin_terminar:
+        raise freno.Denied(f"El ensayo {ident} quedó {sin_terminar}: no hay nada que cerrar.",
+                           "ensayo_sin_terminar")
     if any(ev["evento"] == "ensayo" and ev["caso"] == datos["caso"] and _posterior(ev["fecha"], fecha)
            for ev in integridad.leer()):
         raise freno.Denied(f"El caso {datos['caso']} ya tiene un resultado posterior a {ident}.",
