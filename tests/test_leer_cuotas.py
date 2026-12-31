@@ -319,5 +319,27 @@ class LeerCuotasTests(unittest.TestCase):
         self.assertTrue(os.access(LECTOR, os.X_OK))
 
 
+    def test_solo_codex_imprime_sus_ventanas_sin_escribir(self):
+        resultado = self.correr("--solo", "codex")
+        self.assertEqual(resultado.returncode, 0, resultado.stderr)
+        salida = json.loads(resultado.stdout)
+        self.assertEqual(salida["codigo"], "ok")
+        self.assertEqual({k: v["libre"] for k, v in salida["ventanas"].items()}, {"5h": 60, "semana": 70})
+        self.assertEqual(set(salida["ventanas"]["5h"]), {"libre", "renueva"})
+        self.assertFalse(self.control.exists() and any(self.control.iterdir()))
+        for secreto in SECRETOS:
+            self.assertNotIn(secreto, resultado.stdout + resultado.stderr)
+
+    def test_solo_codex_con_error_sale_1_sin_escribir(self):
+        for cuerpo, codigo in (({"error": {"message": "please log in"}}, "sin_sesion"),
+                               ({"result": {"rateLimits": {}}}, "formato")):
+            with self.subTest(codigo=codigo):
+                self.codex(cuerpo)
+                resultado = self.correr("--solo", "codex")
+                self.assertEqual(resultado.returncode, 1, resultado.stderr)
+                self.assertEqual(json.loads(resultado.stdout), {"codigo": codigo, "ventanas": None})
+                self.assertFalse(self.control.exists() and any(self.control.iterdir()))
+
+
 if __name__ == "__main__":
     unittest.main()

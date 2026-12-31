@@ -245,6 +245,16 @@ def consultar(nombre):
         return "fallo", {}, None
 
 
+def por_bolsa(nombre, codigo, ventanas):
+    """{bolsa: (código, ventanas o None)} de lo que contestó un proveedor."""
+    lecturas = {}
+    for bolsa in PROVEEDORES[nombre][0]:
+        # Una bolsa sin ninguna ventana reconocida no es una lectura buena.
+        propio = "formato" if codigo == "ok" and not ventanas.get(bolsa) else codigo
+        lecturas[bolsa] = (propio, ventanas[bolsa] if propio == "ok" else None)
+    return lecturas
+
+
 def _texto_permitido(trozo):
     if FECHA_RE.fullmatch(trozo):
         return True
@@ -323,9 +333,18 @@ def guardar(lecturas, hora):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Lee la cuota libre de cada bolsa.")
-    parser.add_argument("--muestra", action="store_true", help="imprime las respuestas tachadas, sin escribir")
+    modo = parser.add_mutually_exclusive_group()
+    modo.add_argument("--muestra", action="store_true", help="imprime las respuestas tachadas, sin escribir")
+    modo.add_argument("--solo", choices=("codex",), help="consulta solo a ese proveedor e imprime, sin escribir")
     args = parser.parse_args(argv)
     inicio = time.monotonic()
+    if args.solo:
+        codigo, ventanas = por_bolsa(args.solo, *consultar(args.solo)[:2])[args.solo]
+        print(json.dumps({"codigo": codigo, "ventanas": ventanas}))
+        bien = codigo == "ok"
+        _log(logging.INFO if bien else logging.WARNING, "leer", "ok" if bien else "degradado", codigo,
+             proveedor=args.solo, duration_ms=round((time.monotonic() - inicio) * 1000))
+        return 0 if bien else 1
     # Antes de consultar: una reserva hecha mientras contestan tiene que descontarse.
     hora = _iso(datetime.now(timezone.utc))
     with ThreadPoolExecutor(len(PROVEEDORES)) as grupo:
@@ -336,10 +355,7 @@ def main(argv=None):
         return 0
     lecturas = {}
     for nombre, (codigo, ventanas, _) in resultados.items():
-        for bolsa in PROVEEDORES[nombre][0]:
-            # Una bolsa sin ninguna ventana reconocida no es una lectura buena.
-            propio = "formato" if codigo == "ok" and not ventanas.get(bolsa) else codigo
-            lecturas[bolsa] = (propio, ventanas[bolsa] if propio == "ok" else None)
+        lecturas.update(por_bolsa(nombre, codigo, ventanas))
     codigos = {bolsa: codigo for bolsa, (codigo, _) in lecturas.items()}
     try:
         guardar(lecturas, hora)

@@ -601,42 +601,6 @@ def _numero_no_negativo(valor):
     return None
 
 
-def _extraer_despues_cuota(evento: dict) -> dict | None:
-    candidatos = [evento.get("rate_limits")]
-    for contenedor in ("payload", "info"):
-        sub = evento.get(contenedor)
-        if isinstance(sub, dict):
-            candidatos.append(sub.get("rate_limits"))
-    for rl in candidatos:
-        if not isinstance(rl, dict):
-            continue
-        if "5h" in rl or "semana" in rl:
-            v5 = rl.get("5h")
-            vs = rl.get("semana")
-            n5 = _numero_no_negativo(v5.get("libre") if isinstance(v5, dict) else v5)
-            ns = _numero_no_negativo(vs.get("libre") if isinstance(vs, dict) else vs)
-            if n5 is not None or ns is not None:
-                return {"5h": n5, "semana": ns}
-        prim = rl.get("primary")
-        sec = rl.get("secondary")
-        if isinstance(prim, dict) or isinstance(sec, dict):
-            def libre(ventana):
-                if not isinstance(ventana, dict):
-                    return None
-                val = _numero_no_negativo(ventana.get("libre"))
-                if val is not None:
-                    return val
-                usado = _numero_no_negativo(ventana.get("used_percent"))
-                if usado is not None and usado <= 100:
-                    return 100 - usado
-                return None
-
-            p_val, s_val = libre(prim), libre(sec)
-            if p_val is not None or s_val is not None:
-                return {"5h": p_val, "semana": s_val}
-    return None
-
-
 def _es_llamada_app(evento: dict) -> bool:
     tipo_ev = str(evento.get("type") or "").lower()
     if tipo_ev in TIPOS_PROHIBIDOS:
@@ -661,7 +625,6 @@ def _analizar_eventos_codex(salida_jsonl: str) -> dict:
     error_sin_cierre = False
     app_usada = False
     json_invalido = False
-    despues = None
     ultima_respuesta = None
     error_texto = ""
 
@@ -709,9 +672,6 @@ def _analizar_eventos_codex(salida_jsonl: str) -> dict:
                 txt = item.get("text")
                 if isinstance(txt, str):
                     ultima_respuesta = txt
-        limite = _extraer_despues_cuota(evento)
-        if limite is not None:
-            despues = limite
 
     return {
         "entrada": entrada,
@@ -721,17 +681,16 @@ def _analizar_eventos_codex(salida_jsonl: str) -> dict:
         "turn_failed": turn_failed or error_sin_cierre,
         "app_usada": app_usada,
         "json_invalido": json_invalido,
-        "despues": despues,
         "ultima_respuesta": ultima_respuesta,
         "error_texto": error_texto,
     }
 
 
-def _binario_repartir() -> str | None:
-    en_path = shutil.which("repartir")
+def _binario_de_repartir(nombre: str) -> str | None:
+    en_path = shutil.which(nombre)
     if en_path:
         return en_path
-    hermano = SCRIPTS_DIR.parents[1] / "repartir" / "scripts" / "repartir"
+    hermano = SCRIPTS_DIR.parents[1] / "repartir" / "scripts" / nombre
     if hermano.is_file():
         return str(hermano)
     return None
@@ -747,7 +706,7 @@ def _reservar_cuota(proyecto: Path) -> tuple[str, dict | None, dict]:
 
     estado: 'ok' | 'sin_cuota' | 'error'.
     """
-    ejecutable = _binario_repartir()
+    ejecutable = _binario_de_repartir("repartir")
     if not ejecutable:
         return "error", None, {"motivo": "No se encontró el comando repartir."}
     try:
@@ -783,14 +742,7 @@ def _reservar_cuota(proyecto: Path) -> tuple[str, dict | None, dict]:
         motivo = datos.get("mensaje") or f"repartir reservar salió {proc.returncode}"
         return _error_reserva(motivo, proc.stderr)
 
-    libre = datos.get("libre")
-    antes = None
-    if isinstance(libre, dict):
-        v5 = _numero_no_negativo((libre.get("5h") or {}).get("libre")) if isinstance(libre.get("5h"), dict) else None
-        vs = _numero_no_negativo((libre.get("semana") or {}).get("libre")) if isinstance(libre.get("semana"), dict) else None
-        if v5 is not None or vs is not None:
-            antes = {"5h": v5, "semana": vs}
-    return "ok", {"id": datos["id"], "antes": antes, "ejecutable": ejecutable}, {}
+    return "ok", {"id": datos["id"], "ejecutable": ejecutable}, {}
 
 
 def _cerrar_cuota(reserva: dict, resultado: str) -> None:
@@ -810,6 +762,28 @@ def _cerrar_cuota(reserva: dict, resultado: str) -> None:
         dicho = _stderr(getattr(error, "stderr", None))
         _evento("ERROR", "cerrar_cuota", type(error).__name__, id=reserva["id"], resultado=resultado,
                 **({"detalle": dicho} if dicho else {}))
+
+
+def _leer_cuota(momento: str) -> dict | None:
+    """Cuota libre de Codex, `{"5h", "semana"}`; si no se pudo leer avisa y da None, sin frenar la revisión."""
+    ejecutable = _binario_de_repartir("leer-cuotas")
+    codigo = "sin_comando"
+    if ejecutable:
+        try:
+            proc = subprocess.run([ejecutable, "--solo", "codex"], stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=REPARTIR_TIMEOUT)
+            datos = json.loads(proc.stdout)
+            if proc.returncode == 0 and datos["codigo"] == "ok":
+                libre = {nombre: _numero_no_negativo(datos["ventanas"].get(nombre, {}).get("libre"))
+                         for nombre in ("5h", "semana")}
+                if any(valor is not None for valor in libre.values()):
+                    return libre
+            dicho = str(datos["codigo"])
+            codigo = dicho if dicho != "ok" and re.fullmatch(r"[a-z_]{1,40}", dicho) else "respuesta_invalida"
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
+            codigo = type(error).__name__
+    _evento("WARNING", "leer_cuota", codigo, momento=momento)
+    return None
 
 
 def _leer_ci(commit: str, cwd: Path, fallas: list | None = None) -> str:
@@ -1234,12 +1208,12 @@ def _sesiones_codex() -> dict[str, int]:
     return fechas
 
 
-def _consumo_vacio(antes: dict | None) -> dict:
+def _consumo_vacio() -> dict:
     return {
         "entrada": 0,
         "cache": 0,
         "salida": 0,
-        "antes": antes,
+        "antes": None,
         "despues": None,
         "cortada": False,
         "otra_sesion": False,
@@ -1370,7 +1344,7 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
     Es lo que comparten `correr` y el ensayo: límites, comprobación y cuota. No escribe el registro.
     """
     replicas = replicas or {}
-    consumo = _consumo_vacio(reserva["antes"])
+    consumo = _consumo_vacio()
     codex_lanzado = False
     respuestas: list[dict] = []
     comprobadas: list[dict] = []
@@ -1390,7 +1364,6 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
     # Ignorada (`nohup`) es un pedido de seguir aunque se cierre la terminal.
     if prev_sighup != signal.SIG_IGN:
         signal.signal(signal.SIGHUP, _manejar_senal)
-    sesiones_antes = _sesiones_codex()
     texto_sin_leer = ""
     dicho = ""
     try:
@@ -1413,13 +1386,15 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
                     prompt = armar_prompt(parte, idx, diff_texto, omitidos, (
                         criticos_texto if idx == 1 or not abiertos else
                         f"{criticos_texto}\n\nLos contesta la parte 1: acá devolvé `criticos: []`."))
-                    codex_lanzado = True
+                    if not codex_lanzado:
+                        consumo["antes"] = _leer_cuota("antes")
+                        # Después de la lectura: lo que ella escriba no es otra sesión.
+                        sesiones_antes = _sesiones_codex()
+                        codex_lanzado = True
                     est_parte, resp, info, mot_parte = _correr_parte(copia, ESQUEMA_PATH, prompt)
                     consumo["entrada"] += info.get("entrada", 0)
                     consumo["cache"] += info.get("cache", 0)
                     consumo["salida"] += info.get("salida", 0)
-                    if info.get("despues") is not None:
-                        consumo["despues"] = info["despues"]
                     if info.get("cortada"):
                         consumo["cortada"] = True
                     dicho = info.get("stderr", "")
@@ -1478,12 +1453,18 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
         estado_final = "fallida"
         motivo_final = str(error) if isinstance(error, freno.Denied) else _causa(error)
     finally:
+        # Con las señales todavía atrapadas: un segundo corte no deja la reserva abierta.
+        try:
+            if codex_lanzado:
+                consumo["otra_sesion"] = any(
+                    sesiones_antes.get(ruta) != fecha for ruta, fecha in _sesiones_codex().items())
+                consumo["despues"] = _leer_cuota("despues")
+        except _Interrupcion:
+            _evento("WARNING", "leer_cuota", "interrumpida", momento="despues")
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
         signal.signal(signal.SIGHUP, prev_sighup)
         _cerrar_cuota(reserva, "terminada" if codex_lanzado else "anulada")
-        consumo["otra_sesion"] = codex_lanzado and any(
-            sesiones_antes.get(ruta) != fecha for ruta, fecha in _sesiones_codex().items())
     return {"consumo": consumo, "respuestas": respuestas, "problemas": problemas_total,
             "lanzado": codex_lanzado, "detalle": dicho, "comprobadas": comprobadas,
             "sin_leer": texto_sin_leer, "estado": estado_final, "motivo": motivo_final}
@@ -1706,7 +1687,7 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                     num_partes=len(partes),
                     resultado="sin_cuota",
                     motivo=detalle_res["motivo"],
-                    consumo=_consumo_vacio(None),
+                    consumo=_consumo_vacio(),
                 )
                 return freno.report("integridad_correr", "reservar", detalle_res.get("codigo", "sin_cuota"),
                                     detalle_res["motivo"], 4, revision=revision_id)

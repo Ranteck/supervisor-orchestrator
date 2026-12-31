@@ -436,14 +436,9 @@ class ComandoYEventos(unittest.TestCase):
         info = self.mod._analizar_eventos_codex(eventos)
         self.assertEqual((info["entrada"], info["cache"], info["salida"]), (150, 30, 20))
         self.assertFalse(info["app_usada"])
-        self.assertIsNone(info["despues"])
 
         con_app = json.dumps({"type": "item.started", "item": {"type": "mcp_tool_call", "server": "apps"}})
         self.assertTrue(self.mod._analizar_eventos_codex(con_app)["app_usada"])
-
-        con_limite = json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 1},
-                                 "rate_limits": {"primary": {"used_percent": 30}, "secondary": {"used_percent": 12}}})
-        self.assertEqual(self.mod._analizar_eventos_codex(con_limite)["despues"], {"5h": 70, "semana": 88})
 
 
 class CorrerE2E(unittest.TestCase):
@@ -464,6 +459,7 @@ class CorrerE2E(unittest.TestCase):
         for nombre, archivo in (
             ("codex", "codex_falso.py"),
             ("repartir", "repartir_falso.py"),
+            ("leer-cuotas", "leer_cuotas_falso.py"),
             ("gh", "gh_falso.py"),
         ):
             shim = self.bin_dir / nombre
@@ -476,6 +472,8 @@ class CorrerE2E(unittest.TestCase):
         self.repartir_cfg_path = self.root / "repartir_cfg.json"
         self.repartir_log_path = self.root / "repartir_log.jsonl"
         self.gh_cfg_path = self.root / "gh_cfg.json"
+        self.cuota_cfg_path = self.root / "cuota_cfg.json"
+        self.cuota_log_path = self.root / "cuota_log.jsonl"
 
         os.environ.update(
             HOME=str(self.home),
@@ -485,7 +483,9 @@ class CorrerE2E(unittest.TestCase):
             CODEX_FALSO_CONFIG=str(self.codex_cfg_path),
             REPARTIR_FALSO_CONFIG=str(self.repartir_cfg_path),
             GH_FALSO_CONFIG=str(self.gh_cfg_path),
+            CUOTA_FALSA_CONFIG=str(self.cuota_cfg_path),
         )
+        self._cfg_cuota()
         self._cfg_gh({"runs": [{"workflowName": "CI", "status": "completed", "conclusion": "success", "url": "https://example.test/1"}]})
         self._cfg_repartir({})
 
@@ -520,6 +520,11 @@ class CorrerE2E(unittest.TestCase):
             json.dumps({"log": str(self.repartir_log_path), **datos}),
             encoding="utf-8",
         )
+
+    def _cfg_cuota(self, *lecturas, **extra):
+        self.cuota_log_path.unlink(missing_ok=True)
+        self.cuota_cfg_path.write_text(json.dumps({"log": str(self.cuota_log_path), "codex_log": str(self.codex_log_path),
+                                                   "lecturas": list(lecturas), **extra}), encoding="utf-8")
 
     def _cfg_gh(self, datos):
         self.gh_cfg_path.write_text(json.dumps(datos), encoding="utf-8")
@@ -800,9 +805,88 @@ class CorrerE2E(unittest.TestCase):
         self.assertEqual(rev["consumo"]["cache"], 20)
         self.assertEqual(rev["consumo"]["salida"], 10)
         self.assertEqual(rev["consumo"]["antes"], {"5h": 80, "semana": 65})
-        self.assertIsNone(rev["consumo"]["despues"])
+        self.assertEqual(rev["consumo"]["despues"], {"5h": 80, "semana": 65})
         self.assertFalse(rev["consumo"]["cortada"])
         self.assertTrue((self.control / "integridad" / f"{rev['id']}.json").is_file())
+
+    def _cuotas(self):
+        return [(c["args"], c["execs"]) for c in self._leer_jsonl(self.cuota_log_path)]
+
+    def _medida(self):
+        [rev] = self._revisiones()
+        return rev["consumo"]["antes"], rev["consumo"]["despues"]
+
+    def test_la_cuota_se_lee_antes_y_despues_y_la_media_cuenta_la_corrida(self):
+        self._cambio()
+        self._codex()
+        self._cfg_cuota([90, 70], [60, 66])
+        self.assertEqual(self._correr(), 0)
+        self.assertEqual(self._cuotas(), [(["--solo", "codex"], 0), (["--solo", "codex"], 1)])
+        self.assertEqual(self._medida(), ({"5h": 90, "semana": 70}, {"5h": 60, "semana": 66}))
+        medir = cargar("integridad_medir_cuota", "integridad_medir.py")
+        self.assertEqual(medir.consumo_medio(self._revisiones()), {"corridas": 1, "5h": 30.0, "semana": 4.0})
+
+    def test_una_corrida_fallida_tambien_mide_los_dos_valores(self):
+        self._cambio()
+        self._cfg_codex({"exec_exit": 1})
+        self._cfg_cuota([90, 70], [60, 66])
+        self.assertEqual(self._correr(), 1)
+        self.assertEqual(self._medida(), ({"5h": 90, "semana": 70}, {"5h": 60, "semana": 66}))
+
+    def test_una_corrida_cortada_tambien_mide_despues(self):
+        self._cambio()
+        self._codex()
+        self._cfg_cuota([90, 70], [60, 66])
+        with mock.patch.object(self.mod, "_correr_parte", side_effect=self.mod._Interrupcion(signal.SIGTERM)):
+            self.assertEqual(self._correr(), 1)
+        self.assertEqual(self._medida(), ({"5h": 90, "semana": 70}, {"5h": 60, "semana": 66}))
+
+    def test_dos_partes_miden_una_vez_antes_y_una_despues(self):
+        self.commit({"paq_a/a.py": "a = '" + "x" * 250_000 + "'\n", "paq_b/b.py": "b = '" + "y" * 250_000 + "'\n",
+                     "intent/x/avance.md": "# Avance\ndos partes\n"})
+        self._cfg_codex({"llamadas": [{"respuesta": respuesta_valida(["paq_a/a.py"])},
+                                      {"respuesta": respuesta_valida(["paq_b/b.py"])}]})
+        self._cfg_cuota([90, 70], [60, 66])
+        self.assertEqual(self._correr(), 0)
+        self.assertEqual([execs for _, execs in self._cuotas()], [0, 2])
+        self.assertEqual(self._medida(), ({"5h": 90, "semana": 70}, {"5h": 60, "semana": 66}))
+
+    def test_una_lectura_que_falla_avisa_y_no_cambia_el_resultado(self):
+        fallo = json.dumps({"codigo": "sin_sesion", "ventanas": None})
+        for nombre, lecturas, esperado, codigo in (
+            ("antes", (fallo, [60, 66]), (None, {"5h": 60, "semana": 66}), "sin_sesion"),
+            ("despues", ([90, 70], "no es json"), ({"5h": 90, "semana": 70}, None), "JSONDecodeError"),
+        ):
+            with self.subTest(falla=nombre):
+                self._cambio(nota=nombre, texto=f"def f():\n    return 2\n# {nombre}\n")
+                self._codex()
+                self._cfg_cuota(*lecturas)
+                salida = io.StringIO()
+                with contextlib.redirect_stderr(salida):
+                    self.assertEqual(self._correr(), 0)
+                rev = self._revisiones()[-1]
+                self.assertEqual(rev["resultado"], "completa")
+                self.assertEqual((rev["consumo"]["antes"], rev["consumo"]["despues"]), esperado)
+                [aviso] = [json.loads(x) for x in salida.getvalue().splitlines() if "leer_cuota" in x]
+                self.assertEqual((aviso["level"], aviso["code"], aviso["momento"]), ("WARNING", codigo, nombre))
+
+    def test_si_codex_no_arranca_no_se_lee_la_cuota(self):
+        self._cambio()
+        self._cfg_codex({"debug_exit": 1})
+        self.assertEqual(self._correr(), 1)
+        self.assertEqual(self._cuotas(), [])
+        self.assertEqual(self._medida(), (None, None))
+
+    def test_la_lectura_de_cuota_no_cuenta_como_otra_sesion(self):
+        sesion = self.home / ".codex" / "sessions" / "propia.jsonl"
+        sesion.parent.mkdir(parents=True)
+        sesion.write_text("{}", encoding="utf-8")
+        self._cambio()
+        self._codex()
+        self._cfg_cuota(tocar=str(sesion))
+        self.assertEqual(self._correr(), 0)
+        self.assertEqual(len(self._cuotas()), 2)
+        self.assertFalse(self._revisiones()[0]["consumo"]["otra_sesion"])
 
     def test_ci_faltante_incluye_sin_ci_en_pedido(self):
         self.commit({"src/a.py": "def f():\n    return 2\n", "intent/x/avance.md": "# Avance\nci\n"})
