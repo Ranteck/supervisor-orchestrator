@@ -816,6 +816,12 @@ def main(argv=None) -> int:
     p_correr.add_argument("--rama", required=True)
     p_correr.add_argument("--intent")
     p_correr.add_argument("--pedido")
+    p_ensayo = comandos.add_parser("ensayo")
+    p_ensayo.add_argument("--caso")
+    p_ensayo.add_argument("--cerrar")
+    p_ensayo.add_argument("--falsos")
+    comandos.add_parser("cuenta")
+    comandos.add_parser("evaluar")
     try:
         args = parser.parse_args(argv)
     except ValueError:
@@ -850,6 +856,11 @@ def main(argv=None) -> int:
                 return freno.report("integridad", args.accion, "correr_import_error",
                                     f"No se pudo cargar integridad_correr: {type(error).__name__}", 1)
             return integridad_correr.correr(args.rama, intent=args.intent, pedido=args.pedido)
+        if args.accion in ("ensayo", "cuenta", "evaluar"):
+            import integridad_medir
+            if args.accion == "ensayo":
+                return integridad_medir.ensayo(args.caso, cerrar=args.cerrar, falsos=args.falsos)
+            return getattr(integridad_medir, args.accion)()
     except freno.Denied as error:
         return freno.report("integridad", args.accion, error.code, str(error), error.status, **error.fields)
     return 1

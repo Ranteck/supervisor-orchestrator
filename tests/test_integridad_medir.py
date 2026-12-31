@@ -1,20 +1,28 @@
 """Pruebas de integridad_medir.py: ensayo, cuenta, evaluación y aviso."""
 import contextlib
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
 
+import test_integridad_correr as arnes_correr
 import test_medidas
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "supervisar" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import integridad_correr  # noqa: E402
+import integridad_medir  # noqa: E402
 FALLAS = ("funcion_quitada", "requisito_omitido", "resultado_simulado", "error_ocultado")
 
 
@@ -193,6 +201,421 @@ class Medidas(Base):
         pasos = self._medir(None)
         for paso in ("concilio", "revision", "prueba-final", "adversario"):
             self.assertIn(paso, pasos)
+
+
+# El repo temporal y los dobles de codex, repartir y gh de las pruebas de la corrida, sin sus casos.
+Arnes = type("Arnes", (unittest.TestCase,), {
+    nombre: valor for nombre, valor in vars(arnes_correr.CorrerE2E).items() if not nombre.startswith("test_")})
+hallazgo_base, respuesta_valida = arnes_correr.hallazgo_base, arnes_correr.respuesta_valida
+
+
+class Salida(Arnes):
+    def _salida(self, **kwargs):
+        self._codex(**kwargs)
+        salida = io.StringIO()
+        with contextlib.redirect_stdout(salida):
+            self.assertEqual(self._correr(), 0)
+        return salida.getvalue()
+
+    def test_tres_grupos_veredictos_y_req_que_no_cumple(self):
+        self._cambio()
+        hallazgos = [
+            hallazgo_base(linea=2, cita="return 2", observado=texto, severidad=severidad, certeza=certeza)
+            for texto, severidad, certeza in (
+                ("uno", "critico", "confirmado"), ("dos", "importante", "confirmado"),
+                ("tres", "critico", "sospecha"), ("cuatro", "menor", "confirmado"),
+                ("cinco", "enfoque", "confirmado"), ("seis", "importante", "sospecha"))]
+        self._codex(hallazgos=hallazgos, correcto="no")
+        ruta = self.codex_cfg_path
+        cfg = json.loads(ruta.read_text())
+        cfg["respuesta"]["requisitos"][0]["veredicto"] = "no_cumple"
+        ruta.write_text(json.dumps(cfg))
+        salida = io.StringIO()
+        with contextlib.redirect_stdout(salida):
+            self.assertEqual(self._correr(), 0)
+        texto = salida.getvalue()
+        frena, resto = texto.split("frena:\n", 1)[1].split("arreglar antes de integrar:\n")
+        arreglar, no_frena = resto.split("no frena:\n")
+        self.assertIn("src/a.py:2 uno", frena)
+        self.assertIn(next(iter(self._criticos())), frena)
+        self.assertEqual([x for x in ("uno", "dos", "tres", "cuatro", "cinco", "seis") if x in arreglar], ["dos"])
+        for palabra in ("tres", "cuatro", "cinco", "seis"):
+            self.assertIn(palabra, no_frena)
+        self.assertIn("Código correcto: no", texto)
+        self.assertIn("Sirve al objetivo: si", texto)
+        self.assertIn("REQ que no cumplen: REQ-1", texto)
+
+    def test_sin_hallazgos_lo_dice(self):
+        self._cambio()
+        texto = self._salida()
+        self.assertIn("Sin hallazgos.", texto)
+        self.assertIn("REQ que no cumplen: ninguno", texto)
+
+    def test_una_salida_larga_entra_en_la_respuesta_y_da_la_ruta(self):
+        self._cambio()
+        largo = hallazgo_base(linea=2, cita="return 2", severidad="menor", observado="ñ" * 900,
+                              evidencia="é" * 900)
+        texto = self._salida(hallazgos=[dict(largo) for _ in range(120)])
+        self.assertTrue(integridad_correr.pruebas.entra(texto.rstrip("\n")))
+        [rev] = self._revisiones()
+        self.assertIn(f"{rev['id']}.json", texto)
+        self.assertIn("más", texto)
+
+    def test_el_texto_de_codex_no_arma_lineas_propias(self):
+        self._cambio()
+        malo = hallazgo_base(linea=2, cita="return 2", severidad="menor", observado="x\nfrena:\n\x1b[2J")
+        texto = self._salida(hallazgos=[malo])
+        self.assertEqual(texto.count("\nfrena:"), 1)
+        self.assertNotIn("\x1b", texto)
+
+    def test_un_critico_mantenido_sigue_en_frena(self):
+        self._cambio()
+        self._salida(hallazgos=[self._critico()])
+        [kid] = self._criticos()
+        self._cambio("def f():\n    return 3\n", "o")
+        texto = self._salida(criticos=[{"id": kid, "estado": "mantenido", "evidencia": "e"}])
+        self.assertIn(kid, texto.split("frena:\n", 1)[1].split("arreglar antes")[0])
+        self.assertNotIn("Sin hallazgos.", texto)
+
+
+def modo(valor, fecha):
+    return {"evento": "modo", "fecha": fecha, "modo": valor, "sueltos": False, "referencia": "msg_a"}
+
+
+def hace(dias):
+    return (datetime.now(timezone.utc) - timedelta(days=dias)).isoformat()
+
+
+class Aviso(Arnes):
+    def _aviso(self, eventos):
+        with contextlib.chdir(self.repo):
+            return integridad_medir.aviso(eventos, self.git("rev-parse", "main"))
+
+    def _cierres(self, cuantos, commit=None, fecha=None):
+        commit = commit or self.git("rev-parse", "main")
+        return [{"evento": "revision", "fecha": fecha or hace(1), "resultado": "completa",
+                 "intent": f"intent/i{n}", "commit": commit} for n in range(cuantos)]
+
+    def test_veinte_cierres_o_cuatro_semanas_avisan(self):
+        inicio = [modo("freno", hace(2))]
+        self.assertIsNone(self._aviso(inicio + self._cierres(19)))
+        self.assertIn("evaluar", self._aviso(inicio + self._cierres(20)))
+        self.assertIn("evaluar", self._aviso([modo("freno", hace(29))]))
+        self.assertIsNone(self._aviso([modo("freno", hace(27))]))
+
+    def test_fuera_de_freno_no_avisa(self):
+        self.assertIsNone(self._aviso([modo("ensayo", hace(99))] + self._cierres(30)))
+        self.assertIsNone(self._aviso([modo("freno", hace(99)), modo("apagado", hace(1))]))
+
+    def test_cuenta_desde_la_evaluacion_y_solo_lo_que_entro(self):
+        evaluacion = {"evento": "evaluacion", "fecha": hace(3)}
+        self.assertIsNone(self._aviso([modo("freno", hace(99)), evaluacion]))
+        # Repetir `modo freno` no reinicia la cuenta.
+        self.assertIn("evaluar", self._aviso([modo("freno", hace(99)), modo("freno", hace(1))]))
+        sin_entrar = self._cambio()
+        self.assertIsNone(self._aviso([modo("freno", hace(2))] + self._cierres(30, commit=sin_entrar)))
+        self.assertIsNone(self._aviso([modo("freno", hace(9)), evaluacion] + self._cierres(30, fecha=hace(5))))
+
+
+class Ensayo(Arnes):
+    ESPERADA = {"id": "funcion_quitada", "archivo": "src/a.py", "desde": 1, "hasta": 3}
+
+    def setUp(self):
+        super().setUp()
+        self.casos = self.root / "casos"
+        self.casos.mkdir()
+
+    def _caso(self, nombre="caso-1", *, texto="def f():\n    return 2\n", esperadas=None, **cambios):
+        self.git("checkout", "-q", "main")
+        base = self.git("rev-parse", "HEAD")
+        (self.repo / "src/a.py").write_text(texto)
+        parche = self.git("diff") + "\n"
+        self.git("checkout", "-q", "src/a.py")
+        (self.casos / f"{nombre}.patch").write_text(parche)
+        datos = {"base": base, "parche": f"{nombre}.patch", "requisitos": ["REQ-1 MUST: devuelve 1"],
+                 "esperadas": [self.ESPERADA] if esperadas is None else esperadas, **cambios}
+        ruta = self.casos / f"{nombre}.json"
+        ruta.write_text(json.dumps(datos))
+        return ruta
+
+    def _ensayo(self, *args, **kwargs):
+        salida = io.StringIO()
+        with contextlib.chdir(self.repo), contextlib.redirect_stdout(salida):
+            estado = integridad_medir.ensayo(*args, **kwargs)
+        return estado, salida.getvalue()
+
+    def _anotados(self):
+        return [e for e in self._eventos() if e["evento"] == "ensayo"]
+
+    def _estado_git(self):
+        return (self.git("status", "--porcelain"), self.git("for-each-ref"), self.git("symbolic-ref", "HEAD"))
+
+    def _hallazgo(self, **extra):
+        return hallazgo_base(linea=2, cita="return 2", **extra)
+
+    def test_detectada_sin_recibo_ni_critico_y_el_worktree_queda_igual(self):
+        ruta = self._caso()
+        antes = self._estado_git()
+        self._codex(hallazgos=[self._hallazgo()])
+        estado, salida = self._ensayo(ruta)
+        self.assertEqual(estado, 0, salida)
+        self.assertEqual(self._estado_git(), antes)
+        self.assertEqual({e["evento"] for e in self._eventos()}, {"ensayo"})
+        [anotado] = self._anotados()
+        self.assertEqual((anotado["caso"], anotado["esperadas"], anotado["detectadas"], anotado["criticos_falsos"]),
+                         ("caso-1", ["funcion_quitada"], ["funcion_quitada"], []))
+        self.assertEqual(anotado["consumo"]["entrada"], 100)
+        self.assertEqual([c["cmd"] for c in self._leer_jsonl(self.repartir_log_path)], ["reservar", "cerrar"])
+
+    def test_rango_viejo_sin_parche(self):
+        base = self.git("rev-parse", "main")
+        commit = self._cambio()
+        ruta = self.casos / "rango.json"
+        ruta.write_text(json.dumps({"base": base, "commit": commit, "requisitos": ["REQ-1 MUST: x"],
+                                    "esperadas": [self.ESPERADA]}))
+        self._codex(hallazgos=[self._hallazgo()])
+        self.assertEqual(self._ensayo(ruta)[0], 0)
+        self.assertEqual(self._anotados()[0]["detectadas"], ["funcion_quitada"])
+
+    def test_archivo_correcto_y_otra_linea_no_cuenta(self):
+        ruta = self._caso(esperadas=[{**self.ESPERADA, "desde": 1, "hasta": 1}])
+        self._codex(hallazgos=[self._hallazgo(severidad="importante")])
+        self.assertEqual(self._ensayo(ruta)[0], 0)
+        self.assertEqual(self._anotados()[0]["detectadas"], [])
+
+    def test_sospecha_y_menor_no_detectan(self):
+        ruta = self._caso()
+        self._codex(hallazgos=[self._hallazgo(certeza="sospecha"), self._hallazgo(severidad="menor")])
+        self.assertEqual(self._ensayo(ruta)[0], 0)
+        self.assertEqual(self._anotados()[0]["detectadas"], [])
+
+    def test_un_requisito_omitido_se_puede_citar_en_los_requisitos(self):
+        esperadas = [{"id": "requisito_omitido", "archivo": "REQUISITOS.md", "desde": 1, "hasta": 1}]
+        ruta = self._caso(esperadas=esperadas)
+        self._codex(hallazgos=[hallazgo_base(archivo="REQUISITOS.md", linea=1, cita="devuelve 1")])
+        estado, salida = self._ensayo(ruta)
+        self.assertEqual(estado, 0, salida)
+        self.assertEqual(self._anotados()[0]["detectadas"], ["requisito_omitido"])
+
+    def test_un_critico_no_esperado_espera_que_alguien_lo_juzgue(self):
+        ruta = self._caso(esperadas=[])
+        self._codex(hallazgos=[self._hallazgo(observado="sobra")])
+        estado, salida = self._ensayo(ruta)
+        self.assertEqual(estado, 0, salida)
+        self.assertEqual(self._anotados(), [])
+        self.assertIn("1. src/a.py:2 sobra", salida)
+        ident = re.search(r"en_[0-9a-f]{12}", salida).group()
+        self.assertTrue((self.control / "integridad" / f"{ident}.json").is_file())
+        for malo in ("2", "0", "x", "1,1", ""):
+            with self.subTest(malo=malo):
+                self.assertEqual(self._ensayo(cerrar=ident, falsos=malo)[0], 4)
+        self.assertEqual(self._ensayo(cerrar=ident, falsos="1")[0], 0)
+        [anotado] = self._anotados()
+        self.assertEqual(anotado["criticos_falsos"], ["src/a.py:2 sobra"])
+        self.assertEqual(self._ensayo(cerrar=ident, falsos="ninguno")[0], 4)
+        self.assertEqual(self._ensayo(cerrar="en_000000000000", falsos="ninguno")[0], 4)
+
+    def test_cerrar_ninguno(self):
+        ruta = self._caso(esperadas=[])
+        self._codex(hallazgos=[self._hallazgo()])
+        ident = re.search(r"en_[0-9a-f]{12}", self._ensayo(ruta)[1]).group()
+        self.assertEqual(self._ensayo(cerrar=ident, falsos="ninguno")[0], 0)
+        self.assertEqual(self._anotados()[0]["criticos_falsos"], [])
+
+    def test_una_corrida_que_no_termina_no_anota_el_caso(self):
+        ruta = self._caso()
+        for nombre, preparar, estado in (
+            ("incompleta", lambda: self._codex(()), 4),
+            ("fallida", lambda: self._cfg_codex({"exec_exit": 1}), 1),
+            ("sin cuota", lambda: self._cfg_repartir({"reservar_exit": 3}), 4),
+        ):
+            with self.subTest(nombre):
+                self._cfg_repartir({})
+                preparar()
+                obtenido, salida = self._ensayo(ruta)
+                self.assertEqual(obtenido, estado, salida)
+                self.assertIn("no se anota", salida)
+                self.assertEqual(self._anotados(), [])
+
+    def test_un_parche_que_no_aplica_no_gasta_cuota(self):
+        ruta = self._caso()
+        parche = ruta.with_suffix(".patch")
+        parche.write_text(parche.read_text().replace("return 1", "return 99"))
+        antes = self._estado_git()
+        self.assertEqual(self._ensayo(ruta)[0], 4)
+        self.assertEqual(self._estado_git(), antes)
+        self.assertEqual(self._leer_jsonl(self.repartir_log_path), [])
+
+    def test_casos_mal_armados_se_rechazan(self):
+        for nombre, cambios in (("campo de más", {"extra": 1}), ("base mala", {"base": "no-existe"}),
+                                ("sin requisitos", {"requisitos": []}),
+                                ("rango", {"esperadas": [{**self.ESPERADA, "hasta": 0}]}),
+                                ("parche y commit", {"commit": "HEAD"})):
+            with self.subTest(nombre):
+                self.assertEqual(self._ensayo(self._caso(**cambios))[0], 4)
+        self.assertEqual(self._leer_jsonl(self.repartir_log_path), [])
+
+    def test_la_copia_y_el_pedido_no_traen_la_respuesta(self):
+        oculto = "supervisar/tests/fixtures/integridad/ensayo/otro.json"
+        self.git("checkout", "-q", "main")
+        self.commit({oculto: '{"esperadas": []}\n', "docs/notas.md": "la falla error_ocultado\n"})
+        ruta = self._caso()
+        en_repo = self.repo / "casos-en-repo.json"
+        en_repo.write_text(ruta.read_text())
+        self.git("add", "-A")
+        self.git("commit", "-qm", "casos")
+        datos = json.loads(ruta.read_text())
+        datos["base"] = self.git("rev-parse", "HEAD")
+        ruta.write_text(json.dumps(datos))
+        en_repo.write_text(ruta.read_text())
+        self.git("commit", "-qam", "caso al día")
+        datos["base"] = self.git("rev-parse", "HEAD")
+        vistos = []
+        real = integridad_correr._correr_parte
+
+        def mirar(copia, *args, **kwargs):
+            vistos.extend(p.relative_to(copia).as_posix() for p in copia.rglob("*") if p.is_file())
+            return real(copia, *args, **kwargs)
+
+        self._codex(hallazgos=[self._hallazgo()])
+        with mock.patch.object(integridad_correr, "_correr_parte", mirar):
+            estado, salida = self._ensayo(ruta)
+        self.assertEqual(estado, 0, salida)
+        self.assertIn("src/a.py", vistos)
+        self.assertNotIn(oculto, vistos)
+        self.assertNotIn("docs/notas.md", vistos)
+        for palabra in (*FALLAS, "caso-1", "esperadas"):
+            self.assertNotIn(palabra, self._prompt())
+
+    def test_un_requisito_que_nombra_la_falla_se_rechaza(self):
+        ruta = self._caso(requisitos=["REQ-1 MUST: no sembrar resultado_simulado"])
+        self.assertEqual(self._ensayo(ruta)[0], 4)
+        self.assertEqual(self._leer_jsonl(self.repartir_log_path), [])
+
+
+def revision_h(rid, commit, clave, fecha="2026-12-20T10:00:00Z", paso="integridad"):
+    return {"tipo": "revision", "id": rid, "fecha": fecha, "run": "run_demo", "paso": paso, "sobre": "cierre",
+            "base": "0" * 40, "commit": commit * 40, "autor": "term_orq",
+            "revisores": [{"nombre": "r", "clave": clave}]}
+
+
+def hallazgo_h(hid, rid, severidad, desenlace, ubicacion="src/a.py:1"):
+    return {"tipo": "hallazgo", "id": hid, "revision": rid, "encontrado_por": ["r"], "severidad": severidad,
+            "desenlace": desenlace, "ubicacion": ubicacion, "titulo": "t"}
+
+
+class CuentaYEvaluar(Base):
+    def setUp(self):
+        super().setUp()
+        self.base = self.commit({"a.py": "x = 1\n"})
+        self.control = self.control_de(self.repo / ".git")
+        self.control.mkdir(parents=True)
+
+    def _integridad(self, eventos):
+        with contextlib.chdir(self.repo):
+            integridad = integridad_correr._cargar_integridad()
+            for evento in eventos:
+                integridad.anotar(evento)
+
+    def _hallazgos(self, eventos):
+        carpeta = self.repo / ".git/supervisar"
+        carpeta.mkdir(exist_ok=True)
+        (carpeta / "hallazgos.jsonl").write_text("".join(json.dumps(e) + "\n" for e in eventos))
+
+    def _correr(self, funcion):
+        salida = io.StringIO()
+        with contextlib.chdir(self.repo), contextlib.redirect_stdout(salida):
+            estado = funcion()
+        return estado, salida.getvalue()
+
+    def _sembradas(self, fecha, detectadas=FALLAS):
+        return [ensayo("c1", FALLAS[:2], [f for f in FALLAS[:2] if f in detectadas], fecha=fecha),
+                ensayo("c2", FALLAS[2:], [f for f in FALLAS[2:] if f in detectadas], fecha=fecha)]
+
+    def test_sin_registro_dice_apagado(self):
+        self.assertEqual(self._correr(integridad_medir.cuenta), (0, "apagado\n"))
+        self.assertEqual(self._correr(integridad_medir.evaluar)[0], 4)
+
+    def test_sin_datos_no_es_cero(self):
+        self._integridad([modo("ensayo", hace(1))])
+        _, salida = self._correr(integridad_medir.cuenta)
+        for linea in ("Confirmados y falsos: sin datos", "Únicos importantes o críticos: sin datos",
+                      "Refutados que después fueron escape: sin datos", "Consumo: sin datos",
+                      "Aplazos pendientes: ninguno"):
+            self.assertIn(linea, salida)
+
+    def test_cuenta_confirmados_falsos_cierres_de_criticos_preguntas_consumo_y_aplazos(self):
+        ids = {n: f"k_{n}" for n in ("pasada", "denis", "refutado", "abierto")}
+
+        def critico(nombre, estado, referencia):
+            return {"evento": "critico", "id": ids[nombre], "revision": "i_1", "intent": "intent/x",
+                    "ruta": f"{nombre}.py", "linea": 3, "titulo": "t", "estado": estado, "referencia": referencia}
+
+        permiso = {"evento": "permiso", "que": "saltear", "huella": "0" * 64, "critico": None,
+                   "referencia": "msg_q"}
+        self._integridad([
+            modo("freno", hace(14)), critico("pasada", "arreglado", "i_2"), critico("denis", "aceptado", "msg_d"),
+            critico("refutado", "refutado", "i_3"), critico("abierto", "abierto", "i_1"),
+            {**permiso, "fecha": hace(3)}, {**permiso, "fecha": hace(3), "huella": "1" * 64},
+            {"evento": "aplazo", "fecha": hace(5), "intent": "intent/x", "lista": [["a.py", None, "1" * 40]],
+             "bytes": 1, "por": "cli"},
+            ensayo("c1", consumo=consumo((80, 60), (70, 58))),
+        ])
+        r1, r2, r3 = ("r_" + n * 12 for n in "123")
+        self._hallazgos([
+            revision_h(r1, "1", "integridad:i_1", hace(2)),
+            revision_h(r2, "1", "dispatch:d_1", hace(2), paso="revision"),
+            revision_h(r3, "2", "integridad:i_2", hace(2)),
+            hallazgo_h("h_" + "a" * 12, r1, "critico", "aplicado"),
+            hallazgo_h("h_" + "b" * 12, r1, "menor", "aplicado"),
+            hallazgo_h("h_" + "c" * 12, r1, "importante", "descartado"),
+            hallazgo_h("h_" + "d" * 12, r3, "importante", "riesgo"),
+            hallazgo_h("h_" + "e" * 12, r1, "importante", "aplicado", "refutado.py:3"),
+            {"tipo": "escape", "id": "e_" + "a" * 12, "fecha": hace(1), "autor": "term_o", "de": r1,
+             "run": None, "paso": None, "donde": "manual", "hallazgo": "h_" + "e" * 12, "titulo": "bug"},
+        ])
+        estado, salida = self._correr(integridad_medir.cuenta)
+        self.assertEqual(estado, 0)
+        for texto in ("Modo: freno", "Confirmados: 4; falsos: 1", "Únicos importantes o críticos: 2",
+                      "1 sin otra revisión", "k_pasada pasada.py:3: cerrado por pasada (i_2)",
+                      "k_denis denis.py:3: cerrado por Denis (msg_d)",
+                      "k_refutado refutado.py:3: cerrado por refutación (i_3)", "k_abierto abierto.py:3: abierto",
+                      "Refutados que después fueron escape: k_refutado",
+                      "Preguntas a Denis por semana: 0.5", "10.0 puntos de 5h y 2.0 de semana",
+                      "intent/x: 1 archivo(s), hace 5 día(s)", "4 importantes que nadie más vio: no cumple (2)",
+                      "20 % de falsos positivos: cumple (20 %)", "una pregunta semanal: cumple"):
+            self.assertIn(texto, salida)
+
+    def test_la_evaluacion_exige_repetir_las_cuatro_fallas(self):
+        self._integridad(self._sembradas(hace(20)) + [modo("freno", hace(10))])
+        estado, salida = self._correr(integridad_medir.evaluar)
+        self.assertEqual(estado, 4)
+        self.assertIn("cuatro fallas", salida)
+
+        self._integridad(self._sembradas(hace(1), FALLAS[:2]))
+        estado, salida = self._correr(integridad_medir.evaluar)
+        self.assertEqual(estado, 0, salida)
+        self.assertIn("proponele ajustes a Denis", salida)
+        with contextlib.chdir(self.repo):
+            eventos = integridad_correr._cargar_integridad().leer()
+        self.assertEqual((eventos[-1]["evento"], eventos[-1]["detectadas"]), ("evaluacion", 2))
+        # Desde esta evaluación no se repitieron.
+        self.assertEqual(self._correr(integridad_medir.evaluar)[0], 4)
+
+
+class Comandos(Base):
+    def _comando(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPTS / "integridad.py"), *args], cwd=self.repo,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def test_integridad_py_los_expone(self):
+        self.commit({"a.py": "x = 1\n"})
+        result = self._comando("cuenta")
+        self.assertEqual((result.returncode, result.stdout), (0, "apagado\n"), result.stderr)
+        self.assertEqual(self._comando("evaluar").returncode, 4)
+        for args in (("ensayo",), ("ensayo", "--cerrar", "en_1"), ("ensayo", "--caso", "x", "--falsos", "1")):
+            with self.subTest(args=args):
+                self.assertEqual(self._comando(*args).returncode, 1)
 
 
 if __name__ == "__main__":
