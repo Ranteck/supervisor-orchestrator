@@ -931,6 +931,9 @@ def _normalizar_intent(texto: str) -> str:
     if not limpio or "\0" in limpio:
         raise ValueError("intent inválido")
     partes = limpio.split("/")
+    # La ruta que usa el `alta:`.
+    if len(partes) == 3 and partes[0] == "intent" and partes[2] == "intent.md":
+        partes = partes[:2]
     if len(partes) == 1:
         slug = partes[0]
     elif len(partes) == 2 and partes[0] == "intent":
@@ -1038,8 +1041,7 @@ def _validar_pedido(valor):
         raise invalido
     if "intent" in datos:
         try:
-            _normalizar_intent(datos["intent"])
-            if datos["intent"].rstrip("/").split("/")[-1].startswith("-"):
+            if _normalizar_intent(datos["intent"]).split("/")[-1].startswith("-"):
                 raise invalido
         except ValueError as error:
             raise invalido from error

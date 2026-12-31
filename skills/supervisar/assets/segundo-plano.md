@@ -265,7 +265,7 @@ Desde `aislado`, `pruebas.py mirar --rama <rama>` y `pruebas.py destrabar` corre
 `freno` (flujo en `orquestador.md`, paso 8). Una feature no delegada, o un plan sin firma, no declara
 pruebas tocadas: la destraba su prueba final.
 En la revisión de integridad (`orquestador.md`, paso 8), desde `aislado`, `integridad.py` va por el servicio de `freno`,
-salvo `ensayo` y `evaluar`, que son de foco (pedilos con `pregunta:`). Ahí `correr` contesta enseguida y nadie avisa
+salvo `alcance`, que corre ahí mismo, y `ensayo` y `evaluar`, que son de foco (pedilos con `pregunta:`). Ahí `correr` contesta enseguida y nadie avisa
 cuando termina: dejá en segundo plano de tu herramienta un comando que repita `estado --rama <rama>` cada minuto mientras
 diga «corriendo». Los hallazgos salen en el `journalctl` que nombra al lanzar.
 Si avanzó la principal entre la comprobación y la operación, repetí desde traerla y verificar.

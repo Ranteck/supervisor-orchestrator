@@ -999,6 +999,26 @@ class PuertaYModos(Base):
         self.assertIn("tocar la carpeta", res.stdout)
         self.assertEqual([e["evento"] for e in self.eventos()], ["modo"])
 
+    def test_intent_acepta_la_ruta_de_su_intent_md(self):
+        mod = cargar()
+        self.poner_modo("freno", sueltos=True)
+        self.commit({"intent/x/intent.md": intent_md("aceptado")})
+        self.integrar()
+        self.commit({"intent/x/avance.md": "1\n", "src/a.py": "a = 2\n"})
+        for malo in ("", "archivo", "intent/archivo/intent.md", "intent/../intent.md", "intent/./intent.md",
+                     "intent//intent.md", "x/intent.md", "intent/x/spec.md", "intent/x/y/intent.md",
+                     "intent/archivo/x/intent.md"):
+            with self.subTest(malo=malo):
+                res = self.cli("aplazar", "--rama", "rama", "--intent", malo)
+                self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+                self.assertIn("intent_invalido", res.stdout + res.stderr)
+        pedido = {"accion": "aplazar", "rama": "rama", "intent": "intent/-x/intent.md"}
+        with contextlib.chdir(self.repo), self.assertRaises(mod.freno.Denied):
+            mod._validar_pedido(json.dumps(pedido))
+        res = self.cli("aplazar", "--rama", "rama", "--intent", "intent/x/intent.md")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(self.eventos()[-1]["intent"], "intent/x")
+
     def test_requisitos_al_archivar_normaliza_rutas(self):
         mod = cargar()
         self.poner_modo("freno", sueltos=True)

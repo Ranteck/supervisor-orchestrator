@@ -208,7 +208,7 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    `Modo: apagado`; en `ensayo`, y en un suelto con `sueltos: no`, se corre igual y no frena. Va en cada cierre de intent
    y cada arreglo suelto en rutas protegidas, con los hallazgos de las otras revisiones ya arreglados y la principal
    traída a la rama, antes de cada prueba final (o de integrar, si no hay):
-   `python3 <scripts>/integridad.py correr --rama <rama> [--intent <intent>] [--pedido <msg_id>]`. En un cierre pasá
+   `python3 <scripts>/integridad.py correr --rama <rama> [--intent intent/<slug>] [--pedido <msg_id>]`. En un cierre pasá
    siempre `--intent` y que la rama toque `intent/<slug>/` (alcanza `avance.md`): si no, el código cuenta como suelto y
    puede contestar «No hay archivos en alcance» sin revisar. En un suelto sin `--pedido` se juzga contra los mensajes de
    commit (un pedido por chat se registra como en «Pruebas tocadas»). En foco tarda: corrélo en segundo plano de tu
@@ -218,8 +218,8 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
      evidencia en `avance.md`; `no frena` no obliga.
    - Son tres pasadas como máximo. Después decide Denis: `pedir aceptar <k>` por cada crítico abierto y, si falta revisar
      algo, `pedir saltear --rama <rama>`, que no cierra críticos.
-   - Entrega parcial: `aplazar --rama <rama> --intent <intent>`. Con aplazos pendientes no se archiva: antes,
-     `correr --rama <rama> --intent <intent>`.
+   - Entrega parcial: `aplazar --rama <rama> --intent intent/<slug>`. Con aplazos pendientes no se archiva: antes,
+     `correr --rama <rama> --intent intent/<slug>`.
    - Crítico que creés falso: no lo des por falso vos. Lo comprueba un worker nuevo, que no implementó ni es de Codex:
      `repartir despachar --tipo revision` con `--modelo` de otro proveedor, `--esfuerzo` (salvo Antigravity) y
      `--fijado-por integridad`, tarea titulada `refutación <k>`, solo lectura. Si lo demuestra, con la prueba repetible en
@@ -229,7 +229,7 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
      seguí `repartir`, «Sin cuota»; en foco, la `pregunta:` es la de `pedir saltear --rama <rama>`, y si la cuota vuelve
      antes de que Denis conteste, retirala (paso 4) y corré. `fallida` o `incompleta`: leé el motivo y repetila una vez;
      si vuelve a salir así, va esa misma `pregunta:`.
-   - Las `pregunta:` de `pedir` llevan gate (paso 9).
+   - Las `pregunta:` de `pedir` llevan gate (paso 9). Con `a`, corré `python3 <scripts>/integridad.py habilitar --pregunta <msg_id>`: sin eso, el cambio sigue frenado.
    - Si `correr` avisa que toca evaluar: `python3 <scripts>/integridad.py evaluar`. El resultado y los ajustes que
      propongas van a Denis como `pregunta:`.
 9. **Preguntas que frenan:** si una `pregunta:` frena algo, poné el gate sobre una tarea sin
