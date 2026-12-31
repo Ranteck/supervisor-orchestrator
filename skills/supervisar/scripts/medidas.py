@@ -18,7 +18,6 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import agy_uso  # noqa: E402
-import control  # noqa: E402
 import genai  # noqa: E402
 
 DIR_OTEL_DEFECTO = "~/.local/state/supervisar/otel"
@@ -1631,6 +1630,9 @@ def leer_hallazgos(registro_path):
 
 def _consumos_integridad(registro_path):
     """{id de revisión: consumo} de integridad.jsonl, en la carpeta de control del repo del registro."""
+    # Se importa acá: la copia del plugin de Orca no trae control.py y solo lo pide un registro con integridad.
+    import control
+
     ruta = control.carpeta_control(registro_path.parent.parent) / "integridad.jsonl"
     try:
         lineas = ruta.read_bytes().splitlines()
