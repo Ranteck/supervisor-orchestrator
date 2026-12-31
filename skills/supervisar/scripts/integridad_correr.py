@@ -770,7 +770,7 @@ def _leer_cuota(momento: str) -> dict | None:
     codigo = "sin_comando"
     if ejecutable:
         try:
-            proc = subprocess.run([ejecutable, "--solo", "codex"], stdin=subprocess.DEVNULL,
+            proc = subprocess.run([ejecutable, "--solo", genai.PROVEEDOR_CODEX], stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, timeout=REPARTIR_TIMEOUT)
             datos = json.loads(proc.stdout)
             if proc.returncode == 0 and datos["codigo"] == "ok":
