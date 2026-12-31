@@ -312,7 +312,10 @@ def _coinciden(frase: reconocer.Frase, claves: dict[str, list[tuple[str, tuple[s
 
 def _como_dato(respuesta: str) -> str:
     """En una línea y entre comillas: cualquier agente puede escribir en el inbox."""
-    return json.dumps(" ".join(respuesta.split())[:LARGO_RESPUESTA], ensure_ascii=False)
+    linea = " ".join(respuesta.split())
+    if len(linea) > LARGO_RESPUESTA:
+        linea = f"{linea[:LARGO_RESPUESTA]}… (cortada)"
+    return json.dumps(linea, ensure_ascii=False)
 
 
 def _motivo(sin_mandar: list, run_sup: str, ya_contestadas: dict[str, list[str]], rol: str) -> str:
