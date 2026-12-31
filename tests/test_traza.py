@@ -711,14 +711,24 @@ class TrazaTest(unittest.TestCase):
         self.assertEqual(recibidos_env, [])
         self.assertNotIn("sk-lf-credencial", res.stderr)
 
+        (self.base / "credenciales/langfuse-export").unlink()
+        res = self._correr_traza("demo", "--exportar", extra_env=extra)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(recibidos_env, ["/api/public/otel/v1/traces"])
+
     def test_exportar_con_credencial_invalida_falla_sin_caer_al_env_ni_al_colector(self):
         puerto, recibidos = self._servidor_registro()
         url = f"SUPERVISAR_LANGFUSE_URL=http://127.0.0.1:{puerto}\n"
+        publica = "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-prueba\n"
+        secreta = "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-secreto-prueba\n"
         casos = {
             "vacia": "",
             "incompleta": url,
-            "placeholder": url + "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-CHANGE_ME\n"
-                                 "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-secreto-prueba\n",
+            "sin URL": publica + secreta,
+            "sin pública": url + secreta,
+            "sin secreta": url + publica,
+            "placeholder pública": url + "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-CHANGE_ME\n" + secreta,
+            "placeholder secreta": url + publica + "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-CHANGE_ME\n",
         }
 
         def comprobar(caso):
@@ -738,6 +748,20 @@ class TrazaTest(unittest.TestCase):
             for caso in casos:
                 with self.subTest(caso=caso, con_env=con_env):
                     comprobar(caso)
+
+    def test_exportar_con_url_invalida_identifica_la_credencial_en_el_log(self):
+        for url in ("ftp://localhost", "http://example.test"):
+            with self.subTest(url=url):
+                extra = self._credencial(
+                    f"SUPERVISAR_LANGFUSE_URL={url}\n"
+                    "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-prueba\n"
+                    "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-secreto-prueba\n")
+                res = self._correr_traza("demo", "--exportar", extra_env=extra)
+                self.assertNotEqual(res.returncode, 0, res.stderr)
+                evento = json.loads(res.stderr.strip().splitlines()[-1])
+                self.assertEqual(evento["code"], "invalid_langfuse_url")
+                self.assertEqual(evento["operation"], "validar URL Langfuse de la credencial")
+                self.assertNotIn("sk-lf-secreto-prueba", res.stderr)
 
     def test_denis_en_pestana_consulta_sin_tarea_codex_con_y_sin_tarifa_y_retenido_abierto(self):
         # Escenario adicional: pregunta respondida por Denis en la pestaña (decisión:),
