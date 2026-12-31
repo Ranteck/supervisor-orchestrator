@@ -763,6 +763,53 @@ class TrazaTest(unittest.TestCase):
                 self.assertEqual(evento["operation"], "validar URL Langfuse de la credencial")
                 self.assertNotIn("sk-lf-secreto-prueba", res.stderr)
 
+    def test_exportar_con_credencial_ilegible_falla_sin_caer_al_env_ni_al_colector(self):
+        puerto_env, recibidos_env = self._servidor_registro()
+        puerto_colector, recibidos_colector = self._servidor_registro()
+        es_root = hasattr(os, "geteuid") and os.geteuid() == 0
+
+        def restaurar(carpeta, credencial, restaurar_archivo):
+            if carpeta.exists():
+                os.chmod(carpeta, 0o700)
+            if restaurar_archivo and credencial.exists():
+                os.chmod(credencial, 0o600)
+
+        casos = ("carpeta sin permisos", "archivo sin permisos", "directorio", "utf8 invalido")
+        for con_env in (False, True):
+            if con_env:
+                self._config_langfuse(self.repo, f"http://127.0.0.1:{puerto_env}")
+            for caso in casos:
+                with self.subTest(caso=caso, con_env=con_env):
+                    if es_root and "sin permisos" in caso:
+                        self.skipTest("como root, chmod 000 no impide leer")
+                    carpeta = self.base / f"cred-{caso.replace(' ', '-')}-{'env' if con_env else 'sin'}"
+                    carpeta.mkdir()
+                    credencial = carpeta / "langfuse-export"
+                    restaurar_archivo = caso == "archivo sin permisos"
+                    self.addCleanup(restaurar, carpeta, credencial, restaurar_archivo)
+                    if caso == "carpeta sin permisos":
+                        credencial.write_text("SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-secreto-prueba\n", encoding="utf-8")
+                        os.chmod(carpeta, 0)
+                    elif caso == "archivo sin permisos":
+                        credencial.write_text("SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-secreto-prueba\n", encoding="utf-8")
+                        os.chmod(credencial, 0)
+                    elif caso == "directorio":
+                        credencial.mkdir()
+                    elif caso == "utf8 invalido":
+                        credencial.write_bytes(b"SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-secreto-prueba\n\xff\xfe\n")
+                    extra = {
+                        "CREDENTIALS_DIRECTORY": str(carpeta),
+                        "SUPERVISAR_OTEL_PORT": str(puerto_colector),
+                    }
+                    res = self._correr_traza("demo", "--exportar", extra_env=extra)
+                    self.assertNotEqual(res.returncode, 0, res.stderr)
+                    evento = json.loads(res.stderr.strip().splitlines()[-1])
+                    self.assertEqual(evento["code"], "langfuse_credential_unreadable")
+                    self.assertEqual(evento["operation"], "leer credencial Langfuse")
+                    self.assertNotIn("sk-lf-secreto-prueba", res.stderr)
+                    self.assertEqual(recibidos_env, [])
+                    self.assertEqual(recibidos_colector, [])
+
     def test_denis_en_pestana_consulta_sin_tarea_codex_con_y_sin_tarifa_y_retenido_abierto(self):
         # Escenario adicional: pregunta respondida por Denis en la pestaña (decisión:),
         # consulta sin tarea (Fable en worktree dedicado), Codex con tarifa estimada y otro
