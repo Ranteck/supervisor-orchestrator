@@ -287,7 +287,7 @@ def alcance(anterior: str, nuevo: str) -> dict:
 
 
 def _aplazos_pendientes(intent: str, eventos: list[dict]) -> list[list]:
-    """Filas aplazadas y aún no cubiertas por una revisión completa posterior de ese intent."""
+    """Filas aplazadas y aún no cubiertas por una revisión completa o saltear posterior de ese intent."""
     pendientes: list[list] = []
     for ev in eventos:
         tipo = ev.get("evento")
@@ -296,6 +296,8 @@ def _aplazos_pendientes(intent: str, eventos: list[dict]) -> list[list]:
         elif tipo == "revision" and ev["resultado"] == "completa" and ev["intent"] == intent:
             cubiertas = {fila[0] for fila in ev["lista"]}
             pendientes = [fila for fila in pendientes if fila[0] not in cubiertas]
+        elif tipo == "permiso" and ev["que"] == "saltear" and pendientes and ev["huella"] == huella(pendientes):
+            pendientes = []
     return pendientes
 
 
@@ -703,10 +705,21 @@ def _linea_falta(falta: dict) -> str:
 
 
 def mensaje(faltas: list[dict], rama: str = "<rama>") -> str:
-    """Qué falta y el comando que destraba la revisión de integridad."""
+    """Qué falta y los comandos que destraban la revisión de integridad."""
     cabecera = f"Revisión de integridad pendiente: {len(faltas)}"
-    comando = f"python3 {SCRIPTS_DIR / 'integridad.py'} correr --rama {rama}"
-    pie = [f"Para destrabar, corré: {comando}"]
+    cli = f"python3 {SCRIPTS_DIR / 'integridad.py'}"
+    if any(f.get("motivo") == "critico_abierto" for f in faltas):
+        pie = [
+            f"Para un crítico abierto: arreglalo y corré {cli} correr --rama {rama}; "
+            f"si es falso, {cli} refutar --critico <k> --worker <ctx>; "
+            f"o pedile a Denis {cli} pedir aceptar <k>",
+            f"Sin cuota, podés pedir saltearla: {cli} pedir saltear --rama {rama}",
+        ]
+    else:
+        pie = [
+            f"Para destrabar, corré: {cli} correr --rama {rama}",
+            f"Sin cuota, podés pedir saltearla: {cli} pedir saltear --rama {rama}",
+        ]
     for cuantas in range(min(len(faltas), MAX_NOMBRADAS), -1, -1):
         lineas = [cabecera] + [_linea_falta(f) for f in faltas[:cuantas]]
         if cuantas < len(faltas):
@@ -816,6 +829,21 @@ def main(argv=None) -> int:
     p_correr.add_argument("--rama", required=True)
     p_correr.add_argument("--intent")
     p_correr.add_argument("--pedido")
+    p_refutar = comandos.add_parser("refutar")
+    p_refutar.add_argument("--critico", required=True)
+    p_refutar.add_argument("--worker", required=True)
+    p_refutar.add_argument("--run")
+    p_pedir = comandos.add_parser("pedir")
+    pedir_sub = p_pedir.add_subparsers(dest="que", required=True)
+    p_pedir_modo = pedir_sub.add_parser("modo")
+    p_pedir_modo.add_argument("modo", choices=sorted(MODOS))
+    p_pedir_modo.add_argument("--sueltos", action="store_true")
+    p_pedir_aceptar = pedir_sub.add_parser("aceptar")
+    p_pedir_aceptar.add_argument("critico")
+    p_pedir_saltear = pedir_sub.add_parser("saltear")
+    p_pedir_saltear.add_argument("--rama", required=True)
+    p_habilitar = comandos.add_parser("habilitar")
+    p_habilitar.add_argument("--pregunta", required=True)
     try:
         args = parser.parse_args(argv)
     except ValueError:
@@ -850,6 +878,27 @@ def main(argv=None) -> int:
                 return freno.report("integridad", args.accion, "correr_import_error",
                                     f"No se pudo cargar integridad_correr: {type(error).__name__}", 1)
             return integridad_correr.correr(args.rama, intent=args.intent, pedido=args.pedido)
+        if args.accion in ("refutar", "pedir", "habilitar"):
+            try:
+                import integridad_permisos
+            except Exception as error:
+                return freno.report("integridad", args.accion, "permisos_import_error",
+                                    f"No se pudo cargar integridad_permisos: {type(error).__name__}", 1)
+            if args.accion == "refutar":
+                texto = integridad_permisos.refutar(args.critico, args.worker, run=args.run)
+                return freno.report("integridad", args.accion, "ok", texto, 0)
+            if args.accion == "pedir":
+                asunto, cuerpo = integridad_permisos.pedir(
+                    args.que,
+                    modo=getattr(args, "modo", None),
+                    sueltos=getattr(args, "sueltos", False),
+                    critico=getattr(args, "critico", None),
+                    rama=getattr(args, "rama", None),
+                )
+                return freno.report("integridad", args.accion, "ok", f"{asunto}\n{cuerpo}", 0)
+            if args.accion == "habilitar":
+                texto = integridad_permisos.habilitar(args.pregunta)
+                return freno.report("integridad", args.accion, "ok", texto, 0)
     except freno.Denied as error:
         return freno.report("integridad", args.accion, error.code, str(error), error.status, **error.fields)
     return 1
