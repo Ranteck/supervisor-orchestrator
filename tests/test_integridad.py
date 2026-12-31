@@ -1160,6 +1160,41 @@ class AplazoImposibleDeCubrir(Base):
             self.assertEqual(mod.frenar(c1, c2), [])
         self.assertEqual(vuelta[0][0], "src/b.py")
 
+    def _ida_y_vuelta(self, mod, c0):
+        c1 = self.commit({"intent/x/avance.md": "1\n", "src/b.py": "b = 2\n"})
+        self._aplazar(mod, c0, c1, ["src/b.py"])
+        c2 = self.commit({"intent/x/avance.md": "2\n", "src/b.py": "b = 1\n"})
+        self._aplazar(mod, c1, c2, ["src/b.py"])
+        return c2
+
+    def _frenadas(self, mod, base, commit):
+        with contextlib.chdir(self.repo):
+            return [(f["ruta"], f["motivo"]) for f in mod.frenar(base, commit)]
+
+    def test_reaplicado_sin_aplazo_nuevo_frena(self):
+        mod, c0 = self._base()
+        c2 = self._ida_y_vuelta(mod, c0)
+        c3 = self.commit({"intent/x/avance.md": "3\n", "src/b.py": "b = 2\n"})
+        self.assertEqual(self._frenadas(mod, c2, c3), [("src/b.py", "sin_revision")])
+
+    def test_reaplicado_con_aplazo_nuevo_entra_y_queda_pendiente(self):
+        mod, c0 = self._base()
+        c2 = self._ida_y_vuelta(mod, c0)
+        c3 = self.commit({"intent/x/avance.md": "3\n", "src/b.py": "b = 2\n"})
+        nueva = self._aplazar(mod, c2, c3, ["src/b.py"])
+        self.assertEqual(self._frenadas(mod, c2, c3), [])
+        self.assertEqual(self._pendientes(mod)[-1:], nueva)
+
+    def test_ida_y_vuelta_junto_a_otra_pendiente(self):
+        mod, c0 = self._base()
+        c2 = self._ida_y_vuelta(mod, c0)
+        c3 = self.commit({"intent/x/avance.md": "3\n", "src/a.py": "a = 2\n"})
+        otra = self._aplazar(mod, c2, c3, ["src/a.py"])
+        self.assertEqual(self._frenadas(mod, c2, c3), [])
+        c4 = self.commit({"intent/x/avance.md": "4\n", "src/b.py": "b = 2\n"})
+        self.assertIn(("src/b.py", "sin_revision"), self._frenadas(mod, c3, c4))
+        self.assertEqual(self._pendientes(mod), otra)
+
     def test_borrado_o_revertido_con_una_completa_posterior(self):
         for nombre, despues in (("borrado", {"src/nuevo.py": None}), ("revertido", {"src/b.py": "b = 1\n"})):
             with self.subTest(nombre):

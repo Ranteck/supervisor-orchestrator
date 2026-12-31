@@ -1621,10 +1621,6 @@ class Stderr(ArnesCorrer):
         self.assertEqual(estado, 4, salida)
         self.assertIn("PermissionError: Permiso denegado", salida)
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Avisos(ArnesCorrer):
     """CI o House Rules que no se pudieron leer se dicen; que no haya corridas no es una falla."""
 
@@ -1729,3 +1725,7 @@ class ArtefactoIlegible(ArnesCorrer):
             self.assertEqual(self._correr(), 1)
         self.assertIn("intent/x/spec.md", salida.getvalue())
         self.assertEqual(self._leer_jsonl(self.repartir_log_path), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

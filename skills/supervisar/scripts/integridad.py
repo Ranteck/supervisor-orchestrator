@@ -332,7 +332,7 @@ def _vueltas_atras(filas: list[list], commit: str | None) -> set[str]:
 def _aplazos_pendientes(intent: str, eventos: list[dict], *, todas: bool = False) -> list[list]:
     """Filas aplazadas y aún no cubiertas por una revisión completa o saltear posterior de ese intent.
 
-    Con `todas` incluye las que van y vuelven: sirven para dejar entrar la vuelta que se aplazó.
+    Con `todas` suma, de cada ruta que va y vuelve, solo su última fila: la vuelta que se aplazó puede entrar.
     """
     pendientes: list[list] = []
     for ev in eventos:
@@ -348,7 +348,12 @@ def _aplazos_pendientes(intent: str, eventos: list[dict], *, todas: bool = False
         elif (tipo == "permiso" and ev["que"] == "saltear" and pendientes
               and ev["huella"] == huella(_sin_ida_y_vuelta(pendientes))):
             pendientes = []
-    return pendientes if todas else _sin_ida_y_vuelta(pendientes)
+    netas = _sin_ida_y_vuelta(pendientes)
+    if not todas:
+        return netas
+    rutas_netas = {fila[0] for fila in netas}
+    ultima = {fila[0]: fila for fila in pendientes}
+    return [fila for fila in pendientes if fila[0] in rutas_netas or fila is ultima[fila[0]]]
 
 
 def _fusionar_listas(pendientes: list[list], entrante: list[list]) -> list[list]:
