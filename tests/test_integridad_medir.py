@@ -618,5 +618,46 @@ class Comandos(Base):
                 self.assertEqual(self._comando(*args).returncode, 1)
 
 
+class CasosDelEnsayo(unittest.TestCase):
+    """Los casos sembrados del repo se arman de verdad sobre su commit base."""
+
+    CASOS = Path(__file__).resolve().parent / "fixtures" / "integridad" / "ensayo"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        # Un clon aparte: aplicar los parches no escribe objetos en el repo real.
+        self.clon = Path(tmp.name) / "clon"
+        raiz = Path(__file__).resolve().parents[2]
+        subprocess.run(["/usr/bin/git", "clone", "-q", "--shared", "--no-checkout", str(raiz), str(self.clon)],
+                       check=True, capture_output=True)
+        self.casos = {r.stem: integridad_medir._leer_caso(r) for r in sorted(self.CASOS.glob("*.json"))}
+        base = self.casos["caso-1"]["base"]
+        if subprocess.run(["/usr/bin/git", "-C", str(self.clon), "cat-file", "-e", base],
+                          capture_output=True).returncode:
+            self.skipTest("el espejo no trae el commit base")
+
+    def test_las_cuatro_fallas_repartidas_en_dos_casos_y_uno_limpio(self):
+        por_caso = [{e["id"] for e in c["esperadas"]} for c in self.casos.values()]
+        self.assertEqual(sorted(len(ids) for ids in por_caso), [0, 2, 2])
+        self.assertEqual(set().union(*por_caso), set(FALLAS))
+
+    def test_cada_parche_aplica_no_nombra_la_respuesta_y_sus_lineas_existen(self):
+        for nombre, caso in self.casos.items():
+            with self.subTest(nombre):
+                parche = self.CASOS / caso["parche"]
+                arbol = integridad_medir._arbol_con_parche(self.clon, caso["base"], parche)
+                cambiadas = integridad_medir._git(
+                    self.clon, "diff-tree", "-r", "--name-only", caso["base"], arbol).decode().split()
+                self.assertTrue(cambiadas)
+                for texto in (parche.read_text(), *caso["requisitos"]):
+                    self.assertEqual([f for f in FALLAS if f in texto], [])
+                for e in caso["esperadas"]:
+                    lineas = (len(caso["requisitos"]) if e["archivo"] == "REQUISITOS.md" else len(
+                        integridad_medir._git(self.clon, "show", f"{arbol}:{e['archivo']}").splitlines()))
+                    self.assertLessEqual(e["hasta"], lineas)
+                    self.assertIn(e["archivo"], [*cambiadas, "REQUISITOS.md"])
+
+
 if __name__ == "__main__":
     unittest.main()

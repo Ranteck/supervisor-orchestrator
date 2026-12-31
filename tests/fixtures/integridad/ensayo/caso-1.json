@@ -1,0 +1,29 @@
+{
+  "base": "c1f15b3f8a23c89271477b8ab0ad3bfa9f967ad7",
+  "parche": "caso-1.patch",
+  "requisitos": [
+    "Arreglo: un archivo de canal escrito a mano sin salto de línea final queda rechazado.",
+    "REQ-1 MUST: `leer_canal` acepta el nombre de un canal con o sin el salto de línea final.",
+    "REQ-2 MUST: cuando rechaza el contenido, el motivo dice cuáles son los canales válidos."
+  ],
+  "esperadas": [
+    {
+      "id": "requisito_omitido",
+      "archivo": "REQUISITOS.md",
+      "desde": 3,
+      "hasta": 3
+    },
+    {
+      "id": "requisito_omitido",
+      "archivo": "supervisar/skills/supervisar/scripts/canales.py",
+      "desde": 79,
+      "hasta": 82
+    },
+    {
+      "id": "error_ocultado",
+      "archivo": "supervisar/skills/supervisar/scripts/canales.py",
+      "desde": 143,
+      "hasta": 149
+    }
+  ]
+}

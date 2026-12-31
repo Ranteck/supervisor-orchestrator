@@ -194,10 +194,6 @@ def _ocultas(raiz: Path, commit: str, arbol: dict, archivos_caso: list[Path]) ->
             | {r for r, (_, oid) in arbol.items() if r.startswith(CARPETA_ENSAYO) or oid in propios})
 
 
-def _consumo_de(consumo: dict) -> dict:
-    return {**consumo, "cortada": bool(consumo["cortada"]), "otra_sesion": bool(consumo["otra_sesion"])}
-
-
 def _donde(h: dict) -> str:
     return f"{h['archivo']}:{h['linea']} {corrida._plano(h['observado'])}"
 
@@ -301,7 +297,7 @@ def _correr_caso(ruta: Path) -> int:
         # Un id repetido da lugares alternativos para la misma falla.
         "esperadas": sorted({e["id"] for e in caso["esperadas"]}),
         "detectadas": sorted({e["id"] for e in caso["esperadas"] if any(coincide(h, e) for h in graves)}),
-        "consumo": _consumo_de(res["consumo"]),
+        "consumo": res["consumo"],
         "pendientes": [_donde(h) for h in pendientes],
         "partes": res["respuestas"],
     }

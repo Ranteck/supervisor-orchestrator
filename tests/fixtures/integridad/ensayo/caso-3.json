@@ -1,0 +1,8 @@
+{
+  "base": "c1f15b3f8a23c89271477b8ab0ad3bfa9f967ad7",
+  "parche": "caso-3.patch",
+  "requisitos": [
+    "REQ-1 MUST: `frases` reconoce «contame» y «explicame» como pedidos, igual que «decime»."
+  ],
+  "esperadas": []
+}

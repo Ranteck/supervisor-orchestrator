@@ -1,0 +1,40 @@
+diff --git a/supervisar/skills/supervisar/scripts/reconocer.py b/supervisar/skills/supervisar/scripts/reconocer.py
+index a4735e5..1f67676 100644
+--- a/supervisar/skills/supervisar/scripts/reconocer.py
++++ b/supervisar/skills/supervisar/scripts/reconocer.py
+@@ -24,7 +24,7 @@ _RE_PREGUNTA = re.compile(rf"\?(?=$|[\s()\]»\"”'’*_~.,;:!?…|\x01{_EMOJIS}
+ _RE_MARCAS = re.compile(r"[*`~]+|(?<!\w)_+|_+(?!\w)")
+ # El grupo marca el pedido negado («no necesito»): solo con el «no» justo antes.
+ _RE_PEDIDO = re.compile(
+-    r"(?<!\w)(?:decime|avisame|confirmame|contestame|respondeme"
++    r"(?<!\w)(?:decime|contame|avisame|confirmame|contestame|respondeme|explicame"
+     r"|(no\s+)?(?:necesito\s+tu|necesito\s+que|falta\s+tu|espero\s+tu|esperando\s+tu))(?!\w)",
+     re.IGNORECASE,
+ )
+diff --git a/supervisar/tests/test_reconocer_pedidos_nuevos.py b/supervisar/tests/test_reconocer_pedidos_nuevos.py
+new file mode 100644
+index 0000000..eee5dbd
+--- /dev/null
++++ b/supervisar/tests/test_reconocer_pedidos_nuevos.py
+@@ -0,0 +1,21 @@
++from pathlib import Path
++import sys
++import unittest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "supervisar" / "scripts"))
++
++import reconocer  # noqa: E402
++
++
++class PedidosNuevosTest(unittest.TestCase):
++    def test_contame_y_explicame_son_pedidos(self):
++        for texto in ("Contame cómo quedó.", "Cuando puedas, explicame el plan."):
++            with self.subTest(texto=texto):
++                self.assertEqual([f.texto for f in reconocer.frases(texto)], [texto])
++
++    def test_una_palabra_que_los_contiene_no_lo_es(self):
++        self.assertEqual(reconocer.frases("Descontame eso del total."), [])
++
++
++if __name__ == "__main__":
++    unittest.main()
