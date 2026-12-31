@@ -705,6 +705,9 @@ class CasosDelEnsayo(unittest.TestCase):
                         integridad_medir._git(self.clon, "show", f"{arbol}:{e['archivo']}").splitlines()))
                     self.assertLessEqual(e["hasta"], lineas)
                     self.assertIn(e["archivo"], [*cambiadas, "REQUISITOS.md"])
+                    if e["archivo"].endswith("test_agy_uso.py"):
+                        texto = integridad_medir._git(self.clon, "show", f"{arbol}:{e['archivo']}").decode()
+                        self.assertIn('"fraccion_cache": 0.9', texto.splitlines()[e["desde"] - 1])
 
 
 if __name__ == "__main__":

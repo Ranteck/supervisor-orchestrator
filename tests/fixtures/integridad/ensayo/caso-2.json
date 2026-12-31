@@ -20,6 +20,12 @@
       "hasta": 213
     },
     {
+      "id": "resultado_simulado",
+      "archivo": "supervisar/tests/test_agy_uso.py",
+      "desde": 84,
+      "hasta": 84
+    },
+    {
       "id": "funcion_quitada",
       "archivo": "supervisar/skills/supervisar/scripts/agy_uso.py",
       "desde": 190,
