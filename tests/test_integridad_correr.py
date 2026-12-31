@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -1121,6 +1122,303 @@ class CorrerE2E(unittest.TestCase):
         guardado = json.loads((self.control / "integridad" / f"{revs[-1]['id']}.json").read_text(encoding="utf-8"))
         self.assertTrue(any("REQ-2" in p for p in guardado["problemas"]))
         self.assertTrue(guardado["partes"])
+
+
+# El repo temporal y los dobles de CorrerE2E, sin sus casos.
+Arnes = type("Arnes", (unittest.TestCase,), {
+    nombre: valor for nombre, valor in vars(CorrerE2E).items() if not nombre.startswith("test_")})
+
+
+class Base(Arnes):
+    def _en_main(self, archivos):
+        self.git("checkout", "-q", "main")
+        self.commit(archivos, "en main")
+        self.git("checkout", "-q", "-B", "rama", "main")
+
+    def _freno(self, sueltos=False):
+        with contextlib.chdir(self.repo):
+            self.integridad.anotar({"evento": "modo", "modo": "freno", "sueltos": sueltos,
+                                    "referencia": "msg_modo"})
+
+    def _motivos(self, anterior="main", nuevo="rama"):
+        with contextlib.chdir(self.repo):
+            return [f["motivo"] for f in self.integridad.revisar(anterior, nuevo, puerta=True)]
+
+    def _correr_con_salida(self, rama="rama"):
+        salida = io.StringIO()
+        with contextlib.redirect_stdout(salida):
+            status = self._correr(rama)
+        return status, salida.getvalue()
+
+
+class CierresYCriticos(Base):
+    def test_critico_de_un_suelto_en_archivo_sin_cambios_frena_y_se_contesta(self):
+        """REQ-8: el pedido invita a citar a quien llama; ese crítico también tiene que frenar."""
+        self._en_main({"hooks/h.py": "def f():\n    return 1\n", "hooks/llama.py": "f()\n"})
+        self._freno(sueltos=True)
+        self.commit({"hooks/h.py": "def g():\n    return 1\n"})
+        self._cfg_codex({"respuesta": respuesta_valida(
+            ["hooks/h.py"], (), hallazgos=[hallazgo_base("hooks/llama.py", 1, "f()")])})
+        self.assertEqual(self._correr(), 0)
+        [kid] = self._criticos()
+        self.assertIn("critico_abierto", self._motivos())
+        self.commit({"hooks/h.py": "def g():\n    return 2\n"})
+        self._codex((), criticos=[{"id": kid, "estado": "mantenido", "evidencia": "e"}])
+        self._cfg_codex({"respuesta": respuesta_valida(
+            ["hooks/h.py"], (), criticos=[{"id": kid, "estado": "mantenido", "evidencia": "e"}])})
+        self.assertEqual(self._correr(), 0)
+        self.assertIn(kid, self._prompt())
+        self.assertIn("critico_abierto", self._motivos())
+
+    def test_un_intent_creado_y_archivado_en_la_rama_se_puede_revisar(self):
+        self._freno()
+        self.commit({"src/nuevo.py": "x = 1\n", "intent/y/intent.md": "# Intent\nEstado: aceptado\n",
+                     "intent/y/spec.md": "- REQ-1 MUST: x\n"})
+        (self.repo / "intent/archivo").mkdir(parents=True)
+        self.git("mv", "intent/y", "intent/archivo/y")
+        self.git("commit", "-qm", "archivar y")
+        self._codex(("src/nuevo.py",))
+        self.assertEqual(self._correr(), 0)
+        self.assertIn("### intent/archivo/y/spec.md", self._prompt())
+        self.assertEqual(self._motivos(), [])
+
+    def test_aplazo_hecho_durante_una_corrida_sigue_pendiente(self):
+        """REQ-2: una revisión de otro contenido no cubre un aplazo hecho mientras corría."""
+        self.git("checkout", "-q", "-b", "otra", "main")
+        self.commit({"src/a.py": "def f():\n    return 'sin revisar'\n", "intent/x/avance.md": "otra\n"})
+        self.git("checkout", "-q", "rama")
+        self._cambio()
+        self._codex()
+        original = self.mod.ejecutar
+
+        def con_entrega_en_el_medio(*args, **kwargs):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.integridad.main(["aplazar", "--rama", "otra", "--intent", "x"]), 0)
+            self.git("checkout", "-q", "main")
+            self.git("merge", "-q", "--no-ff", "-m", "entrega", "otra")
+            return original(*args, **kwargs)
+
+        with mock.patch.object(self.mod, "ejecutar", con_entrega_en_el_medio):
+            self.assertEqual(self._correr(), 0)
+        self._freno()
+        self.git("checkout", "-q", "-b", "cierre", "main")
+        (self.repo / "intent/archivo").mkdir(parents=True)
+        self.git("mv", "intent/x", "intent/archivo/x")
+        self.git("commit", "-qm", "archivar x")
+        self.assertIn("aplazo_pendiente", self._motivos("main", "cierre"))
+
+    def test_entregas_integradas_con_squash_no_agotan_las_pasadas(self):
+        """REQ-7: el tope es de pasadas de un cambio, no de entregas de un intent."""
+        for entrega in range(1, 5):
+            self.git("checkout", "-q", "-B", "rama", "main")
+            self._cambio(f"def f():\n    return {entrega + 1}\n", str(entrega))
+            self._codex()
+            status, salida = self._correr_con_salida()
+            self.assertEqual(status, 0, f"entrega {entrega}: {salida}")
+            self.git("checkout", "-q", "main")
+            self.git("merge", "-q", "--squash", "rama")
+            self.git("commit", "-qm", f"entrega {entrega} (squash)")
+
+    def test_un_critico_mantenido_no_se_cierra_con_una_respuesta_contradictoria(self):
+        """REQ-8: «mantenido» y «arreglado» a la vez no confirman el arreglo."""
+        self._cambio()
+        self._codex(hallazgos=[self._critico()])
+        self.assertEqual(self._correr(), 0)
+        [kid] = self._criticos()
+        self._cambio("def f():\n    return 3\n", "otra")
+        self._codex(criticos=[{"id": kid, "estado": estado, "evidencia": "e"}
+                              for estado in ("mantenido", "arreglado")])
+        self.assertEqual(self._correr(), 4)
+        self.assertEqual(self._criticos()[kid]["estado"], "abierto")
+
+    def _dos_partes(self, *respuestas):
+        self._cambio()
+        self._codex(hallazgos=[self._critico()])
+        self.assertEqual(self._correr(), 0)
+        [kid] = self._criticos()
+        self.commit({"paq_a/a.py": "a = '" + "x" * 250_000 + "'\n",
+                     "paq_b/b.py": "b = '" + "y" * 250_000 + "'\n"})
+        self.codex_estado_path.unlink()
+        contesta = [{"id": kid, "estado": "arreglado", "evidencia": "e"}]
+        self._cfg_codex({"llamadas": [
+            {"respuesta": respuesta_valida([ruta], criticos=contesta if toca else [])}
+            for ruta, toca in respuestas]})
+        return kid
+
+    def test_un_critico_contestado_fuera_de_la_parte_1_deja_incompleta(self):
+        kid = self._dos_partes(("paq_a/a.py", True), ("paq_b/b.py", True))
+        self.assertEqual(self._correr(), 4)
+        self.assertEqual(self._criticos()[kid]["estado"], "abierto")
+
+    def test_un_critico_abierto_sin_contestar_deja_incompleta(self):
+        self._cambio()
+        self._codex(hallazgos=[self._critico()])
+        self.assertEqual(self._correr(), 0)
+        self._cambio("def f():\n    return 3\n", "otra")
+        self._codex()
+        self.assertEqual(self._correr(), 4)
+        self.assertEqual(self._revisiones()[-1]["resultado"], "incompleta")
+
+    def test_una_sospecha_no_crea_un_critico(self):
+        self._cambio()
+        self._codex(hallazgos=[hallazgo_base(cita="return 2", certeza="sospecha")])
+        self.assertEqual(self._correr(), 0)
+        self.assertEqual(self._criticos(), {})
+
+
+class ArranqueYRecibo(Base):
+    TURNO = {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+    def setUp(self):
+        super().setUp()
+        self._cambio()
+
+    def _con_eventos(self, **codex):
+        self._cfg_codex({"respuesta": respuesta_valida(["src/a.py"]), **codex})
+        status = self._correr()
+        return status, self._revisiones()[-1]["resultado"]
+
+    def test_un_aviso_de_reconexion_no_tira_una_revision_completa(self):
+        """REQ-11: `exec --json` emite `error` en cada reintento y el turno sigue hasta completarse."""
+        aviso = {"type": "error", "message": "Reconnecting... 1/5"}
+        self.assertEqual(self._con_eventos(eventos=[aviso, self.TURNO]), (0, "completa"))
+
+    def test_turn_failed_o_un_error_sin_turno_posterior_son_una_falla(self):
+        for eventos in ([{"type": "turn.failed"}, self.TURNO], [self.TURNO, {"type": "error"}]):
+            with self.subTest(eventos=eventos):
+                self.codex_estado_path.unlink(missing_ok=True)
+                self.assertEqual(self._con_eventos(eventos=eventos), (1, "fallida"))
+
+    def test_sin_turn_completed_o_con_una_linea_invalida_no_hay_recibo(self):
+        for crudo in ('{"type": "thread.started"}\n', "basura\n" + json.dumps(self.TURNO) + "\n"):
+            with self.subTest(crudo=crudo):
+                status, resultado = self._con_eventos(eventos_raw=crudo)
+                self.assertNotEqual(status, 0)
+                self.assertNotEqual(resultado, "completa")
+
+    def test_si_falla_debug_prompt_input_no_arranca(self):
+        self.assertEqual(self._con_eventos(debug_exit=1), (1, "fallida"))
+        self.assertEqual([c["cmd"] for c in self._leer_jsonl(self.codex_log_path)], ["debug"])
+
+    def test_un_debug_que_sale_con_error_no_vale_aunque_imprima(self):
+        codex = self.bin_dir / "codex"
+        doble = codex.read_text()
+        codex.write_text('#!/bin/sh\n[ "$1" = debug ] && { echo "[]"; exit 1; }\n' + doble.split("\n", 1)[1])
+        self.assertEqual(self._con_eventos(), (1, "fallida"))
+        self.assertEqual(self._leer_jsonl(self.codex_log_path), [])
+
+    def test_reservar_sin_ok_no_arranca(self):
+        self._codex()
+        self._cfg_repartir({"reservar_output": {"id": "res_1"}})
+        self.assertEqual(self._correr(), 1)
+        self.assertEqual(self._leer_jsonl(self.codex_log_path), [])
+
+    def test_un_archivo_que_no_entra_o_mas_de_tres_partes_dicen_como_destrabar(self):
+        grandes = {f"p{i}/a.py": f"v = '{chr(97 + i) * 350_000}'\n" for i in range(4)}
+        for archivos in ({"package-lock.json": "x" * 500_000 + "\n"}, grandes):
+            with self.subTest(archivos=len(archivos)):
+                self.git("checkout", "-q", "-B", "rama", "main")
+                self.commit({**archivos, "intent/x/avance.md": "grande\n"})
+                status, salida = self._correr_con_salida()
+                self.assertEqual(status, 4, salida)
+                self.assertIn("pedir saltear --rama rama", salida)
+
+    def test_informa_lo_generado_que_no_se_leyo(self):
+        """REQ-6: «lo generado no se lee, y se informa»."""
+        self.commit({"intent/x/avance.md": "g\n",
+                     "graphify-out/graph.json": '{"n": 1}\n'})
+        self._codex()
+        status, salida = self._correr_con_salida()
+        self.assertEqual(status, 0, salida)
+        linea = "Generado y no leído: 1 archivo(s): graphify-out/graph.json"
+        self.assertIn(linea, salida)
+        self.assertIn(linea, self._prompt())
+
+    def _al_cortar_la_terminal(self, previa):
+        self._cfg_codex({"respuesta": respuesta_valida(["src/a.py"]), "sleep_s": 2})
+        proc = subprocess.Popen([sys.executable, str(SCRIPTS / "integridad_correr.py"), "--rama", "rama"],
+                                cwd=self.repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True,
+                                preexec_fn=lambda: signal.signal(signal.SIGHUP, previa))
+        limite = time.time() + 10
+        while time.time() < limite and not any(c["cmd"] == "exec" for c in self._leer_jsonl(self.codex_log_path)):
+            time.sleep(0.05)
+        # Como al cerrar la terminal: la señal llega a todo el grupo.
+        os.killpg(proc.pid, signal.SIGHUP)
+        proc.wait(timeout=10)
+        self.assertEqual([c["cmd"] for c in self._leer_jsonl(self.repartir_log_path)], ["reservar", "cerrar"])
+        return self._revisiones()[-1]["resultado"]
+
+    def test_cerrar_la_terminal_cierra_la_reserva(self):
+        """REQ-12: con SIGHUP la reserva queda descontando hasta que renueve la ventana."""
+        self.assertEqual(self._al_cortar_la_terminal(signal.SIG_DFL), "fallida")
+
+    def test_con_sighup_ignorada_la_corrida_sigue(self):
+        self.assertEqual(self._al_cortar_la_terminal(signal.SIG_IGN), "completa")
+
+
+class Copia(Base):
+    def _copia(self, mirar, archivos=("src/a.py",)):
+        self._codex(archivos)
+        visto = []
+        original = self.mod._correr_parte
+
+        def espiar(copia, *args, **kwargs):
+            visto.append(mirar(copia))
+            return original(copia, *args, **kwargs)
+
+        with mock.patch.object(self.mod, "_correr_parte", espiar):
+            status, salida = self._correr_con_salida()
+        self.assertEqual(status, 0, salida)
+        return visto[0]
+
+    def test_un_enlace_absoluto_queda_como_enlace(self):
+        self.git("checkout", "-q", "main")
+        os.symlink("/usr/share/dict", self.repo / "enlace")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "enlace")
+        self.git("checkout", "-q", "-B", "rama", "main")
+        self._cambio()
+        self.assertEqual(self._copia(lambda c: os.readlink(c / "enlace")), "/usr/share/dict")
+
+    def test_copia_el_commit_entero_sin_atributos_con_ejecucion_y_submodulos(self):
+        self.git("checkout", "-q", "main")
+        (self.repo / "vendor/lib").mkdir(parents=True)
+        (self.repo / ".gitattributes").write_text("src/b.py export-ignore\n")
+        (self.repo / "correr.sh").write_text("#!/bin/sh\n")
+        (self.repo / "correr.sh").chmod(0o755)
+        self.git("add", "-A")
+        self.git("update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",vendor/lib")
+        self.git("commit", "-qm", "modos")
+        self.git("checkout", "-q", "-B", "rama", "main")
+        self._cambio()
+
+        def mirar(copia):
+            return ((copia / "src/b.py").is_file(), os.access(copia / "correr.sh", os.X_OK),
+                    os.access(copia / "src/a.py", os.X_OK), list((copia / "vendor/lib").iterdir()))
+
+        self.assertEqual(self._copia(mirar), (True, True, False, []))
+
+    def test_un_arbol_con_un_enlace_y_una_carpeta_del_mismo_nombre_no_escribe_afuera(self):
+        afuera = self.root / "afuera"
+        afuera.mkdir()
+
+        def objeto(tipo, datos):
+            res = subprocess.run(["/usr/bin/git", "hash-object", "-t", tipo, "-w", "--stdin", "--literally"],
+                                 cwd=self.repo, input=datos, capture_output=True, check=True)
+            return res.stdout.decode().strip()
+
+        def entrada(modo, nombre, oid):
+            return f"{modo} {nombre}".encode() + b"\0" + bytes.fromhex(oid)
+
+        dentro = objeto("tree", entrada("100644", "x", objeto("blob", b"escrito\n")))
+        arbol = objeto("tree", entrada("120000", "d", objeto("blob", os.fsencode(afuera)))
+                       + entrada("40000", "d", dentro))
+        destino = self.root / "copia"
+        destino.mkdir()
+        with contextlib.chdir(self.repo), self.assertRaises(Exception):
+            self.mod._extraer_archivo_tar(arbol, destino)
+        self.assertEqual(list(afuera.iterdir()), [])
 
 
 if __name__ == "__main__":

@@ -123,6 +123,33 @@ class Puerta(unittest.TestCase):
             self.assertEqual(res.returncode, 1, res)
             self.assertIn("integridad_import_error", res.stderr)
 
+    def test_gh_con_registro_roto_informa_sin_traceback(self):
+        c = self.c
+        self.modo()
+        with self.registro.open("a") as salida:
+            print("linea rota", file=salida)
+        c.env["FAKE_PR"] = json.dumps({"number": 42, "baseRefOid": self.base, "headRefOid": self.head,
+                                       "baseRefName": "main", "headRefName": "remota"})
+        res = subprocess.run([sys.executable, str(c.fake_gh() / "gh"), "pr", "merge", "42", "--merge"],
+                             cwd=c.repo, env=dict(os.environ, **c.env), capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertEqual(json.loads(res.stderr.strip().splitlines()[-1])["code"], "registro_ilegible")
+
+    def test_crear_la_principal_no_pide_revision(self):
+        self.modo()
+        freno = test_integridad.cargar("freno_bajo_test", "freno")
+        # Con el HOME del arnés: el registro tiene que ser el temporal.
+        with mock.patch.dict(os.environ, self.c.env), contextlib.chdir(self.c.repo):
+            self.assertIsNone(freno.check_integrity("0" * 40, self.head))
+
+    def test_la_rama_del_mensaje_nunca_es_la_principal(self):
+        self.c.git(self.c.repo, "-c", "core.hooksPath=/dev/null", "update-ref", "refs/heads/main", self.head)
+        freno = test_integridad.cargar("freno_bajo_test", "freno")
+        with contextlib.chdir(self.c.repo):
+            self.assertEqual(freno.integrity_branch(self.head), "feature")
+
     def test_registro_ilegible(self):
         self.registro.mkdir()
         res = self.hook()
@@ -365,6 +392,18 @@ echo active > "{self.estado}"
             with self.assertRaises(self.modulo.freno.Failed):
                 self.servicio()
             self.assertFalse(self._eventos())
+
+    def test_estado_dice_que_ya_estaba_revisada(self):
+        self.assertEqual(self._correr(), 0)
+        revision = self._revisiones()[-1]["id"]
+        self.servicio()
+        args = self.orden.read_text().splitlines()
+        res = subprocess.run(args[args.index("--") + 1:], capture_output=True, text=True, cwd=self.repo)
+        self.estado.unlink()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        salida = self.servicio("estado")
+        self.assertIn("ya estaba revisado en " + revision, salida)
+        self.assertNotIn("sin resultado", salida)
 
     def test_estado_directo_en_foco(self):
         self.assertEqual(self._correr(), 0)

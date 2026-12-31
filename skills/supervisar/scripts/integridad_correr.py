@@ -17,11 +17,11 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
-import tarfile
 import tempfile
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -370,6 +370,7 @@ def _linea_de_cita(blob: bytes, linea: int, cita: str) -> int | None:
 def comprobar(respuesta, parte: list[list], requisitos: list[str], *,
               exigir_objetivo: bool = True,
               criticos_esperados: list[str] | None = None,
+              contesta_criticos: bool = True,
               citables: dict[str, str] | None = None) -> list[str]:
     """Comprueba estructura, archivos, requisitos, citas y críticos de una parte.
 
@@ -491,7 +492,11 @@ def comprobar(respuesta, parte: list[list], requisitos: list[str], *,
                     or not _no_vacio(item.get("evidencia"))):
                 problemas.append(f"respuesta de crítico #{idx} inválida")
                 continue
+            if item["id"] in respondidos:
+                problemas.append(f"crítico contestado dos veces: {item['id']}")
             respondidos.add(item["id"])
+        if criticos_resp and not contesta_criticos:
+            problemas.append("solo la parte 1 contesta los críticos")
         for cid in criticos_esperados or ():
             if cid not in respondidos:
                 problemas.append(f"crítico abierto sin respuesta: {cid}")
@@ -653,6 +658,7 @@ def _analizar_eventos_codex(salida_jsonl: str) -> dict:
     entrada = cache = salida = 0
     vio_turn_completed = False
     turn_failed = False
+    error_sin_cierre = False
     app_usada = False
     json_invalido = False
     despues = None
@@ -675,6 +681,8 @@ def _analizar_eventos_codex(salida_jsonl: str) -> dict:
         tipo = evento.get("type")
         if tipo == "turn.completed":
             vio_turn_completed = True
+            # Codex emite `error` en cada reintento de conexión y el turno puede completarse igual.
+            error_sin_cierre = False
             uso = evento.get("usage")
             if isinstance(uso, dict):
                 for campo, valor in (("input_tokens", "entrada"), ("cached_input_tokens", "cache"),
@@ -688,7 +696,10 @@ def _analizar_eventos_codex(salida_jsonl: str) -> dict:
                         else:
                             salida += n
         elif tipo in {"turn.failed", "error"}:
-            turn_failed = True
+            if tipo == "error":
+                error_sin_cierre = True
+            else:
+                turn_failed = True
             msg = evento.get("message") or (evento.get("error") or {}).get("message")
             if isinstance(msg, str) and msg:
                 error_texto = msg
@@ -707,7 +718,7 @@ def _analizar_eventos_codex(salida_jsonl: str) -> dict:
         "cache": cache,
         "salida": salida,
         "vio_turn_completed": vio_turn_completed,
-        "turn_failed": turn_failed,
+        "turn_failed": turn_failed or error_sin_cierre,
         "app_usada": app_usada,
         "json_invalido": json_invalido,
         "despues": despues,
@@ -894,9 +905,11 @@ def _extraer_artefactos_y_reqs(commit: str, intents: list[str]) -> tuple[str, li
 
     for carpeta in intents:
         res = _git("ls-tree", "-r", "--name-only", "-z", commit, "--", carpeta)
-        if not res:
-            carpeta = f"intent/archivo/{PurePosixPath(carpeta).name}"
-            res = _git("ls-tree", "-r", "--name-only", "-z", commit, "--", carpeta)
+        if os.fsencode(f"{carpeta}/intent.md") not in res.split(b"\0"):
+            archivada = f"intent/archivo/{PurePosixPath(carpeta).name}"
+            alterna = _git("ls-tree", "-r", "--name-only", "-z", commit, "--", archivada)
+            if alterna:
+                carpeta, res = archivada, alterna
         rutas = sorted(os.fsdecode(r) for r in res.split(b"\0") if r)
         for ruta in rutas:
             nombre = PurePosixPath(ruta).name
@@ -949,9 +962,38 @@ def _mensajes_commit(base: str, commit: str) -> str:
 
 
 def _extraer_archivo_tar(commit: str, destino: Path) -> None:
-    crudo = _git("archive", "--format=tar", commit, timeout=120)
-    with tarfile.open(fileobj=io.BytesIO(crudo), mode="r:") as tar:
-        tar.extractall(path=destino, filter="data")
+    """Escribe en `destino` el árbol del commit tal cual.
+
+    Sin `git archive`: sus atributos sacan o cambian archivos y sus enlaces absolutos no se extraen.
+    """
+    with _comprobando("No se pudo copiar el commit"):
+        entradas = freno.tree(commit)
+        for ruta, (modo, _) in entradas.items():
+            if any(parte in {"", ".", "..", ".git"} for parte in ruta.split("/")):
+                raise freno.Failed("El commit trae una ruta que no se puede copiar", "ruta_invalida")
+            (destino / ruta if modo == "160000" else (destino / ruta).parent).mkdir(parents=True, exist_ok=True)
+        # Los enlaces al final: así ninguna escritura pasa por uno.
+        blobs = sorted((modo == "120000", ruta, modo, oid)
+                       for ruta, (modo, oid) in entradas.items() if modo != "160000")
+        proc = subprocess.run([freno.real("git"), "cat-file", "--batch"],
+                              input="".join(f"{oid}\n" for *_, oid in blobs).encode(),
+                              capture_output=True, timeout=120)
+        if proc.returncode:
+            raise freno.Failed("No se pudo comprobar Git: cat-file", "git_cat-file", proc.returncode,
+                               freno.safe_output(proc.stderr))
+        salida = io.BytesIO(proc.stdout)
+        for enlace, ruta, modo, _ in blobs:
+            cabecera = salida.readline().split()
+            if len(cabecera) != 3 or cabecera[1] != b"blob":
+                raise freno.Failed("No se pudo leer un blob del commit", "git_cat-file")
+            datos = salida.read(int(cabecera[2]))
+            salida.read(1)
+            if enlace:
+                os.symlink(datos, os.fsencode(destino / ruta))
+                continue
+            with open(destino / ruta, "xb") as archivo:
+                archivo.write(datos)
+            (destino / ruta).chmod(0o755 if modo == "100755" else 0o644)
 
 
 def _ruta_candado(carpeta_ctrl: Path, rama: str) -> Path:
@@ -1030,10 +1072,21 @@ def _ultima_pasada_activa(eventos: list[dict], base: str, intent_sel: str | None
             continue
         if intent_sel is None and not rutas_actuales & {fila[0] for fila in ev["lista"]}:
             continue
-        # Un commit que ya no existe (rama borrada) nunca entró.
-        entro = freno.exists(ev["commit"] + "^{commit}") and freno.ancestor(ev["commit"], base)
-        return None if entro else ev
+        return None if _entro(ev, base) else ev
     return None
+
+
+def _entro(rev: dict, principal: str) -> bool:
+    """Si lo revisado ya está en la principal, como commit o como contenido (squash)."""
+    if freno.exists(rev["commit"] + "^{commit}") and freno.ancestor(rev["commit"], principal):
+        return True
+    if not rev["lista"] or not freno.exists(rev["base"] + "^{commit}"):
+        return False
+    for commit in _git("rev-list", "--first-parent", f"{rev['base']}..{principal}").decode().split():
+        arbol = freno.tree(commit)
+        if all((arbol.get(ruta) or (None, None))[1] == nuevo for ruta, _, nuevo in rev["lista"]):
+            return True
+    return False
 
 
 def _recibo_vigente(eventos: list[dict], integridad, base: str, commit: str, intent_sel: str | None,
@@ -1082,7 +1135,7 @@ def _criticos_y_replicas(eventos: list[dict], integridad, intent_sel: str | None
     abiertos = [
         crit for _, crit in sorted(mapa_criticos.items())
         if crit.get("estado") == "abierto" and crit.get("intent") == intent_sel
-        and (intent_sel is not None or crit.get("ruta") in rutas)
+        and (intent_sel is not None or integridad.critico_del_cambio(crit, rutas, eventos))
     ]
     return abiertos, replicas
 
@@ -1250,6 +1303,20 @@ def _anotar_revision(integridad, *, revision_id: str, intent_sel: str | None, ba
     })
 
 
+def _reanotar_aplazos(integridad, desde: int, revision_id: str, intent_sel: str, lista: list[list]) -> None:
+    """Un aplazo anotado durante la corrida quedaría cubierto por ruta sin que Codex viera su contenido."""
+    eventos = integridad.leer()
+    hasta = next(i for i, ev in enumerate(eventos) if ev["evento"] == "revision" and ev["id"] == revision_id)
+    revisadas = {tuple(fila) for fila in lista}
+    for ev in eventos[desde:hasta]:
+        if ev["evento"] != "aplazo" or ev["intent"] != intent_sel:
+            continue
+        filas = [fila for fila in ev["lista"] if tuple(fila) not in revisadas]
+        if filas:
+            integridad.anotar({"evento": "aplazo", "intent": intent_sel, "lista": filas,
+                               "bytes": integridad.tamano(filas), "por": ev["por"]})
+
+
 def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids: list[str],
              citables: dict[str, str], abiertos: list[dict] = (), replicas: dict | None = None,
              preparar=None) -> dict:
@@ -1273,6 +1340,10 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
 
     signal.signal(signal.SIGTERM, _manejar_senal)
     signal.signal(signal.SIGINT, _manejar_senal)
+    prev_sighup = signal.getsignal(signal.SIGHUP)
+    # Ignorada (`nohup`) es un pedido de seguir aunque se cierre la terminal.
+    if prev_sighup != signal.SIG_IGN:
+        signal.signal(signal.SIGHUP, _manejar_senal)
     sesiones_antes = _sesiones_codex()
     texto_sin_leer = ""
     try:
@@ -1325,6 +1396,7 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
                         reqs_ids,
                         exigir_objetivo=False,
                         criticos_esperados=abiertos_ids if idx == 1 else None,
+                        contesta_criticos=idx == 1 or not abiertos,
                         citables=citables,
                     )
                     if problemas:
@@ -1359,6 +1431,7 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
+        signal.signal(signal.SIGHUP, prev_sighup)
         _cerrar_cuota(reserva, "terminada" if codex_lanzado else "anulada")
         consumo["otra_sesion"] = codex_lanzado and any(
             sesiones_antes.get(ruta) != fecha for ruta, fecha in _sesiones_codex().items())
@@ -1464,6 +1537,14 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                 eventos = integridad.leer()
                 aviso = _avisar(eventos, base)
                 alc = integridad.alcance(base, commit)
+                viejo, nuevo = freno.tree(base), freno.tree(commit)
+                generados = sorted(r for r in viejo.keys() | nuevo.keys()
+                                   if r.startswith("graphify-out/") and viejo.get(r) != nuevo.get(r))
+                generado = (f"Generado y no leído: {len(generados)} archivo(s): {_plano(', '.join(generados))}"
+                            if generados else "")
+                if generado:
+                    print(generado)
+                    aviso += generado + "\n"
                 intents_tocados = list(alc.get("intents") or [])
                 if intent is not None:
                     intent_sel = intent if intent.startswith("intent/") else f"intent/{intent}"
@@ -1496,6 +1577,9 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                 recibo = None if abiertos else _recibo_vigente(
                     eventos, integridad, base, commit, intent_sel, req_huella)
                 if recibo:
+                    carpeta_ctrl.mkdir(parents=True, exist_ok=True)
+                    (carpeta_ctrl / (integridad._unidad(rama) + ".revisado")).write_text(
+                        f"{commit} {recibo['id']} {datetime.now(timezone.utc).isoformat()}")
                     return freno.report("integridad_correr", "correr", "ya_revisado",
                                         f"Ya está revisado en {recibo['id']}; no se gasta cuota.", 0,
                                         revision=recibo["id"])
@@ -1518,7 +1602,12 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                     if not lista_delta and prev_rev["requisitos"] != req_huella:
                         lista_delta = lista_completa
 
-                partes = partir(lista_delta, integridad.TOPE_BYTES) if lista_delta else [[]]
+                try:
+                    partes = partir(lista_delta, integridad.TOPE_BYTES) if lista_delta else [[]]
+                except freno.Denied as error:
+                    raise freno.Denied(
+                        f"{error} No se puede revisar así; para saltearla: python3 {SCRIPTS_DIR / 'integridad.py'} "
+                        f"pedir saltear --rama {shlex.quote(rama)}", error.code) from error
                 artefactos_txt, reqs_ids, avance_txt = _extraer_artefactos_y_reqs(commit, carpetas)
                 mensajes_txt = _mensajes_commit(base, commit)
                 if intent_sel is None:
@@ -1564,7 +1653,8 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                 return _armar_pedido(
                     contexto=(f"rama: {rama} · intent: {intent_sel or 'suelto'} · "
                               f"base: {base[:12]} · commit: {commit[:12]} · "
-                              f"pasada: {pasada} · parte: {idx}/{len(partes)}"),
+                              f"pasada: {pasada} · parte: {idx}/{len(partes)}"
+                              + (f"\n{generado}" if generado else "")),
                     es_parte_objetivo=(idx == 1),
                     lista_completa=lista_completa,
                     parte=parte,
@@ -1632,6 +1722,8 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                 motivo=motivo_final,
                 consumo=consumo,
             )
+            if estado_final == "completa" and intent_sel is not None:
+                _reanotar_aplazos(integridad, len(eventos), revision_id, intent_sel, lista_completa)
 
             if estado_final == "completa":
                 con_replica = {cid for cid, lista_rep in replicas.items() if lista_rep}

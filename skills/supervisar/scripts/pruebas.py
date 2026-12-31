@@ -49,6 +49,10 @@ def _cargar_freno():
     archivo = getattr(main, "__file__", None)
     if archivo and Path(archivo).resolve() == SCRIPTS_DIR / "freno":
         return main
+    # Por scripts/gh y scripts/git freno corre con runpy y deja acá sus clases.
+    compartido = sys.modules.get("supervisar_freno")
+    if compartido and Path(compartido.__file__).resolve() == SCRIPTS_DIR / "freno":
+        return compartido
     return _cargar_script("supervisar_freno", "freno")
 
 
