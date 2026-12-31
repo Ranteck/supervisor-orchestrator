@@ -954,12 +954,29 @@ def _extraer_archivo_tar(commit: str, destino: Path) -> None:
         tar.extractall(path=destino, filter="data")
 
 
+def _ruta_candado(carpeta_ctrl: Path, rama: str) -> Path:
+    nombre = hashlib.sha256(rama.encode("utf-8")).hexdigest() + ".lock"
+    return carpeta_ctrl / "integridad-locks" / nombre
+
+
+def en_curso(carpeta_ctrl: Path, rama: str) -> bool:
+    """El archivo sobrevive a la corrida, el bloqueo del proceso no."""
+    try:
+        archivo = _ruta_candado(carpeta_ctrl, rama).open("rb")
+    except FileNotFoundError:
+        return False
+    with archivo:
+        try:
+            fcntl.flock(archivo, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
 @contextmanager
 def _candado_rama(carpeta_ctrl: Path, rama: str):
-    locks_dir = carpeta_ctrl / "integridad-locks"
-    locks_dir.mkdir(parents=True, exist_ok=True)
-    nombre = hashlib.sha256(rama.encode("utf-8")).hexdigest() + ".lock"
-    ruta_lock = locks_dir / nombre
+    ruta_lock = _ruta_candado(carpeta_ctrl, rama)
+    ruta_lock.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(ruta_lock, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         try:

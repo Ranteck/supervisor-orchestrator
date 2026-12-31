@@ -5,13 +5,17 @@ Estado: integridad.jsonl, en la carpeta de control del repositorio.
 Las reglas están en intent/revision-integridad/decisiones/.
 """
 from datetime import datetime, timezone
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -649,13 +653,19 @@ def _examinar(anterior: str, nuevo: str, eventos: list[dict]) -> tuple[dict, lis
         return alc, faltas
 
 
-def revisar(anterior: str, nuevo: str) -> list[dict]:
-    """Qué falta y por qué, por ruta. No escribe nada."""
+def revisar(anterior: str, nuevo: str, *, puerta=False, anotar_faltas=False) -> list[dict]:
+    """Mirar muestra todas las faltas. Una puerta solo devuelve las que frenan."""
     estado = _modo_o_salir()
     if estado is None:
         return []
-    eventos, _ = estado
-    _, faltas = _examinar(anterior, nuevo, eventos)
+    eventos, modo_actual = estado
+    alc, faltas = _examinar(anterior, nuevo, eventos)
+    if not puerta or not faltas:
+        return faltas
+    if modo_actual["modo"] == "ensayo" or (alc["suelto"] and not modo_actual["sueltos"]):
+        if anotar_faltas:
+            _anotar_sin_revision(alc["lista"], faltas)
+        return []
     return faltas
 
 
@@ -671,17 +681,7 @@ def _anotar_sin_revision(lista: list[list], faltas: list[dict]) -> None:
 
 def frenar(anterior: str, nuevo: str) -> list[dict]:
     """Con freno devuelve lo que falta; en ensayo o sueltos=False anota sin_revision y devuelve vacío."""
-    estado = _modo_o_salir()
-    if estado is None:
-        return []
-    eventos, modo_actual = estado
-    alc, faltas = _examinar(anterior, nuevo, eventos)
-    if not faltas:
-        return []
-    if modo_actual["modo"] == "ensayo" or (alc["suelto"] and not modo_actual["sueltos"]):
-        _anotar_sin_revision(alc["lista"], faltas)
-        return []
-    return faltas
+    return revisar(anterior, nuevo, puerta=True, anotar_faltas=True)
 
 
 def _visible(ruta: str) -> str:
@@ -706,6 +706,8 @@ def _linea_falta(falta: dict) -> str:
 
 def mensaje(faltas: list[dict], rama: str = "<rama>") -> str:
     """Qué falta y los comandos que destraban la revisión de integridad."""
+    if rama != "<rama>":
+        rama = shlex.quote(rama)
     cabecera = f"Revisión de integridad pendiente: {len(faltas)}"
     cli = f"python3 {SCRIPTS_DIR / 'integridad.py'}"
     if any(f.get("motivo") == "critico_abierto" for f in faltas):
@@ -813,6 +815,171 @@ def _aplazar(rama: str, intent_arg: str) -> int:
     return 0
 
 
+CAMPOS_SERVICIO = {
+    "mirar": {"rama"},
+    "aplazar": {"rama", "intent"},
+    "estado": {"rama"},
+    "correr": {"rama"},
+    "refutar": {"critico", "worker", "run", "terminal"},
+    "habilitar": {"pregunta"},
+    "cuenta": set(),
+    "modo": {"que", "modo"},
+    "aceptar": {"que", "critico"},
+    "saltear": {"que", "rama"},
+}
+
+
+def _validar_pedido(valor):
+    invalido = freno.Denied("Pedido de integridad inválido", "pedido_invalido")
+    try:
+        datos = json.loads(valor)
+    except ValueError as error:
+        raise invalido from error
+    if not isinstance(datos, dict):
+        raise invalido
+    for campo, dato in datos.items():
+        if campo == "sueltos":
+            if type(dato) is not bool:
+                raise invalido
+            continue
+        if (not isinstance(dato, str) or not dato or len(dato) > 1024 or dato.startswith("-")
+                or not dato.isprintable() or re.search(r"\s", dato)):
+            raise invalido
+    accion = datos.get("accion")
+    if accion in ("ensayo", "evaluar"):
+        raise freno.Denied("Esta acción requiere foco", "solo_foco")
+    que = datos.get("que")
+    if accion == "pedir":
+        if que not in ("modo", "aceptar", "saltear"):
+            raise invalido
+    elif accion not in ("mirar", "aplazar", "estado", "correr", "refutar", "habilitar", "cuenta"):
+        raise invalido
+    obligatorios = CAMPOS_SERVICIO[que if accion == "pedir" else accion] | {"accion"}
+    opcionales = set()
+    if accion == "correr":
+        opcionales = {"intent", "pedido"}
+    if accion == "pedir" and que == "modo":
+        opcionales = {"sueltos"}
+    if not obligatorios <= datos.keys() <= obligatorios | opcionales:
+        raise invalido
+    if "modo" in datos and datos["modo"] not in MODOS:
+        raise invalido
+    if "rama" in datos and freno.git_result("check-ref-format", "refs/heads/" + datos["rama"]).returncode:
+        raise invalido
+    if "intent" in datos:
+        try:
+            _normalizar_intent(datos["intent"])
+            if datos["intent"].rstrip("/").split("/")[-1].startswith("-"):
+                raise invalido
+        except ValueError as error:
+            raise invalido from error
+    for campo, patron in (("pedido", _MSG_RE), ("pregunta", _MSG_RE), ("critico", _CRIT_RE),
+                          ("worker", _CTX_RE), ("run", re.compile(r"run_[\w-]+"))):
+        if campo in datos and not patron.fullmatch(datos[campo]):
+            raise invalido
+    if "terminal" in datos and not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", datos["terminal"]):
+        raise invalido
+    return SimpleNamespace(**datos)
+
+
+def _unidad(rama):
+    clave = freno.canonical([str(_carpeta_control()), rama])
+    return "supervisar-integridad-" + freno.digest(clave.encode()) + ".service"
+
+
+def _activa(unidad):
+    res = subprocess.run(["systemctl", "--user", "show", "--property=ActiveState", "--value", unidad],
+                         capture_output=True, text=True, timeout=10)
+    if res.returncode:
+        raise freno.Failed("No se pudo consultar la unidad de integridad", "estado_unidad", res.returncode)
+    return res.stdout.strip() in ("active", "activating", "deactivating", "reloading")
+
+
+def _en_curso(rama):
+    import integridad_correr
+    return integridad_correr.en_curso(_carpeta_control(), rama)
+
+
+def _lanzar(args):
+    if not _existe_rama(args.rama):
+        raise freno.Denied("La rama no existe", "rama_invalida")
+    unidad = _unidad(args.rama)
+    seguir = shlex.join(["python3", str(SCRIPTS_DIR / "integridad.py"), "estado", "--rama", args.rama])
+    if _en_curso(args.rama):
+        raise freno.Denied(f"Ya hay una revisión corriendo. Consultá {seguir}", "corrida_en_curso")
+    commit = freno.git("rev-parse", "--verify", "refs/heads/" + args.rama)
+    orden = ["systemd-run", "--user", "--collect", "--unit=" + unidad, "--property=RuntimeMaxSec=3600",
+             "--property=Type=exec", "--property=StandardOutput=journal", "--property=StandardError=journal",
+             "--working-directory=" + str(Path.cwd()), "--setenv=PATH",
+             "--expand-environment=no", "--", "/usr/bin/python3", str(SCRIPTS_DIR / "integridad.py"),
+             "correr", "--rama", args.rama]
+    for campo in ("intent", "pedido"):
+        if hasattr(args, campo):
+            orden.extend(["--" + campo, getattr(args, campo)])
+    inicio = datetime.now(timezone.utc)
+    res = subprocess.run(orden, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    if res.returncode:
+        if _activa(unidad):
+            raise freno.Denied(f"Ya hay una revisión corriendo. Consultá {seguir}", "corrida_en_curso")
+        raise freno.Failed("No se pudo lanzar la revisión de integridad", "unidad_fallida", res.returncode)
+    # --collect libera el nombre incluso si se corta. Guardamos el inicio, nunca un veredicto.
+    carpeta = _carpeta_control()
+    carpeta.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=carpeta) as temp:
+        marca = Path(temp) / "inicio"
+        marca.write_text(commit + " " + inicio.isoformat())
+        marca.replace(carpeta / (unidad + ".inicio"))
+    return f"Revisión en marcha. Consultá {seguir} o journalctl --user -u {unidad}"
+
+
+def _estado(rama):
+    unidad = _unidad(rama)
+    marca = _carpeta_control() / (unidad + ".inicio")
+    if _en_curso(rama) or (marca.exists() and _activa(unidad)):
+        return f"Revisión de {rama} corriendo."
+    if not _existe_rama(rama):
+        raise freno.Denied("La rama no existe", "rama_invalida")
+    commit = freno.git("rev-parse", "--verify", "refs/heads/" + rama)
+    ultima = next((e for e in reversed(leer()) if e["evento"] == "revision" and e["commit"] == commit), None)
+    try:
+        punta, inicio = marca.read_text().split()
+    except FileNotFoundError:
+        punta = None
+    if punta == commit and (not ultima or ultima["fecha"] < inicio):
+        texto = f"La unidad de {rama} terminó sin resultado nuevo para {commit}. Revisá journalctl --user -u {unidad}."
+        if ultima:
+            texto += f" Última revisión anterior: {ultima['id']} ({ultima['resultado']})."
+        return texto
+    if not ultima:
+        return f"La revisión nunca corrió para {rama} en {commit}."
+    return f"Terminó {ultima['id']} en {commit}: {ultima['resultado']}."
+
+
+def _acortar(texto):
+    if _entra(texto):
+        return texto
+    aviso = "\n… respuesta acortada por el límite del servicio"
+    fin = min(len(texto), MAX_RESPUESTA)
+    while not _entra(texto[:fin] + aviso):
+        fin //= 2
+    return texto[:fin] + aviso
+
+
+def servir(valor):
+    args = _validar_pedido(valor)
+    with _comprobando("No se pudo atender el pedido de integridad", rechazar=True):
+        if args.accion == "correr":
+            return _acortar(_lanzar(args))
+        salida = io.StringIO()
+        with redirect_stdout(salida):
+            status = _ejecutar(args)
+        texto = _acortar(salida.getvalue().rstrip("\n"))
+        if status:
+            error = freno.Denied if status == 4 else freno.Failed
+            raise error(texto, "integridad_" + args.accion)
+        return texto
+
+
 def main(argv=None) -> int:
     parser = freno.Parser(prog="integridad.py", description=__doc__)
     comandos = parser.add_subparsers(dest="accion", required=True)
@@ -823,8 +990,8 @@ def main(argv=None) -> int:
     p_aplazar = comandos.add_parser("aplazar")
     p_aplazar.add_argument("--rama", required=True)
     p_aplazar.add_argument("--intent", required=True)
-    p_mirar = comandos.add_parser("mirar")
-    p_mirar.add_argument("--rama", required=True)
+    for accion in ("mirar", "estado"):
+        comandos.add_parser(accion).add_argument("--rama", required=True)
     p_correr = comandos.add_parser("correr")
     p_correr.add_argument("--rama", required=True)
     p_correr.add_argument("--intent")
@@ -855,6 +1022,27 @@ def main(argv=None) -> int:
     except ValueError:
         return freno.report("integridad", "validar argumentos", "invalid_args", "Argumentos inválidos", 1)
     try:
+        if pruebas._en_aislamiento() and args.accion != "alcance":
+            if args.accion in ("ensayo", "evaluar"):
+                raise freno.Denied("Esta acción requiere foco", "solo_foco")
+            with _comprobando("No se pudo comunicar con el servicio de freno", rechazar=True):
+                datos = {k: v for k, v in vars(args).items() if v is not None}
+                if args.accion == "refutar":
+                    datos["run"] = pruebas.run_actual() if args.run is None else args.run
+                    datos["terminal"] = os.environ.get("ORCA_TERMINAL_HANDLE", "").strip()
+                texto = freno.socket_client("integridad", freno.canonical(datos))
+                return freno.report("integridad", args.accion, "ok", texto, 0)
+        return _ejecutar(args)
+    except freno.Denied as error:
+        return freno.report("integridad", args.accion, error.code, str(error), error.status, **error.fields)
+
+
+def _ejecutar(args):
+    try:
+        if args.accion == "estado":
+            with _comprobando("No se pudo comprobar el estado", rechazar=True):
+                texto = _estado(args.rama)
+            return freno.report("integridad", args.accion, "ok", texto, 0)
         if args.accion == "alcance":
             with _comprobando("No se pudo calcular el alcance"):
                 if args.rama:
@@ -891,7 +1079,8 @@ def main(argv=None) -> int:
                 return freno.report("integridad", args.accion, "permisos_import_error",
                                     f"No se pudo cargar integridad_permisos: {type(error).__name__}", 1)
             if args.accion == "refutar":
-                texto = integridad_permisos.refutar(args.critico, args.worker, run=args.run)
+                texto = integridad_permisos.refutar(
+                    args.critico, args.worker, run=args.run, terminal=getattr(args, "terminal", None))
                 return freno.report("integridad", args.accion, "ok", texto, 0)
             if args.accion == "pedir":
                 asunto, cuerpo = integridad_permisos.pedir(

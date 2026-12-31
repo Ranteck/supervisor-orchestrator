@@ -363,6 +363,39 @@ def check_touched_tests(old, new, *, record=True, historia=None):
         raise Denied(pruebas.mensaje(touched), "pruebas_tocadas")
 
 
+def load_integridad():
+    try:
+        import integridad
+        if not all(callable(getattr(integridad, attr, None)) for attr in ("frenar", "revisar", "mensaje", "servir")):
+            raise ImportError("Interfaz de integridad incompleta")
+        return integridad
+    except Exception as error:
+        raise Failed(f"No se pudo cargar la revisión de integridad: {type(error).__name__}",
+                     "integridad_import_error") from error
+
+
+def integrity_branch(new):
+    parents = git("rev-list", "--parents", "-n", "1", new, "--").split()
+    tips = {new, *parents[2:3]}
+    main = principal()
+    refs = git("for-each-ref", "--format=%(objectname) %(refname:strip=2)", "refs/heads/")
+    names = []
+    for line in refs.splitlines():
+        oid, _, name = line.partition(" ")
+        if oid in tips and name and name != main:
+            names.append(name)
+    return names[0] if len(names) == 1 else "<rama>"
+
+
+def check_integrity(old, new, *, record=True, historia=None, rama=None):
+    if null_oid(old):
+        return
+    integridad = load_integridad()
+    missing = integridad.frenar(old, new) if record else integridad.revisar(old, new, puerta=True)
+    if missing:
+        raise Denied(integridad.mensaje(missing, rama or integrity_branch(new)), "sin_revision")
+
+
 def merge_tree(base, head):
     result = git("merge-tree", "--write-tree", base, head).splitlines()[0]
     if not OCTET.fullmatch(result):
@@ -634,6 +667,7 @@ def ref_transaction(phase):
         if old == new:
             return False
     check_touched_tests(old, new)
+    check_integrity(old, new)
     protected, version = changes(tree(old), tree(new))
     if protected:
         authorize(permit("integrar", branch, version), "reservar", transaction)
@@ -656,6 +690,7 @@ def pre_push(remote):
         if exists("refs/heads/" + branch) and ancestor(new, "refs/heads/" + branch):
             continue
         check_touched_tests(old, new)
+        check_integrity(old, new)
         protected, version = changes(tree(old), tree(new))
         if protected:
             permissions.append(permit("publicar", remote + "/" + branch, version))
@@ -1368,7 +1403,7 @@ def resolve_gh(original, temp):
             if len(positions) > 1 or "--auto" in options or "--disable-auto" in options:
                 raise Denied("Merge PR no comprobable; ejecutalo a mano")
             query = ["pr", "view", *(value for _, value in positions), "--repo", destination,
-                     "--json", "number,baseRefOid,headRefOid,baseRefName"]
+                     "--json", "number,baseRefOid,headRefOid,baseRefName,headRefName"]
             info = json.loads(gh_read(*query))
             base, head, base_name = info["baseRefOid"], info["headRefOid"], info["baseRefName"]
             if (not OCTET.fullmatch(base) or not OCTET.fullmatch(head) or type(info["number"]) is not int
@@ -1382,6 +1417,7 @@ def resolve_gh(original, temp):
                 raise Denied("El HEAD del PR cambió")
             if base_name == principal():
                 check_touched_tests(base, result, record=False, historia=[base, head])
+                check_integrity(base, result, record=False, rama=info.get("headRefName") or "<rama>")
             destination += "#" + str(info["number"])
             if not protected:
                 executed, hashes, stdin = list(args), [], None
@@ -2116,6 +2152,8 @@ def service_request(request):
                 texto = "\n".join(pruebas.pregunta(rama, motivo, frenadas))
             raise Denied(texto, "pruebas_tocadas")
         return
+    if verbo == "integridad":
+        return load_integridad().servir(valor)
     if verbo == "destrabar":
         try:
             payload = json.loads(valor)
@@ -2159,6 +2197,7 @@ def service_request(request):
                 raise Denied("La principal debe estar limpia y contenida en la rama", "principal_no_lista")
             # Antes de git_apply: si frena el hook adentro, el mensaje se pierde en «El merge fue denegado».
             check_touched_tests("HEAD", ref)
+            check_integrity("HEAD", ref, rama=valor)
             protected, version = changes(tree("HEAD"), tree(ref))
             if protected:
                 authorize(permit("integrar", branch, version))
@@ -2180,7 +2219,8 @@ def serve():
             raise Denied("Pedido inválido")
         request = json.loads(line)
         verbo = request.get("verbo") if isinstance(request, dict) else None
-        if verbo in ("habilitar", "integrar", "publicar", "limpiar", "firmar", "incorporar", "mirar", "destrabar"):
+        if verbo in ("habilitar", "integrar", "publicar", "limpiar", "firmar", "incorporar",
+                     "mirar", "destrabar", "integridad"):
             fields["verbo"] = verbo
         response = {"status": 0, "message": service_request(request) or ""}
     except Denied as error:
