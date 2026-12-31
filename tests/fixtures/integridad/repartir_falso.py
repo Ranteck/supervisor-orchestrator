@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 
 
@@ -21,16 +22,21 @@ def main() -> int:
 
     if args[:1] == ["reservar"]:
         _append_log(log_path, {"cmd": "reservar", "args": args})
+        numero = sum(json.loads(linea)["cmd"] == "reservar"
+                     for linea in Path(log_path).read_text(encoding="utf-8").splitlines())
+        if cfg.get("senal_al_reservar") == numero:
+            os.kill(os.getppid(), signal.SIGTERM)
         if cfg.get("sin_comandos"):
             sys.stderr.write("repartir: error: argument comando: invalid choice: 'reservar'\n")
             return 2
-        exit_code = int(cfg.get("reservar_exit", 0))
+        exits = cfg.get("reservar_exits")
+        exit_code = int(exits[numero - 1] if exits else cfg.get("reservar_exit", 0))
         salida = cfg.get("reservar_output")
         if salida is None:
             if exit_code == 0:
                 salida = {
                     "ok": True,
-                    "id": cfg.get("reserva_id", "res_001"),
+                    "id": cfg.get("reserva_id", f"res_{numero:03d}"),
                     "bolsa": "codex",
                     "modelo": "gpt-6.3-astra",
                     "esfuerzo": "high",
@@ -54,6 +60,8 @@ def main() -> int:
 
     if args[:1] == ["cerrar"]:
         _append_log(log_path, {"cmd": "cerrar", "args": args})
+        if cfg.get("senal_al_cerrar") == args[args.index("--id") + 1]:
+            os.kill(os.getppid(), signal.SIGTERM)
         if cfg.get("sin_comandos"):
             sys.stderr.write("repartir: error: argument comando: invalid choice: 'cerrar'\n")
             return 2

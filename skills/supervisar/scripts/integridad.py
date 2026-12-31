@@ -28,7 +28,7 @@ freno = pruebas.freno
 _causa = pruebas._causa
 _comprobando = pruebas._comprobando
 
-TOPE_BYTES = 400_000
+TOPE_BYTES = 240_000
 REGISTRO = "integridad.jsonl"
 MAX_REGISTRO = 16 * 1024 * 1024
 MAX_RESPUESTA = 16384

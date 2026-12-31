@@ -65,8 +65,8 @@ class Corrida(Base):
     def test_la_parte_2_puede_citar_un_archivo_borrado_de_la_parte_1(self):
         self._en_main({"paq_a/borrada.py": "def g():\n    return 42\n"})
         self.commit({"paq_a/borrada.py": None,
-                     "paq_a/a.py": "a = '" + "x" * 250_000 + "'\n",
-                     "paq_b/b.py": "b = '" + "y" * 250_000 + "'\n",
+                     "paq_a/a.py": "a = '" + "x" * 150_000 + "'\n",
+                     "paq_b/b.py": "b = '" + "y" * 150_000 + "'\n",
                      "intent/x/avance.md": "# Avance\ndos partes\n"})
         cita = hallazgo_base("paq_a/borrada.py", 2, "return 42", severidad="menor")
         self._cfg_codex({"llamadas": [

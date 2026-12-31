@@ -45,7 +45,6 @@ _integridad_cache = None
 MODELO = "gpt-6.3-astra"
 ESFUERZO = "high"
 MAX_PARTES = 3
-TOPE_BYTES_DEFECTO = 400_000
 CODEX_TIMEOUT = 1800
 DEBUG_TIMEOUT = 60
 REPARTIR_TIMEOUT = 60
@@ -190,11 +189,13 @@ def _unir_grupos(grupos_iniciales: list[list[list]], tamanos_fila: dict[str, int
     return [(filas, tamano_grupo(filas)) for filas in grupos_iniciales if filas]
 
 
-def partir(lista: list[list], tope: int = TOPE_BYTES_DEFECTO) -> list[list[list]]:
+def partir(lista: list[list], tope: int | None = None) -> list[list[list]]:
     """Parte `lista` por paquete (con sus pruebas juntas) sin superar `tope` ni 3 partes.
 
     Lo que `integridad.repetidas` omite no pesa y va en la parte de la fila que lo cubre.
     """
+    if tope is None:
+        tope = _cargar_integridad().TOPE_BYTES
     if not isinstance(tope, int) or isinstance(tope, bool) or tope <= 0:
         raise freno.Denied("El tope de bytes debe ser un entero positivo.", "tope_invalido")
     if not lista:
@@ -712,6 +713,7 @@ def _reservar_cuota(proyecto: Path) -> tuple[str, dict | None, dict]:
     try:
         proc = subprocess.run(
             [ejecutable, "reservar", "--para", "integridad", "--proyecto", str(proyecto), "--json"],
+            start_new_session=True,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -749,6 +751,7 @@ def _cerrar_cuota(reserva: dict, resultado: str) -> None:
     try:
         proc = subprocess.run(
             [reserva["ejecutable"], "cerrar", "--id", reserva["id"], "--resultado", resultado, "--json"],
+            start_new_session=True,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -1336,16 +1339,22 @@ def _reanotar_aplazos(integridad, desde: int, revision_id: str, intent_sel: str,
                                "bytes": integridad.tamano(filas), "por": ev["por"]})
 
 
-def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids: list[str],
+def ejecutar(proyecto: Path, *, commit: str, partes: list, armar_prompt, reqs_ids: list[str],
              citables: dict[str, str], abiertos: list[dict] = (), replicas: dict | None = None,
              preparar=None) -> dict:
-    """Corre las partes sobre una copia de `commit` y cierra siempre la reserva.
+    """Reserva una vez por parte, las corre sobre una copia de `commit` y cierra siempre las reservas.
 
     Es lo que comparten `correr` y el ensayo: límites, comprobación y cuota. No escribe el registro.
+    Si una reserva no sale, no llama a Codex y devuelve `estado` `sin_cuota` o `cuota_error`, con
+    lo que dijo `repartir` en `reserva`.
     """
     replicas = replicas or {}
     consumo = _consumo_vacio()
-    codex_lanzado = False
+    reservas: list[dict] = []
+    arrancadas = 0
+    # Mientras se reserva o se cierra, una señal se guarda: cortar ahí dejaría una reserva abierta.
+    diferir = True
+    cortes: list[int] = []
     respuestas: list[dict] = []
     comprobadas: list[dict] = []
     problemas_total: list[str] = []
@@ -1356,6 +1365,9 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
     prev_sigint = signal.getsignal(signal.SIGINT)
 
     def _manejar_senal(sig, _frame):
+        if diferir:
+            cortes.append(sig)
+            return
         raise _Interrupcion(sig)
 
     signal.signal(signal.SIGTERM, _manejar_senal)
@@ -1367,6 +1379,17 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
     texto_sin_leer = ""
     dicho = ""
     try:
+        for _ in partes:
+            estado_res, reserva, detalle_res = _reservar_cuota(proyecto)
+            if estado_res != "ok":
+                return {"estado": "sin_cuota" if estado_res == "sin_cuota" else "cuota_error",
+                        "reserva": detalle_res}
+            reservas.append(reserva)
+            if cortes:
+                break
+        diferir = False
+        if cortes:
+            raise _Interrupcion(cortes[0])
         with tempfile.TemporaryDirectory(prefix="supervisar-integridad-") as tmpdir:
             copia = Path(tmpdir)
             _extraer_archivo_tar(commit, copia)
@@ -1386,11 +1409,11 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
                     prompt = armar_prompt(parte, idx, diff_texto, omitidos, (
                         criticos_texto if idx == 1 or not abiertos else
                         f"{criticos_texto}\n\nLos contesta la parte 1: acá devolvé `criticos: []`."))
-                    if not codex_lanzado:
+                    if not arrancadas:
                         consumo["antes"] = _leer_cuota("antes")
                         # Después de la lectura: lo que ella escriba no es otra sesión.
                         sesiones_antes = _sesiones_codex()
-                        codex_lanzado = True
+                    arrancadas = idx
                     est_parte, resp, info, mot_parte = _correr_parte(copia, ESQUEMA_PATH, prompt)
                     consumo["entrada"] += info.get("entrada", 0)
                     consumo["cache"] += info.get("cache", 0)
@@ -1453,20 +1476,22 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
         estado_final = "fallida"
         motivo_final = str(error) if isinstance(error, freno.Denied) else _causa(error)
     finally:
-        # Con las señales todavía atrapadas: un segundo corte no deja la reserva abierta.
+        # Con las señales todavía atrapadas: un segundo corte no deja una reserva abierta.
         try:
-            if codex_lanzado:
+            if arrancadas:
                 consumo["otra_sesion"] = any(
                     sesiones_antes.get(ruta) != fecha for ruta, fecha in _sesiones_codex().items())
                 consumo["despues"] = _leer_cuota("despues")
         except _Interrupcion:
             _evento("WARNING", "leer_cuota", "interrumpida", momento="despues")
+        diferir = True
+        for numero, reserva in enumerate(reservas, 1):
+            _cerrar_cuota(reserva, "terminada" if numero <= arrancadas else "anulada")
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
         signal.signal(signal.SIGHUP, prev_sighup)
-        _cerrar_cuota(reserva, "terminada" if codex_lanzado else "anulada")
     return {"consumo": consumo, "respuestas": respuestas, "problemas": problemas_total,
-            "lanzado": codex_lanzado, "detalle": dicho, "comprobadas": comprobadas,
+            "lanzado": arrancadas > 0, "detalle": dicho, "comprobadas": comprobadas,
             "sin_leer": texto_sin_leer, "estado": estado_final, "motivo": motivo_final}
 
 
@@ -1673,28 +1698,6 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                         aviso += frase + "\n"
 
             revision_id = f"i_{secrets.token_hex(6)}"
-            estado_res, reserva, detalle_res = _reservar_cuota(repo_root)
-            if estado_res == "sin_cuota":
-                _anotar_revision(
-                    integridad,
-                    revision_id=revision_id,
-                    intent_sel=intent_sel,
-                    base=base,
-                    commit=commit,
-                    lista=lista_completa,
-                    req_huella=req_huella,
-                    pasada=pasada,
-                    num_partes=len(partes),
-                    resultado="sin_cuota",
-                    motivo=detalle_res["motivo"],
-                    consumo=_consumo_vacio(),
-                )
-                return freno.report("integridad_correr", "reservar", detalle_res.get("codigo", "sin_cuota"),
-                                    detalle_res["motivo"], 4, revision=revision_id)
-            if estado_res != "ok" or reserva is None:
-                return freno.report("integridad_correr", "reservar", "cuota_error", detalle_res["motivo"], 1,
-                                    **({"detalle": detalle_res["detalle"]} if detalle_res.get("detalle") else {}))
-
             def armar_prompt(parte, idx, diff_texto, omitidos, criticos_texto):
                 return _armar_pedido(
                     contexto=(f"rama: {rama} · intent: {intent_sel or 'suelto'} · "
@@ -1714,8 +1717,31 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                     afirmaciones=afirmaciones_txt,
                 )
 
-            corrida = ejecutar(reserva, commit=commit, partes=partes, armar_prompt=armar_prompt,
+            corrida = ejecutar(repo_root, commit=commit, partes=partes, armar_prompt=armar_prompt,
                                reqs_ids=reqs_ids, citables=citables, abiertos=abiertos, replicas=replicas)
+            if corrida["estado"] == "sin_cuota":
+                detalle_res = corrida["reserva"]
+                _anotar_revision(
+                    integridad,
+                    revision_id=revision_id,
+                    intent_sel=intent_sel,
+                    base=base,
+                    commit=commit,
+                    lista=lista_completa,
+                    req_huella=req_huella,
+                    pasada=pasada,
+                    num_partes=len(partes),
+                    resultado="sin_cuota",
+                    motivo=detalle_res["motivo"],
+                    consumo=_consumo_vacio(),
+                )
+                return freno.report("integridad_correr", "reservar", detalle_res.get("codigo", "sin_cuota"),
+                                    detalle_res["motivo"], 4, revision=revision_id)
+            if corrida["estado"] == "cuota_error":
+                detalle_res = corrida["reserva"]
+                return freno.report("integridad_correr", "reservar", "cuota_error", detalle_res["motivo"], 1,
+                                    **({"detalle": detalle_res["detalle"]} if detalle_res.get("detalle") else {}))
+
             consumo, respuestas, problemas_total, texto_sin_leer, estado_final, motivo_final = (
                 corrida[k] for k in ("consumo", "respuestas", "problemas", "sin_leer", "estado", "motivo"))
 

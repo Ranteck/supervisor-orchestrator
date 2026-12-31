@@ -290,9 +290,9 @@ class ElegirTests(Base):
         self.dispatch("implementar", rc=3)
         self.assertEqual(self.lines(), [])
 
-    def test_drop_scenario_with_70_percent(self):
+    def test_drop_scenario_when_only_the_low_level_fits(self):
         self.background("codex")
-        self.quota(codex=(70, 50))
+        self.quota(codex=(73, 50))
         dropped = self.choose("implementar")["elecciones"][0]
         self.assertEqual((dropped["nivel"], dropped["modelo"], dropped["esfuerzo"]),
                          ("bajo", "gpt-6.2-sol", "low"))
@@ -365,7 +365,7 @@ class ElegirTests(Base):
         self.assertEqual(self.quotas()["estado"]["medio"], "no_alcanza")
 
     def test_council_member_drops_a_level_on_its_own(self):
-        self.full(codex=70, claude_personal=1, agy_claude_gpt=1)
+        self.full(codex=73, claude_personal=1, agy_claude_gpt=1)
         chosen = self.choose("concilio")["elecciones"]
         self.assertEqual([(e["bolsa"], e["nivel"]) for e in chosen], [("codex", "bajo"), ("gemini", "medio")])
 
@@ -431,7 +431,7 @@ class MargenPropioTests(Base):
 
     def test_dropping_a_level_does_not_skip_the_margin(self):
         self.launcher()
-        self.full(claude_personal=(90, 9), codex=70, gemini=1, agy_claude_gpt=1)
+        self.full(claude_personal=(90, 9), codex=73, gemini=1, agy_claude_gpt=1)
         chosen = self.choose("implementar")["elecciones"][0]
         self.assertEqual((chosen["bolsa"], chosen["nivel"]), ("codex", "bajo"))
         self.full(claude_personal=(90, 9), codex=1, gemini=1, agy_claude_gpt=1)
@@ -470,7 +470,7 @@ class MargenPropioTests(Base):
         self.assertEqual(out["estado"]["bajo"], "no_alcanza")
         table = self.run_cli("tabla").stdout
         self.assertIn("claude-personal: mínimo propio {'semana': 10}", table)
-        for text in ("24 / 10", "70 / 11", "76 / 12", "87 / 14"):
+        for text in ("24 / 10", "73 / 12", "79 / 13", "90 / 15"):
             self.assertIn(text, table)
 
 
@@ -831,7 +831,7 @@ class DespacharTests(Base):
 
     def test_cancelled_reservation_returns_quota(self):
         self.background("codex")
-        self.quota(codex=76)
+        self.quota(codex=79)
         self.orca(screen=CODEX_SCREEN, start={"ok": False, "error": {"code": "invalid_argument"}}, start_rc=1)
         self.dispatch("prueba-final", rc=1)
         self.choose("prueba-final")
@@ -1010,9 +1010,9 @@ class RepartoPorMargenTests(Base):
         cases = (
             ("claude-personal", "arreglo", True, (24, 10), (23, 90), (90, 9)),
             ("claude-personal", "prueba-final", True, (24, 10), (23, 90), (90, 9)),
-            ("codex", "arreglo", False, (70, 11), (69, 90), (90, 10)),
-            ("codex", "prueba-final", False, (76, 12), (75, 90), (90, 11)),
-            ("codex", "corto", False, (87, 14), (86, 90), (90, 13)),
+            ("codex", "arreglo", False, (73, 12), (72, 90), (90, 11)),
+            ("codex", "prueba-final", False, (79, 13), (78, 90), (90, 12)),
+            ("codex", "corto", False, (90, 15), (89, 90), (90, 14)),
         )
         for profile in (".claude-personal", ".claude"):
             self.env["CLAUDE_CONFIG_DIR"] = f"{self.home}/{profile}"
@@ -1071,7 +1071,7 @@ class RepartoPorMargenTests(Base):
         self.assertEqual(out["bolsa"], "gemini")
         self.assertNotIn(" · ", out["motivo"])
         self.assertIn("claude-personal 5h 20 % < 24 %", out["motivo"])
-        self.assertIn("codex 5h 60 % < 76 %", out["motivo"])
+        self.assertIn("codex 5h 60 % < 79 %", out["motivo"])
         self.full(claude_personal=30, codex=60, gemini=80, agy_claude_gpt=1)
         self.assertEqual(self.choose("implementar")["elecciones"][0]["bolsa"], "claude-personal")
 
@@ -1079,7 +1079,7 @@ class RepartoPorMargenTests(Base):
         refused = self.choose("implementar", rc=3)
         self.assertEqual(refused["codigo"], "sin_cuota")
         self.assertNotIn(" · ", refused["mensaje"])
-        for part in ("claude-personal 5h 20 % < 24 %", "codex 5h 60 % < 76 %"):
+        for part in ("claude-personal 5h 20 % < 24 %", "codex 5h 60 % < 79 %"):
             self.assertIn(part, refused["mensaje"])
 
     def test_scenario_semana_and_ties_and_no_renewal(self):
@@ -1136,10 +1136,10 @@ class RepartoPorMargenTests(Base):
         # Escenario Concilio común (REQ-4): Codex 50 % y Claude personal 60 % -> Claude personal y Gemini.
         self.full(codex=50, claude_personal=60, gemini=60, agy_claude_gpt=60)
         self.assertCountEqual(self.bags(self.choose("concilio")), ["claude-personal", "gemini"])
-        # Orden de concilios no cambia: con Codex en 76 % sigue saliendo Codex + Gemini, aunque agy tenga más margen.
+        # Orden de concilios no cambia: con Codex en 79 % sigue saliendo Codex + Gemini, aunque agy tenga más margen.
         self.quota(
             claude_personal=self.reading(60, 90, week_days=1),
-            codex=self.reading(76, 12, week_days=6),
+            codex=self.reading(79, 13, week_days=6),
             gemini=self.reading(60, 20, week_days=6),
             agy_claude_gpt=self.reading(60, 95, week_days=1),
         )
@@ -1153,7 +1153,7 @@ class RepartoPorMargenTests(Base):
         self.assertEqual(refused["codigo"], "sin_cuota")
         self.assertIn("codex", refused["mensaje"])
         self.assertIn(refused["renueva"]["hora"], refused["mensaje"])
-        self.assertIn("codex 5h 50 % < 76 %", refused["mensaje"])
+        self.assertIn("codex 5h 50 % < 79 %", refused["mensaje"])
 
     def test_scenario_cruzada_and_pairing_rules(self):
         # Escenario Cruzada (REQ-6, REQ-7)
@@ -1364,14 +1364,14 @@ class RepartoPorMargenTests(Base):
         # REQ-1, REQ-2: modelo fijado o terminal reusada se cobran y reservan por el nivel del modelo.
         self.orca(screen=CODEX_SCREEN)
 
-        # Hacia arriba: implementar (medio) fijado en gpt-6.2-sol high -> alto (pide 87/14, descuenta 28/5).
+        # Hacia arriba: implementar (medio) fijado en gpt-6.2-sol high -> alto (pide 90/15, descuenta 28/5).
         sol_high = ("--modelo", "gpt-6.2-sol", "--esfuerzo", "high", "--fijado-por", "denis")
-        for free in ((76, 12), (86, 90)):
+        for free in ((79, 13), (89, 90)):
             self.full(codex=free)
             refused = self.choose("implementar", *sol_high, rc=3)
             self.assertEqual(refused["codigo"], "sin_cuota")
-            self.assertIn("87 %", refused["mensaje"])
-        self.full(codex=(87, 14))
+            self.assertIn("90 %", refused["mensaje"])
+        self.full(codex=(90, 15))
         self.assertEqual(self.choose("implementar", *sol_high)["elecciones"][0]["nivel"], "alto")
         self.full(codex=(90, 50))
         self.dispatch("implementar", *sol_high)
@@ -1383,9 +1383,9 @@ class RepartoPorMargenTests(Base):
         # Siguiente: gpt-6.2-sol xhigh -> alto.
         (self.state / "despachos.jsonl").unlink(missing_ok=True)
         sol_xhigh = ("--modelo", "gpt-6.2-sol", "--esfuerzo", "xhigh", "--fijado-por", "denis")
-        self.full(codex=(86, 90))
+        self.full(codex=(89, 90))
         self.assertEqual(self.choose("implementar", *sol_xhigh, rc=3)["codigo"], "sin_cuota")
-        self.full(codex=(87, 14))
+        self.full(codex=(90, 15))
         self.assertEqual(self.choose("implementar", *sol_xhigh)["elecciones"][0]["nivel"], "alto")
         self.full(codex=(90, 50))
         self.dispatch("implementar", *sol_xhigh)
@@ -1393,12 +1393,12 @@ class RepartoPorMargenTests(Base):
         cx = json.loads(self.run_cli("cuotas", "--json").stdout)["bolsas"]["codex"]
         self.assertEqual((cx["ventanas"]["5h"]["libre"], cx["ventanas"]["semana"]["libre"]), (62, 45))
 
-        # Hacia abajo: implementar (medio) fijado en gpt-6.2-sol low -> bajo (pide 70/11, descuenta 11/2).
+        # Hacia abajo: implementar (medio) fijado en gpt-6.2-sol low -> bajo (pide 73/12, descuenta 11/2).
         (self.state / "despachos.jsonl").unlink(missing_ok=True)
         sol_low = ("--modelo", "gpt-6.2-sol", "--esfuerzo", "low", "--fijado-por", "denis")
-        self.full(codex=(69, 90))
+        self.full(codex=(72, 90))
         self.assertEqual(self.choose("implementar", *sol_low, rc=3)["codigo"], "sin_cuota")
-        self.full(codex=(70, 11))
+        self.full(codex=(73, 12))
         self.assertEqual(self.choose("implementar", *sol_low)["elecciones"][0]["nivel"], "bajo")
         self.full(codex=(90, 50))
         self.dispatch("implementar", *sol_low)
@@ -1417,16 +1417,16 @@ class RepartoPorMargenTests(Base):
         # Par que no está en la bolsa sigue con el nivel del tipo.
         (self.state / "despachos.jsonl").unlink(missing_ok=True)
         raro = ("--modelo", "gpt-6.2-sol", "--esfuerzo", "minimal", "--fijado-por", "denis")
-        self.full(codex=(75, 90))
+        self.full(codex=(78, 90))
         self.assertEqual(self.choose("implementar", *raro, rc=3)["codigo"], "sin_cuota")
-        self.full(codex=(76, 12))
+        self.full(codex=(79, 13))
         self.assertEqual(self.choose("implementar", *raro)["elecciones"][0]["nivel"], "medio")
 
         # Terminal reusada con modelo alto para tarea media -> alto en cuota, espera, reserva y descuento.
         (self.state / "despachos.jsonl").unlink(missing_ok=True)
         self.full(claude_personal=1, codex=(90, 90))
         self.dispatch("corto", sonnet=False)
-        self.full(codex=(86, 90))
+        self.full(codex=(89, 90))
         self.dispatch("implementar", "--terminal", "term_agent", worktrees=0, rc=3)
         self.assertEqual(self.lines("espera")[-1]["nivel"], "alto")
         (self.state / "despachos.jsonl").write_text(
@@ -1491,7 +1491,7 @@ class RepartoPorMargenTests(Base):
 
     def test_table_shows_spec_minimums_and_provisional_markers(self):
         table = self.run_cli("tabla").stdout
-        for text in ("24 / 10", "70 / 11", "76 / 12", "87 / 14", "59 / 9",
+        for text in ("24 / 10", "73 / 12", "79 / 13", "90 / 15", "62 / 10",
                      "cruzada", "segunda parte", "consulta", "(p)", "familias"):
             self.assertIn(text, table)
 
@@ -1546,8 +1546,8 @@ class ReservaIntegridadTests(Base):
         self.assertNotIn("nivel", r)
 
     def test_reservar_threshold_edges(self):
-        # REQ-8: bordes 59/58 en 5h y 9/8 en semana.
-        for free, ok in (((59, 9), True), ((58, 90), False), ((90, 9), True), ((90, 8), False)):
+        # REQ-8: bordes 62/61 en 5h y 10/9 en semana.
+        for free, ok in (((62, 10), True), ((61, 90), False), ((90, 10), True), ((90, 9), False)):
             with self.subTest(free=free):
                 (self.state / "despachos.jsonl").unlink(missing_ok=True)
                 self.quota(codex=self.codex_reading(*free))
@@ -1565,6 +1565,15 @@ class ReservaIntegridadTests(Base):
                     self.assertNotIn("nivel", out)
                     self.assertEqual(self.lines("espera"), [])
                     self.assertEqual(self.lines("reserva"), [])
+
+    def test_two_parts_need_their_two_reservations(self):
+        # REQ-12: la segunda reserva ya descuenta la primera (17 / 3): dos partes piden 79 / 13.
+        for free, codes in (((79, 13), (0, 0)), ((78, 90), (0, 3)), ((90, 12), (0, 3))):
+            with self.subTest(free=free):
+                (self.state / "despachos.jsonl").unlink(missing_ok=True)
+                self.quota(codex=self.codex_reading(*free))
+                for code in codes:
+                    self.reservar(rc=code)
 
     def test_reservar_cuota_desconocida_causes_checked_before_minimum(self):
         # REQ-8: lectura faltante, vieja (incluso baja), falta ventana o renovación vencida -> 3 y cuota_desconocida.
@@ -1603,8 +1612,8 @@ class ReservaIntegridadTests(Base):
         self.assertNotIn("id", out)
 
     def test_two_concurrent_reservar_only_one_fits_and_annul_frees_space(self):
-        # REQ-8: dos procesos reservar simultáneos con lugar para uno (60/90 -> 60-14=46 < 59).
-        self.quota(codex=self.codex_reading(60, 90))
+        # REQ-8: dos procesos reservar simultáneos con lugar para uno (65/90 -> 65-17=48 < 62).
+        self.quota(codex=self.codex_reading(65, 90))
         slow = self.root / "lento_reservar.py"
         slow.write_text(
             "import importlib.machinery, importlib.util, sys, time\n"
@@ -1644,7 +1653,7 @@ class ReservaIntegridadTests(Base):
         rid = self.reservar(rc=0)["id"]
         self.quota(codex=self.codex_reading(90, 50, age=1))
         w = codex_free()
-        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (76, 48))
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (73, 47))
 
         # 2. Anulada deja de descontar enseguida.
         self.cerrar(rid, "anulada", rc=0)
@@ -1664,7 +1673,7 @@ class ReservaIntegridadTests(Base):
         self.add_line(evento="reserva", id="sin-v-ok", bolsa="codex", clase="integridad",
                       hora=iso(hours=-4))
         w = codex_free()
-        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (76, 48))
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (73, 47))
         (self.state / "despachos.jsonl").unlink(missing_ok=True)
         self.add_line(evento="reserva", id="sin-v-exp", bolsa="codex", clase="integridad",
                       hora=iso(hours=-5, minutes=-1))
@@ -1679,7 +1688,7 @@ class ReservaIntegridadTests(Base):
         # Lectura anterior al cierre (-8 < -5): sigue descontando.
         self.quota(codex=self.codex_reading(90, 50, age=8))
         w = codex_free()
-        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (76, 48))
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (73, 47))
         # Lectura igual al cierre (-5 == -5): sigue descontando.
         cierre_hora = self.lines("terminada")[0]["hora"]
         (self.control / "cuotas.json").write_text(json.dumps({"version": 1, "bolsas": {
@@ -1688,7 +1697,7 @@ class ReservaIntegridadTests(Base):
                 "semana": {"libre": 50, "renueva": iso(days=3)}}},
                 "intento": {"hora": cierre_hora, "codigo": "ok"}}}}))
         w = codex_free()
-        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (76, 48))
+        self.assertEqual((w["5h"]["libre"], w["semana"]["libre"]), (73, 47))
         # Lectura posterior al cierre (-2 > -5): deja de descontar.
         self.quota(codex=self.codex_reading(90, 50, age=2))
         w = codex_free()
@@ -1742,13 +1751,13 @@ class ReservaIntegridadTests(Base):
         self.assertEqual(self.cerrar("old-int", "terminada", rc=0), {"ok": True, "id": "old-int"})
 
     def test_worker_sees_open_integridad_reservation_in_elegir(self):
-        # REQ-8: un worker ve la reserva abierta de integridad en elegir (80 - 14 = 66 < 76).
+        # REQ-8: un worker ve la reserva abierta de integridad en elegir (80 - 17 = 63 < 79).
         self.full(claude_personal=1, codex=(80, 90), gemini=(60, 20), agy_claude_gpt=1)
         self.assertEqual(self.bags(self.choose("implementar", sonnet=False)), ["codex"])
         self.reservar(rc=0)
         chosen = self.choose("implementar", sonnet=False)
         self.assertEqual(self.bags(chosen), ["gemini"])
-        self.assertIn("codex 5h 66 % < 76 %", chosen["elecciones"][0]["motivo"])
+        self.assertIn("codex 5h 63 % < 79 %", chosen["elecciones"][0]["motivo"])
 
 
 class AutorDeTareaTests(Base):

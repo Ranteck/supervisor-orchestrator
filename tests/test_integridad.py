@@ -110,7 +110,7 @@ class Base(unittest.TestCase):
 class InterfazCompartida(Base):
     def test_tope_bytes(self):
         mod = cargar()
-        self.assertEqual(mod.TOPE_BYTES, 400_000)
+        self.assertEqual(mod.TOPE_BYTES, 240_000)
 
     def test_leer_y_anotar_eventos_validos(self):
         mod = cargar()

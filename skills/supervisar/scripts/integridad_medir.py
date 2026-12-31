@@ -274,13 +274,13 @@ def _correr_caso(ruta: Path) -> int:
         (copia / REQUISITOS).unlink(missing_ok=True)
         (copia / REQUISITOS).write_text(texto_reqs, encoding="utf-8")
 
-    estado, reserva, detalle = corrida._reservar_cuota(raiz)
-    if estado != "ok":
-        return freno.report("integridad_medir", "reservar", detalle.get("codigo", "cuota_error"),
-                            f"{detalle['motivo']} El caso no se anota.", 4 if estado == "sin_cuota" else 1,
-                            **({"detalle": detalle["detalle"]} if detalle.get("detalle") else {}))
-    res = corrida.ejecutar(reserva, commit=commit, partes=partes, armar_prompt=armar_prompt, reqs_ids=reqs,
+    res = corrida.ejecutar(raiz, commit=commit, partes=partes, armar_prompt=armar_prompt, reqs_ids=reqs,
                            citables=citables, preparar=preparar)
+    if "reserva" in res:
+        detalle = res["reserva"]
+        return freno.report("integridad_medir", "reservar", detalle.get("codigo", "cuota_error"),
+                            f"{detalle['motivo']} El caso no se anota.", 4 if res["estado"] == "sin_cuota" else 1,
+                            **({"detalle": detalle["detalle"]} if detalle.get("detalle") else {}))
     ident = f"en_{secrets.token_hex(6)}"
     if res["estado"] != "completa":
         lineas = [f"Ensayo {res['estado']}: {res['motivo']}", "El caso no se anota."]

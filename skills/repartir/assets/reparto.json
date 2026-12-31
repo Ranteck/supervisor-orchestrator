@@ -29,7 +29,7 @@
     "gpt": ["codex"],
     "gemini": ["gemini"]
   },
-  "provisorios": ["codex.integridad", "codex.consulta", "gemini", "agy-claude-gpt"],
+  "provisorios": ["codex.consulta", "gemini", "agy-claude-gpt"],
   "reservas": {
     "integridad": {"bolsa": "codex", "modelo": "gpt-6.3-astra", "esfuerzo": "high"}
   },
@@ -59,7 +59,7 @@
       "costos": {
         "cruzada": {"5h": 45, "semana": 7},
         "cruzada_2": {"5h": 11, "semana": 1},
-        "integridad": {"5h": 14, "semana": 2},
+        "integridad": {"5h": 17, "semana": 3},
         "consulta": {"5h": 28, "semana": 5}
       },
       "protege_rutina": ["cruzada", "integridad"],

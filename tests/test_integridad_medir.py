@@ -376,6 +376,28 @@ class Ensayo(Arnes):
         self.assertEqual(anotado["consumo"]["entrada"], 100)
         self.assertEqual([c["cmd"] for c in self._leer_jsonl(self.repartir_log_path)], ["reservar", "cerrar"])
 
+    def test_un_caso_de_dos_partes_reserva_una_vez_por_parte(self):
+        base = self.git("rev-parse", "main")
+        commit = self.commit({"paq_a/a.py": "a = '" + "x" * 150_000 + "'\n",
+                              "paq_b/b.py": "b = '" + "y" * 150_000 + "'\n"})
+        ruta = self.casos / "grande.json"
+        ruta.write_text(json.dumps({"base": base, "commit": commit, "requisitos": ["REQ-1 MUST: x"],
+                                    "esperadas": []}))
+        self._cfg_codex({"llamadas": [{"respuesta": respuesta_valida(["paq_a/a.py"])},
+                                      {"respuesta": respuesta_valida(["paq_b/b.py"])}]})
+        self._cfg_repartir({"reservar_exits": [0, 3]})
+        self.assertEqual(self._ensayo(ruta)[0], 4)
+        llamadas = self._leer_jsonl(self.repartir_log_path)
+        self.assertEqual([c["cmd"] for c in llamadas], ["reservar", "reservar", "cerrar"])
+        self.assertEqual(llamadas[-1]["args"][4], "anulada")
+        self.assertEqual(self._leer_jsonl(self.codex_log_path), [])
+        self.repartir_log_path.unlink()
+        self._cfg_repartir({})
+        estado, salida = self._ensayo(ruta)
+        self.assertEqual(estado, 0, salida)
+        self.assertEqual([c["cmd"] for c in self._leer_jsonl(self.repartir_log_path)],
+                         ["reservar", "reservar", "cerrar", "cerrar"])
+
     def test_rango_viejo_sin_parche(self):
         base = self.git("rev-parse", "main")
         commit = self._cambio()

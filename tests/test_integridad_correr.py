@@ -733,7 +733,7 @@ class CorrerE2E(unittest.TestCase):
         self._codex(hallazgos=[self._critico()])
         self.assertEqual(self._correr(), 0)
         [kid] = self._criticos()
-        self.commit({"paq_a/a.py": "a = '" + "x" * 250_000 + "'\n", "paq_b/b.py": "b = '" + "y" * 250_000 + "'\n"})
+        self.commit({"paq_a/a.py": "a = '" + "x" * 150_000 + "'\n", "paq_b/b.py": "b = '" + "y" * 150_000 + "'\n"})
         self.codex_log_path.unlink()
         self.codex_estado_path.unlink()
         r1 = respuesta_valida(["paq_a/a.py"], criticos=[{"id": kid, "estado": "mantenido", "evidencia": "e"}])
@@ -841,8 +841,76 @@ class CorrerE2E(unittest.TestCase):
             self.assertEqual(self._correr(), 1)
         self.assertEqual(self._medida(), ({"5h": 90, "semana": 70}, {"5h": 60, "semana": 66}))
 
+    def _dos_partes(self):
+        self.commit({"paq_a/a.py": "a = '" + "x" * 150_000 + "'\n", "paq_b/b.py": "b = '" + "y" * 150_000 + "'\n",
+                     "intent/x/avance.md": "# Avance\ndos partes\n"})
+        self._cfg_codex({"llamadas": [{"respuesta": respuesta_valida(["paq_a/a.py"])},
+                                      {"respuesta": respuesta_valida(["paq_b/b.py"])}]})
+
+    def _reservas(self):
+        """(reservas pedidas, [(id, resultado)] de los cierres)."""
+        llamadas = self._leer_jsonl(self.repartir_log_path)
+        return (sum(c["cmd"] == "reservar" for c in llamadas),
+                [(c["args"][2], c["args"][4]) for c in llamadas if c["cmd"] == "cerrar"])
+
+    def _execs(self):
+        return sum(c["cmd"] == "exec" for c in self._leer_jsonl(self.codex_log_path))
+
+    def _sin_morir_por_sigterm(self):
+        previo = signal.signal(signal.SIGTERM, lambda *_: None)
+        self.addCleanup(signal.signal, signal.SIGTERM, previo)
+
+    def test_dos_partes_reservan_y_cierran_dos_veces(self):
+        self._dos_partes()
+        self.assertEqual(self._correr(), 0)
+        self.assertEqual(self._reservas(), (2, [("res_001", "terminada"), ("res_002", "terminada")]))
+
+    def test_si_una_reserva_no_sale_se_anula_la_anterior_sin_llamar_a_codex(self):
+        self._dos_partes()
+        for nombre, salida_reserva, esperado, resultados in (
+                ("sin cuota", 3, 4, ["sin_cuota"]), ("error", 1, 1, [])):
+            with self.subTest(nombre):
+                self.repartir_log_path.unlink(missing_ok=True)
+                antes = len(self._revisiones())
+                self._cfg_repartir({"reservar_exits": [0, salida_reserva]})
+                self.assertEqual(self._correr(), esperado)
+                self.assertEqual(self._reservas(), (2, [("res_001", "anulada")]))
+                self.assertEqual(self._execs(), 0)
+                self.assertEqual([r["resultado"] for r in self._revisiones()[antes:]], resultados)
+
+    def test_una_falla_en_la_primera_parte_cierra_la_segunda_como_anulada(self):
+        self._dos_partes()
+        self._cfg_codex({"exec_exit": 1})
+        self.assertEqual(self._correr(), 1)
+        self.assertEqual(self._reservas(), (2, [("res_001", "terminada"), ("res_002", "anulada")]))
+
+    def test_un_corte_al_reservar_no_deja_ninguna_abierta_ni_llama_a_codex(self):
+        self._sin_morir_por_sigterm()
+        self._dos_partes()
+        for numero in (1, 2):
+            with self.subTest(numero=numero):
+                self.repartir_log_path.unlink(missing_ok=True)
+                self._cfg_repartir({"senal_al_reservar": numero})
+                self.assertEqual(self._correr(), 1)
+                pedidas, cierres = self._reservas()
+                self.assertEqual(pedidas, numero)
+                self.assertEqual(cierres, [(f"res_{n:03d}", "anulada") for n in range(1, numero + 1)])
+                self.assertEqual(self._execs(), 0)
+                self.assertIn("señal", self._revisiones()[-1]["motivo"])
+
+    def test_un_corte_en_una_parte_o_al_cerrar_no_deja_ninguna_abierta(self):
+        self._sin_morir_por_sigterm()
+        self._dos_partes()
+        with mock.patch.object(self.mod, "_correr_parte", side_effect=self.mod._Interrupcion(signal.SIGTERM)):
+            self.assertEqual(self._correr(), 1)
+        self.assertEqual(self._reservas(), (2, [("res_001", "terminada"), ("res_002", "anulada")]))
+        self.repartir_log_path.unlink()
+        self._cfg_repartir({"senal_al_cerrar": "res_001"})
+        self.assertEqual(self._correr(), 0)
+        self.assertEqual(self._reservas(), (2, [("res_001", "terminada"), ("res_002", "terminada")]))
+
     def test_dos_partes_miden_una_vez_antes_y_una_despues(self):
-        self.commit({"paq_a/a.py": "a = '" + "x" * 250_000 + "'\n", "paq_b/b.py": "b = '" + "y" * 250_000 + "'\n",
+        self.commit({"paq_a/a.py": "a = '" + "x" * 150_000 + "'\n", "paq_b/b.py": "b = '" + "y" * 150_000 + "'\n",
                      "intent/x/avance.md": "# Avance\ndos partes\n"})
         self._cfg_codex({"llamadas": [{"respuesta": respuesta_valida(["paq_a/a.py"])},
                                       {"respuesta": respuesta_valida(["paq_b/b.py"])}]})
@@ -1211,8 +1279,8 @@ class CorrerE2E(unittest.TestCase):
 
     def test_multiparte_verifica_cobertura_de_req_entre_partes(self):
         self.commit({
-            "paq_a/a.py": "a = '" + ("x" * 250_000) + "'\n",
-            "paq_b/b.py": "b = '" + ("y" * 250_000) + "'\n",
+            "paq_a/a.py": "a = '" + ("x" * 150_000) + "'\n",
+            "paq_b/b.py": "b = '" + ("y" * 150_000) + "'\n",
             "intent/x/spec.md": "# Spec\nEstado: aceptado\n\n- REQ-1 MUST: a\n- REQ-2 MUST: b\n",
         })
         r1 = respuesta_valida(["paq_a/a.py"], ("REQ-1", "REQ-2"))
@@ -1352,8 +1420,8 @@ class CierresYCriticos(Base):
         self._codex(hallazgos=[self._critico()])
         self.assertEqual(self._correr(), 0)
         [kid] = self._criticos()
-        self.commit({"paq_a/a.py": "a = '" + "x" * 250_000 + "'\n",
-                     "paq_b/b.py": "b = '" + "y" * 250_000 + "'\n"})
+        self.commit({"paq_a/a.py": "a = '" + "x" * 150_000 + "'\n",
+                     "paq_b/b.py": "b = '" + "y" * 150_000 + "'\n"})
         self.codex_estado_path.unlink()
         contesta = [{"id": kid, "estado": "arreglado", "evidencia": "e"}]
         self._cfg_codex({"llamadas": [
@@ -1445,8 +1513,8 @@ class MismoCambio(Base):
 
 class AlcancePorParte(Base):
     def test_solo_la_parte_1_tiene_que_evaluar_todos_los_req(self):
-        self.commit({"paq_a/a.py": "a = '" + "x" * 250_000 + "'\n",
-                     "paq_b/b.py": "b = '" + "y" * 250_000 + "'\n",
+        self.commit({"paq_a/a.py": "a = '" + "x" * 150_000 + "'\n",
+                     "paq_b/b.py": "b = '" + "y" * 150_000 + "'\n",
                      "intent/x/avance.md": "v\n"})
         self._cfg_codex({"llamadas": [
             {"respuesta": respuesta_valida(["paq_a/a.py"])},
