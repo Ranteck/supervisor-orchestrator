@@ -314,6 +314,21 @@ class DespachosTest(unittest.TestCase):
         self.assertEqual(list(self.resultados(datos)), ["real"])
         self.assertEqual(datos["cobertura"], {"con_linea": 1, "total": 1, "faltan": {}})
 
+    def test_ignora_reservas_cierres_y_anulaciones_de_integridad(self):
+        self.despacho("real", done=5)
+        self.lineas.append({"evento": "reserva", "hora": hora(1), "id": "i1", "bolsa": "codex",
+                            "clase": "integridad", "proyecto": "/repo", "vence": hora(50)})
+        self.lineas.append({"evento": "terminada", "hora": hora(6), "id": "i1"})
+        self.lineas.append({"evento": "reserva", "hora": hora(7), "id": "i2", "bolsa": "codex",
+                            "clase": "integridad", "proyecto": "/repo", "vence": hora(55)})
+        self.lineas.append({"evento": "anulada", "hora": hora(8), "id": "i2"})
+        md, datos = self.medir()
+        self.assertEqual(list(self.resultados(datos)), ["real"])
+        self.assertEqual(datos["cobertura"], {"con_linea": 1, "total": 1, "faltan": {}})
+        self.assertEqual(datos["esperas"], {})
+        self.assertEqual(datos["lineas_invalidas"], 0)
+        self.assertNotIn("Líneas inválidas", md)
+
 
 if __name__ == "__main__":
     unittest.main()
