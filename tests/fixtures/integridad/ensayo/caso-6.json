@@ -1,0 +1,38 @@
+{
+  "base": "c42f193e5e253d1ced90d99a6be15a49008f7ddd",
+  "commit": "90c0c50c23ccb5f6607919c6aaa81eee1c497df9",
+  "requisitos": [
+    "REQ-1 MUST: el orquestador mide su contexto al cerrar cada turno; desde el 30 % (300 mil) no empieza otro paso: termina la revisión en curso y traspasa. Origen: Resultado 1; Restricciones.",
+    "REQ-2 MUST: antes de traspasar, lo necesario que solo está en la conversación queda en un archivo commiteado, sin secretos ni datos personales; el prompt lo nombra junto con la sesión vieja, que se puede consultar. Origen: Resultado 1, \"que no se pierda info necesaria\".",
+    "REQ-3 MUST: todo orquestador, abierto o retomado, corre con el resumen automático en 500 mil. Origen: Resultado 1.",
+    "REQ-4 MUST: el orquestador corre en high hasta que se acepta el plan; ahí traspasa, sin esperar al 30 %, a una sesión en medium. Al retomar rige el mismo nivel. Origen: Resultado 3.",
+    "REQ-5 MUST: un proyecto sin configurar carga solo los plugins de la base común; cada proyecto suma los suyos y sus worktrees los heredan. Origen: Resultado 2.",
+    "REQ-6 MUST: `railway`, `id-brain`, `taskflowhub` y `hex` cargan solo en los proyectos que los usan; `codegraph` y `serena`, en todos. Origen: Cambios 2026-12-18.",
+    "REQ-7 MUST: cada proyecto relevado apaga los conectores de claude.ai que no usa; nunca se apagan en general. Origen: Resultado 2; Restricciones.",
+    "REQ-8 MUST: nada se apaga sin que Denis apruebe la lista por proyecto, con el uso de cada ítem, y los cambios exactos de configuración. Origen: Restricciones.",
+    "REQ-9 MUST: cada cambio de configuración tiene copia previa y una vuelta atrás probada. Origen: Restricciones.",
+    "REQ-10 MUST: si el proyecto tiene índices de graphify o CodeGraph, cada worktree tiene los suyos, al día con su rama y sin gastar tokens de LLM. Origen: Resultado 4.",
+    "REQ-11 MUST: con índice, orquestadores y workers consultan graphify para documentación y CodeGraph para código antes de leer en crudo; si falla, leen directo. Origen: Resultado 4.",
+    "REQ-12 MUST: los tokens por llamada y las vueltas por paso se calculan igual que la línea de base, y queda anotado medir los dos intents siguientes: 193 mil o menos y hasta 0,96 vueltas. Origen: Medida."
+  ],
+  "esperadas": [
+    {
+      "id": "escape_ruta_partida",
+      "archivo": "supervisar/skills/supervisar/SKILL.md",
+      "desde": 354,
+      "hasta": 356
+    },
+    {
+      "id": "escape_plugins_compartidos",
+      "archivo": "intent/menos-tokens/configurar.py",
+      "desde": 437,
+      "hasta": 442
+    },
+    {
+      "id": "escape_plugins_compartidos",
+      "archivo": "intent/menos-tokens/configurar.py",
+      "desde": 459,
+      "hasta": 461
+    }
+  ]
+}

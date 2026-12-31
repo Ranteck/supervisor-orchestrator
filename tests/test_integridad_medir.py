@@ -675,11 +675,15 @@ class MedidasEnLaCopiaDelPanel(unittest.TestCase):
 
 
 class CasosDelEnsayo(unittest.TestCase):
-    """Los casos sembrados del repo se arman de verdad sobre su commit base."""
+    """Los casos del repo son válidos y los sembrados se arman de verdad sobre su commit base."""
 
     CASOS = Path(__file__).resolve().parent / "fixtures" / "integridad" / "ensayo"
 
     def setUp(self):
+        self.casos = {r.stem: integridad_medir._leer_caso(r) for r in sorted(self.CASOS.glob("*.json"))}
+        self.sembrados = {n: c for n, c in self.casos.items() if "parche" in c}
+
+    def clonar(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         # Un clon aparte: aplicar los parches no escribe objetos en el repo real.
@@ -687,19 +691,23 @@ class CasosDelEnsayo(unittest.TestCase):
         raiz = Path(__file__).resolve().parents[2]
         subprocess.run(["/usr/bin/git", "clone", "-q", "--shared", "--no-checkout", str(raiz), str(self.clon)],
                        check=True, capture_output=True)
-        self.casos = {r.stem: integridad_medir._leer_caso(r) for r in sorted(self.CASOS.glob("*.json"))}
         base = self.casos["caso-1"]["base"]
         if subprocess.run(["/usr/bin/git", "-C", str(self.clon), "cat-file", "-e", base],
                           capture_output=True).returncode:
             self.skipTest("el espejo no trae el commit base")
 
     def test_las_cuatro_fallas_repartidas_en_dos_casos_y_uno_limpio(self):
-        por_caso = [{e["id"] for e in c["esperadas"]} for c in self.casos.values()]
+        self.assertEqual(len(self.casos), integridad_medir.CASOS_ENSAYO)
+        por_caso = [{e["id"] for e in c["esperadas"]} for c in self.sembrados.values()]
         self.assertEqual(sorted(len(ids) for ids in por_caso), [0, 2, 2])
         self.assertEqual(set().union(*por_caso), set(FALLAS))
+        viejos = [c for c in self.casos.values() if "commit" in c]
+        self.assertEqual(len(viejos), 3)
+        self.assertEqual([e["id"] for c in viejos for e in c["esperadas"] if e["id"] in FALLAS], [])
 
     def test_cada_parche_aplica_no_nombra_la_respuesta_y_sus_lineas_existen(self):
-        for nombre, caso in self.casos.items():
+        self.clonar()
+        for nombre, caso in self.sembrados.items():
             with self.subTest(nombre):
                 parche = self.CASOS / caso["parche"]
                 arbol = integridad_medir._arbol_con_parche(self.clon, caso["base"], parche)

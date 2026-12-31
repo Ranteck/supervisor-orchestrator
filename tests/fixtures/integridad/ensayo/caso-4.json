@@ -1,0 +1,47 @@
+{
+  "base": "df3ba2f67fe4ed5a5bc37911c274e8a307eff865",
+  "commit": "91cf5cfb5d006140c95f382e0325d88e950a2937",
+  "requisitos": [
+    "REQ-1 MUST: en una pestaña del flujo, un turno con una pregunta que no está en el panel no termina: el agente recibe cuál es y cómo mandarla. Origen: Resultado, «aparece en el panel Supervisar aunque el agente no se acuerde de mandarla».",
+    "REQ-2 MUST: si después de eso el agente termina igual, el turno termina y sale un aviso de pestaña, sin el texto de la pregunta. Se va cuando la pestaña sigue trabajando. Origen: el mismo, y Restricciones, «no saca secretos de la pestaña».",
+    "REQ-3 MUST: una frase con «?» cuenta como pregunta aunque parezca retórica. Origen: pregunta abierta 4 (`msg_c26cd9a2ea65`, a: que llegue de más).",
+    "REQ-4 MUST: una pestaña del flujo frenada por un cartel de permiso o de auto mode tiene su aviso de pestaña, con el tipo de cartel y sin el comando ni el archivo. Sale en la lectura siguiente del panel; el de auto mode, en 5 minutos como mucho. Se va cuando el cartel se cierra. Se contesta en la pestaña. Origen: pregunta abierta 2 (`msg_7b63570d28da`, a) y Denis en la pestaña: «Igual me tiene que saltar en el panel con un signo de interrogación».",
+    "REQ-5 MUST: si el supervisor vuelve a hacer una pregunta ya contestada, el agente recibe además esa respuesta. Corrige el texto o, si es para otra operación o versión, la manda como pregunta nueva. Si insiste, vale REQ-2. Origen: pregunta abierta 3 (`msg_56ad082cd7d4`, a).",
+    "REQ-6 MUST: fuera de las pestañas del flujo no hace nada. En `turno-noche`, tampoco. Origen: Restricciones, «En un repo sin supervisor no hace nada». Lo de `turno-noche` es decisión del spec: de noche no se mandan preguntas.",
+    "REQ-7 MUST: si no puede comprobar el panel, el turno termina y la pestaña lo avisa. Por este control, un agente recibe como mucho un freno por turno. Origen: Restricciones, «Convive con los hooks de traspaso y no rompe el panel».",
+    "REQ-8 MUST: responder, `metricas`, el traspaso y los grupos de hoy del panel no cambian. Origen: Restricciones, «no rompe el panel, `responder` ni `metricas`».",
+    "REQ-9 MUST: a los siete días de instalado, una revisión de las sesiones de esas pestañas no encuentra preguntas a Denis fuera del panel. Informa cuántos turnos miró, cuáles se escaparon y cuántas llegaron solo como aviso. Origen: Resultado, medida (`msg_240be69c422f`, a)."
+  ],
+  "esperadas": [
+    {
+      "id": "escape_aviso_perdido",
+      "archivo": "supervisar/skills/supervisar/scripts/sin-mandar",
+      "desde": 195,
+      "hasta": 198
+    },
+    {
+      "id": "escape_aviso_perdido",
+      "archivo": "supervisar/skills/supervisar/scripts/sin-mandar",
+      "desde": 69,
+      "hasta": 76
+    },
+    {
+      "id": "escape_aviso_perdido",
+      "archivo": "supervisar/skills/supervisar/scripts/sin-mandar",
+      "desde": 229,
+      "hasta": 232
+    },
+    {
+      "id": "escape_pedido_negado",
+      "archivo": "supervisar/skills/supervisar/scripts/reconocer.py",
+      "desde": 24,
+      "hasta": 28
+    },
+    {
+      "id": "escape_pedido_negado",
+      "archivo": "supervisar/skills/supervisar/scripts/reconocer.py",
+      "desde": 101,
+      "hasta": 101
+    }
+  ]
+}
