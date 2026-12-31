@@ -153,6 +153,38 @@ class AdversarioArchivadoTest(unittest.TestCase):
         self.assertNotIn("msg_conflict", [c["msg_id"] for c in report["conflicts"]])
         self.assertIn(report["closed_questions"]["msg_oldest"]["reason"], {"superseded", "archived"})
 
+    def registrar_traspaso_de_otro_run(self, *extra):
+        # run_export_2 da el alta desde la pestaña de run_export (term_new) y después se traspasa a term_run2.
+        altas = [("msg_alta_b", "12:20", "other", "run_export_2", "term_new"),
+                 ("msg_alta_b2", "12:30", "other", "run_export_2", "term_run2"), *extra]
+        self.edit_fixture("orchestration-inbox-run_sup.json", lambda r: r["messages"].extend(
+            dict(id=msg_id, created_at=f"2026-01-02T{at}:00Z", subject=f"alta: intent/{intent}/intent.md",
+                 body=f"proyecto: $REPO/export · rama: feat/export · run: {run}",
+                 from_handle=handle, thread_id=None)
+            for msg_id, at, intent, run, handle in altas
+        ))
+        self.edit_fixture("terminal-list.json", lambda r: r["terminals"].append(
+            dict(handle="term_run2", worktreePath="$REPO/export")))
+        (self.fixtures / "orchestration-task-list-run_export_2.json").write_text(
+            json.dumps({"id": "f", "ok": True, "result": {"tasks": []}})
+        )
+
+    def test_archivado_oculta_la_pregunta_si_otro_run_paso_por_su_pestana_antes_de_traspasarse(self):
+        self.registrar_traspaso_de_otro_run()
+
+        for args in ((), ("--pregunta", "msg_oldest")):
+            with self.subTest(args=args):
+                report = self.read_estado(*args)
+                self.assertNotIn("msg_oldest", [q["msg_id"] for q in report["questions"]])
+                self.assertEqual(report["closed_questions"]["msg_oldest"]["reason"], "archived")
+
+    def test_archivado_muestra_la_pregunta_si_volvio_a_dar_el_alta_desde_su_pestana(self):
+        self.registrar_traspaso_de_otro_run(("msg_alta_a2", "12:40", "export", "run_export", "term_new"))
+
+        for args in ((), ("--pregunta", "msg_oldest")):
+            with self.subTest(args=args):
+                self.assertIn("msg_oldest", [q["msg_id"] for q in self.read_estado(*args)["questions"]])
+
 
 if __name__ == "__main__":
     unittest.main()
