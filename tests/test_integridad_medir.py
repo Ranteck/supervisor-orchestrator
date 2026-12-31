@@ -628,7 +628,7 @@ class CuentaYEvaluar(Base):
                       "Refutados con un escape en el mismo archivo: k_refutado",
                       "Preguntas a Denis por semana: 0.5", "10.0 puntos de 5h y 2.0 de semana",
                       "intent/x: 1 archivo(s), hace 5 día(s)", "4 importantes que nadie más vio: no cumple (2)",
-                      "20 % de falsos positivos: cumple (20 %)", "una pregunta semanal: cumple"):
+                      "20 % de falsos positivos: cumple (20 %)", "una pregunta semanal: cumple (0.5, solo las que autorizaron algo)"):
             self.assertIn(texto, salida)
 
     def test_la_evaluacion_exige_repetir_las_cuatro_fallas(self):

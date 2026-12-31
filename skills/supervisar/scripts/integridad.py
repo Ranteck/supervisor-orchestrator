@@ -220,7 +220,8 @@ def leer() -> list[dict]:
     if error == "missing":
         return []
     if error is not None:
-        raise freno.Failed(f"registro ilegible: no se pudo leer {REGISTRO}", "registro_ilegible", detalle=error)
+        raise freno.Failed(f"registro ilegible: no se pudo leer {REGISTRO} ({_carpeta_control() / REGISTRO})",
+                           "registro_ilegible", detalle=error)
     eventos: list[dict] = []
     for numero, linea in enumerate(crudo.split(b"\n"), 1):
         if not linea:
@@ -230,7 +231,8 @@ def leer() -> list[dict]:
         except (UnicodeDecodeError, ValueError):
             fila = None
         if not _evento_valido(fila):
-            raise freno.Failed(f"registro ilegible: línea {numero} de {REGISTRO}", "registro_ilegible")
+            raise freno.Failed(f"registro ilegible: línea {numero} de {REGISTRO} ({_carpeta_control() / REGISTRO})",
+                               "registro_ilegible")
         eventos.append(fila)
     return eventos
 
@@ -307,8 +309,31 @@ def alcance(anterior: str, nuevo: str) -> dict:
         return _alcance_con_arboles(viejo, actual)
 
 
-def _aplazos_pendientes(intent: str, eventos: list[dict]) -> list[list]:
-    """Filas aplazadas y aún no cubiertas por una revisión completa o saltear posterior de ese intent."""
+def _sin_ida_y_vuelta(filas: list[list]) -> list[list]:
+    """Sin las rutas cuyos aplazos vuelven al contenido de partida: ninguna revisión las traería."""
+    primero, ultimo = {}, {}
+    for ruta, anterior, nuevo in filas:
+        primero.setdefault(ruta, anterior)
+        ultimo[ruta] = nuevo
+    return [fila for fila in filas if primero[fila[0]] != ultimo[fila[0]]]
+
+
+def _vueltas_atras(filas: list[list], commit: str | None) -> set[str]:
+    """Rutas aplazadas que en `commit` tienen otra vez su primer contenido; ninguna si el commit no está."""
+    if not filas or not commit or not freno.exists(commit + "^{tree}"):
+        return set()
+    arbol = freno.tree(commit)
+    primero: dict[str, str | None] = {}
+    for ruta, anterior, _ in filas:
+        primero.setdefault(ruta, anterior)
+    return {ruta for ruta, anterior in primero.items() if arbol.get(ruta, (None, None))[1] == anterior}
+
+
+def _aplazos_pendientes(intent: str, eventos: list[dict], *, todas: bool = False) -> list[list]:
+    """Filas aplazadas y aún no cubiertas por una revisión completa o saltear posterior de ese intent.
+
+    Con `todas` incluye las que van y vuelven: sirven para dejar entrar la vuelta que se aplazó.
+    """
     pendientes: list[list] = []
     for ev in eventos:
         tipo = ev.get("evento")
@@ -317,9 +342,13 @@ def _aplazos_pendientes(intent: str, eventos: list[dict]) -> list[list]:
         elif tipo == "revision" and ev["resultado"] == "completa" and ev["intent"] == intent:
             cubiertas = {fila[0] for fila in ev["lista"]}
             pendientes = [fila for fila in pendientes if fila[0] not in cubiertas]
-        elif tipo == "permiso" and ev["que"] == "saltear" and pendientes and ev["huella"] == huella(pendientes):
+            # Borrada o revertida: sale de la lista fusionada y esta revisión no la pudo traer.
+            vueltas = _vueltas_atras(pendientes, ev.get("commit"))
+            pendientes = [fila for fila in pendientes if fila[0] not in vueltas]
+        elif (tipo == "permiso" and ev["que"] == "saltear" and pendientes
+              and ev["huella"] == huella(_sin_ida_y_vuelta(pendientes))):
             pendientes = []
-    return pendientes
+    return pendientes if todas else _sin_ida_y_vuelta(pendientes)
 
 
 def _fusionar_listas(pendientes: list[list], entrante: list[list]) -> list[list]:
@@ -529,9 +558,10 @@ def desciende(commit: str | None, origen: str | None) -> bool | None:
 
 
 def tiene(commit: str | None, ruta: str, origen: str | None) -> bool | None:
-    """Si el commit o árbol `commit` tiene el defecto nacido en `origen`; None si alguno no existe.
+    """Si `commit` (commit o árbol) desciende de `origen` o tiene su contenido en `ruta`; None si alguno no existe.
 
-    La ascendencia sola no alcanza: una rama rebasada o un squash conservan el archivo sin la historia.
+    Todo descendiente da verdadero, aunque ya haya arreglado el defecto. El contenido cubre una rama
+    rebasada o un squash, que conservan el archivo sin la historia.
     """
     if not (commit and freno.exists(commit + "^{tree}") and origen and freno.exists(origen + "^{commit}")):
         return None
@@ -540,10 +570,10 @@ def tiene(commit: str | None, ruta: str, origen: str | None) -> bool | None:
 
 
 def abierto_en(critico: dict, commit: str, eventos: list[dict]) -> bool:
-    """Si el crítico sigue abierto en `commit`. `arreglado` cierra un suelto solo para el contenido que lo arregló.
+    """Si el crítico sigue abierto en `commit`. Depende de la historia, no solo del contenido.
 
-    Cuenta un cierre que ya está en la historia de `commit` y se hizo teniendo el defecto: el de otra rama
-    que nunca lo tuvo no cuenta aunque ya haya entrado.
+    De un suelto `arreglado`, cuenta un cierre que ya está en la historia de `commit` y se hizo teniendo el
+    defecto: el de otra rama que nunca lo tuvo no cuenta aunque ya haya entrado.
     """
     if critico["estado"] == "abierto":
         return True
@@ -610,7 +640,8 @@ def _leer_con_tolerancia() -> tuple[list[dict], dict | None, int | None, bool]:
     if error == "missing":
         return [], None, None, False
     if error is not None:
-        raise freno.Failed(f"registro ilegible: no se pudo leer {REGISTRO}", "registro_ilegible", detalle=error)
+        raise freno.Failed(f"registro ilegible: no se pudo leer {REGISTRO} ({_carpeta_control() / REGISTRO})",
+                           "registro_ilegible", detalle=error)
     eventos: list[dict] = []
     modo_actual: dict | None = None
     linea_invalida: int | None = None
@@ -639,11 +670,12 @@ def _modo_o_salir() -> tuple[list[dict], dict] | None:
     if linea_invalida is not None:
         modo = "apagado" if modo_actual is None else modo_actual["modo"]
         if modo != "freno" and not (modo_actual is None and modo_dudoso):
-            print(f"Aviso: línea {linea_invalida} inválida en {REGISTRO}; modo {modo} deja pasar",
-                  file=sys.stderr)
+            print(f"Aviso: línea {linea_invalida} inválida en {_carpeta_control() / REGISTRO}; "
+                  f"modo {modo} deja pasar", file=sys.stderr)
             _evento("WARNING", "leer", "registro_invalido", modo=modo, linea=linea_invalida)
             return None
-        raise freno.Failed(f"registro ilegible: línea {linea_invalida} de {REGISTRO}", "registro_ilegible")
+        raise freno.Failed(f"registro ilegible: línea {linea_invalida} de {REGISTRO} "
+                           f"({_carpeta_control() / REGISTRO})", "registro_ilegible")
     if modo_actual is None or modo_actual["modo"] == "apagado":
         return None
     return eventos, modo_actual
@@ -777,7 +809,7 @@ def _examinar(anterior: str, nuevo: str, eventos: list[dict]) -> tuple[dict, lis
                 tuple(fila)
                 for carpeta in alc["intents"]
                 if carpeta not in archivados
-                for fila in _aplazos_pendientes(carpeta, eventos)
+                for fila in _aplazos_pendientes(carpeta, eventos, todas=True)
             }
             if not all(tuple(fila) in aplazadas_exactas for fila in alc["lista"]):
                 reqs = requisitos(nuevo, alc["intents"])
@@ -1074,6 +1106,11 @@ def _lanzar(args):
     return f"Revisión en marcha. Consultá {seguir} o journalctl --user -u {unidad}"
 
 
+def _resultado(revision: dict) -> str:
+    resultado = revision["resultado"]
+    return resultado if resultado == "completa" else f"{resultado}: {revision['motivo']}"
+
+
 def _estado(rama):
     unidad = _unidad(rama)
     marca = _carpeta_control() / (unidad + ".inicio")
@@ -1098,11 +1135,11 @@ def _estado(rama):
     if punta == commit and (not ultima or ultima["fecha"] < inicio):
         texto = f"La unidad de {rama} terminó sin resultado nuevo para {commit}. Revisá journalctl --user -u {unidad}."
         if ultima:
-            texto += f" Última revisión anterior: {ultima['id']} ({ultima['resultado']})."
+            texto += f" Última revisión anterior: {ultima['id']} ({_resultado(ultima)})."
         return texto
     if not ultima:
         return f"La revisión nunca corrió para {rama} en {commit}."
-    return f"Terminó {ultima['id']} en {commit}: {ultima['resultado']}."
+    return f"Terminó {ultima['id']} en {commit}: {_resultado(ultima)}."
 
 
 def _acortar(texto):

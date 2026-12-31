@@ -407,6 +407,11 @@ echo active > "{self.estado}"
         self.assertIn("no hay sesion", str(cm.exception))
         self.assertIn("no hay sesion", cm.exception.fields["detalle"])
 
+    def test_estado_dice_el_motivo_si_no_es_completa(self):
+        self._cfg_codex({"exec_exit": 1})
+        self.assertEqual(self._correr(), 1)
+        self.assertIn("codex exec salió 1", self.servicio("estado"))
+
     def test_estado_dice_que_ya_estaba_revisada(self):
         self.assertEqual(self._correr(), 0)
         revision = self._revisiones()[-1]["id"]

@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import stat
 import subprocess
@@ -1570,6 +1571,12 @@ class Stderr(ArnesCorrer):
         self.assertIn("linea uno se cayo el proveedor", self._falla_con("se cayo el proveedor"))
         self.assertIn("se cayo el proveedor", self._revisiones()[-1]["motivo"])
 
+    def test_omite_claves_entrecomilladas_y_otras_formas(self):
+        for texto in ('{"api_key": "valor1234567890"}', "Incorrect API key provided: valor1234567890",
+                      "clave sk-proj-valor1234567890", "eyJhbGciOi.eyJzdWIiOi.valor1234567890"):
+            with self.subTest(texto):
+                self.assertEqual(self.mod._stderr(texto), "omitida: puede traer credenciales")
+
     def test_codex_exec_no_copia_credenciales_ni_todo_el_texto(self):
         self._cfg_codex({"exec_exit": 1, "exec_stderr": "Authorization: Bearer abc123def456\n"})
         self.assertNotIn("abc123def456", self._falla_con("omitida"))
@@ -1616,3 +1623,109 @@ class Stderr(ArnesCorrer):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Avisos(ArnesCorrer):
+    """CI o House Rules que no se pudieron leer se dicen; que no haya corridas no es una falla."""
+
+    def _capturar(self):
+        self._cambio()
+        self._codex()
+        salida, eventos = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(salida), contextlib.redirect_stderr(eventos):
+            self.assertEqual(self._correr(), 0)
+        avisos = [e for e in map(json.loads, (x for x in eventos.getvalue().splitlines() if x[:1] == "{"))
+                  if e["level"] == "WARNING"]
+        return salida.getvalue(), avisos
+
+    def _revisar(self, codigo, frase):
+        salida, avisos = self._capturar()
+        self.assertEqual(len([x for x in salida.splitlines() if frase in x]), 1, salida)
+        self.assertEqual([e["code"] for e in avisos], [codigo])
+
+    def test_gh_falla(self):
+        self._cfg_gh({"exit": 1})
+        self._revisar("gh_fallo", "No se pudo leer el CI")
+
+    def test_gh_devuelve_json_invalido(self):
+        (self.bin_dir / "gh").write_text("#!/bin/sh\necho nada\n")
+        self._revisar("gh_json_invalido", "No se pudo leer el CI")
+
+    def test_falta_gh(self):
+        (self.bin_dir / "gh").unlink()
+        real = shutil.which
+        with mock.patch.object(shutil, "which", lambda n, *a, **k: None if n == "gh" else real(n, *a, **k)):
+            self._revisar("gh_ausente", "No se pudo leer el CI")
+
+    def test_house_rules_ilegibles(self):
+        (self.home / ".claude" / "HOUSE-RULES.md").unlink()
+        self._revisar("house_rules_ilegibles", "No se pudieron leer las House Rules")
+
+    def test_sin_corridas_no_avisa(self):
+        self._cfg_gh({"runs": []})
+        salida, avisos = self._capturar()
+        self.assertNotIn("No se pudo", salida)
+        self.assertEqual(avisos, [])
+
+
+class CorteConCritico(ArnesCorrer):
+    """Un crítico confirmado de una parte comprobada no se pierde si la corrida no termina."""
+
+    def _dos_partes(self, segunda):
+        self.commit({"paq_a/a.py": "a = 1\n" * 40, "paq_b/b.py": "b = 1\n" * 40,
+                     "intent/x/avance.md": "# Avance\n2\n"})
+        critico = hallazgo_base(archivo="paq_a/a.py", linea=1, cita="a = 1", observado="Valor inválido.")
+        self.primera = respuesta_valida(["paq_a/a.py"], hallazgos=[critico])
+        self._cfg_codex({"llamadas": [{"respuesta": self.primera}, segunda]})
+        self.codex_estado_path.unlink(missing_ok=True)
+        salida = io.StringIO()
+        integ = self.mod._cargar_integridad()
+        with mock.patch.object(integ, "TOPE_BYTES", 600), contextlib.redirect_stdout(salida):
+            estado = self._correr()
+        return estado, salida.getvalue()
+
+    def _anotado(self, salida, resultado):
+        [kid] = self._criticos()
+        orden = [e["evento"] for e in self._eventos()]
+        self.assertEqual(orden, ["critico", "revision"])
+        rev = self._revisiones()[-1]
+        self.assertEqual((rev["resultado"], rev["partes"]), (resultado, 2))
+        self.assertIn(kid, salida)
+        self.assertIn("paq_a/a.py:1", salida)
+        self.assertTrue((self.control / "integridad" / f"{rev['id']}.json").is_file(), salida)
+        return kid
+
+    def test_fallida(self):
+        estado, salida = self._dos_partes({"exec_exit": 1})
+        self.assertEqual(estado, 1, salida)
+        kid = self._anotado(salida, "fallida")
+        self._codex(("paq_a/a.py", "paq_b/b.py"),
+                    criticos=[{"id": kid, "estado": "mantenido", "evidencia": "e"}])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self._correr()
+        self.assertIn(kid, self._prompt())
+
+    def test_incompleta_no_anota_los_de_la_parte_con_problemas(self):
+        rota = respuesta_valida([], hallazgos=[hallazgo_base(
+            archivo="paq_b/b.py", linea=1, cita="b = 1", observado="Otro.")])
+        estado, salida = self._dos_partes({"respuesta": rota})
+        self.assertEqual(estado, 4, salida)
+        self._anotado(salida, "incompleta")
+
+
+class ArtefactoIlegible(ArnesCorrer):
+    def test_corta_antes_de_reservar_y_dice_cual(self):
+        self._cambio()
+        self._codex()
+        real = self.mod.freno.git_result
+
+        def falla(*args, **kwargs):
+            if args[:1] == ("show",) and args[1].endswith(":intent/x/spec.md"):
+                return subprocess.CompletedProcess(args, 128, b"", b"objeto corrupto\n")
+            return real(*args, **kwargs)
+
+        salida = io.StringIO()
+        with mock.patch.object(self.mod.freno, "git_result", falla), contextlib.redirect_stdout(salida):
+            self.assertEqual(self._correr(), 1)
+        self.assertIn("intent/x/spec.md", salida.getvalue())
+        self.assertEqual(self._leer_jsonl(self.repartir_log_path), [])

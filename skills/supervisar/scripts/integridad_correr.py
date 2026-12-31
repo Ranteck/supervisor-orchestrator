@@ -54,6 +54,9 @@ MARGEN_PREPARAR = 600
 REQ_RE = re.compile(r"\bREQ-[0-9]+\b")
 MSG_RE = re.compile(r"^msg_[\w-]+$")
 CARPETAS_PRUEBA = {"test", "tests", "__tests__"}
+# Formas que `freno.safe_output` no reconoce: ante una, se omite todo lo que dijo el comando.
+OTRAS_CREDENCIALES_RE = re.compile(
+    r"(?i)(?:(?:token|password|secret|credential|api[ _-]?key)[^\n:=]{0,40}[:=]|\bsk-[\w-]{8,}|\beyJ[\w-]+\.[\w-]+\.)")
 APPS_TEXTO_RE = re.compile(
     r"<apps_instructions>|<available_apps>|^##\s+Apps\b|^Available apps:\s*\S|\bapps?\s*:\s*\[[^\]]+\]",
     re.MULTILINE | re.IGNORECASE,
@@ -116,7 +119,10 @@ def _stderr(dato) -> str:
         return ""
     if isinstance(dato, str):
         dato = dato.encode("utf-8", "replace")
-    return _plano(freno.safe_output(dato)[-400:], 400)
+    texto = freno.safe_output(dato)
+    if OTRAS_CREDENCIALES_RE.search(dato.decode("utf-8", "replace")):
+        return "omitida: puede traer credenciales"
+    return _plano(texto[-400:], 400)
 
 
 def _con_stderr(motivo: str, dicho: str) -> str:
@@ -211,7 +217,6 @@ def partir(lista: list[list], tope: int = TOPE_BYTES_DEFECTO) -> list[list[list]
             )
         tamanos[ruta] = peso
 
-    # Unión de archivos que comparten paquete o (paquete, stem) o mismo blob nuevo.
     padre = {f[0]: f[0] for f in filas_ordenadas}
 
     def find(x: str) -> str:
@@ -225,11 +230,10 @@ def partir(lista: list[list], tope: int = TOPE_BYTES_DEFECTO) -> list[list[list]
         if ra != rb:
             padre[max(ra, rb)] = min(ra, rb)
 
-    # La omitida viaja con la fila que la cubre.
+    # Solo se unen las filas que devuelve `repetidas`: la omitida viaja con la que la cubre.
     for omitida, cubre in duplicados.items():
         union(cubre, omitida)
 
-    # Primero intentar agrupar paquetes enteros; si un paquete excede tope, dividir por (pkg, stem).
     por_pkg: dict[str, list[list]] = defaultdict(list)
     for fila in filas_ordenadas:
         por_pkg[_paquete(fila[0])].append(fila)
@@ -245,12 +249,10 @@ def partir(lista: list[list], tope: int = TOPE_BYTES_DEFECTO) -> list[list[list]
         return total
 
     unidades_atomicas: list[list[list]] = []
-    # Empaquetado por paquete completo cuando cabe en tope.
     por_rep: dict[str, list[list]] = defaultdict(list)
     for fila in filas_ordenadas:
         por_rep[find(fila[0])].append(fila)
 
-    # Si un paquete completo no excede tope y no parte un blob entre paquetes, se conserva entero.
     bloques_pkg: dict[str, set[str]] = defaultdict(set)
     for rep, filas in por_rep.items():
         for fila in filas:
@@ -266,7 +268,6 @@ def partir(lista: list[list], tope: int = TOPE_BYTES_DEFECTO) -> list[list[list]
             unidades_atomicas.append(sorted(filas_pkg, key=lambda f: f[0]))
             usados.update(reps)
             continue
-        # El paquete no entra entero: agrupar código + sus pruebas por stem.
         por_stem: dict[tuple[str, str], set[str]] = defaultdict(set)
         for r in reps:
             for f in por_rep[r]:
@@ -811,9 +812,12 @@ def _cerrar_cuota(reserva: dict, resultado: str) -> None:
                 **({"detalle": dicho} if dicho else {}))
 
 
-def _leer_ci(commit: str, cwd: Path) -> str:
+def _leer_ci(commit: str, cwd: Path, fallas: list | None = None) -> str:
+    """El CI para el pedido; si no se pudo leer, suma a `fallas` el código de por qué."""
+    fallas = [] if fallas is None else fallas
     gh_bin = shutil.which("gh")
     if not gh_bin:
+        fallas.append("gh_ausente")
         return "sin CI (no se encontró gh)"
     try:
         proc = subprocess.run(
@@ -825,15 +829,19 @@ def _leer_ci(commit: str, cwd: Path) -> str:
             timeout=GH_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError) as error:
+        fallas.append("gh_sin_ejecutar")
         return f"sin CI (no se pudo leer: {_causa(error)})"
     if proc.returncode != 0:
+        fallas.append("gh_fallo")
         return f"sin CI (no se pudo leer: gh salió {proc.returncode})"
     try:
         runs = json.loads(proc.stdout)
     except ValueError:
+        fallas.append("gh_json_invalido")
         return "sin CI (no se pudo leer: JSON inválido de gh)"
-    if not isinstance(runs, list) or not runs:
-        return "sin CI (no hay corridas para este commit)"
+    if not isinstance(runs, list):
+        fallas.append("gh_json_invalido")
+        return "sin CI (no se pudo leer: respuesta inesperada de gh)"
     lineas = []
     for run in runs:
         if not isinstance(run, dict):
@@ -846,11 +854,13 @@ def _leer_ci(commit: str, cwd: Path) -> str:
     return "\n".join(lineas) if lineas else "sin CI (no hay corridas para este commit)"
 
 
-def _leer_house_rules(home: Path | None = None) -> str:
+def _leer_house_rules(home: Path | None = None, fallas: list | None = None) -> str:
     base_home = Path.home() if home is None else home
     try:
         texto = (base_home / ".claude" / "HOUSE-RULES.md").read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError) as error:
+        if fallas is not None:
+            fallas.append("house_rules_ilegibles")
         return f"sin House Rules: no se pudo leer ~/.claude/HOUSE-RULES.md ({_causa(error)})"
     return texto or "sin House Rules: ~/.claude/HOUSE-RULES.md está vacío"
 
@@ -905,10 +915,12 @@ def _armar_pedido(*, contexto: str, es_parte_objetivo: bool, lista_completa: lis
     return re.sub("|".join(map(re.escape, reemplazos)), lambda m: reemplazos[m[0]], plantilla)
 
 
-def _leer_archivo_commit(commit: str, ruta: str) -> str | None:
+def _leer_archivo_commit(commit: str, ruta: str) -> str:
     res = freno.git_result("show", f"{commit}:{ruta}", timeout=30)
     if res.returncode != 0:
-        return None
+        dicho = _stderr(res.stderr)
+        raise freno.Failed(_con_stderr(f"No se pudo leer {ruta} en {commit[:12]}", dicho),
+                           "artefacto_ilegible", res.returncode, dicho)
     return res.stdout.decode("utf-8", errors="replace")
 
 
@@ -930,9 +942,7 @@ def _extraer_artefactos_y_reqs(commit: str, intents: list[str]) -> tuple[str, li
             nombre = PurePosixPath(ruta).name
             rel = ruta[len(carpeta) + 1:] if ruta.startswith(carpeta + "/") else ruta
             if nombre == "avance.md":
-                contenido = _leer_archivo_commit(commit, ruta)
-                if contenido is not None:
-                    bloques_avance.append(f"### {ruta}\n{contenido.strip()}")
+                bloques_avance.append(f"### {ruta}\n{_leer_archivo_commit(commit, ruta).strip()}")
                 continue
             es_artefacto = (
                 nombre in {"intent.md", "spec.md"}
@@ -942,8 +952,6 @@ def _extraer_artefactos_y_reqs(commit: str, intents: list[str]) -> tuple[str, li
             if not es_artefacto:
                 continue
             contenido = _leer_archivo_commit(commit, ruta)
-            if contenido is None:
-                continue
             bloques_aprobados.append(f"### {ruta}\n{contenido.strip()}")
             if nombre == "spec.md":
                 for match in REQ_RE.findall(contenido):
@@ -1087,7 +1095,8 @@ def _ultima_pasada_activa(eventos: list[dict], base: str, intent_sel: str | None
                           rutas_actuales: set[str], sigue_la_historia) -> dict | None:
     """La última completa del mismo cambio, si su commit todavía no entró en la principal.
 
-    En un suelto compartir un archivo no alcanza: `sigue_la_historia(commit)` descarta otra rama.
+    "Entró" es por historia o por contenido (`_entro`). En un suelto compartir un archivo no alcanza:
+    `sigue_la_historia(commit)` descarta otra rama.
     """
     for ev in reversed(eventos):
         if ev.get("evento") != "revision" or ev.get("resultado") != "completa" or ev.get("intent") != intent_sel:
@@ -1364,6 +1373,7 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
     consumo = _consumo_vacio(reserva["antes"])
     codex_lanzado = False
     respuestas: list[dict] = []
+    comprobadas: list[dict] = []
     problemas_total: list[str] = []
     estado_final = "fallida"
     motivo_final = "revisión interrumpida"
@@ -1444,6 +1454,7 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
                         respuestas.append(resp)
                         break
                     respuestas.append(resp)
+                    comprobadas.append(resp)
 
                 if todo_ok:
                     problemas_conj = comprobar_conjunto(respuestas, reqs_ids)
@@ -1474,7 +1485,7 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
         consumo["otra_sesion"] = codex_lanzado and any(
             sesiones_antes.get(ruta) != fecha for ruta, fecha in _sesiones_codex().items())
     return {"consumo": consumo, "respuestas": respuestas, "problemas": problemas_total,
-            "lanzado": codex_lanzado, "detalle": dicho,
+            "lanzado": codex_lanzado, "detalle": dicho, "comprobadas": comprobadas,
             "sin_leer": texto_sin_leer, "estado": estado_final, "motivo": motivo_final}
 
 
@@ -1668,8 +1679,17 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                     f"### Mensajes de commit ({base[:8]}..{commit[:8]})\n{mensajes_txt}",
                     avance_txt,
                 ]))
-                ci_texto = _leer_ci(commit, repo_root)
-                house_rules = _leer_house_rules()
+                ci_falla, rules_falla = [], []
+                ci_texto = _leer_ci(commit, repo_root, ci_falla)
+                house_rules = _leer_house_rules(fallas=rules_falla)
+                for fallas, operacion, frase in (
+                        (ci_falla, "leer ci", "No se pudo leer el CI; la revisión corre sin él."),
+                        (rules_falla, "leer house rules",
+                         "No se pudieron leer las House Rules; la revisión corre sin ellas.")):
+                    if fallas:
+                        _evento("WARNING", operacion, fallas[0])
+                        print(frase)
+                        aviso += frase + "\n"
 
             revision_id = f"i_{secrets.token_hex(6)}"
             estado_res, reserva, detalle_res = _reservar_cuota(repo_root)
@@ -1720,8 +1740,9 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
 
             archivo_respuesta = carpeta_ctrl / "integridad" / f"{revision_id}.json"
             ids_criticos: dict[int, str] = {}
+            guardada = False
             try:
-                if estado_final in {"completa", "incompleta"}:
+                if estado_final in {"completa", "incompleta"} or respuestas:
                     _guardar_respuesta(carpeta_ctrl, revision_id, {
                         "id": revision_id,
                         "rama": rama,
@@ -1733,22 +1754,30 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                         "problemas": problemas_total,
                         "sin_leer": texto_sin_leer,
                     })
-                if estado_final == "completa":
-                    # Antes que la revisión: un corte no puede dejar un recibo sin su crítico.
-                    for h in (h for resp in respuestas for h in resp["hallazgos"]):
-                        if h["severidad"] == "critico" and h["certeza"] == "confirmado":
-                            ids_criticos[id(h)] = f"k_{secrets.token_hex(6)}"
-                            integridad.anotar({
-                                "evento": "critico",
-                                "id": ids_criticos[id(h)],
-                                "revision": revision_id,
-                                "intent": intent_sel,
-                                "ruta": h["archivo"],
-                                "linea": h["linea"],
-                                "titulo": h["observado"][:120],
-                                "estado": "abierto",
-                                "referencia": revision_id,
-                            })
+                    guardada = True
+            except Exception as error:
+                estado_final = "fallida"
+                motivo_final = f"no se pudo guardar el resultado: {_causa(error)}"
+            anotados: list[str] = []
+            try:
+                # Antes que la revisión: un corte no puede dejar un recibo sin su crítico. Se anotan aunque
+                # la corrida no termine: la próxima se los pregunta a Codex.
+                for h in (h for resp in corrida["comprobadas"] for h in resp["hallazgos"]):
+                    if h["severidad"] == "critico" and h["certeza"] == "confirmado":
+                        kid = f"k_{secrets.token_hex(6)}"
+                        integridad.anotar({
+                            "evento": "critico",
+                            "id": kid,
+                            "revision": revision_id,
+                            "intent": intent_sel,
+                            "ruta": h["archivo"],
+                            "linea": h["linea"],
+                            "titulo": h["observado"][:120],
+                            "estado": "abierto",
+                            "referencia": revision_id,
+                        })
+                        ids_criticos[id(h)] = kid
+                        anotados.append(f"- {_plano(h['archivo'])}:{h['linea']} {_plano(h['observado'], 80)} ({kid})")
             except Exception as error:
                 estado_final = "fallida"
                 motivo_final = f"no se pudo guardar el resultado: {_causa(error)}"
@@ -1805,13 +1834,14 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                     archivo_respuesta, antes=aviso)
                 return freno.report("integridad_correr", "correr", "completa", texto, 0, revision=revision_id)
 
-            if estado_final == "incompleta":
-                return freno.report("integridad_correr", "correr", "incompleta",
-                                    f"Revisión {revision_id} incompleta: {motivo_final}\nDetalle en {archivo_respuesta}",
-                                    4, revision=revision_id, **({"detalle": corrida["detalle"]} if corrida["detalle"] else {}))
-            return freno.report("integridad_correr", "correr", "fallida",
-                                f"Revisión {revision_id} fallida: {motivo_final}",
-                                1, revision=revision_id, **({"detalle": corrida["detalle"]} if corrida["detalle"] else {}))
+            lineas = [f"Revisión {revision_id} {estado_final}: {motivo_final}"]
+            if anotados:
+                lineas += ["frena:", *anotados]
+            if guardada:
+                lineas.append(f"Detalle en {archivo_respuesta}")
+            return freno.report("integridad_correr", "correr", estado_final, "\n".join(lineas),
+                                4 if estado_final == "incompleta" else 1, revision=revision_id,
+                                **({"detalle": corrida["detalle"]} if corrida["detalle"] else {}))
     except freno.Denied as error:
         return freno.report("integridad_correr", "correr", error.code, str(error), error.status, **error.fields)
     except freno.Failed as error:

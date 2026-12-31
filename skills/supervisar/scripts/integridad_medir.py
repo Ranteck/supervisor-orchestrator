@@ -476,7 +476,8 @@ def _umbrales(m: dict) -> list[tuple[str, bool | None, str]]:
          None if m["unicos"] is None else m["unicos"] >= 4, str(m["unicos"])),
         ("hasta 20 % de falsos positivos",
          None if porcentaje is None else porcentaje <= 20, f"{porcentaje or 0:.0f} %"),
-        ("hasta una pregunta semanal", m["por_semana"] <= 1, f"{m['por_semana']:.1f}"),
+        ("hasta una pregunta semanal", m["por_semana"] <= 1,
+         f"{m['por_semana']:.1f}, solo las que autorizaron algo"),
     ]
 
 

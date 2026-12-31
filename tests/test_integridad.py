@@ -1114,6 +1114,120 @@ class SaltearYAplazos(Base):
         self.assertEqual([(f["ruta"], f["motivo"]) for f in faltas], [("src/a.py", "aplazo_pendiente")])
 
 
+class AplazoImposibleDeCubrir(Base):
+    """Un archivo aplazado que después vuelve atrás no sale en ninguna lista: no puede quedar pendiente."""
+
+    def _aplazar(self, mod, base, commit, rutas):
+        def oid(ref, ruta):
+            return self.git("ls-tree", ref, "--", ruta).split()[2] if self.git("ls-tree", ref, "--", ruta) else None
+
+        filas = [[r, oid(base, r), oid(commit, r)] for r in rutas]
+        with contextlib.chdir(self.repo):
+            mod.anotar({"evento": "aplazo", "intent": "intent/x", "lista": filas, "bytes": 1,
+                        "por": "term_x"})
+        return filas
+
+    def _revision(self, mod, base, commit):
+        with contextlib.chdir(self.repo):
+            mod.anotar({"evento": "revision", "id": "i_abc", "intent": "intent/x", "base": base, "commit": commit,
+                        "lista": mod.a_revisar(base, commit, intent="intent/x"),
+                        "requisitos": mod.requisitos(commit, ["intent/x"]), "pasada": 1, "partes": 1,
+                        "resultado": "completa", "motivo": "ok", "consumo": None})
+
+    def _pendientes(self, mod):
+        with contextlib.chdir(self.repo):
+            return mod._aplazos_pendientes("intent/x", mod.leer())
+
+    def _modo(self):
+        self.sembrar({"evento": "modo", "fecha": "2026-12-30T00:00:00+00:00", "modo": "freno",
+                      "sueltos": True, "referencia": "msg_modo"})
+
+    def _base(self):
+        mod = cargar()
+        self._modo()
+        self.commit({"intent/x/intent.md": intent_md("aceptado"), "src/b.py": "b = 1\n"})
+        return mod, self.integrar()
+
+    def test_ida_y_vuelta_entre_los_aplazos(self):
+        mod, c0 = self._base()
+        c1 = self.commit({"intent/x/avance.md": "1\n", "src/b.py": "b = 2\n"})
+        self._aplazar(mod, c0, c1, ["src/b.py"])
+        c2 = self.commit({"intent/x/avance.md": "2\n", "src/b.py": "b = 1\n"})
+        vuelta = self._aplazar(mod, c1, c2, ["src/b.py"])
+        self.assertEqual(self._pendientes(mod), [])
+        # La puerta sigue aceptando la entrega de la vuelta que se aplazó.
+        with contextlib.chdir(self.repo):
+            self.assertEqual(mod.frenar(c1, c2), [])
+        self.assertEqual(vuelta[0][0], "src/b.py")
+
+    def test_borrado_o_revertido_con_una_completa_posterior(self):
+        for nombre, despues in (("borrado", {"src/nuevo.py": None}), ("revertido", {"src/b.py": "b = 1\n"})):
+            with self.subTest(nombre):
+                self.setUp()
+                mod, c0 = self._base()
+                ruta = next(iter(despues))
+                c1 = self.commit({"intent/x/avance.md": "1\n", ruta: "x = 2\n"})
+                self._aplazar(mod, c0, c1, [ruta])
+                self.integrar()
+                c2 = self.commit({"intent/x/avance.md": "2\n", "src/otro.py": "o = 1\n", **despues})
+                self.assertEqual([f[0] for f in self._pendientes(mod)], [ruta])
+                self._revision(mod, c1, c2)
+                self.assertEqual(self._pendientes(mod), [])
+                with contextlib.chdir(self.repo):
+                    self.assertEqual(mod.frenar(c1, c2), [])
+                    eventos = mod.leer()
+                    reqs = mod.requisitos(c2, ["intent/x"])
+                    alc = mod.alcance(c1, c2)
+                    self.assertEqual(mod._faltas_de_revision(alc, reqs, eventos), [])
+                    import integridad_correr
+                    self.assertIsNotNone(integridad_correr._recibo_vigente(
+                        eventos, mod, c1, c2, "intent/x", reqs))
+
+    def test_sin_ese_commit_sigue_pendiente(self):
+        mod, c0 = self._base()
+        c1 = self.commit({"intent/x/avance.md": "1\n", "src/nuevo.py": "x = 2\n"})
+        filas = self._aplazar(mod, c0, c1, ["src/nuevo.py"])
+        with contextlib.chdir(self.repo):
+            mod.anotar({"evento": "revision", "id": "i_abc", "intent": "intent/x", "base": c0, "commit": "a" * 40,
+                        "lista": [], "requisitos": "a" * 64, "pasada": 1, "partes": 1,
+                        "resultado": "completa", "motivo": "ok", "consumo": None})
+        self.assertEqual(self._pendientes(mod), filas)
+
+    def test_saltear_calcula_la_misma_huella(self):
+        mod, c0 = self._base()
+        c1 = self.commit({"intent/x/avance.md": "1\n", "src/b.py": "b = 2\n", "src/a.py": "a = 2\n"})
+        self._aplazar(mod, c0, c1, ["src/a.py", "src/b.py"])
+        c2 = self.commit({"intent/x/avance.md": "2\n", "src/b.py": "b = 1\n"})
+        self._aplazar(mod, c1, c2, ["src/b.py"])
+        quedan = self._pendientes(mod)
+        self.assertEqual([f[0] for f in quedan], ["src/a.py"])
+        with contextlib.chdir(self.repo):
+            mod.anotar({"evento": "permiso", "que": "saltear", "huella": mod.huella(quedan), "critico": None,
+                        "referencia": "msg_a"})
+        self.assertEqual(self._pendientes(mod), [])
+
+
+class RegistroIlegible(Base):
+    def test_el_mensaje_dice_la_ruta_completa(self):
+        mod = cargar()
+        self.sembrar({"evento": "modo", "fecha": "2026-12-30T00:00:00+00:00", "modo": "freno",
+                      "sueltos": True, "referencia": "msg_modo"})
+        with contextlib.chdir(self.repo):
+            ruta = mod._carpeta_control() / mod.REGISTRO
+            with ruta.open("a") as archivo:
+                archivo.write("rota\n")
+            for leer in (mod.leer, mod._modo_o_salir):
+                with self.subTest(leer.__name__), self.assertRaises(mod.freno.Failed) as cm:
+                    leer()
+                self.assertIn(str(ruta), str(cm.exception))
+            ruta.unlink()
+            ruta.mkdir()
+            for leer in (mod.leer, mod._leer_con_tolerancia):
+                with self.subTest(leer.__name__ + " archivo"), self.assertRaises(mod.freno.Failed) as cm:
+                    leer()
+                self.assertIn(str(ruta), str(cm.exception))
+
+
 class LineaInvalidaYCierres(Base):
     def poner_modo(self, modo, sueltos=False):
         with contextlib.chdir(self.repo):
