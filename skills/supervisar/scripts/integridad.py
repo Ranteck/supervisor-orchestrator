@@ -472,18 +472,32 @@ def diff(fila) -> bytes:
             return _normalizar_cabecera_diff(proc.stdout, ruta, anterior, nuevo)
 
 
-def tamano(lista: list) -> int:
-    """Suma de len(diff(fila)), contando una sola vez cada contenido nuevo repetido."""
-    vistos: set[str] = set()
-    total = 0
-    for fila in lista:
-        nuevo = fila[2]
+def repetidas(lista: list) -> dict[str, str]:
+    """{ruta que no hace falta leer: ruta que ya la cubre}. La usan `tamano`, `partir` y el pedido.
+
+    Se omite el mismo par (anterior, nuevo) ya leído, y un archivo nuevo cuyo contenido ya se leyó.
+    """
+    pares: dict[tuple, str] = {}
+    contenidos: dict[str, str] = {}
+    omitidas: dict[str, str] = {}
+    # Las altas al final: solo así el resultado no depende del orden de las rutas.
+    for ruta, anterior, nuevo in sorted(lista, key=lambda f: (f[1] is None, f[0])):
+        cubre = pares.get((anterior, nuevo))
+        if cubre is None and anterior is None:
+            cubre = contenidos.get(nuevo)
+        if cubre is not None:
+            omitidas[ruta] = cubre
+            continue
+        pares[(anterior, nuevo)] = ruta
         if nuevo is not None:
-            if nuevo in vistos:
-                continue
-            vistos.add(nuevo)
-        total += len(diff(fila))
-    return total
+            contenidos.setdefault(nuevo, ruta)
+    return omitidas
+
+
+def tamano(lista: list) -> int:
+    """Suma de len(diff(fila)) de las filas que se leen."""
+    omitidas = repetidas(lista)
+    return sum(len(diff(fila)) for fila in lista if fila[0] not in omitidas)
 
 
 def criticos(eventos: list[dict]) -> dict[str, dict]:
@@ -661,9 +675,9 @@ def _examinar(anterior: str, nuevo: str, eventos: list[dict]) -> tuple[dict, lis
         for carpeta in alc["intents"]:
             if _archivado(carpeta, viejo, actual):
                 archivados.add(carpeta)
-                if not salteada:
-                    for fila in _aplazos_pendientes(carpeta, eventos):
-                        faltas.append({"ruta": fila[0], "motivo": "aplazo_pendiente", "intent": carpeta})
+                # Sin mirar `salteada`: un saltear anterior a un aplazo no lo cubre.
+                for fila in _aplazos_pendientes(carpeta, eventos):
+                    faltas.append({"ruta": fila[0], "motivo": "aplazo_pendiente", "intent": carpeta})
                 for c in abiertos:
                     if c["intent"] == carpeta:
                         criticos_vistos.add((c["id"], carpeta))
@@ -951,7 +965,10 @@ def _lanzar(args):
     if _en_curso(args.rama):
         raise freno.Denied(f"Ya hay una revisión corriendo. Consultá {seguir}", "corrida_en_curso")
     commit = freno.git("rev-parse", "--verify", "refs/heads/" + args.rama)
-    orden = ["systemd-run", "--user", "--collect", "--unit=" + unidad, "--property=RuntimeMaxSec=3600",
+    import integridad_correr
+    plazo = (integridad_correr.MAX_PARTES * integridad_correr.CODEX_TIMEOUT
+             + integridad_correr.MARGEN_PREPARAR)
+    orden = ["systemd-run", "--user", "--collect", "--unit=" + unidad, f"--property=RuntimeMaxSec={plazo}",
              "--property=Type=exec", "--property=StandardOutput=journal", "--property=StandardError=journal",
              "--working-directory=" + str(Path.cwd()), "--setenv=PATH",
              "--expand-environment=no", "--", "/usr/bin/python3", str(SCRIPTS_DIR / "integridad.py"),

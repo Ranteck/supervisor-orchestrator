@@ -496,6 +496,12 @@ class Ensayo(Arnes):
         for palabra in (*FALLAS, "caso-1", "esperadas"):
             self.assertNotIn(palabra, self._prompt())
 
+    def test_el_pedido_del_ensayo_pide_evaluar_los_req_contra_la_copia(self):
+        self._codex(hallazgos=[self._hallazgo()])
+        estado, salida = self._ensayo(self._caso())
+        self.assertEqual(estado, 0, salida)
+        self.assertIn("contra la copia entera", self._prompt())
+
     def test_un_requisito_que_nombra_la_falla_se_rechaza(self):
         ruta = self._caso(requisitos=["REQ-1 MUST: no sembrar resultado_simulado"])
         self.assertEqual(self._ensayo(ruta)[0], 4)

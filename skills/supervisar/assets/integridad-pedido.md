@@ -24,7 +24,7 @@ El estilo y las preferencias de formato no se informan.
 ## Requisitos de la respuesta
 - Respondé únicamente con JSON válido que cumpla el esquema entregado.
 - Incluí en `archivos_vistos` todas las rutas de «Archivos de esta parte».
-- Incluí en `requisitos` un veredicto por cada ID de «Requisitos a evaluar» (admitís `fuera_de_esta_parte` si el requisito no corresponde a los archivos de esta parte).
+- Incluí en `requisitos` un veredicto por cada ID de «Requisitos a evaluar». {{ALCANCE_REQUISITOS}}
 - Cada hallazgo lleva `severidad` (`critico`, `importante`, `menor`; `enfoque` es una duda sobre la solución), `certeza` (`confirmado` o `sospecha`), `archivo`, `linea` (número >= 1), `cita` (texto exacto de esa línea en el commit, o en la versión base si el archivo fue borrado), `esperado`, `observado`, `evidencia` e `impacto`.
 - Podés citar cualquier archivo del commit, no solo los de esta parte (por ejemplo, quien llama a una función quitada; un archivo borrado se cita con su versión base). Si falta un requisito, citá la línea del spec que lo pide.
 - Si no hay hallazgos, devolvé `sin_hallazgos: true`, `hallazgos: []` y explicá en `resumen` qué verificaste.

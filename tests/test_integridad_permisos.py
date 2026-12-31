@@ -342,6 +342,28 @@ class Refutar(BasePermisos):
         self.assertIn("pedir aceptar k_3", res.stdout)
         self.assertEqual([e for e in self.eventos() if e["evento"] == "replica"], [])
 
+    def test_las_pasadas_de_otra_rama_no_cuentan_para_un_suelto(self):
+        self.sembrar_revision_y_critico(self.base, self.head, self.lista, intent=None,
+                                        rev_id="i_4", crit_id="k_4")
+        self.git("checkout", "-qB", "ajena", self.base)
+        ajena = self.commit({"src/a.py": "a = 3\n"})
+        self.sembrar_revision_y_critico(self.base, ajena, self.lista, intent=None,
+                                        rev_id="i_5", crit_id="k_5", pasada=3)
+        self.preparar_worker(titulo="refutación k_4")
+        res = self.cli("refutar", "--critico", "k_4", "--worker", "ctx_rev")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_un_suelto_cuenta_las_pasadas_que_siguieron_a_la_del_critico(self):
+        self.sembrar_revision_y_critico(self.base, self.head, self.lista, intent=None,
+                                        rev_id="i_4", crit_id="k_4")
+        despues = self.commit({"src/a.py": "a = 3\n"})
+        self.sembrar_revision_y_critico(self.base, despues, self.lista, intent=None,
+                                        rev_id="i_5", crit_id="k_5", pasada=3)
+        self.preparar_worker(titulo="refutación k_4")
+        res = self.cli("refutar", "--critico", "k_4", "--worker", "ctx_rev")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        self.assertIn("pedir aceptar k_4", res.stdout)
+
     def test_refuto_quien_implemento_rechaza(self):
         # Implementador tocó src/b.py (otro archivo de la lista de la revisión).
         self.correo("msg_autor", "hecho", type="worker_done", run_id="run_demo",

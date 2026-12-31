@@ -305,7 +305,9 @@ echo active > "{self.estado}"
         args = self.orden.read_text().splitlines()
         self.assertIn("--user", args)
         self.assertIn("--collect", args)
-        self.assertIn("--property=RuntimeMaxSec=3600", args)
+        import integridad_correr as correr
+        plazo = correr.MAX_PARTES * correr.CODEX_TIMEOUT + correr.MARGEN_PREPARAR
+        self.assertIn(f"--property=RuntimeMaxSec={plazo}", args)
         self.assertIn("--setenv=PATH", args)
         self.assertEqual([a for a in args if a.startswith("--setenv")], ["--setenv=PATH"])
         self.assertIn("--property=StandardOutput=journal", args)

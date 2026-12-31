@@ -192,6 +192,37 @@ class Partir(unittest.TestCase):
         self.assertEqual(omitidos, {"b/dos.py": "a/uno.py"})
 
 
+    def test_contenido_nuevo_igual_desde_origenes_distintos_se_lee_entero(self):
+        lista = [["a/uno.py", "viejo_1", "same"], ["b/dos.py", "viejo_2", "same"],
+                 ["c/tres.py", "viejo_1", "same"]]
+        diffs = {"a/uno.py": b"-quitado_de_uno\n", "b/dos.py": b"-quitado_de_dos\n",
+                 "c/tres.py": b"-quitado_de_uno\n"}
+        with mock.patch.object(self.mod, "_diff", side_effect=lambda f: diffs[f[0]]):
+            texto, omitidos = self.mod._armar_diff(lista)
+        self.assertIn("-quitado_de_dos", texto)
+        self.assertEqual(texto.count("-quitado_de_uno"), 1)
+        self.assertEqual(omitidos, {"c/tres.py": "a/uno.py"})
+        # En partir los dos pesan: juntos no entran en el tope.
+        with mock.patch.object(self.mod, "_diff", return_value=b"x" * 300_000):
+            self.assertEqual(len(self.mod.partir(lista, 400_000)), 2)
+
+
+    def test_un_alta_igual_a_un_modificado_se_omite_y_va_en_su_parte(self):
+        for nueva, tocada in (("a/nueva.py", "b/tocada.py"), ("b/nueva.py", "a/tocada.py")):
+            lista = [[nueva, None, "same"], [tocada, "viejo", "same"]]
+            diffs = {nueva: b"+" * 300_000, tocada: b"-quitado\n" + b"x" * 300_000}
+            for orden in (lista, lista[::-1]):
+                with self.subTest(nueva=nueva, primera=orden[0][0]), \
+                        mock.patch.object(self.mod, "_diff", side_effect=lambda f: diffs[f[0]]):
+                    # Separadas darían dos partes: juntas, el alta no pesa.
+                    [parte] = self.mod.partir(orden, 400_000)
+                    self.assertEqual(sorted(f[0] for f in parte), sorted([nueva, tocada]))
+                    texto, omitidos = self.mod._armar_diff(parte)
+                    self.assertEqual(omitidos, {nueva: tocada})
+                    self.assertIn("-quitado", texto)
+                    self.assertNotIn("+++", texto)
+
+
 class Comprobar(unittest.TestCase):
     def setUp(self):
         self.mod = cargar("integridad_correr_comprobar", "integridad_correr.py")
@@ -1264,6 +1295,93 @@ class CierresYCriticos(Base):
         self._codex(hallazgos=[hallazgo_base(cita="return 2", certeza="sospecha")])
         self.assertEqual(self._correr(), 0)
         self.assertEqual(self._criticos(), {})
+
+
+class MismoCambio(Base):
+    def _suelto(self, rama, archivos):
+        self.git("checkout", "-q", "-B", rama, "main")
+        self.commit(archivos)
+        self.codex_estado_path.unlink(missing_ok=True)
+        self.codex_log_path.unlink(missing_ok=True)
+        self._cfg_codex({"respuesta": respuesta_valida(sorted(archivos), ())})
+
+    def test_un_suelto_no_toma_como_anterior_la_revision_de_otra_rama(self):
+        self._en_main({"hooks/h.py": "x = 0\n"})
+        self._suelto("una", {"hooks/h.py": "x = 1\n"})
+        self.assertEqual(self._correr("una"), 0)
+        self._suelto("otra", {"hooks/h.py": "x = 0\nOTRA_RAMA = 1\n"})
+        self.assertEqual(self._correr("otra"), 0)
+        self.assertEqual(self._revisiones()[-1]["pasada"], 1)
+        self.assertNotIn("x = 1", self._prompt())
+
+        # La anterior propia se encuentra aunque haya una ajena más nueva.
+        self.git("checkout", "-q", "una")
+        self.commit({"hooks/h.py": "x = 2\n"})
+        self.codex_estado_path.unlink()
+        self.assertEqual(self._correr("una"), 0)
+        self.assertEqual(self._revisiones()[-1]["pasada"], 2)
+        self.assertNotIn("OTRA_RAMA", self._prompt())
+
+    def test_un_intent_con_el_commit_reescrito_cuenta_la_pasada_y_lee_la_lista_entera(self):
+        self.commit({"src/a.py": "def f():\n    return 2\n", "src/c.py": "SIN_CAMBIOS_DESPUES = 1\n",
+                     "intent/x/avance.md": "v\n"})
+        self._codex(("src/a.py", "src/c.py"))
+        self.assertEqual(self._correr(), 0)
+        (self.repo / "src/a.py").write_text("def f():\n    return 3\n", encoding="utf-8")
+        self.git("commit", "-qa", "--amend", "--no-edit")
+        self._codex(("src/a.py", "src/c.py"))
+        self.assertEqual(self._correr(), 0)
+        self.assertEqual(self._revisiones()[-1]["pasada"], 2)
+        self.assertIn("+SIN_CAMBIOS_DESPUES", self._prompt())
+
+    def test_un_critico_suelto_se_contesta_y_se_cierra_desde_el_intent(self):
+        self._en_main({"hooks/h.py": "def f():\n    return 1\n"})
+        self._freno(sueltos=True)
+        self.commit({"hooks/h.py": "def f():\n    return 2\n", "intent/x/avance.md": "v\n"})
+        self._codex(("hooks/h.py",))
+        self.assertEqual(self._correr(), 0)
+        self._suelto("suelta", {"hooks/h.py": "def f():\n    return 3\n"})
+        self._cfg_codex({"respuesta": respuesta_valida(
+            ["hooks/h.py"], (), hallazgos=[hallazgo_base("hooks/h.py", 2, "return 3")])})
+        self.assertEqual(self._correr("suelta"), 0)
+        [kid] = self._criticos()
+        with contextlib.chdir(self.repo):
+            self.integridad.anotar({"evento": "replica", "critico": kid, "worker": "ctx_r",
+                                    "evidencia": "REPLICA_SUELTA"})
+        self.git("checkout", "-q", "rama")
+        self.assertIn("critico_abierto", self._motivos())
+        self._codex((), criticos=[{"id": kid, "estado": "retirado", "evidencia": "e"}])
+        self.assertEqual(self._correr(), 0)
+        self.assertIn(kid, self._prompt())
+        self.assertIn("REPLICA_SUELTA", self._prompt())
+        self.assertEqual(self._criticos()[kid]["estado"], "refutado")
+        self.assertEqual(self._motivos(), [])
+
+
+class AlcancePorParte(Base):
+    def test_solo_la_parte_1_tiene_que_evaluar_todos_los_req(self):
+        self.commit({"paq_a/a.py": "a = '" + "x" * 250_000 + "'\n",
+                     "paq_b/b.py": "b = '" + "y" * 250_000 + "'\n",
+                     "intent/x/avance.md": "v\n"})
+        self._cfg_codex({"llamadas": [
+            {"respuesta": respuesta_valida(["paq_a/a.py"])},
+            {"respuesta": respuesta_valida(["paq_b/b.py"])}]})
+        self.assertEqual(self._correr(), 0)
+        uno, dos = [c["prompt"] for c in self._leer_jsonl(self.codex_log_path) if c["cmd"] == "exec"]
+        self.assertIn("contra la copia entera", uno)
+        self.assertIn("no uses `fuera_de_esta_parte`", uno)
+        self.assertNotIn("contra la copia entera", dos)
+        self.assertIn("podés responder `fuera_de_esta_parte`", dos)
+
+    def test_intent_con_barra_final_se_acepta_y_uno_invalido_se_rechaza(self):
+        self._cambio()
+        self._codex()
+        salida = io.StringIO()
+        with contextlib.redirect_stdout(salida):
+            self.assertEqual(self._correr(intent="a/b/c"), 4)
+        self.assertIn("Intent inválido: a/b/c", salida.getvalue())
+        self.assertEqual(self._correr(intent="intent/x/"), 0)
+        self.assertEqual(self._revisiones()[-1]["intent"], "intent/x")
 
 
 class ArranqueYRecibo(Base):

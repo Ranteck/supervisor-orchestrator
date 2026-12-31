@@ -406,6 +406,26 @@ class InterfazCompartida(Base):
         self.assertEqual(total, len(d_mod) + len(d_del))
         self.assertEqual(cero, 0)
 
+    def test_tamano_cuenta_cada_origen_de_un_mismo_contenido_nuevo(self):
+        mod = cargar()
+        base = self.git("rev-parse", "main")
+        head = self.commit({"src/a.py": "igual = 1\n", "src/b.py": "igual = 1\n"})
+        filas = [[r, self.oid(base, r), self.oid(head, r)] for r in ("src/a.py", "src/b.py")]
+        self.assertNotEqual(filas[0][1], filas[1][1])
+        with contextlib.chdir(self.repo):
+            self.assertEqual(mod.tamano(filas), sum(len(mod.diff(f)) for f in filas))
+
+    def test_tamano_no_suma_un_alta_igual_a_un_modificado(self):
+        mod = cargar()
+        base = self.git("rev-parse", "main")
+        # "src/0.py" ordena antes que el modificado y "src/z.py" después.
+        head = self.commit({"src/0.py": "igual = 1\n", "src/a.py": "igual = 1\n", "src/z.py": "igual = 1\n"})
+        tocada = ["src/a.py", self.oid(base, "src/a.py"), self.oid(head, "src/a.py")]
+        altas = [[r, None, self.oid(head, r)] for r in ("src/0.py", "src/z.py")]
+        with contextlib.chdir(self.repo):
+            for orden in ([altas[0], tocada, altas[1]], [altas[1], altas[0], tocada]):
+                self.assertEqual(mod.tamano(orden), len(mod.diff(tocada)))
+
     def test_criticos_devuelve_ultimo_por_id(self):
         mod = cargar()
         eventos = [
@@ -1070,6 +1090,28 @@ class PuertaYModos(Base):
         sin_crit = mod.mensaje([{"ruta": "src/a.py", "motivo": "sin_revision"}], rama="feat")
         self.assertIn("correr --rama feat", sin_crit)
         self.assertIn("pedir saltear --rama feat", sin_crit)
+
+
+class SaltearYAplazos(Base):
+    def test_un_saltear_previo_no_deja_archivar_con_un_aplazo_posterior(self):
+        mod = cargar()
+        with contextlib.chdir(self.repo):
+            mod.anotar({"evento": "modo", "modo": "freno", "sueltos": True, "referencia": "msg_modo"})
+        self.commit({"intent/x/intent.md": intent_md("aceptado")})
+        base = self.integrar()
+        self.git("checkout", "-qB", "cierre", base)
+        (self.repo / "intent/archivo").mkdir(parents=True)
+        self.git("mv", "intent/x", "intent/archivo/x")
+        cierre = self.commit({"src/b.py": "b = 9\n"})
+        fila = ["src/b.py", self.oid(base, "src/b.py"), self.oid(cierre, "src/b.py")]
+        self.sembrar(
+            {"evento": "permiso", "fecha": "2026-12-30T00:01:00+00:00", "que": "saltear",
+             "huella": mod.huella([fila]), "critico": None, "referencia": "msg_saltear"},
+            {"evento": "aplazo", "fecha": "2026-12-30T00:02:00+00:00", "intent": "intent/x",
+             "lista": [["src/a.py", self.oid(base, "src/a.py"), "1" * 40]], "bytes": 1, "por": "rama"})
+        with contextlib.chdir(self.repo):
+            faltas = mod.revisar(base, cierre)
+        self.assertEqual([(f["ruta"], f["motivo"]) for f in faltas], [("src/a.py", "aplazo_pendiente")])
 
 
 class LineaInvalidaYCierres(Base):

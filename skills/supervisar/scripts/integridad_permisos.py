@@ -208,7 +208,11 @@ def refutar(critico_id: str, worker: str, run: str | None = None, terminal: str 
         base = freno.git("rev-parse", "--verify", f"refs/heads/{principal}^{{commit}}")
         rutas_origen = {fila[0] for fila in rev_origen["lista"]}
         import integridad_correr
-        ultima = integridad_correr._ultima_pasada_activa(eventos, base, crit["intent"], rutas_origen)
+        origen = rev_origen["commit"]
+        ultima = integridad_correr._ultima_pasada_activa(
+            eventos, base, crit["intent"], rutas_origen,
+            lambda posterior: (freno.exists(posterior + "^{commit}")
+                               and integridad_correr._antecesor(origen, posterior)))
         if ultima is not None and ultima["pasada"] >= MAX_PASADAS:
             raise freno.Denied(
                 f"Ya se hicieron {ultima['pasada']} pasadas de este cambio; Astra no puede contestar otra réplica. "

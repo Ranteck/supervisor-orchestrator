@@ -50,6 +50,7 @@ CODEX_TIMEOUT = 1800
 DEBUG_TIMEOUT = 60
 REPARTIR_TIMEOUT = 60
 GH_TIMEOUT = 30
+MARGEN_PREPARAR = 600
 REQ_RE = re.compile(r"\bREQ-[0-9]+\b")
 MSG_RE = re.compile(r"^msg_[\w-]+$")
 CARPETAS_PRUEBA = {"test", "tests", "__tests__"}
@@ -173,7 +174,7 @@ def _unir_grupos(grupos_iniciales: list[list[list]], tamanos_fila: dict[str, int
 def partir(lista: list[list], tope: int = TOPE_BYTES_DEFECTO) -> list[list[list]]:
     """Parte `lista` por paquete (con sus pruebas juntas) sin superar `tope` ni 3 partes.
 
-    Un contenido nuevo repetido se cuenta y se lee una sola vez.
+    Lo que `integridad.repetidas` omite no pesa y va en la parte de la fila que lo cubre.
     """
     if not isinstance(tope, int) or isinstance(tope, bool) or tope <= 0:
         raise freno.Denied("El tope de bytes debe ser un entero positivo.", "tope_invalido")
@@ -181,23 +182,14 @@ def partir(lista: list[list], tope: int = TOPE_BYTES_DEFECTO) -> list[list[list]
         return []
 
     filas_ordenadas = sorted(lista, key=lambda fila: fila[0])
-    vistos_nuevo: dict[str, str] = {}
-    duplicados: dict[str, str] = {}
+    duplicados = _cargar_integridad().repetidas(filas_ordenadas)
     tamanos: dict[str, int] = {}
-    # Mantenemos cada blob nuevo repetido junto con su primera aparición para leerlo una vez.
-    miembros_blob: dict[str, list[list]] = defaultdict(list)
 
     for fila in filas_ordenadas:
         ruta = fila[0]
-        nuevo = _oid_real(fila[2])
-        if nuevo is not None and nuevo in vistos_nuevo:
-            duplicados[ruta] = vistos_nuevo[nuevo]
-            miembros_blob[nuevo].append(fila)
+        if ruta in duplicados:
             tamanos[ruta] = 0
             continue
-        if nuevo is not None:
-            vistos_nuevo[nuevo] = ruta
-            miembros_blob[nuevo].append(fila)
         peso = len(_diff(fila))
         if peso > tope:
             raise freno.Denied(
@@ -220,10 +212,9 @@ def partir(lista: list[list], tope: int = TOPE_BYTES_DEFECTO) -> list[list[list]
         if ra != rb:
             padre[max(ra, rb)] = min(ra, rb)
 
-    for grupo in miembros_blob.values():
-        primero = grupo[0][0]
-        for otro in grupo[1:]:
-            union(primero, otro[0])
+    # La omitida viaja con la fila que la cubre.
+    for omitida, cubre in duplicados.items():
+        union(cubre, omitida)
 
     # Primero intentar agrupar paquetes enteros; si un paquete excede tope, dividir por (pkg, stem).
     por_pkg: dict[str, list[list]] = defaultdict(list)
@@ -333,19 +324,14 @@ def partir(lista: list[list], tope: int = TOPE_BYTES_DEFECTO) -> list[list[list]
 
 
 def _armar_diff(parte: list[list]) -> tuple[str, dict[str, str]]:
-    """Genera el texto de diff de la parte incluyendo cada blob nuevo una sola vez."""
-    vistos: dict[str, str] = {}
-    omitidos: dict[str, str] = {}
+    """El diff de la parte, sin lo que `integridad.repetidas` omite."""
+    omitidos = _cargar_integridad().repetidas(parte)
     trozos: list[str] = []
     for fila in parte:
         ruta = fila[0]
-        nuevo = _oid_real(fila[2])
-        if nuevo is not None and nuevo in vistos:
-            omitidos[ruta] = vistos[nuevo]
-            trozos.append(f"# {ruta}: contenido nuevo idéntico a {vistos[nuevo]} (omitido para no repetir)")
+        if ruta in omitidos:
+            trozos.append(f"# {ruta}: queda igual que {omitidos[ruta]} (omitido para no repetir)")
             continue
-        if nuevo is not None:
-            vistos[nuevo] = ruta
         datos = _diff(fila)
         trozos.append(datos.decode("utf-8", errors="replace").rstrip("\n"))
     return "\n\n".join(trozos) if trozos else "(sin diferencias de archivos en esta parte)", omitidos
@@ -866,7 +852,7 @@ def _armar_pedido(*, contexto: str, es_parte_objetivo: bool, lista_completa: lis
         if ruta in en_parte:
             marcas.append("en esta parte")
         if ruta in omitidos:
-            marcas.append(f"diff idéntico a {omitidos[ruta]}")
+            marcas.append(f"diff omitido: queda igual que {omitidos[ruta]}")
         sufijo = f" ({', '.join(marcas)})" if marcas else ""
         lineas_lista.append(f"- `{ruta}`: {ant or 'null'} -> {nue or 'null'}{sufijo}")
     alcance_obj = (
@@ -874,7 +860,15 @@ def _armar_pedido(*, contexto: str, es_parte_objetivo: bool, lista_completa: lis
         if es_parte_objetivo
         else "Si el objetivo no puede juzgarse con esta parte, podés responder `fuera_de_esta_parte`."
     )
+    alcance_reqs = (
+        "Evaluá todos los requisitos contra la copia entera, no solo contra el diff de esta parte: "
+        "respondé `cumple`, `no_cumple` o, si no alcanza para juzgarlo, `no_verificable`; "
+        "no uses `fuera_de_esta_parte`."
+        if es_parte_objetivo
+        else "Admitís `fuera_de_esta_parte` si el requisito no corresponde a los archivos de esta parte."
+    )
     reemplazos = {
+        "{{ALCANCE_REQUISITOS}}": alcance_reqs,
         "{{CONTEXTO}}": contexto,
         "{{ALCANCE_OBJETIVO}}": alcance_obj,
         "{{LISTA_CAMBIOS}}": "\n".join(lineas_lista) if lineas_lista else "(sin cambios)",
@@ -1064,13 +1058,21 @@ def _guardar_respuesta(carpeta_ctrl: Path, revision_id: str, datos: dict) -> Non
         raise
 
 
+def _antecesor(commit: str, de: str) -> bool:
+    return freno.exists(commit + "^{commit}") and freno.ancestor(commit, de)
+
+
 def _ultima_pasada_activa(eventos: list[dict], base: str, intent_sel: str | None,
-                          rutas_actuales: set[str]) -> dict | None:
-    """La última completa del mismo cambio, si su commit todavía no entró en la principal."""
+                          rutas_actuales: set[str], sigue_la_historia) -> dict | None:
+    """La última completa del mismo cambio, si su commit todavía no entró en la principal.
+
+    En un suelto compartir un archivo no alcanza: `sigue_la_historia(commit)` descarta otra rama.
+    """
     for ev in reversed(eventos):
         if ev.get("evento") != "revision" or ev.get("resultado") != "completa" or ev.get("intent") != intent_sel:
             continue
-        if intent_sel is None and not rutas_actuales & {fila[0] for fila in ev["lista"]}:
+        if intent_sel is None and not (rutas_actuales & {fila[0] for fila in ev["lista"]}
+                                       and sigue_la_historia(ev["commit"])):
             continue
         return None if _entro(ev, base) else ev
     return None
@@ -1078,7 +1080,7 @@ def _ultima_pasada_activa(eventos: list[dict], base: str, intent_sel: str | None
 
 def _entro(rev: dict, principal: str) -> bool:
     """Si lo revisado ya está en la principal, como commit o como contenido (squash)."""
-    if freno.exists(rev["commit"] + "^{commit}") and freno.ancestor(rev["commit"], principal):
+    if _antecesor(rev["commit"], principal):
         return True
     if not rev["lista"] or not freno.exists(rev["base"] + "^{commit}"):
         return False
@@ -1134,8 +1136,10 @@ def _criticos_y_replicas(eventos: list[dict], integridad, intent_sel: str | None
                 replicas[cid].append(ev)
     abiertos = [
         crit for _, crit in sorted(mapa_criticos.items())
-        if crit.get("estado") == "abierto" and crit.get("intent") == intent_sel
-        and (intent_sel is not None or integridad.critico_del_cambio(crit, rutas, eventos))
+        if crit.get("estado") == "abierto" and (
+            # Como la puerta: un suelto abierto también frena el cierre de un intent.
+            integridad.critico_del_cambio(crit, rutas, eventos) if crit.get("intent") is None
+            else crit["intent"] == intent_sel)
     ]
     return abiertos, replicas
 
@@ -1547,7 +1551,10 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                     aviso += generado + "\n"
                 intents_tocados = list(alc.get("intents") or [])
                 if intent is not None:
-                    intent_sel = intent if intent.startswith("intent/") else f"intent/{intent}"
+                    try:
+                        intent_sel = integridad._normalizar_intent(intent)
+                    except ValueError as error:
+                        raise freno.Denied(f"Intent inválido: {intent}", "intent_invalido") from error
                     if intent_sel not in intents_tocados and alc["lista"]:
                         raise freno.Denied(
                             f"La rama trae código y no toca {intent_sel}: su recibo no valdría.",
@@ -1584,7 +1591,8 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                                         f"Ya está revisado en {recibo['id']}; no se gasta cuota.", 0,
                                         revision=recibo["id"])
 
-                prev_rev = _ultima_pasada_activa(eventos, base, intent_sel, rutas_actuales)
+                prev_rev = _ultima_pasada_activa(eventos, base, intent_sel, rutas_actuales,
+                                                 lambda anterior: _antecesor(anterior, commit))
                 pasada = 1 if prev_rev is None else int(prev_rev.get("pasada", 1)) + 1
                 if pasada > 3:
                     raise freno.Denied(
@@ -1595,7 +1603,8 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                 arbol = {ruta: entrada[1] for ruta, entrada in freno.tree(commit).items()}
                 # Un borrado se cita con su versión base.
                 citables = {ruta: ant for ruta, ant, nue in lista_completa if nue is None and ant} | arbol
-                if prev_rev is None:
+                # Con la historia reescrita, la diferencia no dice qué leyó Codex de lo que hay ahora.
+                if prev_rev is None or not _antecesor(prev_rev["commit"], commit):
                     lista_delta = lista_completa
                 else:
                     lista_delta = _calcular_diferencia(prev_rev["lista"], lista_completa, arbol)
