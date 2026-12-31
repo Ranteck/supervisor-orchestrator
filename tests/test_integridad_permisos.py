@@ -723,5 +723,18 @@ class PedirYHabilitarAceptarYSaltear(BasePermisos):
         self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
 
 
+class CriticoEnArchivoSinCambios(unittest.TestCase):
+    def test_un_suelto_cuenta_si_su_revision_leyo_algo_que_entra(self):
+        permisos = cargar("permisos_bajo_test", "integridad_permisos.py")
+        fila = ["hooks/h.py", "1" * 40, "2" * 40]
+        revision = {"evento": "revision", "id": "i_1", "intent": None, "resultado": "completa", "lista": [fila]}
+        critico = {"evento": "critico", "id": "k_1", "revision": "i_1", "intent": None,
+                   "ruta": "hooks/llama.py", "estado": "abierto"}
+        eventos = [revision, critico]
+        alc = {"intents": [], "lista": [fila]}
+        self.assertEqual([c["id"] for c in permisos._criticos_abiertos_de_alcance(alc, {}, {}, eventos)], ["k_1"])
+        replica = {"evento": "replica", "critico": "k_1"}
+        self.assertIn("lo mantuvo", permisos._estado_replica(eventos + [replica, revision], critico))
+
 if __name__ == "__main__":
     unittest.main()
