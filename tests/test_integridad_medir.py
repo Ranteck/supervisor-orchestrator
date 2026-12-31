@@ -628,6 +628,44 @@ class Comandos(Base):
         self.assertIn('"code":"medir_import_error"', result.stderr)
 
 
+class MedidasEnLaCopiaDelPanel(unittest.TestCase):
+    """Los scripts del panel no traen control.py."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.copia = self.root / "scripts"
+        shutil.copytree(SCRIPTS.parents[3] / "supervisar-orca" / "scripts", self.copia,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(SCRIPTS / "medidas.py", self.copia / "medidas.py")
+        self.registro = self.root / "hallazgos.jsonl"
+        self.revisor = {"nombre": "codex", "clave": "integridad:i_1"}
+
+    def leer(self):
+        # Proceso aparte y aislado: que no encuentre el control.py del repo.
+        codigo = ("import json, sys; sys.path.insert(0, sys.argv[1]); import medidas; "
+                  "medidas._evento_valido = lambda e: True; "
+                  "r = medidas.leer_hallazgos(sys.argv[2]); print(json.dumps(r['integridad']))")
+        self.registro.write_text(json.dumps(
+            {"tipo": "revision", "id": "r_1", "revisores": [self.revisor]}) + "\n", encoding="utf-8")
+        return subprocess.run([sys.executable, "-I", "-c", codigo, str(self.copia), str(self.registro)],
+                              cwd=self.root, env={"HOME": str(self.root)}, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+
+    def test_sin_control_la_revision_queda_sin_consumo(self):
+        self.assertFalse((self.copia / "control.py").exists())
+        result = self.leer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {})
+
+    def test_otro_error_de_import_se_propaga(self):
+        (self.copia / "control.py").write_text("import modulo_que_no_existe\n", encoding="utf-8")
+        result = self.leer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("modulo_que_no_existe", result.stderr)
+
+
 class CasosDelEnsayo(unittest.TestCase):
     """Los casos sembrados del repo se arman de verdad sobre su commit base."""
 

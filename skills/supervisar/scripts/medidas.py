@@ -1630,8 +1630,13 @@ def leer_hallazgos(registro_path):
 
 def _consumos_integridad(registro_path):
     """{id de revisión: consumo} de integridad.jsonl, en la carpeta de control del repo del registro."""
-    # Se importa acá: la copia del plugin de Orca no trae control.py y solo lo pide un registro con integridad.
-    import control
+    # La copia del plugin de Orca no trae control.py: ahí la revisión queda sin consumo, no en cero.
+    try:
+        import control
+    except ModuleNotFoundError as error:
+        if error.name != "control":
+            raise
+        return {}
 
     ruta = control.carpeta_control(registro_path.parent.parent) / "integridad.jsonl"
     try:
