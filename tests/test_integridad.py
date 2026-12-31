@@ -1009,6 +1009,68 @@ class PuertaYModos(Base):
             self.sembrar(self.revision(mod, c0, c_arch, lista, intent="intent/x", reqs=r_antes))
             self.assertEqual(mod.revisar(c0, c_arch), [])
 
+    def test_aplazos_pendientes_con_saltear_y_nuevo_aplazo(self):
+        mod = cargar()
+        lista1 = [["src/a.py", self.oid("main", "src/a.py"), "1" * 40]]
+        lista2 = [["src/b.py", self.oid("main", "src/b.py"), "2" * 40]]
+        eventos = [
+            {
+                "evento": "aplazo",
+                "fecha": "2026-12-30T00:00:00+00:00",
+                "intent": "intent/x",
+                "lista": lista1,
+                "bytes": 10,
+                "por": "cli",
+            },
+            # Un saltear con otra huella no limpia el aplazo pendiente.
+            {
+                "evento": "permiso",
+                "fecha": "2026-12-30T00:01:00+00:00",
+                "que": "saltear",
+                "huella": mod.huella(lista2),
+                "critico": None,
+                "referencia": "msg_otro",
+            },
+        ]
+        self.assertEqual(mod._aplazos_pendientes("intent/x", eventos), lista1)
+        # Un saltear con la huella de todos los pendientes hasta ahí los limpia.
+        eventos.append({
+            "evento": "permiso",
+            "fecha": "2026-12-30T00:02:00+00:00",
+            "que": "saltear",
+            "huella": mod.huella(lista1),
+            "critico": None,
+            "referencia": "msg_salto",
+        })
+        self.assertEqual(mod._aplazos_pendientes("intent/x", eventos), [])
+        # Un aplazo nuevo posterior vuelve a estar pendiente.
+        eventos.append({
+            "evento": "aplazo",
+            "fecha": "2026-12-30T00:03:00+00:00",
+            "intent": "intent/x",
+            "lista": lista2,
+            "bytes": 10,
+            "por": "cli",
+        })
+        self.assertEqual(mod._aplazos_pendientes("intent/x", eventos), lista2)
+
+    def test_mensaje_con_critico_abierto_y_sin_cuota_entra_en_16kb(self):
+        mod = cargar()
+        faltas = [
+            {"ruta": f"src/f{n:02}_{'x' * 120}.py", "motivo": "critico_abierto", "critico": f"k_{n}", "intent": "intent/x"}
+            for n in range(25)
+        ]
+        texto = mod.mensaje(faltas, rama="feat")
+        self.assertIn("correr --rama feat", texto)
+        self.assertIn("refutar", texto)
+        self.assertIn("pedir aceptar", texto)
+        self.assertIn("pedir saltear --rama feat", texto)
+        self.assertLessEqual(len(mod.freno.canonical({"status": 4, "message": texto}).encode("utf-8")) + 1, 16384)
+
+        sin_crit = mod.mensaje([{"ruta": "src/a.py", "motivo": "sin_revision"}], rama="feat")
+        self.assertIn("correr --rama feat", sin_crit)
+        self.assertIn("pedir saltear --rama feat", sin_crit)
+
 
 if __name__ == "__main__":
     unittest.main()
