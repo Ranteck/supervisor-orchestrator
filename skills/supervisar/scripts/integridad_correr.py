@@ -1126,7 +1126,7 @@ def _calcular_diferencia(prev_lista: list[list], lista_completa: list[list],
 
 
 def _criticos_y_replicas(eventos: list[dict], integridad, intent_sel: str | None,
-                         rutas: set[str]) -> tuple[list[dict], dict[str, list[dict]]]:
+                         rutas: set[str], alc: dict, commit: str) -> tuple[list[dict], dict[str, list[dict]]]:
     mapa_criticos = integridad.criticos(eventos)
     replicas: dict[str, list[dict]] = defaultdict(list)
     for ev in eventos:
@@ -1134,13 +1134,11 @@ def _criticos_y_replicas(eventos: list[dict], integridad, intent_sel: str | None
             cid = ev.get("critico")
             if isinstance(cid, str):
                 replicas[cid].append(ev)
-    abiertos = [
-        crit for _, crit in sorted(mapa_criticos.items())
-        if crit.get("estado") == "abierto" and (
-            # Como la puerta: un suelto abierto también frena el cierre de un intent.
-            integridad.critico_del_cambio(crit, rutas, eventos) if crit.get("intent") is None
-            else crit["intent"] == intent_sel)
-    ]
+    propios = [crit for _, crit in sorted(mapa_criticos.items())
+               if crit.get("estado") == "abierto" and intent_sel is not None and crit.get("intent") == intent_sel]
+    # Como la puerta: un suelto abierto también frena el cierre de un intent.
+    abiertos = sorted(propios + integridad.sueltos_abiertos(alc, rutas, commit, eventos, commit=commit),
+                      key=lambda c: c["id"])
     return abiertos, replicas
 
 
@@ -1572,7 +1570,8 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
 
                 lista_completa = integridad.a_revisar(base, commit, intent=intent_sel, eventos=eventos)
                 rutas_actuales = {fila[0] for fila in lista_completa}
-                abiertos, replicas = _criticos_y_replicas(eventos, integridad, intent_sel, rutas_actuales)
+                abiertos, replicas = _criticos_y_replicas(eventos, integridad, intent_sel, rutas_actuales,
+                                                          alc, commit)
                 if not lista_completa and not abiertos:
                     return freno.report("integridad_correr", "correr", "sin_cambios",
                                         "No hay archivos en alcance para revisar.", 0)

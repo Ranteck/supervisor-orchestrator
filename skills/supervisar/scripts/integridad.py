@@ -517,6 +517,59 @@ def critico_del_cambio(critico: dict, rutas: set[str], eventos: list[dict]) -> b
         for ev in eventos)
 
 
+def _commits_de_revision(eventos: list[dict]) -> dict[str, str]:
+    return {ev["id"]: ev["commit"] for ev in eventos if ev["evento"] == "revision"}
+
+
+def desciende(commit: str | None, origen: str | None) -> bool | None:
+    """Si `commit` es `origen` o desciende de él; None si alguno no es un commit que exista."""
+    if not all(x and freno.exists(x + "^{commit}") for x in (commit, origen)):
+        return None
+    return freno.ancestor(origen, commit)
+
+
+def abierto_en(critico: dict, commit: str, eventos: list[dict]) -> bool:
+    """Si el crítico sigue abierto en `commit`. `arreglado` cierra un suelto solo para el contenido que lo arregló."""
+    if critico["estado"] == "abierto":
+        return True
+    if critico["estado"] != "arreglado" or critico["intent"] is not None:
+        return False
+    commits = _commits_de_revision(eventos)
+    if desciende(commit, commits.get(critico["revision"])) is not True:
+        return False
+    # Todos los cierres, no solo el último: otra rama que lo arregla no lo reabre para la que ya lo había hecho.
+    return all(desciende(commit, commits.get(ev["referencia"])) is False
+               for ev in eventos
+               if ev["evento"] == "critico" and ev["id"] == critico["id"] and ev["estado"] == "arreglado")
+
+
+def cerrado_desde_otra_historia(critico: dict, eventos: list[dict]) -> bool:
+    if critico["estado"] != "arreglado" or critico["intent"] is not None:
+        return False
+    commits = _commits_de_revision(eventos)
+    return desciende(commits.get(critico["referencia"]), commits.get(critico["revision"])) is False
+
+
+def sueltos_abiertos(alc: dict, rutas: set[str], arbol: str, eventos: list[dict],
+                     commit: str | None = None) -> list[dict]:
+    """Críticos sin intent que frenan lo que entra.
+
+    Se miran en el commit de cada recibo que cubre `arbol` (basta uno que no deje ninguno), porque lo que
+    entra puede no tener historia; sin recibo, en `arbol`. Con `commit` suma los abiertos ahí.
+    """
+    candidatos = [c for c in criticos(eventos).values()
+                  if c["intent"] is None and c["estado"] in ("abierto", "arreglado")
+                  and critico_del_cambio(c, rutas, eventos)]
+    if all(c["estado"] == "abierto" for c in candidatos):
+        return sorted(candidatos, key=lambda c: c["id"])
+    cubren = _recibos(alc, requisitos(arbol, alc["intents"]), eventos) if alc["lista"] else []
+    por_recibo = [[c for c in candidatos if abierto_en(c, visto, eventos)] for visto in cubren or [arbol]]
+    abiertos = por_recibo[-1] if all(por_recibo) else []
+    if commit is not None:
+        abiertos += [c for c in candidatos if c not in abiertos and abierto_en(c, commit, eventos)]
+    return sorted(abiertos, key=lambda c: c["id"])
+
+
 def consumo_afuera(consumo: dict | None) -> bool:
     """Una corrida cortada o con otra sesión de Codex no mide lo que cuesta una revisión."""
     return bool(consumo and (consumo.get("cortada") or consumo.get("otra_sesion")))
@@ -593,19 +646,21 @@ def _tiene_saltear(alc: dict, eventos: list[dict]) -> bool:
                for ev in eventos)
 
 
+def _recibos(alc: dict, reqs: str, eventos: list[dict]) -> list[str]:
+    """Commits de las completas cuyo recibo cubre lo que entra: misma lista que a_revisar antes y mismos requisitos."""
+    intents = alc["intents"] or [None]
+    return [ev["commit"] for idx, ev in enumerate(eventos)
+            if ev["evento"] == "revision" and ev["resultado"] == "completa"
+            and ev["intent"] in intents and ev["requisitos"] == reqs
+            and ev["lista"] == _lista_canonica(_a_revisar_con_alcance(alc, ev["intent"], eventos[:idx]))]
+
+
 def _faltas_de_revision(alc: dict, reqs: str, eventos: list[dict]) -> list[dict]:
     candidatos_intent: list[str | None] = [None] if not alc["intents"] else list(alc["intents"])
     esperadas = {ic: _lista_canonica(_a_revisar_con_alcance(alc, ic, eventos)) for ic in candidatos_intent}
 
-    # Primero buscamos un recibo exacto: misma lista que a_revisar antes de esa revisión y mismos requisitos.
-    for idx, ev in enumerate(eventos):
-        if ev["evento"] != "revision" or ev["resultado"] != "completa":
-            continue
-        if ev["intent"] not in esperadas or ev["requisitos"] != reqs:
-            continue
-        esperada_en_rev = _lista_canonica(_a_revisar_con_alcance(alc, ev["intent"], eventos[:idx]))
-        if ev["lista"] == esperada_en_rev:
-            return []
+    if _recibos(alc, reqs, eventos):
+        return []
 
     # Sin recibo exacto, elegimos la revisión completa más cercana que comparta alguna ruta.
     mejor_reqs = None
@@ -691,10 +746,11 @@ def _examinar(anterior: str, nuevo: str, eventos: list[dict]) -> tuple[dict, lis
                     criticos_vistos.add((c["id"], c["intent"]))
                     faltas.append({"ruta": c["ruta"], "motivo": "critico_abierto",
                                    "critico": c["id"], "intent": c["intent"]})
-            elif (c["id"], None) not in criticos_vistos and critico_del_cambio(c, rutas_entrantes, eventos):
-                criticos_vistos.add((c["id"], None))
-                faltas.append({"ruta": c["ruta"], "motivo": "critico_abierto",
-                               "critico": c["id"], "intent": None})
+
+        # Sin mirar `salteada`: saltear no suple un crítico.
+        for c in sueltos_abiertos(alc, rutas_entrantes, nuevo, eventos):
+            faltas.append({"ruta": c["ruta"], "motivo": "critico_abierto",
+                           "critico": c["id"], "intent": None})
 
         if alc["lista"] and not salteada:
             aplazadas_exactas = {

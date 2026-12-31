@@ -81,6 +81,20 @@ def _recortar(texto: str, maximo: int) -> str:
     return texto[:maximo - 1] + "…"
 
 
+def _otra_historia(rev: dict, rev_origen: dict | None) -> bool:
+    """Si consta que la revisión no desciende de donde nació el crítico; sin los commits no consta."""
+    return rev_origen is not None and _cargar_integridad().desciende(rev.get("commit"), rev_origen.get("commit")) is False
+
+
+def _exigir_abierto(crit: dict, eventos: list[dict]) -> None:
+    """Un suelto arreglado desde otra historia sigue abierto en la suya: hace falta poder salir."""
+    if crit["estado"] != "abierto" and not _cargar_integridad().cerrado_desde_otra_historia(crit, eventos):
+        raise freno.Denied(
+            f"El crítico {crit['id']} no está abierto (estado: {crit['estado']})",
+            "critico_cerrado",
+        )
+
+
 def _ultima_revision_completa(eventos: list[dict], crit: dict, rev_origen: dict | None) -> dict | None:
     """Última revisión completa del mismo cambio que el crítico."""
     intent_sel = crit["intent"]
@@ -90,7 +104,9 @@ def _ultima_revision_completa(eventos: list[dict], crit: dict, rev_origen: dict 
             continue
         if ev.get("intent") != intent_sel:
             continue
-        if intent_sel is None and not rutas_ref & {fila[0] for fila in ev["lista"]}:
+        # En un suelto, la de otra rama no es del mismo cambio aunque comparta archivos.
+        if intent_sel is None and (not rutas_ref & {fila[0] for fila in ev["lista"]}
+                                   or _otra_historia(ev, rev_origen)):
             continue
         return ev
     return None
@@ -102,10 +118,13 @@ def _estado_replica(eventos: list[dict], crit: dict) -> str:
                       if ev["evento"] == "replica" and ev["critico"] == crit["id"]), None)
     if replicado is None:
         return ""
+    rev_origen = next((ev for ev in eventos
+                       if ev["evento"] == "revision" and ev["id"] == crit["revision"]), None)
     mantenido = any(
-        ev["evento"] == "revision" and ev["resultado"] == "completa" and ev["intent"] == crit["intent"]
-        and (crit["intent"] is not None
-             or _cargar_integridad().critico_del_cambio(crit, {fila[0] for fila in ev["lista"]}, eventos))
+        ev["evento"] == "revision" and ev["resultado"] == "completa"
+        and (ev["intent"] == crit["intent"] if crit["intent"] is not None
+             else _cargar_integridad().critico_del_cambio(crit, {fila[0] for fila in ev["lista"]}, eventos)
+             and not _otra_historia(ev, rev_origen))
         for ev in eventos[replicado + 1:]
     )
     return " Otro agente lo discute y Codex ya lo mantuvo." if mantenido else " Otro agente lo discute."
@@ -182,11 +201,7 @@ def refutar(critico_id: str, worker: str, run: str | None = None, terminal: str 
         crit = integridad.criticos(eventos).get(critico_id)
         if crit is None:
             raise freno.Denied(f"No existe el crítico {critico_id}", "critico_inexistente")
-        if crit["estado"] != "abierto":
-            raise freno.Denied(
-                f"El crítico {critico_id} no está abierto (estado: {crit['estado']})",
-                "critico_cerrado",
-            )
+        _exigir_abierto(crit, eventos)
         if any(ev["evento"] == "replica" and ev["critico"] == critico_id for ev in eventos):
             raise freno.Denied(
                 f"El crítico {critico_id} ya tiene una réplica; la segunda se rechaza. "
@@ -363,11 +378,7 @@ def _armar_pregunta_aceptar(critico_id: str, eventos: list[dict]) -> tuple[str, 
     crit = integridad.criticos(eventos).get(critico_id)
     if crit is None:
         raise freno.Denied(f"No existe el crítico {critico_id}", "critico_inexistente")
-    if crit["estado"] != "abierto":
-        raise freno.Denied(
-            f"El crítico {critico_id} no está abierto (estado: {crit['estado']})",
-            "critico_cerrado",
-        )
+    _exigir_abierto(crit, eventos)
     rev_origen = next(
         (ev for ev in eventos if ev["evento"] == "revision" and ev["id"] == crit["revision"]),
         None,
@@ -404,18 +415,19 @@ def _armar_pregunta_aceptar(critico_id: str, eventos: list[dict]) -> tuple[str, 
     return asunto, cuerpo, crit, huella_lista
 
 
-def _criticos_abiertos_de_alcance(alc: dict, viejo: dict, actual: dict, eventos: list[dict]) -> list[dict]:
+def _criticos_abiertos_de_alcance(alc: dict, viejo: dict, actual: dict, eventos: list[dict],
+                                  arbol: str | None = None, commit: str | None = None) -> list[dict]:
     integridad = _cargar_integridad()
     abiertos = [c for c in integridad.criticos(eventos).values() if c["estado"] == "abierto"]
     archivados = {c for c in alc["intents"] if integridad._archivado(c, viejo, actual)}
     rutas_entrantes = {fila[0] for fila in alc["lista"]}
     encontrados: dict[str, dict] = {}
     for c in abiertos:
-        if c["intent"] is not None:
-            if c["intent"] in archivados or (alc["lista"] and c["intent"] in alc["intents"]):
-                encontrados[c["id"]] = c
-        elif integridad.critico_del_cambio(c, rutas_entrantes, eventos):
+        if c["intent"] is not None and (c["intent"] in archivados
+                                        or (alc["lista"] and c["intent"] in alc["intents"])):
             encontrados[c["id"]] = c
+    for c in integridad.sueltos_abiertos(alc, rutas_entrantes, arbol, eventos, commit=commit):
+        encontrados[c["id"]] = c
     return [encontrados[k] for k in sorted(encontrados)]
 
 
@@ -459,7 +471,8 @@ def _armar_pregunta_saltear(rama: str, eventos: list[dict]) -> tuple[str, str, l
     if n_apl:
         partes.append(freno.plural(n_apl, "aplazo pendiente", "aplazos pendientes"))
     alcance_txt = " y ".join(partes)
-    abiertos = _criticos_abiertos_de_alcance(alc, viejo, actual, eventos)
+    abiertos = _criticos_abiertos_de_alcance(
+        alc, viejo, actual, eventos, arbol, freno.git("rev-parse", "--verify", f"refs/heads/{rama}^{{commit}}"))
     aviso_crit = ""
     if abiertos:
         ids = ", ".join(c["id"] for c in abiertos)
