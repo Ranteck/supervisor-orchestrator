@@ -13,11 +13,11 @@ import subprocess
 import sys
 import uuid
 
-PASOS = ("concilio", "adversario", "revision", "fable", "prueba-final")
+PASOS = ("concilio", "adversario", "revision", "fable", "prueba-final", "integridad")
 SEVERIDADES = ("critico", "importante", "menor")
 DESENLACES = ("aplicado", "riesgo", "descartado")
 DONDE = ("paso", "manual", "otro-intent")
-PREFIJOS_CLAVE = ("dispatch:ctx_", "terminal:term_", "agente:", "workflow:")
+PREFIJOS_CLAVE = ("dispatch:ctx_", "terminal:term_", "agente:", "workflow:", "integridad:i_")
 COLUMNAS = ("severidad", "desenlace", "revisores", "ubicacion", "titulo")
 _NOMBRE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _VALOR_RE = re.compile(r"[^\s,=]+")
