@@ -528,26 +528,46 @@ def desciende(commit: str | None, origen: str | None) -> bool | None:
     return freno.ancestor(origen, commit)
 
 
+def tiene(commit: str | None, ruta: str, origen: str | None) -> bool | None:
+    """Si el commit o árbol `commit` tiene el defecto nacido en `origen`; None si alguno no existe.
+
+    La ascendencia sola no alcanza: una rama rebasada o un squash conservan el archivo sin la historia.
+    """
+    if not (commit and freno.exists(commit + "^{tree}") and origen and freno.exists(origen + "^{commit}")):
+        return None
+    return (desciende(commit, origen) is True
+            or freno.tree(commit).get(ruta, [None, None])[1] == freno.tree(origen).get(ruta, [None, None])[1])
+
+
 def abierto_en(critico: dict, commit: str, eventos: list[dict]) -> bool:
-    """Si el crítico sigue abierto en `commit`. `arreglado` cierra un suelto solo para el contenido que lo arregló."""
+    """Si el crítico sigue abierto en `commit`. `arreglado` cierra un suelto solo para el contenido que lo arregló.
+
+    Cuenta un cierre que ya está en la historia de `commit` y se hizo teniendo el defecto: el de otra rama
+    que nunca lo tuvo no cuenta aunque ya haya entrado.
+    """
     if critico["estado"] == "abierto":
         return True
     if critico["estado"] != "arreglado" or critico["intent"] is not None:
         return False
     commits = _commits_de_revision(eventos)
-    if desciende(commit, commits.get(critico["revision"])) is not True:
+    origen, ruta = commits.get(critico["revision"]), critico["ruta"]
+    if not tiene(commit, ruta, origen):
         return False
     # Todos los cierres, no solo el último: otra rama que lo arregla no lo reabre para la que ya lo había hecho.
-    return all(desciende(commit, commits.get(ev["referencia"])) is False
-               for ev in eventos
-               if ev["evento"] == "critico" and ev["id"] == critico["id"] and ev["estado"] == "arreglado")
+    for ev in eventos:
+        if ev["evento"] == "critico" and ev["id"] == critico["id"] and ev["estado"] == "arreglado":
+            cierre = commits.get(ev["referencia"])
+            suyo = tiene(cierre, ruta, origen)
+            if suyo is None or (suyo and desciende(commit, cierre) is True):
+                return False
+    return True
 
 
 def cerrado_desde_otra_historia(critico: dict, eventos: list[dict]) -> bool:
     if critico["estado"] != "arreglado" or critico["intent"] is not None:
         return False
     commits = _commits_de_revision(eventos)
-    return desciende(commits.get(critico["referencia"]), commits.get(critico["revision"])) is False
+    return tiene(commits.get(critico["referencia"]), critico["ruta"], commits.get(critico["revision"])) is False
 
 
 def sueltos_abiertos(alc: dict, rutas: set[str], arbol: str, eventos: list[dict],

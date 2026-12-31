@@ -94,6 +94,62 @@ class CierreDesdeOtraRama(Base):
         self.assertEqual(self._motivos("main", "b"), [])
         self.assertEqual(self._motivos("main", "b2"), [])
 
+    def _traer_main(self, lado):
+        self._frenada()
+        base = self.git("rev-parse", "main").strip()
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "a")
+        self.git("checkout", "-q", "b")
+        self.git("merge", "-q", "--no-edit", "-X", lado, "main")
+        return base
+
+    def test_traer_main_conservando_el_defecto_se_pregunta_y_frena(self):
+        self._traer_main("ours")
+        self._volver_a_correr("mantenido")
+        self.assertEqual(self._motivos("main", "b"), ["critico_abierto"])
+
+    def test_traer_main_tomando_su_arreglo_pasa_al_confirmarlo(self):
+        self._traer_main("theirs")
+        self.commit({RUTA: texto(2, "x = 1\n")})
+        self._volver_a_correr("arreglado")
+        self.assertEqual(self._motivos("main", "b"), [])
+
+    def test_integrado_el_arreglo_no_frena_a_quien_parte_de_main(self):
+        base = self._traer_main("ours")
+        self.assertEqual(self._motivos(base, "a"), [])
+        self._suelto("c", {RUTA: texto(6)})
+        self.assertEqual(self._motivos("main", "c"), [])
+
+    def test_rebasada_con_otro_commit_se_pregunta_y_el_arreglo_en_otro_archivo_la_libera(self):
+        self._frenada()
+        self._rebasar()
+        self.commit({"hooks/o.py": "x = 1\n"})
+        self._volver_a_correr("mantenido", (RUTA, "hooks/o.py"))
+        self.assertEqual(self._motivos("main", "b"), ["critico_abierto"])
+        self.commit({"hooks/o.py": "x = 2\n"})
+        self._volver_a_correr("arreglado", (RUTA, "hooks/o.py"))
+        self.assertEqual(self._motivos("main", "b"), [])
+
+    def test_salteada_con_el_mismo_contenido_y_solo_el_arbol_frena(self):
+        self._frenada()
+        self.git("checkout", "-q", "-B", "s", "main")
+        self.commit({RUTA: texto(3), "hooks/o.py": "x = 1\n"})  # ningún recibo cubre esta lista
+        with contextlib.chdir(self.repo):
+            alc = self.integridad.alcance("main", "s")
+            self.integridad.anotar({"evento": "permiso", "que": "saltear", "critico": None,
+                                    "huella": self.integridad.huella(alc["lista"]),
+                                    "referencia": "msg_s"})
+        arbol = self.git("rev-parse", "s^{tree}").strip()
+        self.assertEqual(self._motivos("main", arbol), ["critico_abierto"])
+
+    def test_arreglo_en_otro_archivo_de_la_misma_rama_queda_cerrado(self):
+        self._nacer()
+        self.commit({"hooks/o.py": "x = 1\n"})
+        self._volver_a_correr("arreglado", (RUTA, "hooks/o.py"))
+        self.assertEqual(self._motivos("main", "b"), [])
+        self.commit({"docs/nota.md": "n\n"})
+        self.assertEqual(self._motivos("main", "b"), [])
+
     def test_commit_que_no_lo_toca_se_pregunta_igual(self):
         self._frenada()
         self.git("checkout", "-q", "b")
