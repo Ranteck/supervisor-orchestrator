@@ -1038,6 +1038,37 @@ class ContestadaTest(SinMandarBase):
         self.assertEqual(self.registro()[-1]["rol"], "orquestador")
 
 
+class ArchivadoTest(SinMandarBase):
+    def test_archivado_frena_y_la_mandada_queda_abierta_en_estado(self) -> None:
+        other = self.root / "otro-worktree"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-qb", "feat/otro", str(other)], check=True)
+        archived = self.repo / "intent/archivo/demo"
+        archived.mkdir(parents=True)
+        (archived / "intent.md").write_text("archivado\n", encoding="utf-8")
+        for folder in (self.repo, other):
+            with self.subTest(folder=folder.name):
+                self.archivo("term_orq").unlink(missing_ok=True)
+                self.como_orquestador()
+                self.orca["terminals"][1]["worktreePath"] = str(folder)
+                self.orca["messages"] = [self.alta_orquestador()]
+                self.assert_bloquea(self.correr(PREGUNTA, handle="term_orq", prompt_id=folder.name))
+
+                freno = self.leer_archivo("term_orq")["at"]
+                creada = datetime.fromtimestamp(int(freno), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.orca["messages"].append(
+                    {**mensaje("msg_nueva", f"pregunta: {PREGUNTA}", de="term_orq"), "created_at": creada})
+                self.assertEqual(self.correr("Listo.", handle="term_orq", prompt_id=folder.name), {})
+                self.assertIs(self.leer_archivo("term_orq")["pendiente"], False)
+
+                (self.bin / "orca.json").write_text(json.dumps(self.orca), encoding="utf-8")
+                res = subprocess.run(
+                    [sys.executable, "-B", str(SCRIPT.with_name("estado")), "--json"], cwd=self.repo,
+                    env={**os.environ, "HOME": str(self.home), "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"},
+                    capture_output=True, text=True, timeout=25)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual([q["msg_id"] for q in json.loads(res.stdout)["questions"]], ["msg_nueva"])
+
+
 class FueraDelFlujoTest(SinMandarBase):
     def assert_nada(self, **kwargs) -> None:
         self.assertEqual(self.correr(PREGUNTA, **kwargs), {})
