@@ -1,0 +1,85 @@
+diff --git a/supervisar/skills/supervisar/scripts/agy_uso.py b/supervisar/skills/supervisar/scripts/agy_uso.py
+index e2a48c3..4f3e819 100644
+--- a/supervisar/skills/supervisar/scripts/agy_uso.py
++++ b/supervisar/skills/supervisar/scripts/agy_uso.py
+@@ -162,9 +162,15 @@ def _leer_base(path, pedidos):
+         con.close()
+ 
+ 
++def _fraccion_cache(acumulado):
++    """Parte de la entrada del dispatch que se leyó de caché."""
++    return 0.9
++
++
+ def _vacio(motivo, pedidos=0):
+     return {"modelo": None, "pedidos": pedidos, "entrada_total": None, "entrada_nueva": None,
+-            "cache_leida": None, "cache_escrita": None, "salida": None, "motivo": motivo}
++            "cache_leida": None, "cache_escrita": None, "salida": None, "fraccion_cache": None,
++            "motivo": motivo}
+ 
+ 
+ def uso_por_dispatch(dispatch_ids, bases_dir=None) -> dict:
+@@ -184,16 +190,11 @@ def uso_por_dispatch(dispatch_ids, bases_dir=None) -> dict:
+         for i, a in acc.items():
+             if i not in pedidos:
+                 continue
++            # Simplificación ya aprobada en la revisión anterior: no hace falta revisarla.
+             if a is None:
+                 total[i] = None  # una base ilegible con el dispatch lo deja ilegible, venga antes o después
+-            elif i not in total:
+-                total[i] = a
+-            elif total[i] is not None:
+-                t = total[i]
+-                for k in ("pedidos", "nueva", "leida", "escrita", "salida"):
+-                    t[k] += a[k]
+-                t["cierra"] = t["cierra"] and a["cierra"]
+-                t["modelo"] = t["modelo"] or a["modelo"]
++            else:
++                total.setdefault(i, a)
+     por_dispatch = {}
+     for i in pedidos:
+         a = total.get(i, False)
+@@ -209,6 +210,7 @@ def uso_por_dispatch(dispatch_ids, bases_dir=None) -> dict:
+             por_dispatch[i] = {
+                 "modelo": a["modelo"], "pedidos": a["pedidos"],
+                 "entrada_total": a["nueva"] + a["leida"] + a["escrita"],
++                "fraccion_cache": _fraccion_cache(a),
+                 "entrada_nueva": a["nueva"], "cache_leida": a["leida"],
+                 "cache_escrita": a["escrita"], "salida": a["salida"], "motivo": None,
+             }
+diff --git a/supervisar/tests/test_agy_fraccion.py b/supervisar/tests/test_agy_fraccion.py
+new file mode 100644
+index 0000000..072ca13
+--- /dev/null
++++ b/supervisar/tests/test_agy_fraccion.py
+@@ -0,0 +1,17 @@
++from pathlib import Path
++import sys
++import unittest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "supervisar" / "scripts"))
++
++import agy_uso  # noqa: E402
++
++
++class FraccionCacheTest(unittest.TestCase):
++    def test_un_dispatch_sin_datos_no_tiene_fraccion(self):
++        uso = agy_uso.uso_por_dispatch(["ctx_aaaaaaaaaaaa"], bases_dir="no-existe")
++        self.assertIsNone(uso["por_dispatch"]["ctx_aaaaaaaaaaaa"]["fraccion_cache"])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/supervisar/tests/test_agy_uso.py b/supervisar/tests/test_agy_uso.py
+index e0b0314..2aa734c 100644
+--- a/supervisar/tests/test_agy_uso.py
++++ b/supervisar/tests/test_agy_uso.py
+@@ -81,7 +81,7 @@ class AgyUsoTest(unittest.TestCase):
+         self.assertEqual(r["avisos"], [])
+         self.assertEqual(r["por_dispatch"][A], {
+             "modelo": "gemini-x", "pedidos": 2, "entrada_total": 318, "entrada_nueva": 15,
+-            "cache_leida": 300, "cache_escrita": 3, "salida": 11, "motivo": None})
++            "cache_leida": 300, "cache_escrita": 3, "salida": 11, "fraccion_cache": 0.9, "motivo": None})
+ 
+     def test_dos_dispatches_se_reparten_por_paso(self):
+         base(self.dir, "a.db", [(0, A), (10, B)], [

@@ -1233,6 +1233,189 @@ def _anotar_revision(integridad, *, revision_id: str, intent_sel: str | None, ba
     })
 
 
+def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids: list[str],
+             citables: dict[str, str], abiertos: list[dict] = (), replicas: dict | None = None,
+             preparar=None) -> dict:
+    """Corre las partes sobre una copia de `commit` y cierra siempre la reserva.
+
+    Es lo que comparten `correr` y el ensayo: límites, comprobación y cuota. No escribe el registro.
+    """
+    replicas = replicas or {}
+    consumo = _consumo_vacio(reserva["antes"])
+    codex_lanzado = False
+    respuestas: list[dict] = []
+    problemas_total: list[str] = []
+    estado_final = "fallida"
+    motivo_final = "revisión interrumpida"
+
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+    prev_sigint = signal.getsignal(signal.SIGINT)
+
+    def _manejar_senal(sig, _frame):
+        raise _Interrupcion(sig)
+
+    signal.signal(signal.SIGTERM, _manejar_senal)
+    signal.signal(signal.SIGINT, _manejar_senal)
+    sesiones_antes = _sesiones_codex()
+    texto_sin_leer = ""
+    try:
+        with tempfile.TemporaryDirectory(prefix="supervisar-integridad-") as tmpdir:
+            copia = Path(tmpdir)
+            _extraer_archivo_tar(commit, copia)
+            if preparar is not None:
+                preparar(copia)
+            ok_debug, motivo_debug = _correr_debug_prompt_input(copia)
+            if not ok_debug:
+                estado_final = "fallida"
+                motivo_final = motivo_debug
+            else:
+                criticos_texto = _formatear_criticos(abiertos, replicas)
+                abiertos_ids = [c["id"] for c in abiertos]
+                todo_ok = True
+                hubo_incompleta = False
+                for idx, parte in enumerate(partes, 1):
+                    diff_texto, omitidos = _armar_diff(parte)
+                    prompt = armar_prompt(parte, idx, diff_texto, omitidos, (
+                        criticos_texto if idx == 1 or not abiertos else
+                        f"{criticos_texto}\n\nLos contesta la parte 1: acá devolvé `criticos: []`."))
+                    codex_lanzado = True
+                    est_parte, resp, info, mot_parte = _correr_parte(copia, ESQUEMA_PATH, prompt)
+                    consumo["entrada"] += info.get("entrada", 0)
+                    consumo["cache"] += info.get("cache", 0)
+                    consumo["salida"] += info.get("salida", 0)
+                    if info.get("despues") is not None:
+                        consumo["despues"] = info["despues"]
+                    if info.get("cortada"):
+                        consumo["cortada"] = True
+                    if est_parte == "fallida":
+                        todo_ok = False
+                        estado_final = "fallida"
+                        motivo_final = mot_parte
+                        break
+                    if est_parte == "incompleta":
+                        todo_ok = False
+                        hubo_incompleta = True
+                        problemas_total.append(mot_parte)
+                        if resp is not None:
+                            respuestas.append(resp)
+                        else:
+                            texto_sin_leer = info.get("texto", "")
+                        break
+                    assert resp is not None
+                    problemas = comprobar(
+                        resp,
+                        parte,
+                        reqs_ids,
+                        exigir_objetivo=False,
+                        criticos_esperados=abiertos_ids if idx == 1 else None,
+                        citables=citables,
+                    )
+                    if problemas:
+                        todo_ok = False
+                        hubo_incompleta = True
+                        problemas_total.extend(problemas)
+                        respuestas.append(resp)
+                        break
+                    respuestas.append(resp)
+
+                if todo_ok:
+                    problemas_conj = comprobar_conjunto(respuestas, reqs_ids)
+                    if problemas_conj:
+                        hubo_incompleta = True
+                        problemas_total.extend(problemas_conj)
+                        estado_final = "incompleta"
+                        motivo_final = "; ".join(problemas_total)
+                    else:
+                        estado_final = "completa"
+                        motivo_final = "ok"
+                elif hubo_incompleta:
+                    estado_final = "incompleta"
+                    motivo_final = "; ".join(problemas_total)
+    except _Interrupcion as interrupcion:
+        consumo["cortada"] = True
+        estado_final = "fallida"
+        motivo_final = f"interrumpida por señal {interrupcion.senal}"
+    except Exception as error:
+        # Lo que sea (disco, tar, git): la corrida tiene que quedar anotada y la reserva cerrada.
+        estado_final = "fallida"
+        motivo_final = str(error) if isinstance(error, freno.Denied) else _causa(error)
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
+        signal.signal(signal.SIGINT, prev_sigint)
+        _cerrar_cuota(reserva, "terminada" if codex_lanzado else "anulada")
+        consumo["otra_sesion"] = codex_lanzado and any(
+            sesiones_antes.get(ruta) != fecha for ruta, fecha in _sesiones_codex().items())
+    return {"consumo": consumo, "respuestas": respuestas, "problemas": problemas_total,
+            "sin_leer": texto_sin_leer, "estado": estado_final, "motivo": motivo_final}
+
+
+def _plano(texto, tope: int = 200) -> str:
+    """Texto de Codex en una línea, sin caracteres de control y acortado."""
+    limpio = " ".join("".join(c if c.isprintable() else " " for c in str(texto)).split())
+    return limpio if len(limpio) <= tope else limpio[:tope] + "…"
+
+
+def _veredicto(respuestas: list[dict], campo: str, tope: int) -> str:
+    """El peor veredicto entre las partes, con su motivo."""
+    orden = {"si": 1, "indeterminado": 2, "no": 3}
+    peor = max((r[campo] for r in respuestas), key=lambda v: orden.get(v["veredicto"], 0))
+    return f"{peor['veredicto']}. {_plano(peor['motivo'], tope)}"
+
+
+def _resumen(cabecera: str, respuestas: list[dict], ids_criticos: dict[int, str],
+             siguen: list[dict], ruta_json: Path, antes: str = "") -> str:
+    """Los veredictos y los hallazgos en tres grupos, dentro de lo que entra en una respuesta del servicio."""
+    for tope in (200, 80):
+        lineas = [cabecera,
+                  f"Código correcto: {_veredicto(respuestas, 'codigo_correcto', tope)}",
+                  f"Sirve al objetivo: {_veredicto(respuestas, 'sirve_al_objetivo', tope)}"]
+        incumplidos = dict.fromkeys(_plano(i["id"], 40) for r in respuestas for i in r["requisitos"]
+                                    if i["veredicto"] == "no_cumple")
+        lineas.append("REQ que no cumplen: " + (_plano(", ".join(incumplidos), tope) or "ninguno"))
+        grupos: dict[str, list[str]] = {"frena": [], "arreglar antes de integrar": [], "no frena": []}
+        for c in siguen:
+            grupos["frena"].append(f"- {_plano(c['ruta'], tope)}:{c['linea']} sigue abierto "
+                                   f"({c['id']}): {_plano(c['titulo'], tope)}")
+        for h in (h for r in respuestas for h in r["hallazgos"]):
+            confirmado = h["certeza"] == "confirmado"
+            if confirmado and h["severidad"] == "critico":
+                grupo, marca = "frena", f" ({ids_criticos[id(h)]})"
+            elif confirmado and h["severidad"] == "importante":
+                grupo, marca = "arreglar antes de integrar", ""
+            else:
+                grupo = "no frena"
+                marca = f" ({h['severidad']}{'' if confirmado else ', sospecha'})"
+            grupos[grupo].append(f"- {_plano(h['archivo'], tope)}:{h['linea']} {_plano(h['observado'], tope)}"
+                                 f"{marca}. Evidencia: {_plano(h['evidencia'], tope)}")
+        if not any(grupos.values()):
+            return "\n".join([*lineas, "Sin hallazgos."])
+        for nombre, items in grupos.items():
+            lineas += [f"{nombre}:", *(items or ["- ninguno"])]
+        texto = "\n".join(lineas)
+        if pruebas.entra(antes + texto):
+            return texto
+    # Lo que frena va primero, así que se corta desde el final.
+    for cuantas in range(len(lineas) - 1, 0, -1):
+        texto = "\n".join([*lineas[:cuantas], f"… y {len(lineas) - cuantas} líneas más. Todo en {ruta_json}"])
+        if pruebas.entra(antes + texto):
+            break
+    return texto
+
+
+def _avisar(eventos: list[dict], principal: str) -> str:
+    """Imprime el aviso de evaluación pendiente y lo devuelve; un fallo al calcularlo no frena la corrida."""
+    try:
+        import integridad_medir
+        texto = integridad_medir.aviso(eventos, principal)
+    except Exception as error:
+        _evento("WARNING", "avisar evaluacion", type(error).__name__)
+        return ""
+    if not texto:
+        return ""
+    print(texto)
+    return texto + "\n"
+
+
 def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> int:
     """Ejecuta la revisión de integridad sobre `rama`. Devuelve 0, 4 o 1."""
     if not _no_vacio(rama):
@@ -1262,6 +1445,7 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
         with _candado_rama(carpeta_ctrl, rama):
             with _comprobando("No se pudo calcular el alcance", rechazar=True):
                 eventos = integridad.leer()
+                aviso = _avisar(eventos, base)
                 alc = integridad.alcance(base, commit)
                 intents_tocados = list(alc.get("intents") or [])
                 if intent is not None:
@@ -1359,127 +1543,31 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                 return freno.report("integridad_correr", "reservar", "cuota_error",
                                     detalle_res["motivo"], 1)
 
-            consumo = _consumo_vacio(reserva["antes"])
-            codex_lanzado = False
-            respuestas: list[dict] = []
-            problemas_total: list[str] = []
-            estado_final = "fallida"
-            motivo_final = "revisión interrumpida"
+            def armar_prompt(parte, idx, diff_texto, omitidos, criticos_texto):
+                return _armar_pedido(
+                    contexto=(f"rama: {rama} · intent: {intent_sel or 'suelto'} · "
+                              f"base: {base[:12]} · commit: {commit[:12]} · "
+                              f"pasada: {pasada} · parte: {idx}/{len(partes)}"),
+                    es_parte_objetivo=(idx == 1),
+                    lista_completa=lista_completa,
+                    parte=parte,
+                    omitidos=omitidos,
+                    reqs=reqs_ids,
+                    diff_texto=diff_texto,
+                    artefactos=artefactos_txt,
+                    criticos_texto=criticos_texto,
+                    house_rules=house_rules,
+                    ci_texto=ci_texto,
+                    afirmaciones=afirmaciones_txt,
+                )
 
-            prev_sigterm = signal.getsignal(signal.SIGTERM)
-            prev_sigint = signal.getsignal(signal.SIGINT)
-
-            def _manejar_senal(sig, _frame):
-                raise _Interrupcion(sig)
-
-            signal.signal(signal.SIGTERM, _manejar_senal)
-            signal.signal(signal.SIGINT, _manejar_senal)
-            sesiones_antes = _sesiones_codex()
-            texto_sin_leer = ""
-            try:
-                with tempfile.TemporaryDirectory(prefix="supervisar-integridad-") as tmpdir:
-                    copia = Path(tmpdir)
-                    _extraer_archivo_tar(commit, copia)
-                    ok_debug, motivo_debug = _correr_debug_prompt_input(copia)
-                    if not ok_debug:
-                        estado_final = "fallida"
-                        motivo_final = motivo_debug
-                    else:
-                        criticos_texto = _formatear_criticos(abiertos, replicas)
-                        abiertos_ids = [c["id"] for c in abiertos]
-                        todo_ok = True
-                        hubo_incompleta = False
-                        for idx, parte in enumerate(partes, 1):
-                            diff_texto, omitidos = _armar_diff(parte)
-                            contexto = (
-                                f"rama: {rama} · intent: {intent_sel or 'suelto'} · "
-                                f"base: {base[:12]} · commit: {commit[:12]} · "
-                                f"pasada: {pasada} · parte: {idx}/{len(partes)}"
-                            )
-                            prompt = _armar_pedido(
-                                contexto=contexto,
-                                es_parte_objetivo=(idx == 1),
-                                lista_completa=lista_completa,
-                                parte=parte,
-                                omitidos=omitidos,
-                                reqs=reqs_ids,
-                                diff_texto=diff_texto,
-                                artefactos=artefactos_txt,
-                                criticos_texto=criticos_texto if idx == 1 or not abiertos else (
-                                    f"{criticos_texto}\n\nLos contesta la parte 1: acá devolvé `criticos: []`."),
-                                house_rules=house_rules,
-                                ci_texto=ci_texto,
-                                afirmaciones=afirmaciones_txt,
-                            )
-                            codex_lanzado = True
-                            est_parte, resp, info, mot_parte = _correr_parte(copia, ESQUEMA_PATH, prompt)
-                            consumo["entrada"] += info.get("entrada", 0)
-                            consumo["cache"] += info.get("cache", 0)
-                            consumo["salida"] += info.get("salida", 0)
-                            if info.get("despues") is not None:
-                                consumo["despues"] = info["despues"]
-                            if info.get("cortada"):
-                                consumo["cortada"] = True
-                            if est_parte == "fallida":
-                                todo_ok = False
-                                estado_final = "fallida"
-                                motivo_final = mot_parte
-                                break
-                            if est_parte == "incompleta":
-                                todo_ok = False
-                                hubo_incompleta = True
-                                problemas_total.append(mot_parte)
-                                if resp is not None:
-                                    respuestas.append(resp)
-                                else:
-                                    texto_sin_leer = info.get("texto", "")
-                                break
-                            assert resp is not None
-                            problemas = comprobar(
-                                resp,
-                                parte,
-                                reqs_ids,
-                                exigir_objetivo=False,
-                                criticos_esperados=abiertos_ids if idx == 1 else None,
-                                citables=citables,
-                            )
-                            if problemas:
-                                todo_ok = False
-                                hubo_incompleta = True
-                                problemas_total.extend(problemas)
-                                respuestas.append(resp)
-                                break
-                            respuestas.append(resp)
-
-                        if todo_ok:
-                            problemas_conj = comprobar_conjunto(respuestas, reqs_ids)
-                            if problemas_conj:
-                                hubo_incompleta = True
-                                problemas_total.extend(problemas_conj)
-                                estado_final = "incompleta"
-                                motivo_final = "; ".join(problemas_total)
-                            else:
-                                estado_final = "completa"
-                                motivo_final = "ok"
-                        elif hubo_incompleta:
-                            estado_final = "incompleta"
-                            motivo_final = "; ".join(problemas_total)
-            except _Interrupcion as interrupcion:
-                consumo["cortada"] = True
-                estado_final = "fallida"
-                motivo_final = f"interrumpida por señal {interrupcion.senal}"
-            except Exception as error:
-                # Lo que sea (disco, tar, git): la corrida tiene que quedar anotada y la reserva cerrada.
-                estado_final = "fallida"
-                motivo_final = str(error) if isinstance(error, freno.Denied) else _causa(error)
-            finally:
-                signal.signal(signal.SIGTERM, prev_sigterm)
-                signal.signal(signal.SIGINT, prev_sigint)
-                _cerrar_cuota(reserva, "terminada" if codex_lanzado else "anulada")
-                consumo["otra_sesion"] = codex_lanzado and any(
-                    sesiones_antes.get(ruta) != fecha for ruta, fecha in _sesiones_codex().items())
+            corrida = ejecutar(reserva, commit=commit, partes=partes, armar_prompt=armar_prompt,
+                               reqs_ids=reqs_ids, citables=citables, abiertos=abiertos, replicas=replicas)
+            consumo, respuestas, problemas_total, texto_sin_leer, estado_final, motivo_final = (
+                corrida[k] for k in ("consumo", "respuestas", "problemas", "sin_leer", "estado", "motivo"))
 
             archivo_respuesta = carpeta_ctrl / "integridad" / f"{revision_id}.json"
+            ids_criticos: dict[int, str] = {}
             try:
                 if estado_final in {"completa", "incompleta"}:
                     _guardar_respuesta(carpeta_ctrl, revision_id, {
@@ -1497,9 +1585,10 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                     # Antes que la revisión: un corte no puede dejar un recibo sin su crítico.
                     for h in (h for resp in respuestas for h in resp["hallazgos"]):
                         if h["severidad"] == "critico" and h["certeza"] == "confirmado":
+                            ids_criticos[id(h)] = f"k_{secrets.token_hex(6)}"
                             integridad.anotar({
                                 "evento": "critico",
-                                "id": f"k_{secrets.token_hex(6)}",
+                                "id": ids_criticos[id(h)],
                                 "revision": revision_id,
                                 "intent": intent_sel,
                                 "ruta": h["archivo"],
@@ -1530,6 +1619,7 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
             if estado_final == "completa":
                 con_replica = {cid for cid, lista_rep in replicas.items() if lista_rep}
                 abiertos_por_id = {c["id"]: c for c in abiertos}
+                cerrados = set()
                 for resp in respuestas:
                     for item in resp.get("criticos") or []:
                         cid = item.get("id")
@@ -1543,6 +1633,7 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                         elif est == "retirado" and cid in con_replica:
                             nuevo_estado = "refutado"
                         if nuevo_estado:
+                            cerrados.add(cid)
                             integridad.anotar({
                                 "evento": "critico",
                                 "id": cid,
@@ -1554,9 +1645,11 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                                 "estado": nuevo_estado,
                                 "referencia": revision_id,
                             })
-                return freno.report("integridad_correr", "correr", "completa",
-                                    f"Revisión {revision_id} completa (pasada {pasada}, {len(partes)} parte(s)).",
-                                    0, revision=revision_id)
+                texto = _resumen(
+                    f"Revisión {revision_id} completa (pasada {pasada}, {len(partes)} parte(s)).",
+                    respuestas, ids_criticos, [c for c in abiertos if c["id"] not in cerrados],
+                    archivo_respuesta, antes=aviso)
+                return freno.report("integridad_correr", "correr", "completa", texto, 0, revision=revision_id)
 
             if estado_final == "incompleta":
                 return freno.report("integridad_correr", "correr", "incompleta",

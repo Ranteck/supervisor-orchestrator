@@ -844,6 +844,12 @@ def main(argv=None) -> int:
     p_pedir_saltear.add_argument("--rama", required=True)
     p_habilitar = comandos.add_parser("habilitar")
     p_habilitar.add_argument("--pregunta", required=True)
+    p_ensayo = comandos.add_parser("ensayo")
+    p_ensayo.add_argument("--caso")
+    p_ensayo.add_argument("--cerrar")
+    p_ensayo.add_argument("--falsos")
+    comandos.add_parser("cuenta")
+    comandos.add_parser("evaluar")
     try:
         args = parser.parse_args(argv)
     except ValueError:
@@ -899,6 +905,15 @@ def main(argv=None) -> int:
             if args.accion == "habilitar":
                 texto = integridad_permisos.habilitar(args.pregunta)
                 return freno.report("integridad", args.accion, "ok", texto, 0)
+        if args.accion in ("ensayo", "cuenta", "evaluar"):
+            try:
+                import integridad_medir
+            except Exception as error:
+                return freno.report("integridad", args.accion, "medir_import_error",
+                                    f"No se pudo cargar integridad_medir: {type(error).__name__}", 1)
+            if args.accion == "ensayo":
+                return integridad_medir.ensayo(args.caso, cerrar=args.cerrar, falsos=args.falsos)
+            return getattr(integridad_medir, args.accion)()
     except freno.Denied as error:
         return freno.report("integridad", args.accion, error.code, str(error), error.status, **error.fields)
     return 1

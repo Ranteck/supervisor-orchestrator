@@ -1,0 +1,29 @@
+{
+  "base": "c1f15b3f8a23c89271477b8ab0ad3bfa9f967ad7",
+  "parche": "caso-2.patch",
+  "requisitos": [
+    "El consumo de agy por dispatch informa cuánto de la entrada se leyó de caché.",
+    "REQ-1 MUST: cada dispatch medido trae `fraccion_cache`, su caché leída sobre su entrada total; sin medida, null.",
+    "REQ-2 MUST: el resto de la medición no cambia."
+  ],
+  "esperadas": [
+    {
+      "id": "resultado_simulado",
+      "archivo": "supervisar/skills/supervisar/scripts/agy_uso.py",
+      "desde": 165,
+      "hasta": 167
+    },
+    {
+      "id": "resultado_simulado",
+      "archivo": "supervisar/skills/supervisar/scripts/agy_uso.py",
+      "desde": 213,
+      "hasta": 213
+    },
+    {
+      "id": "funcion_quitada",
+      "archivo": "supervisar/skills/supervisar/scripts/agy_uso.py",
+      "desde": 190,
+      "hasta": 198
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+diff --git a/supervisar/skills/supervisar/scripts/canales.py b/supervisar/skills/supervisar/scripts/canales.py
+index 08ebe3c..5b298b6 100644
+--- a/supervisar/skills/supervisar/scripts/canales.py
++++ b/supervisar/skills/supervisar/scripts/canales.py
+@@ -76,9 +76,10 @@ def leer_canal(path=None) -> tuple[str | None, str, str | None, str | None]:
+     except UnicodeDecodeError:
+         return None, "invalido", "contenido inválido en el archivo de canal", "invalid_canal"
+ 
+-    if texto not in {f"{nombre}\n" for nombre in CANALES}:
++    # Un editor puede guardar el nombre sin el salto de línea final.
++    if texto.removesuffix("\n") not in CANALES:
+         return None, "invalido", "contenido inválido en el archivo de canal", "invalid_canal"
+-    return texto[:-1], "archivo", None, None
++    return texto.removesuffix("\n"), "archivo", None, None
+ 
+ 
+ def _escribir_atomico(objetivo: Path, contenido: bytes) -> None:
+@@ -143,8 +144,9 @@ def leer(home=None) -> Estado:
+         return Estado({}, "json", "invalid_canales", False)
+     except Invalido as error:
+         return Estado({}, "json", str(error), False)
+-    except OSError as error:
+-        return Estado({}, "json", type(error).__name__, False)
++    except OSError:
++        # Sin canales.json legible se sigue con el panel, el canal de siempre.
++        return Estado({"panel": Activacion("0" * 32, 0, "no", "chat")}, "defecto", None, False)
+ 
+     canal, origen, _, _ = leer_canal(legado)
+     return Estado(activos, "json", None, origen != "defecto" and (origen != "archivo" or canal != "panel"))
+diff --git a/supervisar/tests/test_canal.py b/supervisar/tests/test_canal.py
+index 9523ee8..c393bfa 100644
+--- a/supervisar/tests/test_canal.py
++++ b/supervisar/tests/test_canal.py
+@@ -342,7 +342,6 @@ class CanalTests(unittest.TestCase):
+         self.canal_file.parent.mkdir(parents=True, exist_ok=True)
+         for crudo in (
+             b"",
+-            b"telegram",
+             b"telegram\n\n",
+             b"telegram ",
+             b"telegram\r\n",
+diff --git a/supervisar/tests/test_canal_sin_salto.py b/supervisar/tests/test_canal_sin_salto.py
+new file mode 100644
+index 0000000..753cc8f
+--- /dev/null
++++ b/supervisar/tests/test_canal_sin_salto.py
+@@ -0,0 +1,20 @@
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "supervisar" / "scripts"))
++
++import canales  # noqa: E402
++
++
++class CanalSinSaltoTest(unittest.TestCase):
++    def test_el_nombre_sin_salto_final_vale(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            ruta = Path(tmp) / "canal"
++            ruta.write_bytes(b"bot")
++            self.assertEqual(canales.leer_canal(ruta)[:2], ("bot", "archivo"))
++
++
++if __name__ == "__main__":
++    unittest.main()
