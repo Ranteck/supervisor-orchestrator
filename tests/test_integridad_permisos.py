@@ -495,6 +495,15 @@ class PedirYHabilitarModo(BasePermisos):
         self.assertEqual(res_vieja.returncode, 4, res_vieja.stdout + res_vieja.stderr)
         self.assertEqual(self.events_last_modo(), ("freno", False, "msg_m5"))
 
+    def test_req11_una_respuesta_con_comentario_no_habilita(self):
+        self.escribir_medir(aprobado=True)
+        asunto, cuerpo = self.cli("pedir", "modo", "ensayo").stdout.splitlines()
+        for n, respuesta in enumerate(("a) pero solo hoy", "a, pero solo hoy", "a. solo hoy")):
+            with self.subTest(respuesta=respuesta):
+                self.mail.clear()
+                self.responder_denis(f"msg_c{n}", asunto, cuerpo, reply_id=f"msg_s{n}", respuesta=respuesta)
+                self.assertEqual(self.cli("habilitar", "--pregunta", f"msg_c{n}").returncode, 4)
+
     def events_last_modo(self):
         modos = [e for e in self.eventos() if e["evento"] == "modo"]
         return (modos[-1]["modo"], modos[-1]["sueltos"], modos[-1]["referencia"])
@@ -591,6 +600,18 @@ class PedirYHabilitarAceptarYSaltear(BasePermisos):
         antes = self.eventos()
         self.assertEqual(self.cli("habilitar", "--pregunta", "msg_a2").returncode, 0)
         self.assertEqual(self.eventos(), antes)
+
+    def test_un_aceptar_pedido_para_otro_contenido_no_vale(self):
+        self.sembrar_revision_y_critico(self.c0, self.c1, self.lista1)
+        asunto, cuerpo = self.pedir_aceptar()
+        c2 = self.commit({"src/a.py": "a = 3\n"})
+        otra = [["src/a.py", self.oid(self.c0, "src/a.py"), self.oid(c2, "src/a.py")]]
+        anterior = next(e for e in self.eventos() if e["evento"] == "revision")
+        self.sembrar({**anterior, "id": "i_2", "commit": c2, "lista": otra, "pasada": 2})
+        self.responder_denis("msg_a1", asunto, cuerpo)
+        res = self.cli("habilitar", "--pregunta", "msg_a1")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        self.assertEqual([e for e in self.eventos() if e["evento"] == "permiso"], [])
 
     def test_saltear_dice_que_pasa_con_cada_opcion(self):
         res = self.cli("pedir", "saltear", "--rama", "rama")
@@ -701,6 +722,19 @@ class PedirYHabilitarAceptarYSaltear(BasePermisos):
         res = self.cli("pedir", "saltear", "--rama", "limpia")
         self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
 
+
+class CriticoEnArchivoSinCambios(unittest.TestCase):
+    def test_un_suelto_cuenta_si_su_revision_leyo_algo_que_entra(self):
+        permisos = cargar("permisos_bajo_test", "integridad_permisos.py")
+        fila = ["hooks/h.py", "1" * 40, "2" * 40]
+        revision = {"evento": "revision", "id": "i_1", "intent": None, "resultado": "completa", "lista": [fila]}
+        critico = {"evento": "critico", "id": "k_1", "revision": "i_1", "intent": None,
+                   "ruta": "hooks/llama.py", "estado": "abierto"}
+        eventos = [revision, critico]
+        alc = {"intents": [], "lista": [fila]}
+        self.assertEqual([c["id"] for c in permisos._criticos_abiertos_de_alcance(alc, {}, {}, eventos)], ["k_1"])
+        replica = {"evento": "replica", "critico": "k_1"}
+        self.assertIn("lo mantuvo", permisos._estado_replica(eventos + [replica, revision], critico))
 
 if __name__ == "__main__":
     unittest.main()

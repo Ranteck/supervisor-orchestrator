@@ -345,7 +345,15 @@ def worktree_tree(path):
     return result
 
 
+def _compartir_con_pruebas():
+    # pruebas.py tiene que ver esta misma clase Denied: con otra copia, los gates no la atrapan.
+    modulo = type(sys)("supervisar_freno")
+    modulo.__dict__.update(globals(), __name__="supervisar_freno")
+    sys.modules["supervisar_freno"] = modulo
+
+
 def load_pruebas():
+    _compartir_con_pruebas()
     try:
         import pruebas
         return pruebas
@@ -364,6 +372,7 @@ def check_touched_tests(old, new, *, record=True, historia=None):
 
 
 def load_integridad():
+    _compartir_con_pruebas()
     try:
         import integridad
         if not all(callable(getattr(integridad, attr, None)) for attr in ("frenar", "revisar", "mensaje", "servir")):

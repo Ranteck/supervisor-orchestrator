@@ -251,6 +251,22 @@ def _fuera_de_alcance(ruta: str) -> bool:
     return ruta.startswith(EXCLUIDOS_PREFIJOS)
 
 
+def _cierres_sin_alta(viejo: dict, actual: dict) -> set[str]:
+    """Carpetas de los intents creados y archivados en el mismo avance: nunca estuvieron activos en la principal."""
+    cierres = set()
+    for ruta, entrada in actual.items():
+        partes = ruta.split("/")
+        if (len(partes) != 4 or partes[:2] != ["intent", "archivo"] or partes[3] != "intent.md" or ruta in viejo
+                or freno.accepted(viejo.get(f"intent/{partes[2]}/intent.md")) or not freno.accepted(entrada)):
+            continue
+        # El mismo archivo movido dentro de archivo/ es una migración.
+        if any(otra.startswith("intent/archivo/") and anterior == entrada and otra not in actual
+               for otra, anterior in viejo.items()):
+            continue
+        cierres.add(f"intent/{partes[2]}")
+    return cierres
+
+
 def _alcance_con_arboles(viejo: dict, actual: dict) -> dict:
     cambiadas = {
         ruta: [viejo.get(ruta), actual.get(ruta)]
@@ -263,9 +279,10 @@ def _alcance_con_arboles(viejo: dict, actual: dict) -> dict:
         if len(partes) > 2 and partes[0] == "intent" and partes[1] != "archivo":
             candidatas.add(f"intent/{partes[1]}")
     intents_activos = sorted(
-        carpeta for carpeta in candidatas
-        if freno.accepted(viejo.get(f"{carpeta}/intent.md"))
-        or freno.accepted(actual.get(f"{carpeta}/intent.md"))
+        {carpeta for carpeta in candidatas
+         if freno.accepted(viejo.get(f"{carpeta}/intent.md"))
+         or freno.accepted(actual.get(f"{carpeta}/intent.md"))}
+        | _cierres_sin_alta(viejo, actual)
     )
     if intents_activos:
         elegidas = {ruta for ruta in cambiadas if not _fuera_de_alcance(ruta)}
@@ -347,7 +364,8 @@ def a_revisar(anterior: str, nuevo: str, intent: str | None = None,
 def _archivado(carpeta: str, viejo: dict, actual: dict) -> bool:
     # No usamos freno.archived: exige intent.md idéntico y dejaría pasar ediciones o borrados.
     intent_md = f"{carpeta}/intent.md"
-    return freno.accepted(viejo.get(intent_md)) and intent_md not in actual
+    return ((freno.accepted(viejo.get(intent_md)) and intent_md not in actual)
+            or carpeta in _cierres_sin_alta(viejo, actual))
 
 
 def _es_requisito(ruta: str, carpeta: str) -> bool:
@@ -366,7 +384,7 @@ def requisitos(commit: str, intents) -> str:
         origenes: dict[str, str] = {}
         for carpeta in carpetas:
             origen = carpeta
-            if not any(ruta.startswith(f"{carpeta}/") for ruta in arbol):
+            if f"{carpeta}/intent.md" not in arbol:
                 partes = carpeta.split("/")
                 if len(partes) == 2 and partes[0] == "intent" and partes[1] != "archivo":
                     alterna = f"intent/archivo/{partes[1]}"
@@ -477,16 +495,39 @@ def criticos(eventos: list[dict]) -> dict[str, dict]:
     return resultado
 
 
-def _leer_con_tolerancia() -> tuple[list[dict], dict | None, int | None]:
-    """Lee integridad.jsonl devolviendo (eventos válidos, último modo legible, primera línea inválida)."""
+def critico_del_cambio(critico: dict, rutas: set[str], eventos: list[dict]) -> bool:
+    """Un crítico sin intent es de un cambio si entra su ruta o alguna de las que miró su revisión."""
+    return critico["ruta"] in rutas or any(
+        ev["evento"] == "revision" and ev["id"] == critico["revision"]
+        and any(fila[0] in rutas for fila in ev["lista"])
+        for ev in eventos)
+
+
+def consumo_afuera(consumo: dict | None) -> bool:
+    """Una corrida cortada o con otra sesión de Codex no mide lo que cuesta una revisión."""
+    return bool(consumo and (consumo.get("cortada") or consumo.get("otra_sesion")))
+
+
+def corridas_afuera(eventos: list[dict]) -> int:
+    return sum(consumo_afuera(ev.get("consumo")) for ev in eventos
+               if ev.get("evento") in ("ensayo", "revision"))
+
+
+def _puede_ser_modo(linea: bytes, fila) -> bool:
+    return fila.get("evento") == "modo" if isinstance(fila, dict) else b'"modo"' in linea
+
+
+def _leer_con_tolerancia() -> tuple[list[dict], dict | None, int | None, bool]:
+    """(eventos válidos, último modo legible, primera línea inválida, si alguna inválida puede ser un modo)."""
     crudo, error = control._leer_archivo_regular(_carpeta_control() / REGISTRO, MAX_REGISTRO)
     if error == "missing":
-        return [], None, None
+        return [], None, None, False
     if error is not None:
         raise freno.Failed(f"registro ilegible: no se pudo leer {REGISTRO}", "registro_ilegible", detalle=error)
     eventos: list[dict] = []
     modo_actual: dict | None = None
     linea_invalida: int | None = None
+    modo_dudoso = False
     for numero, linea in enumerate(crudo.split(b"\n"), 1):
         if not linea:
             continue
@@ -497,21 +538,23 @@ def _leer_con_tolerancia() -> tuple[list[dict], dict | None, int | None]:
         if not _evento_valido(fila):
             if linea_invalida is None:
                 linea_invalida = numero
+            modo_dudoso = modo_dudoso or _puede_ser_modo(linea, fila)
             continue
         eventos.append(fila)
         if fila["evento"] == "modo":
             modo_actual = fila
-    return eventos, modo_actual, linea_invalida
+    return eventos, modo_actual, linea_invalida, modo_dudoso
 
 
 def _modo_o_salir() -> tuple[list[dict], dict] | None:
     """Devuelve (eventos, modo_actual) si corresponde comprobar, o None si está apagado o se tolera."""
-    eventos, modo_actual, linea_invalida = _leer_con_tolerancia()
+    eventos, modo_actual, linea_invalida, modo_dudoso = _leer_con_tolerancia()
     if linea_invalida is not None:
-        if modo_actual is not None and modo_actual["modo"] in ("apagado", "ensayo"):
-            print(f"Aviso: línea {linea_invalida} inválida en {REGISTRO}; modo {modo_actual['modo']} deja pasar",
+        modo = "apagado" if modo_actual is None else modo_actual["modo"]
+        if modo != "freno" and not (modo_actual is None and modo_dudoso):
+            print(f"Aviso: línea {linea_invalida} inválida en {REGISTRO}; modo {modo} deja pasar",
                   file=sys.stderr)
-            _evento("WARNING", "leer", "registro_invalido", modo=modo_actual["modo"], linea=linea_invalida)
+            _evento("WARNING", "leer", "registro_invalido", modo=modo, linea=linea_invalida)
             return None
         raise freno.Failed(f"registro ilegible: línea {linea_invalida} de {REGISTRO}", "registro_ilegible")
     if modo_actual is None or modo_actual["modo"] == "apagado":
@@ -634,7 +677,7 @@ def _examinar(anterior: str, nuevo: str, eventos: list[dict]) -> tuple[dict, lis
                     criticos_vistos.add((c["id"], c["intent"]))
                     faltas.append({"ruta": c["ruta"], "motivo": "critico_abierto",
                                    "critico": c["id"], "intent": c["intent"]})
-            elif c["ruta"] in rutas_entrantes and (c["id"], None) not in criticos_vistos:
+            elif (c["id"], None) not in criticos_vistos and critico_del_cambio(c, rutas_entrantes, eventos):
                 criticos_vistos.add((c["id"], None))
                 faltas.append({"ruta": c["ruta"], "motivo": "critico_abierto",
                                "critico": c["id"], "intent": None})
@@ -944,7 +987,15 @@ def _estado(rama):
     try:
         punta, inicio = marca.read_text().split()
     except FileNotFoundError:
-        punta = None
+        punta = inicio = None
+    try:
+        revisado, recibo, cuando = (_carpeta_control() / (unidad + ".revisado")).read_text().split()
+    except FileNotFoundError:
+        revisado = None
+    # Ese `correr` no anota nada: sin su marca parecería que la unidad murió.
+    if (revisado == commit and (punta != commit or cuando >= inicio)
+            and (not ultima or ultima["fecha"] <= cuando)):
+        return f"{commit} ya estaba revisado en {recibo}."
     if punta == commit and (not ultima or ultima["fecha"] < inicio):
         texto = f"La unidad de {rama} terminó sin resultado nuevo para {commit}. Revisá journalctl --user -u {unidad}."
         if ultima:

@@ -104,7 +104,8 @@ def _estado_replica(eventos: list[dict], crit: dict) -> str:
         return ""
     mantenido = any(
         ev["evento"] == "revision" and ev["resultado"] == "completa" and ev["intent"] == crit["intent"]
-        and (crit["intent"] is not None or crit["ruta"] in {fila[0] for fila in ev["lista"]})
+        and (crit["intent"] is not None
+             or _cargar_integridad().critico_del_cambio(crit, {fila[0] for fila in ev["lista"]}, eventos))
         for ev in eventos[replicado + 1:]
     )
     return " Otro agente lo discute y Codex ya lo mantuvo." if mantenido else " Otro agente lo discute."
@@ -301,7 +302,8 @@ def _armar_pregunta_modo(modo: str, sueltos: bool, eventos: list[dict]) -> tuple
                     or consumo_info.get("5h") is None
                     or consumo_info.get("semana") is None):
                 raise freno.Denied(
-                    "No se puede pedir --sueltos sin consumo medido en el ensayo",
+                    "No se puede pedir --sueltos sin consumo medido en el ensayo "
+                    f"({integridad.corridas_afuera(eventos)} afuera por cortadas o con otra sesión)",
                     "sin_consumo_medido",
                 )
 
@@ -332,9 +334,11 @@ def _armar_pregunta_modo(modo: str, sueltos: bool, eventos: list[dict]) -> tuple
         c5h = _fmt_num(consumo_info["5h"])
         csem = _fmt_num(consumo_info["semana"])
         nc = consumo_info["corridas"]
+        afuera = integridad.corridas_afuera(eventos)
+        dejadas = f"; {afuera} afuera por cortadas o con otra sesión" if afuera else ""
         texto = (
             "Los cierres de intent y los sueltos protegidos se frenan sin revisión completa. "
-            f"Consumo medio medido: {c5h} puntos de 5 h y {csem} de semana ({nc} corridas). "
+            f"Consumo medio medido: {c5h} puntos de 5 h y {csem} de semana ({nc} corridas{dejadas}). "
             f"Si elegís b, sigue {actual}"
         )
     resumen = _recortar(texto, MAX_RESUMEN - len(freno.SOLO_OPCION)) + freno.SOLO_OPCION
@@ -406,7 +410,7 @@ def _criticos_abiertos_de_alcance(alc: dict, viejo: dict, actual: dict, eventos:
         if c["intent"] is not None:
             if c["intent"] in archivados or (alc["lista"] and c["intent"] in alc["intents"]):
                 encontrados[c["id"]] = c
-        elif c["ruta"] in rutas_entrantes:
+        elif integridad.critico_del_cambio(c, rutas_entrantes, eventos):
             encontrados[c["id"]] = c
     return [encontrados[k] for k in sorted(encontrados)]
 

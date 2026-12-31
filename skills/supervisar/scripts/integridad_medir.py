@@ -69,6 +69,8 @@ def consumo_medio(eventos: list[dict]) -> dict:
     gastos = []
     for ev in eventos:
         consumo = ev.get("consumo") if ev.get("evento") in ("ensayo", "revision") else None
+        if corrida._cargar_integridad().consumo_afuera(consumo):
+            continue
         antes, despues = (consumo or {}).get("antes"), (consumo or {}).get("despues")
         if not antes or not despues or any(v.get(k) is None for v in (antes, despues) for k in ("5h", "semana")):
             continue
@@ -379,26 +381,28 @@ def _medidas_del_periodo(eventos: list[dict], integridad) -> dict:
     revisiones = registro["revisiones"]
     propias = {rid for rid, rev in revisiones.items()
                if rev["paso"] == "integridad" and _en_periodo(rev.get("fecha"), desde)}
-    por_commit: dict[str, set] = {}
-    for rev in revisiones.values():
-        por_commit.setdefault(rev["commit"], set()).update(r["clave"] for r in rev["revisores"])
+    def ajena(clave) -> bool:
+        return not str(clave).startswith("integridad:")
+
+    comparables = {rev["commit"] for rev in revisiones.values() if any(ajena(r["clave"]) for r in rev["revisores"])}
     hallazgos = [h for h in registro["hallazgos"].values() if h["revision"] in propias]
     confirmados = [h for h in hallazgos if h["desenlace"] != "descartado"]
     unicos = sin_comparacion = 0
     for h in confirmados:
         if h["severidad"] not in GRAVES:
             continue
-        if len(por_commit[revisiones[h["revision"]]["commit"]]) < 2:
+        if revisiones[h["revision"]]["commit"] not in comparables:
             sin_comparacion += 1
-        elif len(medidas._claves_que_lo_encontraron(h, registro)) == 1:
+        elif not any(map(ajena, medidas._claves_que_lo_encontraron(h, registro))):
             unicos += 1
 
     criticos = integridad.criticos(eventos)
 
     def escapo(critico: dict) -> bool:
+        entero = re.compile(rf"(?<![\w-]){re.escape(critico['id'])}(?![\w-])")
         for escape in registro["escapes"]:
             h = registro["hallazgos"].get(escape.get("hallazgo")) or {}
-            if (critico["id"] in str(escape.get("titulo"))
+            if (entero.search(str(escape.get("titulo")))
                     or str(h.get("ubicacion", "")).split(":")[0] == critico["ruta"]):
                 return True
         return False
@@ -418,11 +422,12 @@ def _medidas_del_periodo(eventos: list[dict], integridad) -> dict:
         "desde": desde, "inicio": desde or fechas[0],
         "confirmados": len(confirmados) if propias else None,
         "falsos": len(hallazgos) - len(confirmados) if propias else None,
-        "unicos": unicos if propias else None, "sin_comparacion": sin_comparacion,
+        "unicos": unicos if any(revisiones[rid]["commit"] in comparables for rid in propias) else None,
+        "sin_comparacion": sin_comparacion, "invalidas": registro["invalidas"],
         "criticos": criticos,
         "escaparon": [c["id"] for c in refutados if escapo(c)] if refutados and registro["escapes"] else None,
         "preguntas": preguntas, "por_semana": preguntas / semanas,
-        "medio": consumo_medio(corridas),
+        "medio": consumo_medio(corridas), "afuera": integridad.corridas_afuera(corridas),
         "tokens": ({k: sum(c[k] or 0 for c in con_tokens) for k in ("entrada", "cache", "salida")}
                    if con_tokens else None),
         "ensayo": resumen_ensayo(eventos, desde),
@@ -478,7 +483,7 @@ def _informe(eventos: list[dict], integridad, m: dict) -> str:
                   else "abierto")
         lineas.append(f"- {ident} {c['ruta']}:{c['linea']}: {cierre}")
     escaparon = m["escaparon"]
-    lineas.append("Refutados que después fueron escape: "
+    lineas.append("Refutados con un escape en el mismo archivo: "
                   + ("sin datos" if escaparon is None else ", ".join(escaparon) or "ninguno"))
     lineas.append(f"Preguntas a Denis por semana: {m['por_semana']:.1f}")
     partes = []
@@ -489,7 +494,11 @@ def _informe(eventos: list[dict], integridad, m: dict) -> str:
     if medio["corridas"]:
         partes.append(f"por corrida {medio['5h']:.1f} puntos de 5h y {medio['semana']:.1f} de semana "
                       f"({medio['corridas']} medidas)")
+    if m["afuera"]:
+        partes.append(f"{m['afuera']} corrida(s) cortadas o con otra sesión fuera de la media")
     lineas.append("Consumo: " + ("; ".join(partes) or "sin datos"))
+    if m["invalidas"]:
+        lineas.append(f"Aviso: {m['invalidas']} línea(s) inválida(s) en hallazgos.jsonl, sin contar")
     aplazos = _aplazos(eventos, integridad)
     lineas += ["Aplazos pendientes:", *aplazos] if aplazos else ["Aplazos pendientes: ninguno"]
     lineas.append("Umbrales:")

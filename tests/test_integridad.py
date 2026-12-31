@@ -502,7 +502,7 @@ class PuertaYModos(Base):
 
     def test_linea_invalida_en_cada_modo(self):
         mod = cargar()
-        for modo, debe_fallar in (("freno", True), ("ensayo", False), ("apagado", False), (None, True)):
+        for modo, debe_fallar in (("freno", True), ("ensayo", False), ("apagado", False), (None, False)):
             with self.subTest(modo=modo):
                 self.registro.unlink(missing_ok=True)
                 if modo is not None:
@@ -1070,6 +1070,82 @@ class PuertaYModos(Base):
         sin_crit = mod.mensaje([{"ruta": "src/a.py", "motivo": "sin_revision"}], rama="feat")
         self.assertIn("correr --rama feat", sin_crit)
         self.assertIn("pedir saltear --rama feat", sin_crit)
+
+
+class LineaInvalidaYCierres(Base):
+    def poner_modo(self, modo, sueltos=False):
+        with contextlib.chdir(self.repo):
+            cargar().anotar({"evento": "modo", "modo": modo, "sueltos": sueltos, "referencia": "msg_1"})
+
+    def motivos(self, anterior="main", nuevo="rama"):
+        with contextlib.chdir(self.repo):
+            return [f["motivo"] for f in cargar().revisar(anterior, nuevo, puerta=True)]
+
+    def test_sin_modo_legible_pasa_salvo_que_la_linea_rota_pueda_ser_un_modo(self):
+        otra = '{"evento": "de_otra_version"}\n'
+        for lineas, frena in (([otra], False), (['{"modo": "fre\n'], True), (['{"evento": "modo"}\n'], True),
+                              ([otra, '{"modo": \n'], True)):
+            with self.subTest(lineas=lineas):
+                self.registro.unlink(missing_ok=True)
+                self.sembrar(*lineas)
+                mod = cargar()
+                with contextlib.chdir(self.repo), contextlib.redirect_stderr(io.StringIO()):
+                    if frena:
+                        with self.assertRaises(mod.freno.Failed):
+                            mod.frenar("main", "rama")
+                    else:
+                        self.assertEqual(mod.frenar("main", "rama"), [])
+
+    def test_intent_creado_y_archivado_en_la_misma_rama_es_un_cierre(self):
+        self.poner_modo("freno")
+        self.commit({"src/nuevo.py": "x = 1\n", "intent/y/intent.md": intent_md()})
+        (self.repo / "intent/archivo").mkdir(parents=True)
+        self.git("mv", "intent/y", "intent/archivo/y")
+        self.git("commit", "-qm", "archivar y")
+        # Con sueltos en falso, un cierre igual frena.
+        self.assertEqual(self.motivos(), ["sin_revision"])
+        mod = cargar()
+        with contextlib.chdir(self.repo):
+            fila = ["src/nuevo.py", None, self.oid("rama", "src/nuevo.py")]
+            mod.anotar({"evento": "aplazo", "intent": "intent/y", "lista": [fila], "bytes": 1, "por": "cli"})
+        self.assertIn("aplazo_pendiente", self.motivos())
+
+    def test_mover_o_corregir_algo_ya_archivado_no_es_un_cierre(self):
+        self.poner_modo("freno", sueltos=True)
+        self.commit({"intent/archivo/v/intent.md": intent_md()})
+        base = self.integrar()
+        corregido = self.commit({"src/a.py": "a = 2\n",
+                                 "intent/archivo/v/intent.md": intent_md() + "Corregido.\n"})
+        self.git("checkout", "-q", "-B", "rama", base)
+        self.git("mv", "intent/archivo/v", "intent/archivo/w")
+        movido = self.commit({"src/a.py": "a = 3\n"})
+        mod = cargar()
+        with contextlib.chdir(self.repo):
+            for nuevo in (corregido, movido):
+                self.assertEqual(mod.alcance(base, nuevo)["intents"], [])
+
+    def test_un_aplazo_solo_lo_cubre_una_completa_de_su_intent(self):
+        mod = cargar()
+        fila = ["src/a.py", "1" * 40, "2" * 40]
+        aplazo = {"evento": "aplazo", "intent": "intent/x", "lista": [fila]}
+
+        def revision(intent, resultado):
+            return {"evento": "revision", "intent": intent, "resultado": resultado, "lista": [fila]}
+
+        for posterior in (revision("intent/x", "incompleta"), revision("intent/z", "completa")):
+            with self.subTest(posterior=posterior):
+                self.assertEqual(mod._aplazos_pendientes("intent/x", [aplazo, posterior]), [fila])
+        self.assertEqual(mod._aplazos_pendientes("intent/x", [aplazo, revision("intent/x", "completa")]), [])
+
+    def test_una_entrega_pasa_solo_si_todas_sus_filas_estan_aplazadas(self):
+        self.commit({"intent/x/intent.md": intent_md()})
+        base = self.integrar()
+        self.poner_modo("freno")
+        head = self.commit({"src/a.py": "a = 2\n", "src/b.py": "b = 2\n", "intent/x/avance.md": "1\n"})
+        fila = ["src/a.py", self.oid(base, "src/a.py"), self.oid(head, "src/a.py")]
+        with contextlib.chdir(self.repo):
+            cargar().anotar({"evento": "aplazo", "intent": "intent/x", "lista": [fila], "bytes": 1, "por": "cli"})
+        self.assertTrue(self.motivos(base, head))
 
 
 if __name__ == "__main__":

@@ -103,6 +103,14 @@ class ConsumoMedio(unittest.TestCase):
         ]
         self.assertEqual(self.mod.consumo_medio(eventos), {"corridas": 2, "5h": 20.0, "semana": 3.0})
 
+    def test_deja_afuera_las_corridas_cortadas_o_con_otra_sesion(self):
+        eventos = [
+            ensayo("a", consumo=consumo((80, 60), (70, 58))),
+            ensayo("b", consumo={**consumo((80, 60), (30, 40)), "otra_sesion": True}),
+            ensayo("c", consumo={**consumo((80, 60), (78, 59)), "cortada": True}),
+        ]
+        self.assertEqual(self.mod.consumo_medio(eventos), {"corridas": 1, "5h": 10.0, "semana": 2.0})
+
 
 class Base(unittest.TestCase):
     """Repo temporal con HOME propio: nunca la carpeta de control real."""
@@ -541,7 +549,7 @@ class CuentaYEvaluar(Base):
         self._integridad([modo("ensayo", hace(1))])
         _, salida = self._correr(integridad_medir.cuenta)
         for linea in ("Confirmados y falsos: sin datos", "Únicos importantes o críticos: sin datos",
-                      "Refutados que después fueron escape: sin datos", "Consumo: sin datos",
+                      "Refutados con un escape en el mismo archivo: sin datos", "Consumo: sin datos",
                       "Aplazos pendientes: ninguno"):
             self.assertIn(linea, salida)
 
@@ -581,7 +589,7 @@ class CuentaYEvaluar(Base):
                       "1 sin otra revisión", "k_pasada pasada.py:3: cerrado por pasada (i_2)",
                       "k_denis denis.py:3: cerrado por Denis (msg_d)",
                       "k_refutado refutado.py:3: cerrado por refutación (i_3)", "k_abierto abierto.py:3: abierto",
-                      "Refutados que después fueron escape: k_refutado",
+                      "Refutados con un escape en el mismo archivo: k_refutado",
                       "Preguntas a Denis por semana: 0.5", "10.0 puntos de 5h y 2.0 de semana",
                       "intent/x: 1 archivo(s), hace 5 día(s)", "4 importantes que nadie más vio: no cumple (2)",
                       "20 % de falsos positivos: cumple (20 %)", "una pregunta semanal: cumple"):
@@ -708,6 +716,62 @@ class CasosDelEnsayo(unittest.TestCase):
                     if e["archivo"].endswith("test_agy_uso.py"):
                         texto = integridad_medir._git(self.clon, "show", f"{arbol}:{e['archivo']}").decode()
                         self.assertIn('"fraccion_cache": 0.9', texto.splitlines()[e["desde"] - 1])
+
+
+class UnicosEscapesYAvisos(Base):
+    def setUp(self):
+        super().setUp()
+        self.commit({"a.py": "x = 1\n"})
+        self.control_de(self.repo / ".git").mkdir(parents=True)
+
+    _integridad = CuentaYEvaluar._integridad
+    _hallazgos = CuentaYEvaluar._hallazgos
+    _correr = CuentaYEvaluar._correr
+
+    def _cuenta(self, *hallazgos, integridad=()):
+        self._integridad([modo("freno", hace(5)), *integridad])
+        self._hallazgos(list(hallazgos))
+        estado, salida = self._correr(integridad_medir.cuenta)
+        self.assertEqual(estado, 0)
+        return salida
+
+    def test_otra_pasada_de_integridad_no_es_otro_revisor(self):
+        r1, r2 = "r_" + "1" * 12, "r_" + "2" * 12
+        salida = self._cuenta(
+            revision_h(r1, "a", "integridad:i_1", hace(2), paso="integridad"),
+            revision_h(r2, "a", "integridad:i_2", hace(1), paso="integridad"),
+            *(hallazgo_h("h_" + n * 12, r1, "importante", "aplicado", f"a.py:{i}")
+              for i, n in enumerate("abcd", 1)))
+        self.assertIn("4 importantes que nadie más vio: sin datos", salida)
+
+    def test_escapes_de_refutados_por_archivo_y_por_id_entero(self):
+        def refutado(ident, ruta):
+            return {"evento": "critico", "id": ident, "revision": "i_1", "intent": "intent/x", "ruta": ruta,
+                    "linea": 10, "titulo": "t", "estado": "refutado", "referencia": "i_2"}
+
+        def escape(letra, hallazgo, titulo):
+            return {"tipo": "escape", "id": "e_" + letra * 12, "fecha": hace(1), "autor": "term_o", "de": r1,
+                    "run": None, "paso": None, "donde": "manual", "hallazgo": hallazgo, "titulo": titulo}
+
+        r1 = "r_" + "1" * 12
+        salida = self._cuenta(
+            revision_h(r1, "a", "integridad:i_1", hace(2), paso="integridad"),
+            hallazgo_h("h_" + "a" * 12, r1, "importante", "aplicado", "src/a.py:999"),
+            escape("a", "h_" + "a" * 12, "bug en otra funcion"),
+            escape("b", None, "falla k_200"),
+            integridad=[refutado("k_1", "src/a.py"), refutado("k_2", "src/b.py")])
+        self.assertIn("Refutados con un escape en el mismo archivo: k_1\n", salida)
+
+    def test_avisa_las_lineas_invalidas_y_las_corridas_fuera_de_la_media(self):
+        carpeta = self.repo / ".git/supervisar"
+        carpeta.mkdir(exist_ok=True)
+        self._integridad([modo("freno", hace(5)),
+                          ensayo("c1", consumo={**consumo((80, 60), (70, 58)), "cortada": True},
+                                 fecha=hace(1))])
+        (carpeta / "hallazgos.jsonl").write_text("no es json\n", encoding="utf-8")
+        _, salida = self._correr(integridad_medir.cuenta)
+        self.assertIn("1 línea(s) inválida(s) en hallazgos.jsonl", salida)
+        self.assertIn("1 corrida(s) cortadas o con otra sesión fuera de la media", salida)
 
 
 if __name__ == "__main__":
