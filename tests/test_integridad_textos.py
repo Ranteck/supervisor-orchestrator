@@ -15,7 +15,7 @@ sys.path.insert(0, str(SKILL / "scripts"))
 import integridad  # noqa: E402
 
 TEXTOS = [ROOT / "supervisar/README.md", SKILL / "SKILL.md", SKILL / "orquestador.md",
-          SKILL / "assets/segundo-plano.md", ROOT / "intent/revision-integridad/reglas.md"]
+          SKILL / "assets/segundo-plano.md", ROOT / "intent/archivo/revision-integridad/reglas.md"]
 # En los textos, tras el primer comando entero los siguientes van sin `integridad.py`.
 CORTOS = ("aplazar ", "correr --", "estado --rama", "refutar --", "pedir ", "habilitar --", "ensayo --")
 

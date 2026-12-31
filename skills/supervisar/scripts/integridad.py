@@ -2,7 +2,7 @@
 """Puerta y registro de la revisión de integridad (Codex con Astra High).
 
 Estado: integridad.jsonl, en la carpeta de control del repositorio.
-Las reglas están en intent/revision-integridad/decisiones/.
+Las reglas están en intent/archivo/revision-integridad/decisiones/.
 """
 from datetime import datetime, timezone
 from contextlib import redirect_stdout
