@@ -44,7 +44,7 @@ class TextosIntegridadTest(unittest.TestCase):
         for ruta in TEXTOS:
             hallados = list(comandos(ruta.read_text(encoding="utf-8")))
             with self.subTest(ruta=ruta.name):
-                self.assertTrue(hallados or ruta.name == "reglas.md")
+                self.assertTrue(hallados)
             for comando in hallados:
                 with self.subTest(ruta=ruta.name, comando=comando), \
                         mock.patch.object(integridad, "_ejecutar", return_value=0), \

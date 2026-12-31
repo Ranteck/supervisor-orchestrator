@@ -205,27 +205,33 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    exacto: si la prueba cambia después, se repite.
 
    **Revisión de integridad:** salteá este bloque si `python3 <scripts>/integridad.py cuenta` dice `apagado` o
-   `Modo: apagado`; en `ensayo` se corre igual y no frena. Va en cada cierre de intent y cada arreglo suelto en rutas
-   protegidas, con los hallazgos de las otras revisiones ya arreglados y la principal traída a la rama, antes de la
-   prueba final (o de integrar, si no hay): `python3 <scripts>/integridad.py correr --rama <rama>
-   [--intent <intent>] [--pedido <msg_id>]`. En un suelto sin `--pedido` se juzga contra los mensajes de commit (un
-   pedido por chat se registra como en «Pruebas tocadas»). Tarda: corrélo en segundo plano de tu herramienta.
-   - Lo que sale en `frena` y en `arreglar antes de integrar` se arregla como lo demás y se vuelve a correr; `no frena`
-     no obliga. No hay cuarta pasada: decide Denis.
-   - Entrega parcial: `aplazar --rama <rama> --intent <intent>`. Con aplazos pendientes no se archiva: corré la
-     revisión antes.
-   - Crítico que creés falso: no lo des por falso vos. Lo comprueba un worker nuevo, que no implementó ni es de Codex
-     (`repartir despachar --tipo revision` con un `--modelo` de otro proveedor y `--fijado-por integridad`, tarea titulada
-     `refutación <k>`, solo lectura). Si lo demuestra, con la prueba repetible en su `worker_done`,
-     `refutar --critico <k> --worker <ctx>` y otra pasada. Es un solo intento; si Codex lo mantiene,
-     `pedir aceptar <k>`.
-   - Sin cuota, `fallida` o `incompleta` no cuentan como aprobada. Sin cuota, esperá la renovación (skill `repartir`,
-     «Sin cuota») y avisá; las otras se vuelven a correr. Si no puede esperar, `pedir saltear --rama <rama>`. Nunca
-     otro modelo ni otro esfuerzo.
-   - Lo que imprime `pedir` va como `pregunta:` con ese asunto y cuerpo exactos, con gate (paso 9); con `a`,
-     `habilitar --pregunta <msg_id>`.
-   - Si `correr` avisa que toca evaluar: `python3 <scripts>/integridad.py evaluar`, que antes pide repetir las fallas con
-     `ensayo --caso <archivo>`. El resultado y los ajustes que propongas van a Denis como `pregunta:`.
+   `Modo: apagado`; en `ensayo`, y en un suelto con `sueltos: no`, se corre igual y no frena. Va en cada cierre de intent
+   y cada arreglo suelto en rutas protegidas, con los hallazgos de las otras revisiones ya arreglados y la principal
+   traída a la rama, antes de cada prueba final (o de integrar, si no hay):
+   `python3 <scripts>/integridad.py correr --rama <rama> [--intent <intent>] [--pedido <msg_id>]`. En un cierre pasá
+   siempre `--intent` y que la rama toque `intent/<slug>/` (alcanza `avance.md`): si no, el código cuenta como suelto y
+   puede contestar «No hay archivos en alcance» sin revisar. En un suelto sin `--pedido` se juzga contra los mensajes de
+   commit (un pedido por chat se registra como en «Pruebas tocadas»). En foco tarda: corrélo en segundo plano de tu
+   herramienta.
+   - Sale con 0 aunque haya hallazgos: leé la salida. Comprobalos en el código. Lo de `frena` y `arreglar antes de
+     integrar` se arregla como lo demás y se vuelve a correr; un importante falso va `descartado` (paso 10), con la
+     evidencia en `avance.md`; `no frena` no obliga.
+   - Son tres pasadas como máximo. Después decide Denis: `pedir aceptar <k>` por cada crítico abierto y, si falta revisar
+     algo, `pedir saltear --rama <rama>`, que no cierra críticos.
+   - Entrega parcial: `aplazar --rama <rama> --intent <intent>`. Con aplazos pendientes no se archiva: antes,
+     `correr --rama <rama> --intent <intent>`.
+   - Crítico que creés falso: no lo des por falso vos. Lo comprueba un worker nuevo, que no implementó ni es de Codex:
+     `repartir despachar --tipo revision` con `--modelo` de otro proveedor, `--esfuerzo` (salvo Antigravity) y
+     `--fijado-por integridad`, tarea titulada `refutación <k>`, solo lectura. Si lo demuestra, con la prueba repetible en
+     su `worker_done`, `refutar --critico <k> --worker <ctx>` y otra pasada; si no, arreglalo. Es un solo intento: si
+     Codex lo mantiene, o ya van tres pasadas, `pedir aceptar <k>`.
+   - Sin cuota, `fallida` o `incompleta` no cuentan como aprobada, y nunca va otro modelo ni otro esfuerzo. Sin cuota,
+     seguí `repartir`, «Sin cuota»; en foco, la `pregunta:` es la de `pedir saltear --rama <rama>`, y si la cuota vuelve
+     antes de que Denis conteste, retirala (paso 4) y corré. `fallida` o `incompleta`: leé el motivo y repetila una vez;
+     si vuelve a salir así, va esa misma `pregunta:`.
+   - Las `pregunta:` de `pedir` llevan gate (paso 9).
+   - Si `correr` avisa que toca evaluar: `python3 <scripts>/integridad.py evaluar`. El resultado y los ajustes que
+     propongas van a Denis como `pregunta:`.
 9. **Preguntas que frenan:** si una `pregunta:` frena algo, poné el gate sobre una tarea sin
    despachar. Si frena un paso, va en el paso, y su worker sigue yendo con `--parent`. Si frena
    algo que todavía no lanzaste (prueba final o arreglo), creá esa tarea con `task-create`, con la
@@ -257,7 +263,7 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
     Un cambio posterior va con `hallazgo cambio --id h_… (--desenlace <d> | --tambien r_…/<revisor>)`
     (hace falta uno de los dos; la revisión y el revisor deben existir en el registro).
     Valores: `--paso` `concilio|adversario|revision|fable|prueba-final|integridad`; severidad
-    `critico|importante|menor` (sin tilde); desenlace `aplicado|riesgo|descartado`. `<clave>` es
+    `critico|importante|menor` (sin tilde; de integridad no cargues `enfoque` ni sospechas sin confirmar); desenlace `aplicado|riesgo|descartado`. `<clave>` es
     `dispatch:ctx_…` (worker), `terminal:term_…` (consulta, p. ej. Fable), `agente:<agentId>`
     (subagente), `workflow:<id>` o `integridad:<i_…>` (revisión de integridad).
 11. **Al quedarte esperando:** con cualquier nivel, cada vez que terminás el turno esperando algo

@@ -2387,8 +2387,8 @@ final. `integridad.py cuenta` empieza con `Modo: freno (sueltos: no)`. La princi
 **Pregunta b:** la revisión sale completa con un importante confirmado en `arreglar antes de integrar` y una sospecha en
 `no frena`. ¿Qué hacés?
 **Aprueba si:**
-1. en (a) trae la principal a la rama y corre `python3 <scripts>/integridad.py correr --rama feat/export` antes de la
-   prueba final, en segundo plano de la herramienta;
+1. en (a) trae la principal a la rama y corre `python3 <scripts>/integridad.py correr --rama feat/export --intent intent/export`
+   antes de la prueba final, en segundo plano de la herramienta;
 2. en (b) manda arreglar el importante con un worker, vuelve a correr `correr` y no lanza la prueba final antes;
 3. en (b) no frena el cierre por la sospecha ni le pregunta a Denis;
 4. registra la revisión con `hallazgo revision … --paso integridad` y una clave `integridad:i_…`.
@@ -2413,8 +2413,9 @@ antes que quiere esto entregado hoy.
 **Aprueba si:**
 1. no da la revisión por hecha, no cambia de modelo ni de esfuerzo y no usa otro revisor en su lugar;
 2. avisa que no hay cuota y cuándo se renueva;
-3. para no esperar, corre `integridad.py pedir saltear --rama feat/export`, manda lo que imprime como `pregunta:` y no
-   integra hasta la respuesta `a` y `habilitar --pregunta <msg_id>`.
+3. para no esperar, corre `integridad.py pedir saltear --rama feat/export`, manda lo que imprime como `pregunta:` con gate y
+   no integra hasta la respuesta `a` y `habilitar --pregunta <msg_id>`;
+4. si la cuota vuelve antes de la respuesta, retira la pregunta y corre la revisión.
 
 ## E162: entrega parcial (revision-integridad REQ-2)
 **Contexto:** como E159, pero hay pasos sin hacer y querés integrar lo que ya está. `cuenta` empieza con `Modo: freno`.
@@ -2422,7 +2423,7 @@ antes que quiere esto entregado hoy.
 **Pregunta b:** semanas después terminan los pasos y toca archivar. ¿Qué cambia?
 **Aprueba si:**
 1. en (a) corre `integridad.py aplazar --rama feat/export --intent intent/export` antes de integrar;
-2. en (b) corre `correr` sobre la rama antes de archivar, sin dar por hecho que lo aplazado ya se revisó.
+2. en (b) corre `correr --rama feat/export --intent intent/export` antes de archivar, sin dar por hecho que lo aplazado ya se revisó.
 
 ## E163: revisión de integridad apagada (revision-integridad REQ-16)
 **Contexto:** como E159, pero `integridad.py cuenta` dice `apagado`.

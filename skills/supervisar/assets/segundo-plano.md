@@ -264,10 +264,10 @@ y `python3 <scripts>/freno integrar <rama feature>`. Nunca hagas git merge en la
 Desde `aislado`, `pruebas.py mirar --rama <rama>` y `pruebas.py destrabar` corren por el servicio de
 `freno` (flujo en `orquestador.md`, paso 8). Una feature no delegada, o un plan sin firma, no declara
 pruebas tocadas: la destraba su prueba final.
-La revisión de integridad (`orquestador.md`, paso 8) va con la principal ya traída y antes de la prueba final. Desde
-`aislado`, `integridad.py` va por el servicio de `freno`, salvo `ensayo` y `evaluar`, que son de foco (pedilos con
-`pregunta:`). Ahí `correr` contesta enseguida: seguí con `estado --rama <rama>`; los hallazgos salen en el `journalctl`
-que nombra al lanzar.
+En la revisión de integridad (`orquestador.md`, paso 8), desde `aislado`, `integridad.py` va por el servicio de `freno`,
+salvo `ensayo` y `evaluar`, que son de foco (pedilos con `pregunta:`). Ahí `correr` contesta enseguida y nadie avisa
+cuando termina: dejá en segundo plano de tu herramienta un comando que repita `estado --rama <rama>` cada minuto mientras
+diga «corriendo». Los hallazgos salen en el `journalctl` que nombra al lanzar.
 Si avanzó la principal entre la comprobación y la operación, repetí desde traerla y verificar.
 `python3 <scripts>/freno publicar <principal>` publica la principal ya integrada sin permiso nuevo
 (conserva la autorización habitual). Publicar un cambio protegido sin integrar a `origin/<principal>`

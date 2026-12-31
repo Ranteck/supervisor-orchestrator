@@ -84,8 +84,8 @@ Si lo que pide OK se hace con `gh` (p. ej. una release; no las lecturas ni los P
 freno: `python3 <scripts>/freno pedir --operacion publicar --destino <objeto> -- gh <args>`.
 
 Si `freno` frena por «Revisión de integridad pendiente», seguí su mensaje; lo que imprima `pedir` de `integridad.py` va como
-`pregunta:` exacta, con gate, y se aplica con `integridad.py habilitar --pregunta <msg_id>`. El modo de cada repo lo
-cambia solo Denis: `python3 <scripts>/integridad.py pedir modo apagado|ensayo|freno [--sueltos]`.
+`pregunta:` exacta y, con `a`, se aplica con `integridad.py habilitar --pregunta <msg_id>`. El modo de cada repo cambia solo
+si Denis lo pide: `python3 <scripts>/integridad.py pedir modo apagado|ensayo` o `pedir modo freno [--sueltos]`.
 
 Para firmas y frenos, las respuestas explícitas de Denis deben quedar registradas con canal panel, bot o
 supervisor (una respuesta por reglas o un mensaje `decisión:` no autoriza).
