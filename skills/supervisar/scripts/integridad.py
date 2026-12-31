@@ -1020,11 +1020,17 @@ def _unidad(rama):
     return "supervisar-integridad-" + freno.digest(clave.encode()) + ".service"
 
 
+def _fallo_unidad(motivo: str, codigo: str, res):
+    import integridad_correr
+    dicho = integridad_correr._stderr(res.stderr)
+    return freno.Failed(integridad_correr._con_stderr(motivo, dicho), codigo, res.returncode, dicho)
+
+
 def _activa(unidad):
     res = subprocess.run(["systemctl", "--user", "show", "--property=ActiveState", "--value", unidad],
                          capture_output=True, text=True, timeout=10)
     if res.returncode:
-        raise freno.Failed("No se pudo consultar la unidad de integridad", "estado_unidad", res.returncode)
+        raise _fallo_unidad("No se pudo consultar la unidad de integridad", "estado_unidad", res)
     return res.stdout.strip() in ("active", "activating", "deactivating", "reloading")
 
 
@@ -1057,7 +1063,7 @@ def _lanzar(args):
     if res.returncode:
         if _activa(unidad):
             raise freno.Denied(f"Ya hay una revisión corriendo. Consultá {seguir}", "corrida_en_curso")
-        raise freno.Failed("No se pudo lanzar la revisión de integridad", "unidad_fallida", res.returncode)
+        raise _fallo_unidad("No se pudo lanzar la revisión de integridad", "unidad_fallida", res)
     # --collect libera el nombre incluso si se corta. Guardamos el inicio, nunca un veredicto.
     carpeta = _carpeta_control()
     carpeta.mkdir(parents=True, exist_ok=True)

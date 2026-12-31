@@ -395,6 +395,18 @@ echo active > "{self.estado}"
                 self.servicio()
             self.assertFalse(self._eventos())
 
+    def test_unidad_y_consulta_fallidas_dicen_lo_de_stderr(self):
+        self.doble("systemd-run", "echo 'sin bus de usuario' >&2; exit 1")
+        with self.assertRaises(self.modulo.freno.Failed) as cm:
+            self.servicio()
+        self.assertIn("sin bus de usuario", str(cm.exception))
+        self.assertIn("sin bus de usuario", cm.exception.fields["detalle"])
+        self.doble("systemctl", "echo 'no hay sesion' >&2; exit 1")
+        with self.assertRaises(self.modulo.freno.Failed) as cm:
+            self.servicio()
+        self.assertIn("no hay sesion", str(cm.exception))
+        self.assertIn("no hay sesion", cm.exception.fields["detalle"])
+
     def test_estado_dice_que_ya_estaba_revisada(self):
         self.assertEqual(self._correr(), 0)
         revision = self._revisiones()[-1]["id"]

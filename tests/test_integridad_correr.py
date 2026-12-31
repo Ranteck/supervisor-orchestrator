@@ -1539,5 +1539,80 @@ class Copia(Base):
         self.assertEqual(list(afuera.iterdir()), [])
 
 
+
+# El repo y los dobles de CorrerE2E, sin repetir sus casos.
+ArnesCorrer = type("ArnesCorrer", (unittest.TestCase,), {
+    nombre: valor for nombre, valor in vars(CorrerE2E).items() if not nombre.startswith("test_")})
+
+
+class Stderr(ArnesCorrer):
+    """Lo que dijo por stderr un comando externo llega al motivo y al evento."""
+
+    def _capturar(self, nota="n"):
+        self._cambio(nota=nota)
+        salida, eventos = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(salida), contextlib.redirect_stderr(eventos):
+            estado = self._correr()
+        return estado, salida.getvalue(), [json.loads(x) for x in eventos.getvalue().splitlines() if x[:1] == "{"]
+
+    def _doble(self, nombre, cuerpo):
+        (self.bin_dir / nombre).write_text("#!/bin/sh\n" + cuerpo + "\n")
+
+    def _falla_con(self, texto, nota="n"):
+        estado, salida, eventos = self._capturar(nota)
+        self.assertEqual(estado, 1, salida)
+        self.assertIn(texto, salida)
+        self.assertIn(texto, eventos[-1]["detalle"])
+        return salida
+
+    def test_codex_exec(self):
+        self._cfg_codex({"exec_exit": 1, "exec_stderr": "linea uno\nse cayo el proveedor\n"})
+        self.assertIn("linea uno se cayo el proveedor", self._falla_con("se cayo el proveedor"))
+        self.assertIn("se cayo el proveedor", self._revisiones()[-1]["motivo"])
+
+    def test_codex_exec_no_copia_credenciales_ni_todo_el_texto(self):
+        self._cfg_codex({"exec_exit": 1, "exec_stderr": "Authorization: Bearer abc123def456\n"})
+        self.assertNotIn("abc123def456", self._falla_con("omitida"))
+        self._cfg_codex({"exec_exit": 1, "exec_stderr": "x" * 5000 + " fin del error\n"})
+        self.assertLess(len(self._falla_con("fin del error", "o")), 900)
+
+    def test_debug_prompt_input(self):
+        self._cfg_codex({"debug_exit": 2, "debug_stderr": "perfil desconocido\n"})
+        self._falla_con("perfil desconocido")
+
+    def test_repartir_reservar(self):
+        self._doble("repartir", "echo 'no hay base de cuota' >&2; exit 1")
+        self._falla_con("no hay base de cuota")
+
+    def test_repartir_cerrar(self):
+        falso = f"{sys.executable} {FIXTURES / 'repartir_falso.py'}"
+        self._doble("repartir", f'[ "$1" = cerrar ] && {{ echo "reserva vencida" >&2; exit 1; }}\n'
+                                f'exec {falso} "$@"')
+        self._codex()
+        estado, salida, eventos = self._capturar()
+        self.assertEqual(estado, 0, salida)
+        [evento] = [e for e in eventos if e.get("operation") == "cerrar_cuota"]
+        self.assertEqual(evento["detalle"], "reserva vencida")
+
+    def test_sin_stderr_queda_como_antes(self):
+        self._cfg_codex({"exec_exit": 1})
+        estado, salida, eventos = self._capturar()
+        self.assertIn("fallida: codex exec salió 1\n", salida)
+        self.assertNotIn("detalle", eventos[-1])
+
+    def test_salida_de_codex_ilegible_conserva_la_causa(self):
+        self._codex()
+        leer = Path.read_text
+
+        def falla(ruta, *args, **kwargs):
+            if ruta.name.startswith("supervisar-salida-"):
+                raise PermissionError(13, "Permiso denegado")
+            return leer(ruta, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", falla):
+            estado, salida, _ = self._capturar()
+        self.assertEqual(estado, 4, salida)
+        self.assertIn("PermissionError: Permiso denegado", salida)
+
 if __name__ == "__main__":
     unittest.main()

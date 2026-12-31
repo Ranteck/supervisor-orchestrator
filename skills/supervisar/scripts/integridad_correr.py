@@ -110,6 +110,19 @@ def _git(*args, cwd: Path | None = None, timeout: int = 120) -> bytes:
     return result.stdout
 
 
+def _stderr(dato) -> str:
+    """Lo que dijo un comando externo por stderr: en una línea, el final y sin credenciales."""
+    if not dato:
+        return ""
+    if isinstance(dato, str):
+        dato = dato.encode("utf-8", "replace")
+    return _plano(freno.safe_output(dato)[-400:], 400)
+
+
+def _con_stderr(motivo: str, dicho: str) -> str:
+    return f"{motivo}: {dicho}" if dicho else motivo
+
+
 def _diff(fila: list) -> bytes:
     return _cargar_integridad().diff(fila)
 
@@ -723,6 +736,11 @@ def _binario_repartir() -> str | None:
     return None
 
 
+def _error_reserva(motivo: str, stderr) -> tuple[str, None, dict]:
+    dicho = _stderr(stderr)
+    return "error", None, {"motivo": _con_stderr(motivo, dicho), "detalle": dicho}
+
+
 def _reservar_cuota(proyecto: Path) -> tuple[str, dict | None, dict]:
     """Devuelve (estado, reserva_o_none, detalle).
 
@@ -740,18 +758,17 @@ def _reservar_cuota(proyecto: Path) -> tuple[str, dict | None, dict]:
             timeout=REPARTIR_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        return "error", None, {"motivo": f"No se pudo ejecutar repartir reservar: {_causa(error)}"}
+        return _error_reserva(f"No se pudo ejecutar repartir reservar: {_causa(error)}",
+                              getattr(error, "stderr", None))
 
     if proc.returncode == 2 or "invalid choice" in (proc.stderr or "").lower():
-        return "error", None, {
-            "motivo": "El repartir instalado no tiene los comandos reservar/cerrar."
-        }
+        return _error_reserva("El repartir instalado no tiene los comandos reservar/cerrar.", proc.stderr)
     try:
         datos = json.loads(proc.stdout) if proc.stdout.strip() else {}
     except ValueError:
-        return "error", None, {"motivo": "repartir reservar devolvió JSON inválido."}
+        return _error_reserva("repartir reservar devolvió JSON inválido.", proc.stderr)
     if not isinstance(datos, dict):
-        return "error", None, {"motivo": "repartir reservar devolvió una respuesta inesperada."}
+        return _error_reserva("repartir reservar devolvió una respuesta inesperada.", proc.stderr)
 
     if proc.returncode == 3:
         renueva = datos.get("renueva")
@@ -763,7 +780,7 @@ def _reservar_cuota(proyecto: Path) -> tuple[str, dict | None, dict]:
 
     if proc.returncode != 0 or datos.get("ok") is not True or not _no_vacio(datos.get("id")):
         motivo = datos.get("mensaje") or f"repartir reservar salió {proc.returncode}"
-        return "error", None, {"motivo": motivo}
+        return _error_reserva(motivo, proc.stderr)
 
     libre = datos.get("libre")
     antes = None
@@ -785,9 +802,13 @@ def _cerrar_cuota(reserva: dict, resultado: str) -> None:
             timeout=REPARTIR_TIMEOUT,
         )
         if proc.returncode != 0:
-            _evento("ERROR", "cerrar_cuota", f"exit_{proc.returncode}", id=reserva["id"], resultado=resultado)
+            dicho = _stderr(proc.stderr)
+            _evento("ERROR", "cerrar_cuota", f"exit_{proc.returncode}", id=reserva["id"], resultado=resultado,
+                    **({"detalle": dicho} if dicho else {}))
     except (OSError, subprocess.SubprocessError) as error:
-        _evento("ERROR", "cerrar_cuota", type(error).__name__, id=reserva["id"], resultado=resultado)
+        dicho = _stderr(getattr(error, "stderr", None))
+        _evento("ERROR", "cerrar_cuota", type(error).__name__, id=reserva["id"], resultado=resultado,
+                **({"detalle": dicho} if dicho else {}))
 
 
 def _leer_ci(commit: str, cwd: Path) -> str:
@@ -1159,7 +1180,7 @@ def _formatear_criticos(abiertos: list[dict], replicas: dict[str, list[dict]]) -
     return "\n".join(bloques)
 
 
-def _correr_debug_prompt_input(copia: Path) -> tuple[bool, str]:
+def _correr_debug_prompt_input(copia: Path) -> tuple[bool, str, str]:
     cmd = _comando_debug_prompt_input()
     try:
         proc = subprocess.run(
@@ -1171,17 +1192,20 @@ def _correr_debug_prompt_input(copia: Path) -> tuple[bool, str]:
             timeout=DEBUG_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        return False, f"no se pudo ejecutar codex debug prompt-input: {_causa(error)}"
+        dicho = _stderr(getattr(error, "stderr", None))
+        return False, _con_stderr(f"no se pudo ejecutar codex debug prompt-input: {_causa(error)}", dicho), dicho
     if proc.returncode != 0:
-        return False, f"codex debug prompt-input salió {proc.returncode}"
+        dicho = _stderr(proc.stderr)
+        return False, _con_stderr(f"codex debug prompt-input salió {proc.returncode}", dicho), dicho
     try:
         datos = json.loads(proc.stdout)
     except ValueError:
-        return False, "codex debug prompt-input devolvió JSON inválido"
+        dicho = _stderr(proc.stderr)
+        return False, _con_stderr("codex debug prompt-input devolvió JSON inválido", dicho), dicho
     apps = _apps_en_prompt_input(datos)
     if apps:
-        return False, f"codex debug prompt-input listó apps no permitidas: {', '.join(apps[:5])}"
-    return True, ""
+        return False, f"codex debug prompt-input listó apps no permitidas: {', '.join(apps[:5])}", ""
+    return True, "", ""
 
 
 def _sesiones_codex() -> dict[str, int]:
@@ -1233,9 +1257,11 @@ def _correr_parte(copia: Path, esquema: Path, prompt: str, *,
                 text=True,
                 timeout=timeout,
             )
-        except subprocess.TimeoutExpired:
-            return "fallida", None, {"entrada": 0, "cache": 0, "salida": 0, "despues": None,
-                                     "cortada": True, "app_usada": False}, "codex exec excedió el tiempo máximo"
+        except subprocess.TimeoutExpired as error:
+            dicho = _stderr(error.stderr)
+            return "fallida", None, {"entrada": 0, "cache": 0, "salida": 0, "despues": None, "stderr": dicho,
+                                     "cortada": True, "app_usada": False}, \
+                _con_stderr("codex exec excedió el tiempo máximo", dicho)
         except (OSError, subprocess.SubprocessError) as error:
             return "fallida", None, {"entrada": 0, "cache": 0, "salida": 0, "despues": None,
                                      "cortada": True, "app_usada": False}, f"codex exec falló: {_causa(error)}"
@@ -1245,20 +1271,28 @@ def _correr_parte(copia: Path, esquema: Path, prompt: str, *,
         if info["app_usada"]:
             return "fallida", None, info, "se detectó una llamada a app/plugin no permitida"
         if proc.returncode != 0 or info["turn_failed"]:
-            detalle = info["error_texto"] or f"codex exec salió {proc.returncode}"
-            return "fallida", None, info, detalle
+            info["stderr"] = _stderr(proc.stderr)
+            motivo = info["error_texto"] or f"codex exec salió {proc.returncode}"
+            return "fallida", None, info, _con_stderr(motivo, info["stderr"])
 
         texto_resp = ""
+        ilegible = ""
         try:
             if salida_path.is_file():
                 texto_resp = salida_path.read_text(encoding="utf-8")
-        except OSError:
-            texto_resp = ""
+        except OSError as error:
+            # Sigue con la última respuesta del flujo --json; sin ella, la causa va en el motivo.
+            ilegible = _causa(error)
+            _evento("WARNING", "leer la respuesta de codex", type(error).__name__, causa=ilegible)
         if not texto_resp.strip() and info["ultima_respuesta"]:
             texto_resp = info["ultima_respuesta"]
         info["texto"] = texto_resp
         if not texto_resp.strip():
-            return "incompleta", None, info, "codex exec no devolvió respuesta"
+            info["stderr"] = _stderr(proc.stderr)
+            motivo = "codex exec no devolvió respuesta"
+            if ilegible:
+                motivo += f" (no se pudo leer la salida: {ilegible})"
+            return "incompleta", None, info, _con_stderr(motivo, info["stderr"])
         try:
             resp = json.loads(texto_resp)
         except ValueError:
@@ -1348,13 +1382,14 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
         signal.signal(signal.SIGHUP, _manejar_senal)
     sesiones_antes = _sesiones_codex()
     texto_sin_leer = ""
+    dicho = ""
     try:
         with tempfile.TemporaryDirectory(prefix="supervisar-integridad-") as tmpdir:
             copia = Path(tmpdir)
             _extraer_archivo_tar(commit, copia)
             if preparar is not None:
                 preparar(copia)
-            ok_debug, motivo_debug = _correr_debug_prompt_input(copia)
+            ok_debug, motivo_debug, dicho = _correr_debug_prompt_input(copia)
             if not ok_debug:
                 estado_final = "fallida"
                 motivo_final = motivo_debug
@@ -1377,6 +1412,7 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
                         consumo["despues"] = info["despues"]
                     if info.get("cortada"):
                         consumo["cortada"] = True
+                    dicho = info.get("stderr", "")
                     if est_parte == "fallida":
                         todo_ok = False
                         estado_final = "fallida"
@@ -1438,6 +1474,7 @@ def ejecutar(reserva: dict, *, commit: str, partes: list, armar_prompt, reqs_ids
         consumo["otra_sesion"] = codex_lanzado and any(
             sesiones_antes.get(ruta) != fecha for ruta, fecha in _sesiones_codex().items())
     return {"consumo": consumo, "respuestas": respuestas, "problemas": problemas_total,
+            "lanzado": codex_lanzado, "detalle": dicho,
             "sin_leer": texto_sin_leer, "estado": estado_final, "motivo": motivo_final}
 
 
@@ -1654,8 +1691,8 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
                 return freno.report("integridad_correr", "reservar", detalle_res.get("codigo", "sin_cuota"),
                                     detalle_res["motivo"], 4, revision=revision_id)
             if estado_res != "ok" or reserva is None:
-                return freno.report("integridad_correr", "reservar", "cuota_error",
-                                    detalle_res["motivo"], 1)
+                return freno.report("integridad_correr", "reservar", "cuota_error", detalle_res["motivo"], 1,
+                                    **({"detalle": detalle_res["detalle"]} if detalle_res.get("detalle") else {}))
 
             def armar_prompt(parte, idx, diff_texto, omitidos, criticos_texto):
                 return _armar_pedido(
@@ -1771,10 +1808,10 @@ def correr(rama: str, intent: str | None = None, pedido: str | None = None) -> i
             if estado_final == "incompleta":
                 return freno.report("integridad_correr", "correr", "incompleta",
                                     f"Revisión {revision_id} incompleta: {motivo_final}\nDetalle en {archivo_respuesta}",
-                                    4, revision=revision_id)
+                                    4, revision=revision_id, **({"detalle": corrida["detalle"]} if corrida["detalle"] else {}))
             return freno.report("integridad_correr", "correr", "fallida",
                                 f"Revisión {revision_id} fallida: {motivo_final}",
-                                1, revision=revision_id)
+                                1, revision=revision_id, **({"detalle": corrida["detalle"]} if corrida["detalle"] else {}))
     except freno.Denied as error:
         return freno.report("integridad_correr", "correr", error.code, str(error), error.status, **error.fields)
     except freno.Failed as error:

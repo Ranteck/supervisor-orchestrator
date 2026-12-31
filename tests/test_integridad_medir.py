@@ -446,6 +446,36 @@ class Ensayo(Arnes):
                 self.assertIn("no se anota", salida)
                 self.assertEqual(self._anotados(), [])
 
+    def test_una_corrida_sin_terminar_guarda_lo_que_gasto_y_no_se_puede_cerrar(self):
+        ruta = self._caso()
+        rota = hallazgo_base(linea=2, cita="no existe")
+        for nombre, preparar, estado, hallazgos in (
+            ("incompleta", lambda: self._codex(hallazgos=[rota]), "incompleta", 1),
+            ("fallida", lambda: self._cfg_codex({"exec_exit": 1}), "fallida", 0),
+        ):
+            with self.subTest(nombre):
+                preparar()
+                salida = self._ensayo(ruta)[1]
+                ident = re.search(r"en_[0-9a-f]{12}", salida).group()
+                archivo = self.control / "integridad" / f"{ident}.json"
+                self.assertIn(str(archivo), salida)
+                datos = json.loads(archivo.read_text(encoding="utf-8"))
+                self.assertEqual((datos["estado"], datos["caso"], len(datos["partes"])), (estado, "caso-1", hallazgos))
+                self.assertTrue(datos["motivo"])
+                self.assertEqual(datos["consumo"]["entrada"], 100)
+                self.assertIn("problemas", datos)
+                self.assertIn("sin_leer", datos)
+                estado_cierre, cierre = self._ensayo(cerrar=ident, falsos="ninguno")
+                self.assertEqual(estado_cierre, 4, cierre)
+                self.assertIn(estado, cierre)
+                self.assertEqual(self._anotados(), [])
+
+    def test_si_codex_no_llego_a_arrancar_no_se_guarda_nada(self):
+        self._cfg_codex({"debug_exit": 1})
+        salida = self._ensayo(self._caso())[1]
+        self.assertNotIn("en_", salida)
+        self.assertEqual(list((self.control / "integridad").glob("*")), [])
+
     def test_un_parche_que_no_aplica_no_gasta_cuota(self):
         ruta = self._caso()
         parche = ruta.with_suffix(".patch")
