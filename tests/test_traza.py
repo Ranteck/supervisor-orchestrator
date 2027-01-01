@@ -772,6 +772,12 @@ class TrazaTest(unittest.TestCase):
             "puerto fuera de rango": ("http://127.0.0.1:99999", "99999"),
             "espacio": (f"http://127.0.0.1:{puerto}/ruta FALSA", "FALSA"),
             "tabulación": (f"http://127.0.0.1:{puerto}/ruta\tFALSA", "FALSA"),
+            "consulta": (f"http://127.0.0.1:{puerto}/base?consultaFALSA=1", "consultaFALSA"),
+            "fragmento": (f"http://127.0.0.1:{puerto}/base#anclaFALSA", "anclaFALSA"),
+            "ruta con eñe": (f"http://127.0.0.1:{puerto}/campaña", "campa"),
+            "ruta con tilde": (f"http://127.0.0.1:{puerto}/producción", "producci"),
+            "host con %20": ("https://mi%20langfuse.example", "mi%20langfuse"),
+            "usuario en la URL": (f"http://usuarioFALSO@127.0.0.1:{puerto}", "usuarioFALSO"),
         }
         fuentes = (("credencial", "validar URL Langfuse de la credencial"), (".env", "validar URL Langfuse"))
         for fuente, operacion in fuentes:
@@ -796,6 +802,20 @@ class TrazaTest(unittest.TestCase):
                     self.assertEqual(evento["operation"], operacion)
                     self.assertEqual(recibidos, [])
                     self.assertEqual(recibidos_colector, [])
+
+    def test_resolver_destino_acepta_las_url_base_validas(self):
+        traza = _cargar_traza()
+        entorno = {k: v for k, v in os.environ.items() if k != "CREDENTIALS_DIRECTORY"}
+        for url in ("http://127.0.0.1:3000", "http://localhost:3000/", "http://[::1]:3000",
+                    "https://langfuse.example.org", "https://host_interno.example:8443/base/",
+                    "HTTPS://langfuse.example.org"):
+            with self.subTest(url=url):
+                shutil.rmtree(self.repo / "supervisar/langfuse", ignore_errors=True)
+                self._config_langfuse(self.repo, url)
+                with patch.dict(os.environ, entorno, clear=True):
+                    endpoint, _, destino = traza._resolver_destino_export(self.repo)
+                self.assertEqual(endpoint, url.rstrip("/") + "/api/public/otel/v1/traces")
+                self.assertEqual(destino, "langfuse")
 
     def test_exportar_a_url_con_ruta_base_y_barra_final(self):
         puerto, recibidos = self._servidor_registro()
