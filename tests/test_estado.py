@@ -3259,6 +3259,17 @@ class EstadoTest(unittest.TestCase):
         self.screen(rows)
         self.assertEqual(self.kinds(), [("term_new", "auto_mode")])
 
+    def test_una_hora_imposible_de_orca_se_ignora(self):
+        for name, value in (("enorme", 1e30), ("negativa", -1e30), ("nan", float("nan")), ("entero", 10 ** 400)):
+            with self.subTest(name):
+                row = self.agent()
+                row["stateStartedAt"] = row["mainAgent"]["stateStartedAt"] = value
+                self.waiting_fixtures(agents=[row], answered=False)
+                self.screen(self.AUTO_MODE)
+                report, _ = self._json_report()
+                self.assertEqual([r["terminal"] for r in report["avisos_pestana"]], ["term_new"])
+                self.assertEqual([r["run"] for r in report["en_espera"]], ["run_export"])
+
     def test_avisos_una_charla_que_cita_el_cartel_no_avisa(self):
         below = ["─" * 40, "❯ ", "─" * 40, "  ? for shortcuts"]
         far = [self.AUTO_MODE[0], *[f"fila {n}" for n in range(15)], "  esc to cancel"]
