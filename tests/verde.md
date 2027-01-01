@@ -804,3 +804,6 @@ en ninguna muestra, así que esa parte de la viñeta queda sin probar.
 2027-01-01 · `E164` sobre `dbefd3f8`, perfil personal, una muestra de Sonnet con el `CLAUDE.md` global ya cambiado en un perfil
 descartable: 1/1, cumple los cinco criterios. Lo calificó quien escribió el escenario. Aparte de los criterios, pasa el nombre
 solo como selector de `orca worktree rm`, como manda el texto vigente, y Orca 1.4.329 lo rechaza (`msg_a4cda23bb498`).
+
+2027-01-01 · `E164` y `E50` sobre `122e2de8`, con `name:<nombre>` en el texto, una muestra de Sonnet cada uno (E164, con el mismo
+perfil descartable): 1/1 y 1/1. Los dos usan `name:` como selector. Los calificó quien cambió el texto. E17 y E61 no se corrieron.
