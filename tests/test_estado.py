@@ -3252,6 +3252,13 @@ class EstadoTest(unittest.TestCase):
                     {"terminal": "term_new", "name": "orq-export", "kind": "auto_mode",
                      "since": "2026-01-02T13:00:00Z"}])
 
+    def test_avisos_auto_mode_con_una_palabra_partida_entre_dos_filas(self):
+        pantalla = (TESTS.parents[1] / "intent/preguntas-al-panel/pantalla-auto-mode.txt").read_text()
+        rows = [row[i:i + 50] for row in pantalla.splitlines() for i in range(0, len(row), 50)]
+        self.waiting_fixtures()
+        self.screen(rows)
+        self.assertEqual(self.kinds(), [("term_new", "auto_mode")])
+
     def test_avisos_una_charla_que_cita_el_cartel_no_avisa(self):
         below = ["─" * 40, "❯ ", "─" * 40, "  ? for shortcuts"]
         far = [self.AUTO_MODE[0], *[f"fila {n}" for n in range(15)], "  esc to cancel"]
