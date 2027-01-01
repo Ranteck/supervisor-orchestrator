@@ -185,6 +185,32 @@ class AdversarioArchivadoTest(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertIn("msg_oldest", [q["msg_id"] for q in self.read_estado(*args)["questions"]])
 
+    def test_archivado_toma_un_pane_que_no_es_texto_como_sin_pane(self):
+        self.registrar_traspaso_de_otro_run()
+        self.edit_fixture("orchestration-inbox-run_sup.json", lambda r: [
+            m.update(sender_pane_key=["tab_e:leaf_e"]) for m in r["messages"]
+            if m["id"] in ("msg_alta_b", "msg_alta_b2")])
+
+        for args in ((), ("--pregunta", "msg_oldest")):
+            with self.subTest(args=args):
+                report = self.read_estado(*args)
+                self.assertNotIn("msg_oldest", [q["msg_id"] for q in report["questions"]])
+                self.assertEqual(report["closed_questions"]["msg_oldest"]["reason"], "archived")
+
+    def test_archivado_muestra_la_pregunta_si_volvio_con_el_alta_a_otro_supervisor(self):
+        self.registrar_traspaso_de_otro_run()
+        (self.fixtures / "orchestration-inbox-run_other.json").write_text(json.dumps(
+            {"id": "f", "ok": True, "result": {"messages": [dict(
+                id="msg_alta_a2", created_at="2026-01-02T12:40:00Z", subject="alta: intent/export/intent.md",
+                body="proyecto: $REPO/export · rama: feat/export · run: run_export",
+                from_handle="term_new", thread_id=None,
+            )]}}
+        ))
+
+        for args in ((), ("--pregunta", "msg_oldest")):
+            with self.subTest(args=args):
+                self.assertIn("msg_oldest", [q["msg_id"] for q in self.read_estado(*args)["questions"]])
+
 
 if __name__ == "__main__":
     unittest.main()
