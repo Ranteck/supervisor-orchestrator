@@ -3252,6 +3252,15 @@ class EstadoTest(unittest.TestCase):
                     {"terminal": "term_new", "name": "orq-export", "kind": "auto_mode",
                      "since": "2026-01-02T13:00:00Z"}])
 
+    def test_una_hora_imposible_de_orca_conserva_el_aviso_sin_mandar(self):
+        self.tab_file()
+        for name, value in (("enorme", 1e30), ("negativa", -1e30), ("nan", float("nan")), ("entero", 10 ** 400)):
+            with self.subTest(name):
+                row = self.agent()
+                row["stateStartedAt"] = row["mainAgent"]["stateStartedAt"] = value
+                self.waiting_fixtures(agents=[row])
+                self.assertEqual([r["terminal"] for r in self.tab_notices()], ["term_new"])
+
     def test_avisos_auto_mode_con_una_palabra_partida_entre_dos_filas(self):
         pantalla = (TESTS.parents[1] / "intent/preguntas-al-panel/pantalla-auto-mode.txt").read_text()
         rows = [row[i:i + 50] for row in pantalla.splitlines() for i in range(0, len(row), 50)]
