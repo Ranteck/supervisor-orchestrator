@@ -1064,8 +1064,10 @@ def _info_repo(cwd: str) -> tuple[str, str, str | None, str | None]:
     run_file = common_dir / "supervisar" / "run"
     try:
         sup_run = run_file.read_text(encoding="utf-8").strip() or None
-    except OSError:
+    except FileNotFoundError:
         sup_run = None
+    except OSError:
+        return repo_root, repo, None, "run_ilegible"
     return repo_root, repo, sup_run, None
 
 

@@ -1109,6 +1109,16 @@ class FueraDelFlujoTest(SinMandarBase):
         self.assert_nada()
         self.assertEqual(self.calls(), [])
 
+    def test_con_run_ilegible_avisa_que_no_pudo_comprobar(self) -> None:
+        # Una carpeta en su lugar: quitar permisos no falla si la prueba corre como root.
+        run = self.repo / ".git/supervisar/run"
+        run.unlink()
+        run.mkdir()
+        salida = self.correr(PREGUNTA)
+        self.assertIn(SIN_COMPROBAR, salida.get("systemMessage", ""), salida)
+        evento = self.registro()[-1]
+        self.assertEqual((evento["outcome"], evento["codigo"]), ("sin_comprobar", "run_ilegible"))
+
     def test_sin_run_o_con_run_de_otro_objetivo(self) -> None:
         for run_current in ({"runId": None, "objective": None}, {"runId": "run_x", "objective": "otra cosa"}):
             with self.subTest(run_current=run_current):
