@@ -95,12 +95,12 @@ class BordesTest(unittest.TestCase):
                 self.assertEqual(textos(texto), [])
 
     def test_una_pregunta_seguida_de_un_signo_cualquiera_cuenta(self) -> None:
-        for texto in ("¿Sigo?—", "¿Sigo?[1]", "¿Sigo?<br>", "¿Sigo?→", "_¿Sigo?_", "__¿Sigo?__", "¿_Sigo?_ dale"):
+        for texto in ("¿Sigo?—", "¿Sigo?[1]", "¿Sigo?<br>", "¿Sigo?→", "_¿Sigo?_", "__¿Sigo?__", "¿_Sigo?_ dale", "¿Sigo?_Sí o no_"):
             with self.subTest(texto=texto):
                 self.assertTrue(textos(texto), texto)
 
     def test_una_ruta_con_signo_no_es_pregunta(self) -> None:
-        for texto in ("Abierto x?/y acá.", "Abierto x?&y acá.", "Abierto x?_y acá."):
+        for texto in ("Abierto x?/y acá.", "Abierto x?&y acá.", "La ruta es e.test/a?$select=n sin más."):
             with self.subTest(texto=texto):
                 self.assertEqual(textos(texto), [])
 

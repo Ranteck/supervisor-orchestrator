@@ -18,9 +18,9 @@ _RE_CITAS = tuple(re.compile(patron) for patron in (
 _RE_URL = re.compile(r"(?:https?://|www\.)[^\s<>]*[^\s<>.,;:!?)\]*_}\x01]")
 _RE_MARCADOR = re.compile(r"^\s*(?:(?:#{1,6}|[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)+")
 _RE_FIN_DE_FRASE = re.compile(r"[.!?…]+[)\]»\"”'’*_\x01]*(?=\s|$)")
-# Un «?» pegado a una letra o un número, aun con «_» en medio, o a «/», «=» o «&», es parte de una ruta o de una
-# expresión. El «_» solo no alcanza: también cierra una cursiva o una negrita.
-_RE_PREGUNTA = re.compile(r"\?(?!_*[^\W_]|[/=&])")
+# Un «?» pegado a una letra, un número, «/», «=», «&» o «$» es parte de una ruta o de una expresión. El «_» no
+# descarta nada: también cierra una cursiva o una negrita.
+_RE_PREGUNTA = re.compile(r"\?(?![^\W_]|[/=&$])")
 _RE_MARCAS = re.compile(r"[*`~]+|(?<!\w)_+|_+(?!\w)")
 # El grupo marca el pedido negado («no necesito»): solo con el «no» justo antes.
 _RE_PEDIDO = re.compile(
