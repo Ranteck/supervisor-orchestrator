@@ -255,7 +255,7 @@ flujo final, elevá a Denis la pregunta con `punto: <sección> · "<cita>"`,
 salga 0. Lo demás no verificable se muestra al principio del resumen.
 
 Traé la principal a tu rama (git merge de la ref local desde el worktree de feature `<slug>/orq`), resolvé
-conflictos, corré los checks y repetí prueba final ante cualquier cambio fuera de `intent/` respecto
+conflictos, corré los checks (si resolviste vos alguno, los corre el `verificador` u otro agente) y repetí prueba final ante cualquier cambio fuera de `intent/` respecto
 del commit probado (como exige `cierre frena`) o si cambiaron criterios, comandos o restricciones
 del plan o del intent, aunque solo cambie `intent/`.
 Con la principal contenida en la rama, cierre frena 0, diff definitivo y permiso según freno:

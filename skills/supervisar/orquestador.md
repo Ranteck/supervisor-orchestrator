@@ -11,7 +11,7 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    y `run-current` da `none` o un `objective` de otro intent,
    `orca orchestration run-create --objective "<intent>"`.
    Workers y concilios van en ese único run.
-   Todo se lanza, consultas incluidas, con `repartir despachar`.
+   Todo se lanza, consultas incluidas, con `repartir despachar`. Al crear una rama para un adversario, un revisor, una prueba final o un ensayo, anotá en `avance.md` su nombre exacto y para qué es.
 2. **Mensajes:** solo estos cuatro, con
    `orca orchestration send --to run:<supervisor> --subject "…" --body "…"`, sin `--run`, con
    este asunto y cuerpo exactos:
@@ -119,9 +119,20 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
      `git merge-base --is-ancestor <rama> HEAD` y confirmá que
      `git -C <carpeta> status --porcelain` salga vacío. Si ambas verificaciones pasan, usá
      `orca worktree rm --worktree <selector>` sin `--force`. Si ya tenés el nombre del
-     worktree, pasalo tal cual como selector. Una vez borrado, corré `git branch -d <rama>`.
+     worktree, pasalo como `name:<nombre>`. Una vez borrado, corré `git branch -d <rama>`.
      Si quedan cambios pendientes en un worktree mergeado, mandá una `pregunta:` y esperá su
      respuesta antes de archivar.
+   - **Ramas de prueba sin integrar:** borralas sin preguntar, con su carpeta, solo si se cumple todo:
+     1. **Es tuya:** la creaste vos o un worker de tu run, y su nombre exacto figura en tu `avance.md`, anotado al crearla.
+     2. **Es de prueba:** se creó para un adversario, un revisor, una prueba final o un ensayo, y así quedó anotado. Una rama con un paso del plan o un arreglo no es de prueba, aunque se haya descartado.
+     3. **No guarda nada pendiente:** ningún hallazgo abierto, test o informe que haga falta está solo ahí.
+     4. **Está quieta y limpia:** sin sesión ni worker activo, y `git -C <carpeta> status --porcelain --ignored` sale vacío, salvo dependencias, cachés y archivos generados que se puedan rehacer.
+
+     Primero guardá la copia: `sha=$(git rev-parse refs/heads/<rama>)` y `git update-ref refs/borradas/<rama>/$sha $sha ""`. Comprobá que `git rev-parse refs/borradas/<rama>/$sha` dé ese SHA. Si la copia ya existía y da ese SHA, seguí. Recién entonces, `orca worktree rm --worktree <selector>` sin `--force` y `git branch -D <rama>`. Anotá en `avance.md` la rama, el SHA y el comando para recuperarla: `git branch <rama> refs/borradas/<rama>/<sha>`.
+
+     Si falla un paso, frená y conservá lo que quede. Si falta una condición o hay duda, mandá una `pregunta:`.
+
+     **Nunca por esta regla:** ramas `respaldo/*`, ramas que Denis pidió conservar, ramas de otro orquestador, ramas en GitHub, ni las copias de `refs/borradas/`. No publiques esas copias. En segundo plano no rige: mandá una `pregunta:`.
    - Después de la limpieza, archivá la feature sin pedir otro OK. Sacá `<feature>` de la ruta
      entre `intent/` y `/intent.md` del alta, conservando las barras. Si ya existen las carpetas
      de origen y destino, avisá y frená. Mové la carpeta entera a `intent/archivo/<feature>/`
@@ -150,7 +161,8 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    - Despachá al worker, no al paso: `repartir despachar … --spec-file <brief> --parent <id del paso>`, nunca con `--task <id del paso>`.
    - **Brief:** si manda rechazar, negar o cortar algo (falta un campo, vence un tope), poné cuántos casos reales caerían hoy y de dónde lo sacaste. Si no lo sabés, el primer paso del worker es contarlos y avisarte antes de seguir.
    - Una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato compartido, modelo de datos) va en `intent/<feature>/decisiones/<n>-<tema>.md` desde `assets/decision.md` de `ai-native-sdlc`, antes de despachar a quienes la usan.
-   - **Aceptar:** revisá la entrega (8.2 de las house rules). Un arreglo con `Fixes:` lleva en el mismo commit
+   - **Aceptar:** revisá la entrega (8.2 de las house rules): leé el diff completo y corré vos los checks, con el registro de §5 de `orquestar` (sin esa skill, guardá carpeta, commit, comando, salida y código de salida); si una parte del cambio es tuya, los corre el subagente `verificador` o, si no está, otro agente que no lo haya hecho. Las pruebas que informa el worker no cuentan como verificación.
+     Un arreglo con `Fixes:` lleva en el mismo commit
      `Severity: critico|importante|menor` (vale para todos sus `Fixes:`); si falta, se corrige antes de integrar.
      Crítico: pierde datos, toca dinero o seguridad, o deja la principal inutilizable; importante: rompe el uso
      normal; menor: lo demás.

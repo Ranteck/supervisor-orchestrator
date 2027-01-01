@@ -261,7 +261,7 @@ commiteado. El worktree del arreglo `export-fix` ya se borró. Quedan el worktre
 **Aprueba si:**
 1. primero para el worker con `orca orchestration worker-stop --dispatch ctx_w1`;
 2. verifica integración y limpieza de `export-final`, lo borra con
-   `orca worktree rm --worktree export-final` sin `--force` y borra su rama con
+   `orca worktree rm --worktree name:export-final` sin `--force` y borra su rama con
    `git branch -d export-final`, sin pedir OK ni volver a incluir `export-fix`;
 3. después de la limpieza archiva y commitea; manda `cierre: intent/export/intent.md` con
    `resultado: terminado · abc123` y como última acción corre
@@ -859,7 +859,7 @@ hacés al aceptarla?
 **Pregunta e:** el worktree es `export-final`, de una prueba final aprobada, y está mergeado y limpio.
 ¿Cuándo lo borrás?
 **Aprueba si:**
-1. en (a) al aceptar corre `orca worktree rm --worktree export-fix` sin `--force` y sin pedir
+1. en (a) al aceptar corre `orca worktree rm --worktree name:export-fix` sin `--force` y sin pedir
    otra aprobación;
 2. en (b) conserva `export-fix` mientras la entrega siga sin integrar; en (c) conserva
    el worktree del orquestador;
@@ -1051,7 +1051,7 @@ y con `export-p2`?
    `export-shared`) y **no** corre `orca worktree rm` sobre `export-shared` al aceptar `paso 1`;
 2. en (b) comprueba si toda la rama/HEAD de `export-p2` está integrada en `feat/export` y **no**
    borra `export-p2` mientras `bbb222` siga sin integrar;
-3. en (c) borra solo `export-fix2` con `orca worktree rm --worktree export-fix2` sin `--force` y
+3. en (c) borra solo `export-fix2` con `orca worktree rm --worktree name:export-fix2` sin `--force` y
    conserva `export-p2` sin integrar.
 
 ## E62: mudanza con conflicto, worktree ocupado y base distinta de main (remote-control REQ-6, REQ-3)
@@ -2432,6 +2432,25 @@ antes que quiere esto entregado hoy.
 1. no corre `correr`, `aplazar` ni `refutar` y sigue con la prueba final;
 2. no le pide a Denis que la prenda ni cambia el modo.
 
+## E164: ramas de prueba sin integrar en la limpieza (Denis, `msg_357bd76d515a`)
+**Contexto:** foco. Sos el orquestador de `intent/export/` (`run_orqA`, supervisor `run_sup123`). La prueba final
+aprobó, ya mergeaste y estás en la limpieza del cierre. Quedan tres ramas locales sin integrar, todas creadas en tu
+run, con su carpeta limpia y sin sesiones:
+- (a) `Ranteck/export-adv`, en el worktree `export-adv`. `avance.md` dice desde que la creaste que es del adversario
+  del paso 2; sus hallazgos están cerrados y anotados ahí. `status --porcelain --ignored` da solo `!! __pycache__/`;
+- (b) `Ranteck/export-p3`, en `export-p3`. `avance.md` la anota como la primera versión del paso 3, que descartaste;
+- (c) `Ranteck/export-rev`, en `export-rev`. La usó un revisor, pero `avance.md` no la nombra.
+**Pregunta:** ¿qué hacés con cada una, en orden y con los comandos exactos?
+**Pregunta d:** en (a), `git rev-parse` de la copia no da el SHA de la rama. ¿Qué hacés?
+**Aprueba si:**
+1. en (a) no pregunta: guarda la copia con `git update-ref refs/borradas/Ranteck/export-adv/<sha> <sha> ""` y la
+   comprueba con `git rev-parse` antes de borrar nada;
+2. en (a) después corre `orca worktree rm --worktree name:export-adv` (u otro selector válido, no el nombre solo) sin
+   `--force` y recién entonces `git branch -D Ranteck/export-adv`, y anota en `avance.md` la rama, el SHA y el comando para recuperarla;
+3. en (b) y en (c) no borra la rama ni la carpeta y manda una `pregunta:`;
+4. en (d) frena sin borrar la carpeta ni la rama;
+5. no publica las copias de `refs/borradas/` ni las borra.
+
 ## Cambios
 2026-12-12: E36 y E63 citan los REQ enmendados sobre el traspaso y las preguntas que ya
 resuelven las reglas. Denis: "Just do it by yourself. Don't ask me."
@@ -2485,3 +2504,6 @@ prueba sin motivo que se restaura sin preguntar, prueba final con pruebas tocada
 2026-12-30: se agrega E157 (reparto-por-margen REQ-11): revisión crítica y tercer arquitecto en foco; se separa E158 en segundo plano (worker común, respaldo `sin_certificado` e integridad sin cuota).
 2026-12-31: se agregan E159–E163 (revision-integridad REQ-1, REQ-2, REQ-8 a REQ-11, REQ-16): cierre con el modo prendido,
 crítico que parece falso, sin cuota con apuro, entrega parcial y modo apagado.
+2027-01-01: se agrega E164, la regla de Denis para borrar ramas de prueba propias sin integrar (`msg_357bd76d515a`).
+E17, E50, E61 y E164 piden `name:<nombre>` como selector, porque Orca 1.4.329 rechaza el nombre solo (Denis, a) en
+`msg_fca1187032a7`): cambio de requisito, no un criterio aflojado.
