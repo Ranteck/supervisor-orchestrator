@@ -8,6 +8,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
+import http.client
 import importlib.machinery
 import importlib.util
 import ipaddress
@@ -2365,32 +2366,63 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         )
 
 
+# Lo único que se acepta: así no hay consulta, fragmento ni usuario que desvíen el POST.
+_LANGFUSE_URL_BASE = re.compile(
+    r"(?i:https?)://(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?(?:/[A-Za-z0-9._~/%-]*)?")
+
+
 def _resolver_destino_export(root):
-    """Resuelve endpoint y cabeceras desde el .env de Langfuse de la carpeta principal o el colector local."""
-    env_path = root / "supervisar/langfuse/.env"
-    if env_path.is_file():
-        cfg = _leer_env_file(env_path)
+    """Endpoint y cabeceras: credencial de systemd, .env de Langfuse de la carpeta principal o colector local."""
+    carpeta = os.environ.get("CREDENTIALS_DIRECTORY")
+    cfg = None
+    de_credencial = False
+    if carpeta:
+        try:
+            cfg = _leer_env_file(Path(carpeta) / "langfuse-export")
+            de_credencial = True
+        except FileNotFoundError:
+            pass
+        except (OSError, UnicodeDecodeError) as error:
+            raise TrazaError(
+                "leer credencial Langfuse",
+                "langfuse_credential_unreadable",
+                "no se pudo leer la credencial langfuse-export",
+            ) from error
+    if cfg is None:
+        env_path = root / "supervisar/langfuse/.env"
+        if env_path.is_file():
+            cfg = _leer_env_file(env_path)
+    if cfg is not None:
         url_base = cfg.get("SUPERVISAR_LANGFUSE_URL", "").strip()
         pk = cfg.get("SUPERVISAR_LANGFUSE_PUBLIC_KEY", "").strip()
         sk = cfg.get("SUPERVISAR_LANGFUSE_SECRET_KEY", "").strip()
-        if url_base or pk or sk:
+        # Una credencial entregada y vacía es un error: seguir mandaría al colector e informaría éxito.
+        if de_credencial or url_base or pk or sk:
             if (not url_base or not pk or not sk
                     or _LANGFUSE_PLACEHOLDER in pk or _LANGFUSE_PLACEHOLDER in sk):
+                origen = "la credencial langfuse-export" if de_credencial else "supervisar/langfuse/.env"
                 raise TrazaError(
-                    "leer configuración Langfuse",
+                    "leer credencial Langfuse" if de_credencial else "leer configuración Langfuse",
                     "invalid_langfuse_config",
-                    "supervisar/langfuse/.env debe definir SUPERVISAR_LANGFUSE_URL, PUBLIC_KEY y SECRET_KEY válidas",
+                    f"{origen} debe definir SUPERVISAR_LANGFUSE_URL, PUBLIC_KEY y SECRET_KEY válidas",
                 )
-            parsed = urllib.parse.urlsplit(url_base)
-            if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+            operacion = "validar URL Langfuse de la credencial" if de_credencial else "validar URL Langfuse"
+            try:
+                # Sobre url_base: urlsplit borra tabs y saltos en silencio.
+                if not _LANGFUSE_URL_BASE.fullmatch(url_base):
+                    raise ValueError
+                parsed = urllib.parse.urlsplit(url_base)
+                parsed.port  # leerlo es lo que valida el rango del puerto
+            except ValueError:
+                # Sin causa: su mensaje repite fragmentos de la URL.
                 raise TrazaError(
-                    "validar URL Langfuse",
+                    operacion,
                     "invalid_langfuse_url",
-                    "SUPERVISAR_LANGFUSE_URL debe ser http o https",
-                )
+                    "SUPERVISAR_LANGFUSE_URL debe ser una URL base http o https, sin usuario, consulta ni fragmento",
+                ) from None
             if parsed.scheme == "http" and not _es_host_loopback(parsed.hostname):
                 raise TrazaError(
-                    "validar URL Langfuse",
+                    operacion,
                     "invalid_langfuse_url",
                     "SUPERVISAR_LANGFUSE_URL solo permite http en hosts loopback; use https",
                 )
@@ -2429,7 +2461,7 @@ def _exportar_otlp(payload, root):
             f"falló la exportación OTLP con HTTP {error.code}",
             status=error.code,
         ) from error
-    except (urllib.error.URLError, OSError, TimeoutError) as error:
+    except (urllib.error.URLError, http.client.HTTPException, UnicodeError, OSError, TimeoutError) as error:
         raise TrazaError(
             f"exportar {destino}",
             "export_connection_error",

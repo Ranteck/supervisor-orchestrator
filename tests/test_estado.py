@@ -1248,6 +1248,8 @@ class EstadoTest(unittest.TestCase):
 
     def test_questions_from_archived_intent_are_excluded(self):
         self.archive("export")
+        self.local_fixtures()
+        self.edit_fixture("terminal-list.json", lambda result: result["terminals"].pop(0))
         output = self.estado("--json")
         self.assertEqual(output.returncode, 0, output.stderr)
         report = json.loads(output.stdout)
@@ -2421,11 +2423,12 @@ class EstadoTest(unittest.TestCase):
         with self.subTest("archivada"):
             self.setUp()
             self.archive("export")
-            single = self.assert_pregunta_matches_full("msg_oldest", task_runs=[],
-                                                       expect_worktrees=False, expect_terminals=True)
+            self.local_fixtures()
+            self.edit_fixture("terminal-list.json", lambda result: result["terminals"].pop(0))
+            single = self.assert_pregunta_matches_full("msg_oldest", task_runs=["run_export"])
             self.assertEqual(single["closed_questions"]["msg_oldest"], {
                 "reason": "archived", "answers": [],
-                "terminal": "term_new", "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
+                "terminal": None, "created_at": fixture_stamp("12:02:00"), "question": "¿Qué formato?",
             })
 
         with self.subTest("caida"):
@@ -3378,6 +3381,78 @@ class EstadoTest(unittest.TestCase):
         archived.mkdir(parents=True)
         (archived / "intent.md").write_text("archivado\n")
 
+    def shown_as_open(self, task_runs=("run_export",)):
+        report, _ = self._json_report()
+        self.assertIn("msg_oldest", [row["msg_id"] for row in report["questions"]])
+        self.assertNotIn("msg_oldest", report["closed_questions"])
+        self.assert_pregunta_matches_full("msg_oldest", task_runs=list(task_runs))
+
+    def edit_fixture(self, name, change):
+        path = self.repo / "fixtures/orca" / name
+        payload = json.loads(path.read_text())
+        change(payload["result"])
+        path.write_text(json.dumps(payload))
+
+    def test_archivado_con_la_pestana_abierta_conserva_la_pregunta(self):
+        for where in ("sin commitear en el worktree", "commiteado en la rama"):
+            with self.subTest(where):
+                self.setUp()
+                archived = self.repo / "export/intent/archivo/export"
+                archived.mkdir(parents=True)
+                (archived / "intent.md").write_text("archivado\n")
+                if where == "commiteado en la rama":
+                    for args in (["add", "-A", "intent"], ["commit", "-qm", "archive"]):
+                        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                                        *args], cwd=self.repo / "export", check=True)
+                self.shown_as_open()
+
+    def test_archivado_con_la_pestana_dormida_conserva_la_pregunta(self):
+        self.waiting_fixtures(answered=False, dormant=True)
+        self.archive_export()
+        self.shown_as_open()
+
+    def test_archivado_con_la_pestana_en_otro_worktree_conserva_la_pregunta(self):
+        self.waiting_fixtures(answered=False)
+        self.edit_fixture("terminal-list.json",
+                          lambda result: result["terminals"][0].update(worktreePath="$REPO/legacy"))
+        self.archive_export()
+        self.shown_as_open()
+
+    def test_archivado_no_devuelve_preguntas_que_nadie_espera(self):
+        def message(name, subject, body="", sender="term_new"):
+            return dict(id=name, created_at="2026-01-02T12:30:00Z", subject=subject, body=body, from_handle=sender)
+
+        close = message("msg_close_export", "cierre: intent/export/intent.md", "resultado: abandonado · ya no")
+
+        def without_agent():
+            self.waiting_fixtures(answered=False, agents=[])
+            self.edit_fixture("terminal-list.json",
+                              lambda result: result["terminals"][1].update(agentIdentity="claude"))
+
+        cases = (
+            ("contestada", "answered", lambda: self.add_to_inbox(
+                message("msg_answer", "decisión: msg_oldest", "a) CSV"))),
+            ("anulada", "resolved", lambda: self.add_to_inbox(
+                message("msg_void", "decisión: msg_oldest", "anulada: ya no hace falta"))),
+            ("reemplazada", "replaced", lambda: self.add_to_inbox(
+                message("msg_new", "pregunta: ¿Otra? · reemplaza a msg_oldest", "opciones: a) sí"))),
+            ("con cierre", "closed", lambda: self.add_to_inbox(close)),
+            ("con cierre en otro supervisor", "closed", lambda: self.add_to_inbox(close, inbox="run_other")),
+            ("sin pestaña", "archived", lambda: self.edit_fixture(
+                "terminal-list.json", lambda result: result["terminals"].pop(0))),
+            ("pestaña sin agente", "archived", without_agent),
+            ("run que Orca no tiene", "fallen", lambda: self.env.update(FIXTURE_UNKNOWN_RUN="run_export")),
+        )
+        for name, reason, arrange in cases:
+            with self.subTest(name):
+                self.setUp()
+                self.waiting_fixtures(answered=False)
+                self.archive_export()
+                arrange()
+                report, _ = self._json_report()
+                self.assertNotIn("msg_oldest", [row["msg_id"] for row in report["questions"]])
+                self.assertEqual(report["closed_questions"]["msg_oldest"]["reason"], reason)
+
     def test_avisos_de_un_archivado_sin_cierre(self):
         self.waiting_fixtures()
         self.tab_file()
@@ -3397,7 +3472,7 @@ class EstadoTest(unittest.TestCase):
         self.assertTrue(report.pop("avisos_pestana"))
         self.assertEqual(report, without)
         self.assertNotIn("en_espera", report)
-        self.assertNotIn("run_export", [row["run"] for row in report["questions"]])
+        self.assertIn("run_export", [row["run"] for row in report["questions"]])
 
     def test_avisos_dos_motivos_dan_una_fila_y_gana_el_cartel(self):
         self.tab_file()

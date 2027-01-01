@@ -676,6 +676,243 @@ class TrazaTest(unittest.TestCase):
         self.assertNotIn("cliente@example.test", json.dumps(payload))
         self.assertEqual(attrs[genai.GEN_AI_AGENT_NAME], {"stringValue": "worker:term_w1"})
 
+    def _credencial(self, texto):
+        carpeta = self.base / "credenciales"
+        carpeta.mkdir(exist_ok=True)
+        (carpeta / "langfuse-export").write_text(texto, encoding="utf-8")
+        return {"CREDENTIALS_DIRECTORY": str(carpeta)}
+
+    def test_exportar_con_credencial_de_systemd_no_usa_el_env(self):
+        auth = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                auth.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.end_headers()
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        puerto_env, recibidos_env = self._servidor_registro()
+        self._config_langfuse(self.repo, f"http://127.0.0.1:{puerto_env}")
+        extra = self._credencial(
+            f"SUPERVISAR_LANGFUSE_URL=http://127.0.0.1:{srv.server_port}\n"
+            "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-credencial\n"
+            "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-credencial\n")
+        res = self._correr_traza("demo", "--exportar", extra_env=extra)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(auth, ["Basic " + base64.b64encode(b"pk-lf-credencial:sk-lf-credencial").decode("ascii")])
+        self.assertEqual(recibidos_env, [])
+        self.assertNotIn("sk-lf-credencial", res.stderr)
+
+        (self.base / "credenciales/langfuse-export").unlink()
+        res = self._correr_traza("demo", "--exportar", extra_env=extra)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(recibidos_env, ["/api/public/otel/v1/traces"])
+
+    def test_exportar_con_credencial_invalida_falla_sin_caer_al_env_ni_al_colector(self):
+        puerto, recibidos = self._servidor_registro()
+        url = f"SUPERVISAR_LANGFUSE_URL=http://127.0.0.1:{puerto}\n"
+        publica = "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-prueba\n"
+        secreta = "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-secreto-prueba\n"
+        casos = {
+            "vacia": "",
+            "incompleta": url,
+            "sin URL": publica + secreta,
+            "sin pública": url + secreta,
+            "sin secreta": url + publica,
+            "placeholder pública": url + "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-CHANGE_ME\n" + secreta,
+            "placeholder secreta": url + publica + "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-CHANGE_ME\n",
+        }
+
+        def comprobar(caso):
+            extra = self._credencial(casos[caso])
+            extra["SUPERVISAR_OTEL_PORT"] = str(puerto)
+            res = self._correr_traza("demo", "--exportar", extra_env=extra)
+            self.assertNotEqual(res.returncode, 0, res.stderr)
+            evento = json.loads(res.stderr.strip().splitlines()[-1])
+            self.assertEqual(evento["code"], "invalid_langfuse_config")
+            self.assertEqual(evento["operation"], "leer credencial Langfuse")
+            self.assertNotIn("sk-lf-secreto-prueba", res.stderr)
+            self.assertEqual(recibidos, [])
+
+        for con_env in (False, True):
+            if con_env:
+                self._config_langfuse(self.repo, f"http://127.0.0.1:{puerto}")
+            for caso in casos:
+                with self.subTest(caso=caso, con_env=con_env):
+                    comprobar(caso)
+
+    def test_exportar_con_url_invalida_identifica_la_credencial_en_el_log(self):
+        for url in ("ftp://localhost", "http://example.test"):
+            with self.subTest(url=url):
+                extra = self._credencial(
+                    f"SUPERVISAR_LANGFUSE_URL={url}\n"
+                    "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-prueba\n"
+                    "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-secreto-prueba\n")
+                res = self._correr_traza("demo", "--exportar", extra_env=extra)
+                self.assertNotEqual(res.returncode, 0, res.stderr)
+                evento = json.loads(res.stderr.strip().splitlines()[-1])
+                self.assertEqual(evento["code"], "invalid_langfuse_url")
+                self.assertEqual(evento["operation"], "validar URL Langfuse de la credencial")
+                self.assertNotIn("sk-lf-secreto-prueba", res.stderr)
+
+    def test_exportar_con_url_mal_formada_falla_sin_mandar_nada_ni_mostrarla(self):
+        puerto, recibidos = self._servidor_registro()
+        puerto_colector, recibidos_colector = self._servidor_registro()
+        casos = {
+            "IPv6 sin cerrar": ("http://[::1", "[::1"),
+            "puerto no numérico": ("http://127.0.0.1:puertoFALSO", "puertoFALSO"),
+            "puerto fuera de rango": ("http://127.0.0.1:99999", "99999"),
+            "espacio": (f"http://127.0.0.1:{puerto}/ruta FALSA", "FALSA"),
+            "tabulación": (f"http://127.0.0.1:{puerto}/ruta\tFALSA", "FALSA"),
+            "consulta": (f"http://127.0.0.1:{puerto}/base?consultaFALSA=1", "consultaFALSA"),
+            "fragmento": (f"http://127.0.0.1:{puerto}/base#anclaFALSA", "anclaFALSA"),
+            "ruta con eñe": (f"http://127.0.0.1:{puerto}/campaña", "campa"),
+            "ruta con tilde": (f"http://127.0.0.1:{puerto}/producción", "producci"),
+            "host con %20": ("https://mi%20langfuse.example", "mi%20langfuse"),
+            "usuario en la URL": (f"http://usuarioFALSO@127.0.0.1:{puerto}", "usuarioFALSO"),
+        }
+        fuentes = (("credencial", "validar URL Langfuse de la credencial"), (".env", "validar URL Langfuse"))
+        for fuente, operacion in fuentes:
+            for caso, (url, fragmento) in casos.items():
+                with self.subTest(caso=caso, fuente=fuente):
+                    extra = {}
+                    if fuente == "credencial":
+                        extra = self._credencial(
+                            f"SUPERVISAR_LANGFUSE_URL={url}\n"
+                            "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-prueba\n"
+                            "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-prueba\n")
+                    else:
+                        shutil.rmtree(self.repo / "supervisar/langfuse", ignore_errors=True)
+                        self._config_langfuse(self.repo, url)
+                    extra["SUPERVISAR_OTEL_PORT"] = str(puerto_colector)
+                    res = self._correr_traza("demo", "--exportar", extra_env=extra)
+                    self.assertEqual(res.returncode, 1, res.stderr)
+                    self.assertNotIn("Traceback", res.stderr)
+                    self.assertNotIn(fragmento, res.stdout + res.stderr)
+                    evento = json.loads(res.stderr.strip().splitlines()[-1])
+                    self.assertEqual(evento["code"], "invalid_langfuse_url")
+                    self.assertEqual(evento["operation"], operacion)
+                    self.assertEqual(recibidos, [])
+                    self.assertEqual(recibidos_colector, [])
+
+    def test_exportar_con_host_que_idna_rechaza_falla_como_error_de_conexion(self):
+        for host in ("x..invalid", "a" * 64 + ".invalid"):
+            for fuente in ("credencial", ".env"):
+                with self.subTest(host=host, fuente=fuente):
+                    extra = {}
+                    if fuente == "credencial":
+                        extra = self._credencial(
+                            f"SUPERVISAR_LANGFUSE_URL=https://{host}\n"
+                            "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-prueba\n"
+                            "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-prueba\n")
+                    else:
+                        shutil.rmtree(self.repo / "supervisar/langfuse", ignore_errors=True)
+                        self._config_langfuse(self.repo, f"https://{host}")
+                    extra["no_proxy"] = "*"  # un proxy del entorno evitaría el idna local
+                    self._comprobar_error_de_conexion(extra, "langfuse", host)
+
+    def test_exportar_a_un_servidor_que_no_habla_http_falla_como_error_de_conexion(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                self.wfile.write(b"basuraFALSA\r\n")
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        with self.subTest(destino="colector"):
+            self._comprobar_error_de_conexion(
+                {"SUPERVISAR_OTEL_PORT": str(srv.server_port)}, "colector", "basuraFALSA")
+        with self.subTest(destino="langfuse"):
+            self._config_langfuse(self.repo, f"http://127.0.0.1:{srv.server_port}")
+            self._comprobar_error_de_conexion({}, "langfuse", "basuraFALSA")
+
+    def _comprobar_error_de_conexion(self, extra, destino, fragmento):
+        res = self._correr_traza("demo", "--exportar", extra_env=extra)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertNotIn(fragmento, res.stdout + res.stderr)
+        evento = json.loads(res.stderr.strip().splitlines()[-1])
+        self.assertEqual(evento["code"], "export_connection_error")
+        self.assertEqual(evento["operation"], f"exportar {destino}")
+
+    def test_resolver_destino_acepta_las_url_base_validas(self):
+        traza = _cargar_traza()
+        entorno = {k: v for k, v in os.environ.items() if k != "CREDENTIALS_DIRECTORY"}
+        for url in ("http://127.0.0.1:3000", "http://localhost:3000/", "http://[::1]:3000",
+                    "https://langfuse.example.org", "https://host_interno.example:8443/base/",
+                    "HTTPS://langfuse.example.org"):
+            with self.subTest(url=url):
+                shutil.rmtree(self.repo / "supervisar/langfuse", ignore_errors=True)
+                self._config_langfuse(self.repo, url)
+                with patch.dict(os.environ, entorno, clear=True):
+                    endpoint, _, destino = traza._resolver_destino_export(self.repo)
+                self.assertEqual(endpoint, url.rstrip("/") + "/api/public/otel/v1/traces")
+                self.assertEqual(destino, "langfuse")
+
+    def test_exportar_a_url_con_ruta_base_y_barra_final(self):
+        puerto, recibidos = self._servidor_registro()
+        self._config_langfuse(self.repo, f"http://127.0.0.1:{puerto}/base/")
+        res = self._correr_traza("demo", "--exportar")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(recibidos, ["/base/api/public/otel/v1/traces"])
+
+    def test_exportar_con_credencial_ilegible_falla_sin_caer_al_env_ni_al_colector(self):
+        puerto_env, recibidos_env = self._servidor_registro()
+        puerto_colector, recibidos_colector = self._servidor_registro()
+        es_root = hasattr(os, "geteuid") and os.geteuid() == 0
+
+        def restaurar(carpeta, credencial, restaurar_archivo):
+            if carpeta.exists():
+                os.chmod(carpeta, 0o700)
+            if restaurar_archivo and credencial.exists():
+                os.chmod(credencial, 0o600)
+
+        casos = ("carpeta sin permisos", "archivo sin permisos", "directorio", "utf8 invalido")
+        for con_env in (False, True):
+            if con_env:
+                self._config_langfuse(self.repo, f"http://127.0.0.1:{puerto_env}")
+            for caso in casos:
+                with self.subTest(caso=caso, con_env=con_env):
+                    if es_root and "sin permisos" in caso:
+                        self.skipTest("como root, chmod 000 no impide leer")
+                    carpeta = self.base / f"cred-{caso.replace(' ', '-')}-{'env' if con_env else 'sin'}"
+                    carpeta.mkdir()
+                    credencial = carpeta / "langfuse-export"
+                    restaurar_archivo = caso == "archivo sin permisos"
+                    self.addCleanup(restaurar, carpeta, credencial, restaurar_archivo)
+                    if caso == "carpeta sin permisos":
+                        credencial.write_text("SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-secreto-prueba\n", encoding="utf-8")
+                        os.chmod(carpeta, 0)
+                    elif caso == "archivo sin permisos":
+                        credencial.write_text("SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-secreto-prueba\n", encoding="utf-8")
+                        os.chmod(credencial, 0)
+                    elif caso == "directorio":
+                        credencial.mkdir()
+                    elif caso == "utf8 invalido":
+                        credencial.write_bytes(b"SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-secreto-prueba\n\xff\xfe\n")
+                    extra = {
+                        "CREDENTIALS_DIRECTORY": str(carpeta),
+                        "SUPERVISAR_OTEL_PORT": str(puerto_colector),
+                    }
+                    res = self._correr_traza("demo", "--exportar", extra_env=extra)
+                    self.assertNotEqual(res.returncode, 0, res.stderr)
+                    evento = json.loads(res.stderr.strip().splitlines()[-1])
+                    self.assertEqual(evento["code"], "langfuse_credential_unreadable")
+                    self.assertEqual(evento["operation"], "leer credencial Langfuse")
+                    self.assertNotIn("sk-lf-secreto-prueba", res.stderr)
+                    self.assertEqual(recibidos_env, [])
+                    self.assertEqual(recibidos_colector, [])
+
     def test_denis_en_pestana_consulta_sin_tarea_codex_con_y_sin_tarifa_y_retenido_abierto(self):
         # Escenario adicional: pregunta respondida por Denis en la pestaña (decisión:),
         # consulta sin tarea (Fable en worktree dedicado), Codex con tarifa estimada y otro

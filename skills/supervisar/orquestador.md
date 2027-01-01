@@ -91,7 +91,7 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    - Al retomar el run, la nueva manda el alta al supervisor y renombra su pestaña (pasos 2 y 3).
 6. **Al terminar o abandonar el intent:**
    - El `cierre` `terminado` va solo si la última prueba final aprobó (paso 8) y su registro ya está commiteado.
-   - Si falla el commit del registro, avisá y esperá antes de limpiar; si falla el movimiento de la carpeta al archivo o su commit, avisá y esperá antes de mandar `cierre:`. En los dos casos, sin forzar el movimiento ni saltear hooks. Si el movimiento funcionó pero falla su commit, devolvé la carpeta a `intent/<feature>/` antes de avisar. Si la carpeta de destino ya existía, avisá en tu pestaña: `estado` oculta las preguntas de un intent con carpeta en `intent/archivo/`.
+   - Si falla el commit del registro, avisá y esperá antes de limpiar; si falla el movimiento de la carpeta al archivo o su commit, avisá y esperá antes de mandar `cierre:`. En los dos casos, sin forzar el movimiento ni saltear hooks. Si el movimiento funcionó pero falla su commit, devolvé la carpeta a `intent/<feature>/` antes de avisar. Si la carpeta de destino ya existía, avisá en tu pestaña: `estado` oculta las preguntas de un intent con carpeta en `intent/archivo/` si su pestaña ya no está.
    - El `cierre` `abandonado` no pide prueba final.
    - Para una feature, si la revisión de la última prueba final tiene líneas `no cumple` o
      `no verificable`, mandá una `pregunta:` con los hallazgos y el contexto de `avance.md`
@@ -109,8 +109,8 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
      `git commit -m "revert: <slug>"`), anotalo en `avance.md` con su línea de
      causa (paso 8) y mandá una `pregunta:` sin limpiar, archivar ni mandar `cierre:`.
    - Después del merge y sus pasos posteriores, primero limpiá y después archivá: `estado` y el
-     panel ocultan las preguntas de un intent archivado, así que una pregunta de la limpieza tiene
-     que salir antes del archivo.
+     panel ocultan las preguntas de un intent archivado cuando su pestaña ya no está, así que una
+     pregunta de la limpieza tiene que salir antes del archivo.
    - Pará cada worker sin `released` con `orca orchestration worker-stop --dispatch <id>`
      antes de la limpieza. Pasá el `ctx_…` del worker tal cual; buscalo en
      `orca orchestration worker-list --run <tu run>` si todavía no lo tenés.
