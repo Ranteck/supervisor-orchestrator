@@ -150,7 +150,7 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    - Despachá al worker, no al paso: `repartir despachar … --spec-file <brief> --parent <id del paso>`, nunca con `--task <id del paso>`.
    - **Brief:** si manda rechazar, negar o cortar algo (falta un campo, vence un tope), poné cuántos casos reales caerían hoy y de dónde lo sacaste. Si no lo sabés, el primer paso del worker es contarlos y avisarte antes de seguir.
    - Una decisión cara de revertir que ni el spec aceptado ni el repo resuelven (contrato entre componentes, formato compartido, modelo de datos) va en `intent/<feature>/decisiones/<n>-<tema>.md` desde `assets/decision.md` de `ai-native-sdlc`, antes de despachar a quienes la usan.
-   - **Aceptar:** revisá la entrega (8.2 de las house rules): leé el diff completo y corré vos los checks, con la salida guardada; si una parte del cambio es tuya, los corre el subagente `verificador`. Las pruebas que informa el worker no cuentan como verificación.
+   - **Aceptar:** revisá la entrega (8.2 de las house rules): leé el diff completo y corré vos los checks, con el registro de §5 de `orquestar` (sin esa skill, guardá carpeta, commit, comando, salida y código de salida); si una parte del cambio es tuya, los corre el subagente `verificador` o, si no está, otro agente que no lo haya hecho. Las pruebas que informa el worker no cuentan como verificación.
      Un arreglo con `Fixes:` lleva en el mismo commit
      `Severity: critico|importante|menor` (vale para todos sus `Fixes:`); si falta, se corrige antes de integrar.
      Crítico: pierde datos, toca dinero o seguridad, o deja la principal inutilizable; importante: rompe el uso
