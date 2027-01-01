@@ -763,6 +763,47 @@ class TrazaTest(unittest.TestCase):
                 self.assertEqual(evento["operation"], "validar URL Langfuse de la credencial")
                 self.assertNotIn("sk-lf-secreto-prueba", res.stderr)
 
+    def test_exportar_con_url_mal_formada_falla_sin_mandar_nada_ni_mostrarla(self):
+        puerto, recibidos = self._servidor_registro()
+        puerto_colector, recibidos_colector = self._servidor_registro()
+        casos = {
+            "IPv6 sin cerrar": ("http://[::1", "[::1"),
+            "puerto no numérico": ("http://127.0.0.1:puertoFALSO", "puertoFALSO"),
+            "puerto fuera de rango": ("http://127.0.0.1:99999", "99999"),
+            "espacio": (f"http://127.0.0.1:{puerto}/ruta FALSA", "FALSA"),
+            "tabulación": (f"http://127.0.0.1:{puerto}/ruta\tFALSA", "FALSA"),
+        }
+        fuentes = (("credencial", "validar URL Langfuse de la credencial"), (".env", "validar URL Langfuse"))
+        for fuente, operacion in fuentes:
+            for caso, (url, fragmento) in casos.items():
+                with self.subTest(caso=caso, fuente=fuente):
+                    extra = {}
+                    if fuente == "credencial":
+                        extra = self._credencial(
+                            f"SUPERVISAR_LANGFUSE_URL={url}\n"
+                            "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-prueba\n"
+                            "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-prueba\n")
+                    else:
+                        shutil.rmtree(self.repo / "supervisar/langfuse", ignore_errors=True)
+                        self._config_langfuse(self.repo, url)
+                    extra["SUPERVISAR_OTEL_PORT"] = str(puerto_colector)
+                    res = self._correr_traza("demo", "--exportar", extra_env=extra)
+                    self.assertEqual(res.returncode, 1, res.stderr)
+                    self.assertNotIn("Traceback", res.stderr)
+                    self.assertNotIn(fragmento, res.stdout + res.stderr)
+                    evento = json.loads(res.stderr.strip().splitlines()[-1])
+                    self.assertEqual(evento["code"], "invalid_langfuse_url")
+                    self.assertEqual(evento["operation"], operacion)
+                    self.assertEqual(recibidos, [])
+                    self.assertEqual(recibidos_colector, [])
+
+    def test_exportar_a_url_con_ruta_base_y_barra_final(self):
+        puerto, recibidos = self._servidor_registro()
+        self._config_langfuse(self.repo, f"http://127.0.0.1:{puerto}/base/")
+        res = self._correr_traza("demo", "--exportar")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(recibidos, ["/base/api/public/otel/v1/traces"])
+
     def test_exportar_con_credencial_ilegible_falla_sin_caer_al_env_ni_al_colector(self):
         puerto_env, recibidos_env = self._servidor_registro()
         puerto_colector, recibidos_colector = self._servidor_registro()
