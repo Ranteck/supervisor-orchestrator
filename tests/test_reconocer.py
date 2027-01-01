@@ -94,6 +94,16 @@ class BordesTest(unittest.TestCase):
             with self.subTest(texto=texto):
                 self.assertEqual(textos(texto), [])
 
+    def test_una_pregunta_seguida_de_un_signo_cualquiera_cuenta(self) -> None:
+        for texto in ("¿Sigo?—", "¿Sigo?[1]", "¿Sigo?<br>", "¿Sigo?→", "_¿Sigo?_", "__¿Sigo?__", "¿_Sigo?_ dale"):
+            with self.subTest(texto=texto):
+                self.assertTrue(textos(texto), texto)
+
+    def test_una_ruta_con_signo_no_es_pregunta(self) -> None:
+        for texto in ("Abierto x?/y acá.", "Abierto x?&y acá.", "Abierto x?_y acá."):
+            with self.subTest(texto=texto):
+                self.assertEqual(textos(texto), [])
+
     def test_un_id_pegado_a_otra_palabra_no_es_id(self) -> None:
         self.assertEqual(reconocer.frases("¿Lo borro? xmsg_ab12")[0].ids, ())
 
