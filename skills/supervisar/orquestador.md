@@ -11,7 +11,7 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
    y `run-current` da `none` o un `objective` de otro intent,
    `orca orchestration run-create --objective "<intent>"`.
    Workers y concilios van en ese único run.
-   Todo se lanza, consultas incluidas, con `repartir despachar`.
+   Todo se lanza, consultas incluidas, con `repartir despachar`. Al crear una rama para un adversario, un revisor, una prueba final o un ensayo, anotá en `avance.md` su nombre exacto y para qué es.
 2. **Mensajes:** solo estos cuatro, con
    `orca orchestration send --to run:<supervisor> --subject "…" --body "…"`, sin `--run`, con
    este asunto y cuerpo exactos:
@@ -128,11 +128,11 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
      3. **No guarda nada pendiente:** ningún hallazgo abierto, test o informe que haga falta está solo ahí.
      4. **Está quieta y limpia:** sin sesión ni worker activo, y `git -C <carpeta> status --porcelain --ignored` sale vacío, salvo dependencias, cachés y archivos generados que se puedan rehacer.
 
-     Primero guardá la copia: `sha=$(git rev-parse refs/heads/<rama>)` y `git update-ref refs/borradas/<rama>/$sha $sha ""`. Comprobá que `git rev-parse refs/borradas/<rama>/$sha` dé ese SHA. Recién entonces, `orca worktree rm --worktree <selector>` sin `--force` y `git branch -D <rama>`. Anotá en `avance.md` la rama, el SHA y el comando para recuperarla: `git branch <rama> refs/borradas/<rama>/<sha>`.
+     Primero guardá la copia: `sha=$(git rev-parse refs/heads/<rama>)` y `git update-ref refs/borradas/<rama>/$sha $sha ""`. Comprobá que `git rev-parse refs/borradas/<rama>/$sha` dé ese SHA. Si la copia ya existía y da ese SHA, seguí. Recién entonces, `orca worktree rm --worktree <selector>` sin `--force` y `git branch -D <rama>`. Anotá en `avance.md` la rama, el SHA y el comando para recuperarla: `git branch <rama> refs/borradas/<rama>/<sha>`.
 
      Si falla un paso, frená y conservá lo que quede. Si falta una condición o hay duda, mandá una `pregunta:`.
 
-     **Nunca por esta regla:** ramas `respaldo/*`, ramas que Denis pidió conservar, ramas de otro orquestador, ramas en GitHub, ni las copias de `refs/borradas/`. No publiques esas copias.
+     **Nunca por esta regla:** ramas `respaldo/*`, ramas que Denis pidió conservar, ramas de otro orquestador, ramas en GitHub, ni las copias de `refs/borradas/`. No publiques esas copias. En segundo plano no rige: mandá una `pregunta:`.
    - Después de la limpieza, archivá la feature sin pedir otro OK. Sacá `<feature>` de la ruta
      entre `intent/` y `/intent.md` del alta, conservando las barras. Si ya existen las carpetas
      de origen y destino, avisá y frená. Mové la carpeta entera a `intent/archivo/<feature>/`
