@@ -111,7 +111,14 @@ def graphify(folder, principal, common, local):
         finally:
             shutil.rmtree(stage)
             marker.unlink()
-    error, detail = ejecutar(folder, ["graphify", "update", "."])
+    updated = False
+    try:
+        error, detail = ejecutar(folder, ["graphify", "update", "."])
+        updated = not error
+    finally:
+        # Sin actualizar, la copia de la principal pasaría por el índice de la rama.
+        if created and not updated:
+            (target / "graph.json").unlink(missing_ok=True)
     return (error or ("creado" if created else "al_dia")), detail
 
 

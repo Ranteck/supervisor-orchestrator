@@ -130,6 +130,33 @@ class GrafosTest(unittest.TestCase):
         self.assert_calls("graphify update .", "codegraph init -y --local-only",
                           "graphify update .", "codegraph sync")
 
+    def test_si_graphify_falla_no_queda_el_indice_copiado(self):
+        self.fake_indices()
+        self.fake_commands()
+        graph = self.tree / "graphify-out/graph.json"
+        # Sin otro PATH: si el intérprete falta, el sistema seguiría hasta el graphify real.
+        (self.bin / "git").symlink_to(shutil.which("git"))
+        (self.bin / "python3").symlink_to(sys.executable)
+        self.env["PATH"] = str(self.bin)
+        # Sale con error, o el sistema no puede lanzarlo.
+        for name, roto in (("exit", "sys.exit(1)\n"), ("no ejecutable", None)):
+            with self.subTest(name):
+                target = self.fake("graphify", roto or "")
+                if roto is None:
+                    target.write_text("#!/no/existe\n")
+                self.assertEqual(self.call(), "fallo")
+                self.assertFalse(graph.exists())
+
+    def test_si_graphify_falla_un_indice_previo_se_conserva(self):
+        self.fake_indices()
+        self.fake_commands()
+        self.assertEqual(self.call(), "creado")
+        graph = self.tree / "graphify-out/graph.json"
+        graph.write_text("rama")
+        self.fake("graphify", "sys.exit(1)\n")
+        self.assertEqual(self.call(), "fallo")
+        self.assertEqual(graph.read_text(), "rama")
+
     def test_sin_indices_en_la_principal_no_crea(self):
         self.fake_commands()
         self.assertEqual(self.call(), "sin_indice")
