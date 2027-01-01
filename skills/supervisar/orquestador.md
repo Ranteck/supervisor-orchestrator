@@ -119,7 +119,7 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
      `git merge-base --is-ancestor <rama> HEAD` y confirmá que
      `git -C <carpeta> status --porcelain` salga vacío. Si ambas verificaciones pasan, usá
      `orca worktree rm --worktree <selector>` sin `--force`. Si ya tenés el nombre del
-     worktree, pasalo tal cual como selector. Una vez borrado, corré `git branch -d <rama>`.
+     worktree, pasalo como `name:<nombre>`. Una vez borrado, corré `git branch -d <rama>`.
      Si quedan cambios pendientes en un worktree mergeado, mandá una `pregunta:` y esperá su
      respuesta antes de archivar.
    - **Ramas de prueba sin integrar:** borralas sin preguntar, con su carpeta, solo si se cumple todo:
