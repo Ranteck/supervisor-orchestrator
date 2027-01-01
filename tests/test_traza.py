@@ -803,6 +803,48 @@ class TrazaTest(unittest.TestCase):
                     self.assertEqual(recibidos, [])
                     self.assertEqual(recibidos_colector, [])
 
+    def test_exportar_con_host_que_idna_rechaza_falla_como_error_de_conexion(self):
+        for host in ("x..invalid", "a" * 64 + ".invalid"):
+            for fuente in ("credencial", ".env"):
+                with self.subTest(host=host, fuente=fuente):
+                    extra = {}
+                    if fuente == "credencial":
+                        extra = self._credencial(
+                            f"SUPERVISAR_LANGFUSE_URL=https://{host}\n"
+                            "SUPERVISAR_LANGFUSE_PUBLIC_KEY=pk-lf-prueba\n"
+                            "SUPERVISAR_LANGFUSE_SECRET_KEY=sk-lf-prueba\n")
+                    else:
+                        shutil.rmtree(self.repo / "supervisar/langfuse", ignore_errors=True)
+                        self._config_langfuse(self.repo, f"https://{host}")
+                    extra["no_proxy"] = "*"  # un proxy del entorno evitaría el idna local
+                    self._comprobar_error_de_conexion(extra, "langfuse", host)
+
+    def test_exportar_a_un_servidor_que_no_habla_http_falla_como_error_de_conexion(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                self.wfile.write(b"basuraFALSA\r\n")
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        with self.subTest(destino="colector"):
+            self._comprobar_error_de_conexion(
+                {"SUPERVISAR_OTEL_PORT": str(srv.server_port)}, "colector", "basuraFALSA")
+        with self.subTest(destino="langfuse"):
+            self._config_langfuse(self.repo, f"http://127.0.0.1:{srv.server_port}")
+            self._comprobar_error_de_conexion({}, "langfuse", "basuraFALSA")
+
+    def _comprobar_error_de_conexion(self, extra, destino, fragmento):
+        res = self._correr_traza("demo", "--exportar", extra_env=extra)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertNotIn(fragmento, res.stdout + res.stderr)
+        evento = json.loads(res.stderr.strip().splitlines()[-1])
+        self.assertEqual(evento["code"], "export_connection_error")
+        self.assertEqual(evento["operation"], f"exportar {destino}")
+
     def test_resolver_destino_acepta_las_url_base_validas(self):
         traza = _cargar_traza()
         entorno = {k: v for k, v in os.environ.items() if k != "CREDENTIALS_DIRECTORY"}
