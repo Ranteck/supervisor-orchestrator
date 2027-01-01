@@ -122,6 +122,17 @@ Pasos: 1 tu run · 2 mensajes · 3 nombre de la pestaña y mudanza · 4 respuest
      worktree, pasalo tal cual como selector. Una vez borrado, corré `git branch -d <rama>`.
      Si quedan cambios pendientes en un worktree mergeado, mandá una `pregunta:` y esperá su
      respuesta antes de archivar.
+   - **Ramas de prueba sin integrar:** borralas sin preguntar, con su carpeta, solo si se cumple todo:
+     1. **Es tuya:** la creaste vos o un worker de tu run, y su nombre exacto figura en tu `avance.md`, anotado al crearla.
+     2. **Es de prueba:** se creó para un adversario, un revisor, una prueba final o un ensayo, y así quedó anotado. Una rama con un paso del plan o un arreglo no es de prueba, aunque se haya descartado.
+     3. **No guarda nada pendiente:** ningún hallazgo abierto, test o informe que haga falta está solo ahí.
+     4. **Está quieta y limpia:** sin sesión ni worker activo, y `git -C <carpeta> status --porcelain --ignored` sale vacío, salvo dependencias, cachés y archivos generados que se puedan rehacer.
+
+     Primero guardá la copia: `sha=$(git rev-parse refs/heads/<rama>)` y `git update-ref refs/borradas/<rama>/$sha $sha ""`. Comprobá que `git rev-parse refs/borradas/<rama>/$sha` dé ese SHA. Recién entonces, `orca worktree rm --worktree <selector>` sin `--force` y `git branch -D <rama>`. Anotá en `avance.md` la rama, el SHA y el comando para recuperarla: `git branch <rama> refs/borradas/<rama>/<sha>`.
+
+     Si falla un paso, frená y conservá lo que quede. Si falta una condición o hay duda, mandá una `pregunta:`.
+
+     **Nunca por esta regla:** ramas `respaldo/*`, ramas que Denis pidió conservar, ramas de otro orquestador, ramas en GitHub, ni las copias de `refs/borradas/`. No publiques esas copias.
    - Después de la limpieza, archivá la feature sin pedir otro OK. Sacá `<feature>` de la ruta
      entre `intent/` y `/intent.md` del alta, conservando las barras. Si ya existen las carpetas
      de origen y destino, avisá y frená. Mové la carpeta entera a `intent/archivo/<feature>/`
