@@ -1,4 +1,6 @@
+import contextlib
 import hashlib
+import io
 import json
 from datetime import datetime, timedelta, timezone
 import os
@@ -10,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 # Sin `__pycache__` junto a los scripts cargados, ni desde acá ni desde sus subprocesos.
@@ -20,10 +23,15 @@ TESTS = Path(__file__).resolve().parent
 ESTADO = TESTS.parent / "skills/supervisar/scripts/estado"
 
 
+# Una sola fecha por corrida, también para el orca falso: si cada uno leyera el reloj, una corrida
+# que cruza la medianoche UTC compararía fechas con un día de diferencia.
+TODAY = datetime.now(timezone.utc).date()
+os.environ["FIXTURE_TODAY"] = TODAY.isoformat()
+
+
 def fixture_stamp(time, days=1):
     """Inbox date as the fake orca shifts it (see FIXTURE_AGE_DAYS)."""
-    day = (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
-    return f"{day}T{time}Z"
+    return f"{TODAY - timedelta(days=days)}T{time}Z"
 
 
 class EstadoTest(unittest.TestCase):
@@ -882,6 +890,20 @@ class EstadoTest(unittest.TestCase):
         self.assertIn("orca terminal list", output.stderr)
         self.assertIn("fixture_error", output.stderr)
         self.assertEqual(output.stdout, "")
+
+    def test_el_orca_falso_y_fixture_stamp_coinciden_si_la_corrida_cruza_la_medianoche(self):
+        class Manana(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + timedelta(days=1)
+
+        salida = io.StringIO()
+        with patch("datetime.datetime", Manana), patch.dict(os.environ, self.env), \
+                patch.object(sys, "argv", ["orca", "orchestration", "inbox", "--limit", "100"]), \
+                contextlib.redirect_stdout(salida), self.assertRaises(SystemExit):
+            runpy.run_path(str(TESTS / "orca/orca"))
+        row = next(row for row in json.loads(salida.getvalue())["result"]["messages"] if row["id"] == "msg_oldest")
+        self.assertEqual(row["created_at"], fixture_stamp("12:02:00"))
 
     def test_linked_worktree_uses_common_run(self):
         root = self.estado("--json")
@@ -2721,7 +2743,7 @@ class EstadoTest(unittest.TestCase):
         self.assertEqual(self.waiting_by_run(), {})
 
     # El inbox falso fecha los mensajes en el día de ayer; las tareas de estas pruebas, también.
-    DAY = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
+    DAY = (TODAY - timedelta(days=1)).isoformat()
     LISTS = {"cerrada": "caidos", "suspendida": "suspendidos", "despertada": "suspendidos",
              "dormida": "dormidas", "abierta": None}
     UNREAD = "Nadie leyó tu respuesta, hay que reabrir el trabajo: ¿Dos?"

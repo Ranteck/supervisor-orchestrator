@@ -31,8 +31,20 @@ def _cargar_colector():
     return modulo
 
 
+def _hoy_utc():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
 class ColectorTest(unittest.TestCase):
+    def _leer_dias(self, otel_dir):
+        """Lo escrito hoy; son dos archivos si la prueba cruza la medianoche UTC."""
+        archivos = sorted(otel_dir.glob("*.jsonl"))
+        self.assertTrue(archivos)
+        self.assertLessEqual({archivo.stem for archivo in archivos}, {self.desde, _hoy_utc()})
+        return "".join(archivo.read_text(encoding="utf-8") for archivo in archivos)
+
     def _iniciar_colector(self, otel_dir, port="0", extra_env=None):
+        self.desde = _hoy_utc()
         env = dict(
             os.environ,
             SUPERVISAR_OTEL_PORT=str(port),
@@ -214,10 +226,7 @@ class ColectorTest(unittest.TestCase):
                 logs_stderr.append(json.loads(linea))
             self.assertEqual(proc.returncode, 0)
 
-            hoy_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            jsonl_path = otel_dir / f"{hoy_utc}.jsonl"
-            self.assertTrue(jsonl_path.is_file())
-            crudo_archivo = jsonl_path.read_text(encoding="utf-8")
+            crudo_archivo = self._leer_dias(otel_dir)
 
             for prohibido in (
                 "privado@correo.test",
@@ -475,10 +484,7 @@ class ColectorTest(unittest.TestCase):
             finally:
                 self._detener_colector(proc)
 
-            hoy_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            jsonl_path = otel_dir / f"{hoy_utc}.jsonl"
-            self.assertTrue(jsonl_path.is_file())
-            lineas = [json.loads(line) for line in jsonl_path.read_text(encoding="utf-8").splitlines()]
+            lineas = [json.loads(line) for line in self._leer_dias(otel_dir).splitlines()]
             self.assertEqual(len(lineas), 4)
 
             api_req, user_prompt, sse_ev, sin_nombre = lineas

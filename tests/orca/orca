@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -137,7 +137,8 @@ if name == "orchestration-inbox":
         result["truncated"] = True
     # estado measures caído age against the real clock, so inbox dates move with it.
     age = timedelta(days=float(os.environ.get("FIXTURE_AGE_DAYS", "1")))
-    day = (datetime.now(timezone.utc) - age).date().isoformat()
+    today = os.environ.get("FIXTURE_TODAY") or datetime.now(timezone.utc).date().isoformat()
+    day = (date.fromisoformat(today) - age).isoformat()
     print(json.dumps({"id": "fixture", "ok": True, "result": result})
           .replace("$REPO", os.environ["FIXTURE_REPO"]).replace('"2026-01-02T', f'"{day}T'))
     sys.exit(0)
